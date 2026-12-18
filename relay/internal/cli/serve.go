@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/builtin"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/catalog"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/discovery"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
@@ -34,6 +35,7 @@ const (
 	shutdownTimeout = 10 * time.Second
 	retention       = 30 * 24 * time.Hour // requests / attempts
 	pruneInterval   = 24 * time.Hour
+	syncInterval    = 6 * time.Hour // model sync
 )
 
 // ServeOptions configures RunServe.
@@ -100,10 +102,15 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	tracker := health.NewTracker(cfg.Policy, nil)
 	breaker := health.NewBreaker(cfg.Policy, nil)
 	resolver := &secrets.Resolver{SecretsFile: o.Dirs.SecretsFile()}
-	rt := router.New(cfgStore, builtin.NewRegistry(cfg.Policy), resolver, tracker, log, breaker)
+	reg := builtin.NewRegistry(cfg.Policy)
+	cat := catalog.Embedded()
+	rt := router.New(cfgStore, reg, resolver, tracker, log, breaker)
+	rt.SetCatalog(cat)
+	syncer := catalog.NewSyncer(db, reg, resolver, cat, log)
+	syncer.UseRecorder(recorder)
 	port := ln.Addr().(*net.TCPAddr).Port
 	srv := &http.Server{
-		Handler:           server.New(server.Options{Token: token, Port: port, Store: cfgStore, Router: rt, Log: log, Recorder: recorder}),
+		Handler:           server.New(server.Options{Token: token, Port: port, Store: cfgStore, Router: rt, Log: log, Recorder: recorder, Models: syncer, Catalog: cat}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: streaming responses can be long.
 	}
@@ -154,6 +161,21 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 				return
 			case <-t.C:
 				recorder.Prune(retention)
+			}
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		t := time.NewTicker(syncInterval)
+		defer t.Stop()
+		for {
+			_ = syncer.SyncAll(watchCtx, cfgStore.Current())
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-t.C:
 			}
 		}
 	}()

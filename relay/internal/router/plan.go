@@ -4,8 +4,10 @@ package router
 import (
 	"strings"
 
+	"github.com/pjqwgumh-maker/frapto/relay/internal/catalog"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/ir"
 )
 
 // plannedTarget is one target with the keys to try on it, in order.
@@ -66,4 +68,48 @@ func buildPlan(c *config.Config, targets []config.Target, tr *health.Tracker, br
 		ready = append(ready, pt)
 	}
 	return append(ready, deferred...)
+}
+
+// filterTargets drops targets the catalog says cannot serve req (spec §5.5):
+// tools requested but tools "no" or "partial"; image parts but no vision;
+// estimated tokens above the context window. Models the catalog does not
+// know pass. If nothing is left, the unfiltered targets are returned. It
+// runs before buildPlan, so breaker and key ordering apply to the result.
+func filterTargets(c *config.Config, targets []config.Target, cat *catalog.Catalog, req ir.ChatRequest) []config.Target {
+	if cat == nil || len(targets) == 0 {
+		return targets
+	}
+	wantTools := len(req.Tools) > 0 && string(req.Tools) != "null" && string(req.Tools) != "[]"
+	wantVision := catalog.HasImages(req)
+	need := catalog.EstimateTokens(req)
+	var out []config.Target
+	for _, t := range targets {
+		pid, model, ok := strings.Cut(t.Model, "/")
+		if !ok {
+			out = append(out, t)
+			continue
+		}
+		p, ok := c.Provider(pid)
+		if !ok {
+			out = append(out, t)
+			continue
+		}
+		info, known := cat.Lookup(p.Type, model)
+		if known {
+			if wantTools && (info.Tools == "no" || info.Tools == "partial") {
+				continue
+			}
+			if wantVision && !info.Vision {
+				continue
+			}
+			if info.ContextWindow > 0 && need > info.ContextWindow {
+				continue
+			}
+		}
+		out = append(out, t)
+	}
+	if len(out) == 0 {
+		return targets
+	}
+	return out
 }

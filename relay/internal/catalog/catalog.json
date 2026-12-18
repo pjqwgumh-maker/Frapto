@@ -1,0 +1,26 @@
+{
+  "_source": "compiled from provider public pricing pages as of mid-2025 (model knowledge, not fetched); verify before relying on it. Prices are USD per million tokens at the base (shortest-context, non-batch) tier.",
+  "openai-compat": {
+    "gpt-4o":                  {"context_window": 128000,  "input_usd_per_mtok": 2.50, "output_usd_per_mtok": 10.00, "tools": "yes", "vision": true,  "json_schema": true},
+    "gpt-4o-mini":             {"context_window": 128000,  "input_usd_per_mtok": 0.15, "output_usd_per_mtok": 0.60,  "tools": "yes", "vision": true,  "json_schema": true},
+    "gpt-4.1":                 {"context_window": 1047576, "input_usd_per_mtok": 2.00, "output_usd_per_mtok": 8.00,  "tools": "yes", "vision": true,  "json_schema": true},
+    "gpt-4.1-mini":            {"context_window": 1047576, "input_usd_per_mtok": 0.40, "output_usd_per_mtok": 1.60,  "tools": "yes", "vision": true,  "json_schema": true},
+    "o3-mini":                 {"context_window": 200000,  "input_usd_per_mtok": 1.10, "output_usd_per_mtok": 4.40,  "tools": "yes", "vision": false, "json_schema": true},
+    "llama-3.3-70b-versatile": {"context_window": 131072,  "input_usd_per_mtok": 0.59, "output_usd_per_mtok": 0.79,  "tools": "yes", "vision": false, "json_schema": false},
+    "llama-3.1-8b-instant":    {"context_window": 131072,  "input_usd_per_mtok": 0.05, "output_usd_per_mtok": 0.08,  "tools": "yes", "vision": false, "json_schema": false},
+    "openai/gpt-oss-120b":     {"context_window": 131072,  "input_usd_per_mtok": 0.15, "output_usd_per_mtok": 0.75,  "tools": "yes", "vision": false, "json_schema": false}
+  },
+  "anthropic": {
+    "claude-opus-4-1":   {"context_window": 200000, "input_usd_per_mtok": 15.00, "output_usd_per_mtok": 75.00, "tools": "yes", "vision": true, "json_schema": false},
+    "claude-sonnet-4-5": {"context_window": 200000, "input_usd_per_mtok": 3.00,  "output_usd_per_mtok": 15.00, "tools": "yes", "vision": true, "json_schema": false},
+    "claude-sonnet-4":   {"context_window": 200000, "input_usd_per_mtok": 3.00,  "output_usd_per_mtok": 15.00, "tools": "yes", "vision": true, "json_schema": false},
+    "claude-haiku-4-5":  {"context_window": 200000, "input_usd_per_mtok": 1.00,  "output_usd_per_mtok": 5.00,  "tools": "yes", "vision": true, "json_schema": false},
+    "claude-3-5-haiku":  {"context_window": 200000, "input_usd_per_mtok": 0.80,  "output_usd_per_mtok": 4.00,  "tools": "yes", "vision": true, "json_schema": false}
+  },
+  "gemini": {
+    "gemini-2.5-pro":        {"context_window": 1048576, "input_usd_per_mtok": 1.25, "output_usd_per_mtok": 10.00, "tools": "yes", "vision": true, "json_schema": true},
+    "gemini-2.5-flash":      {"context_window": 1048576, "input_usd_per_mtok": 0.30, "output_usd_per_mtok": 2.50,  "tools": "yes", "vision": true, "json_schema": true},
+    "gemini-2.5-flash-lite": {"context_window": 1048576, "input_usd_per_mtok": 0.10, "output_usd_per_mtok": 0.40,  "tools": "yes", "vision": true, "json_schema": true},
+    "gemini-2.0-flash":      {"context_window": 1048576, "input_usd_per_mtok": 0.10, "output_usd_per_mtok": 0.40,  "tools": "yes", "vision": true, "json_schema": true}
+  }
+}

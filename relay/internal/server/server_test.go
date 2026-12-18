@@ -37,7 +37,7 @@ func newEnv(t *testing.T, scripts map[string][]string, mut func(*config.Config))
 	return newEnvRec(t, scripts, mut, nil)
 }
 
-func newEnvRec(t *testing.T, scripts map[string][]string, mut func(*config.Config), rec *store.Recorder) *env {
+func newEnvRec(t *testing.T, scripts map[string][]string, mut func(*config.Config), rec *store.Recorder, opts ...func(*Options)) *env {
 	t.Helper()
 	c := &config.Config{Defaults: config.Defaults{Chat: "fast"}}
 	for _, id := range []string{"a", "b"} {
@@ -55,7 +55,11 @@ func newEnvRec(t *testing.T, scripts map[string][]string, mut func(*config.Confi
 	rt := router.New(store, reg, &secrets.Resolver{Env: func(string) string { return "v" }}, health.NewTracker(c.Policy, nil), log, nil)
 	srv := httptest.NewUnstartedServer(nil)
 	port := srv.Listener.Addr().(*net.TCPAddr).Port
-	srv.Config.Handler = New(Options{Token: testToken, Port: port, Store: store, Router: rt, Log: log, Recorder: rec})
+	o := Options{Token: testToken, Port: port, Store: store, Router: rt, Log: log, Recorder: rec}
+	for _, f := range opts {
+		f(&o)
+	}
+	srv.Config.Handler = New(o)
 	srv.Start()
 	t.Cleanup(srv.Close)
 	return &env{srv: srv, reg: reg, cfg: c}

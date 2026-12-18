@@ -13,11 +13,13 @@ const (
 	warnInterval = time.Minute
 )
 
-// op is one queued unit of work for the writer goroutine: either a request
-// to insert or (rec == nil) a prune of rows older than keep.
+// op is one queued unit of work for the writer goroutine: a request to
+// insert, a provider's synced model list to store, or (both nil) a prune of
+// rows older than keep.
 type op struct {
-	rec  *RequestRecord
-	keep time.Duration
+	rec    *RequestRecord
+	models *ProviderModels
+	keep   time.Duration
 }
 
 // Recorder queues request records and writes them from a single goroutine.
@@ -69,6 +71,12 @@ func (r *Recorder) startLocked() {
 func (r *Recorder) run() {
 	defer close(r.done)
 	for o := range r.ch {
+		if o.models != nil {
+			if err := r.s.ReplaceModels(context.Background(), *o.models); err != nil {
+				r.log.Warn("store synced models failed", "provider", o.models.Provider, "error", err)
+			}
+			continue
+		}
 		if o.rec == nil {
 			if err := r.s.Prune(context.Background(), o.keep); err != nil {
 				r.log.Warn("prune request log failed", "error", err)
@@ -89,6 +97,10 @@ func (r *Recorder) Record(rec RequestRecord) { r.enqueue(op{rec: &rec}) }
 // writer goroutine so the database has a single writer. Like Record it never
 // blocks and is dropped if the queue is full (the next call retries).
 func (r *Recorder) Prune(keep time.Duration) { r.enqueue(op{keep: keep}) }
+
+// ReplaceModels queues storing pm as the provider's synced model list. Like
+// Record it never blocks and is dropped if the queue is full.
+func (r *Recorder) ReplaceModels(pm ProviderModels) { r.enqueue(op{models: &pm}) }
 
 func (r *Recorder) enqueue(o op) {
 	r.mu.RLock()

@@ -5,12 +5,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/pjqwgumh-maker/frapto/relay/internal/catalog"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
@@ -28,6 +30,15 @@ type Options struct {
 	Log    *slog.Logger
 	// Recorder logs finished requests; nil disables recording.
 	Recorder *store.Recorder
+	// Models supplies synced provider models for /v1/models; nil lists none.
+	Models ModelSource
+	// Catalog prices recorded requests; nil records cost 0.
+	Catalog *catalog.Catalog
+}
+
+// ModelSource lists synced models (catalog.Syncer implements it).
+type ModelSource interface {
+	Models(ctx context.Context) ([]catalog.SyncedModel, error)
 }
 
 type server struct {

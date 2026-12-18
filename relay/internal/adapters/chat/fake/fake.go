@@ -207,3 +207,11 @@ func (s *stream) Next(ctx context.Context) (ir.Chunk, error) {
 }
 
 func (s *stream) Close() error { return nil }
+
+// ListModels returns the provider's scripted models.
+func (a *Adapter) ListModels(_ context.Context, p *config.Provider, _ secrets.Secret) ([]string, error) {
+	if p.Fake == nil {
+		return nil, nil
+	}
+	return append([]string(nil), p.Fake.Models...), nil
+}

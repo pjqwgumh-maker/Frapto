@@ -42,6 +42,13 @@ var migrations = []string{
 		cost_usd          REAL NOT NULL,
 		PRIMARY KEY (day, provider, model)
 	);`,
+	`CREATE TABLE models (
+		provider      TEXT NOT NULL, -- provider id
+		provider_type TEXT NOT NULL,
+		model         TEXT NOT NULL,
+		synced_at     INTEGER NOT NULL, -- unix milliseconds
+		PRIMARY KEY (provider, model)
+	);`,
 }
 
 func migrate(db *sql.DB) error {

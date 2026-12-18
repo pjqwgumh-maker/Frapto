@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package catalog holds the embedded model catalog (context windows, prices
+// and capabilities), model sync from providers, token estimates and cost.
+package catalog
+
+import (
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/pjqwgumh-maker/frapto/relay/internal/ir"
+)
+
+//go:embed catalog.json
+var embeddedJSON []byte
+
+// ModelInfo is what the catalog knows about one model.
+type ModelInfo struct {
+	ID               string  `json:"-"`
+	ContextWindow    int     `json:"context_window"`
+	InputUSDPerMTok  float64 `json:"input_usd_per_mtok"`
+	OutputUSDPerMTok float64 `json:"output_usd_per_mtok"`
+	Tools            string  `json:"tools"` // "yes" | "partial" | "no" | "" (unknown)
+	Vision           bool    `json:"vision"`
+	JSONSchema       bool    `json:"json_schema"`
+}
+
+// Catalog maps provider type → model ID (or ID prefix) → ModelInfo.
+type Catalog struct {
+	models map[string]map[string]ModelInfo
+}
+
+// FromJSON parses a catalog document. Top-level keys starting with "_" are
+// comments.
+func FromJSON(b []byte) (*Catalog, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("parse catalog: %w", err)
+	}
+	c := &Catalog{models: map[string]map[string]ModelInfo{}}
+	for pt, v := range raw {
+		if strings.HasPrefix(pt, "_") {
+			continue
+		}
+		var ms map[string]ModelInfo
+		if err := json.Unmarshal(v, &ms); err != nil {
+			return nil, fmt.Errorf("parse catalog %q: %w", pt, err)
+		}
+		for id, m := range ms {
+			switch m.Tools {
+			case "yes", "partial", "no", "":
+			default:
+				return nil, fmt.Errorf("catalog %s/%s: invalid tools %q", pt, id, m.Tools)
+			}
+			m.ID = id
+			ms[id] = m
+		}
+		c.models[pt] = ms
+	}
+	return c, nil
+}
+
+// Embedded returns the catalog compiled into the binary.
+func Embedded() *Catalog {
+	c, err := FromJSON(embeddedJSON)
+	if err != nil {
+		panic(err) // covered by TestEmbeddedCatalogParses
+	}
+	return c
+}
+
+// Lookup finds model for providerType: an exact ID, else the longest catalog
+// ID that is a prefix of model (dated snapshots such as
+// "claude-sonnet-4-5-20250929"). A nil Catalog knows nothing.
+func (c *Catalog) Lookup(providerType, model string) (ModelInfo, bool) {
+	if c == nil {
+		return ModelInfo{}, false
+	}
+	ms := c.models[providerType]
+	model = strings.TrimPrefix(model, "models/")
+	if m, ok := ms[model]; ok {
+		return m, true
+	}
+	var best ModelInfo
+	found := false
+	for id, m := range ms {
+		if strings.HasPrefix(model, id) && len(id) > len(best.ID) {
+			best, found = m, true
+		}
+	}
+	return best, found
+}
+
+// CostUSD is the price of in prompt and out completion tokens.
+func CostUSD(info ModelInfo, in, out int) float64 {
+	return (float64(in)*info.InputUSDPerMTok + float64(out)*info.OutputUSDPerMTok) / 1e6
+}
+
+// EstimateTokens is a conservative, character-based estimate of the tokens a
+// request needs: its prompt text (each non-ASCII character ≈ 1 token, four
+// ASCII characters ≈ 1 token), tool definitions, and the requested
+// max_tokens (or max_completion_tokens).
+func EstimateTokens(req ir.ChatRequest) int {
+	var ascii, other int
+	count := func(s string) {
+		for _, r := range s {
+			if r < utf8.RuneSelf {
+				ascii++
+			} else {
+				other++
+			}
+		}
+	}
+	for _, raw := range req.Messages {
+		var m struct {
+			Content   json.RawMessage `json:"content"`
+			ToolCalls []struct {
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		}
+		if json.Unmarshal(raw, &m) != nil {
+			count(string(raw))
+			continue
+		}
+		var s string
+		var parts []struct {
+			Text string `json:"text"`
+		}
+		switch {
+		case json.Unmarshal(m.Content, &s) == nil:
+			count(s)
+		case json.Unmarshal(m.Content, &parts) == nil:
+			for _, p := range parts {
+				count(p.Text)
+			}
+		}
+		for _, tc := range m.ToolCalls {
+			count(tc.Function.Name)
+			count(tc.Function.Arguments)
+		}
+	}
+	ascii += len(req.Tools)
+	n := other + (ascii+3)/4
+	for _, k := range []string{"max_tokens", "max_completion_tokens"} {
+		var mt int
+		if v, ok := req.Extra[k]; ok && json.Unmarshal(v, &mt) == nil && mt > 0 {
+			return n + mt
+		}
+	}
+	return n
+}
+
+// HasImages reports whether any message has an image content part.
+func HasImages(req ir.ChatRequest) bool {
+	for _, raw := range req.Messages {
+		var m struct {
+			Content []struct {
+				Type string `json:"type"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(raw, &m) != nil {
+			continue
+		}
+		for _, p := range m.Content {
+			if p.Type == "image_url" {
+				return true
+			}
+		}
+	}
+	return false
+}

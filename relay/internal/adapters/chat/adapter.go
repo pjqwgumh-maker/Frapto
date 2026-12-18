@@ -65,3 +65,9 @@ type Adapter interface {
 	Chat(ctx context.Context, t Target, key secrets.Secret, req ir.ChatRequest) (*ir.ChatResponse, error)
 	ChatStream(ctx context.Context, t Target, key secrets.Secret, req ir.ChatRequest) (ir.ChunkStream, error)
 }
+
+// ModelLister is implemented by adapters that can list a provider's models.
+// Returned IDs are the names to send upstream (no provider prefix).
+type ModelLister interface {
+	ListModels(ctx context.Context, p *config.Provider, key secrets.Secret) ([]string, error)
+}

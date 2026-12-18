@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/catalog"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/ir"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
@@ -94,11 +96,32 @@ func attemptRecords(as []router.Attempt) []store.AttemptRecord {
 	return out
 }
 
-// record hands rec to the recorder. It never blocks and never fails the request.
+// record prices rec and hands it to the recorder. It never blocks and never
+// fails the request.
 func (s *server) record(rec store.RequestRecord) {
-	if s.Recorder != nil {
-		s.Recorder.Record(rec)
+	if s.Recorder == nil {
+		return
 	}
+	rec.CostUSD = s.cost(rec)
+	s.Recorder.Record(rec)
+}
+
+// cost prices rec's tokens with the catalog entry of its final target's
+// provider type and model; unknown models cost 0.
+func (s *server) cost(rec store.RequestRecord) float64 {
+	pid, model, ok := strings.Cut(rec.Target, "/")
+	if !ok || s.Catalog == nil {
+		return 0
+	}
+	p, ok := s.Store.Current().Provider(pid)
+	if !ok {
+		return 0
+	}
+	info, ok := s.Catalog.Lookup(p.Type, model)
+	if !ok {
+		return 0
+	}
+	return catalog.CostUSD(info, rec.PromptTokens, rec.CompletionTokens)
 }
 
 // applyUsage fills the token fields from the scan, estimating when the

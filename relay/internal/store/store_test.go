@@ -44,7 +44,7 @@ func TestMigrateIdempotent(t *testing.T) {
 	defer func() { _ = s.Close() }()
 	var n int
 	require.NoError(t, s.db.QueryRow(`SELECT COUNT(*) FROM schema_version`).Scan(&n))
-	require.Equal(t, 1, n)
+	require.Equal(t, len(migrations), n)
 }
 
 func TestRecordAndList(t *testing.T) {

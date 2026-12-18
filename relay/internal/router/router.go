@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/catalog"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/ir"
@@ -55,6 +56,7 @@ type Router struct {
 	br    *health.Breaker
 	log   *slog.Logger
 	rr    atomic.Uint64
+	cat   atomic.Pointer[catalog.Catalog]
 }
 
 // New returns a Router. br may be nil to disable the circuit breaker.
@@ -64,6 +66,9 @@ func New(s *config.Store, reg *chat.Registry, res *secrets.Resolver, tr *health.
 	}
 	return &Router{store: s, reg: reg, res: res, tr: tr, br: br, log: log}
 }
+
+// SetCatalog enables the capability filter (spec §5.5) using cat.
+func (r *Router) SetCatalog(cat *catalog.Catalog) { r.cat.Store(cat) }
 
 // Do resolves req.Model and tries targets in order until one succeeds.
 func (r *Router) Do(ctx context.Context, req ir.ChatRequest) (*Result, error) {
@@ -76,6 +81,7 @@ func (r *Router) Do(ctx context.Context, req ir.ChatRequest) (*Result, error) {
 	if !resn.AllowFallback && len(targets) > 1 {
 		targets = targets[:1]
 	}
+	targets = filterTargets(c, targets, r.cat.Load(), req)
 	plan := buildPlan(c, targets, r.tr, r.br, r.rr.Add(1)-1)
 
 	route := ""

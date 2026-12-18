@@ -13,8 +13,9 @@ type modelEntry struct {
 }
 
 // models lists routes as route:<name> and every provider/model they reference,
-// plus the scripted models of fake providers.
-func (s *server) models(w http.ResponseWriter, _ *http.Request) {
+// plus the scripted models of fake providers and the models synced from
+// providers that are still configured.
+func (s *server) models(w http.ResponseWriter, r *http.Request) {
 	c := s.Store.Current()
 	data := []modelEntry{}
 	seen := map[string]bool{}
@@ -24,11 +25,11 @@ func (s *server) models(w http.ResponseWriter, _ *http.Request) {
 			data = append(data, modelEntry{ID: id, Object: "model", OwnedBy: owner})
 		}
 	}
-	for _, r := range c.Routes {
-		add("route:"+r.Name, "frapto")
+	for _, rt := range c.Routes {
+		add("route:"+rt.Name, "frapto")
 	}
-	for _, r := range c.Routes {
-		for _, t := range r.Targets {
+	for _, rt := range c.Routes {
+		for _, t := range rt.Targets {
 			if pid, _, ok := strings.Cut(t.Model, "/"); ok {
 				add(t.Model, pid)
 			}
@@ -38,6 +39,17 @@ func (s *server) models(w http.ResponseWriter, _ *http.Request) {
 		if p.Type == "fake" && p.Fake != nil {
 			for _, m := range p.Fake.Models {
 				add(p.ID+"/"+m, p.ID)
+			}
+		}
+	}
+	if s.Models != nil {
+		synced, err := s.Models.Models(r.Context())
+		if err != nil {
+			s.Log.Warn("list synced models failed", "error", err)
+		}
+		for _, m := range synced {
+			if _, ok := c.Provider(m.Provider); ok {
+				add(m.Provider+"/"+m.Model, m.Provider)
 			}
 		}
 	}
