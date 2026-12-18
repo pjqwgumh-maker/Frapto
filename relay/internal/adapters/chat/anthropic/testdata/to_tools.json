@@ -1,0 +1,37 @@
+[
+  {
+    "in": {
+      "model": "anthropic/claude", "max_completion_tokens": 200, "tool_choice": "auto",
+      "tools": [{"type": "function", "function": {"name": "get_weather", "description": "Get weather",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}],
+      "messages": [
+        {"role": "user", "content": "Weather in Tokyo and Osaka?"},
+        {"role": "assistant", "content": null, "tool_calls": [
+          {"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Tokyo\"}"}},
+          {"id": "call_2", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Osaka\"}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "sunny"},
+        {"role": "tool", "tool_call_id": "call_2", "content": [{"type": "text", "text": "rain"}]},
+        {"role": "assistant", "content": "Tokyo is sunny, Osaka has rain."}
+      ]
+    },
+    "out": {
+      "model": "claude-x", "max_tokens": 200,
+      "tools": [{"name": "get_weather", "description": "Get weather",
+        "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}],
+      "tool_choice": {"type": "auto"},
+      "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "Weather in Tokyo and Osaka?"}]},
+        {"role": "assistant", "content": [
+          {"type": "tool_use", "id": "call_1", "name": "get_weather", "input": {"city": "Tokyo"}},
+          {"type": "tool_use", "id": "call_2", "name": "get_weather", "input": {"city": "Osaka"}}
+        ]},
+        {"role": "user", "content": [
+          {"type": "tool_result", "tool_use_id": "call_1", "content": "sunny"},
+          {"type": "tool_result", "tool_use_id": "call_2", "content": "rain"}
+        ]},
+        {"role": "assistant", "content": [{"type": "text", "text": "Tokyo is sunny, Osaka has rain."}]}
+      ]
+    }
+  }
+]

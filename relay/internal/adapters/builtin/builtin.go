@@ -5,6 +5,7 @@ package builtin
 
 import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/anthropic"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/fake"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/openaicompat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
@@ -14,6 +15,7 @@ import (
 func NewRegistry(p config.Policy) *chat.Registry {
 	r := chat.NewRegistry()
 	r.Register(openaicompat.ProviderType, openaicompat.New(p))
+	r.Register(anthropic.ProviderType, anthropic.New(p))
 	r.Register(fake.ProviderType, fake.New(p))
 	return r
 }

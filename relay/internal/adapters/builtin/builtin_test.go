@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/anthropic"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/fake"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/openaicompat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
@@ -16,6 +17,9 @@ func TestRegistryHasBuiltins(t *testing.T) {
 	a, ok := r.For("openai-compat")
 	require.True(t, ok)
 	require.IsType(t, &openaicompat.Adapter{}, a)
+	an, ok := r.For("anthropic")
+	require.True(t, ok)
+	require.IsType(t, &anthropic.Adapter{}, an)
 	f, ok := r.For("fake")
 	require.True(t, ok)
 	require.IsType(t, &fake.Adapter{}, f)

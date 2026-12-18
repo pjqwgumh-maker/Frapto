@@ -1,0 +1,11 @@
+{
+  "in": {"id": "msg_3", "type": "message", "role": "assistant", "model": "claude-x",
+    "content": [
+      {"type": "thinking", "thinking": "Consider the sky.", "signature": "sig"},
+      {"type": "text", "text": "Blue."}
+    ],
+    "stop_reason": "max_tokens", "usage": {"input_tokens": 5, "output_tokens": 7}},
+  "out": {"id": "msg_3", "object": "chat.completion", "created": 1700000000, "model": "anthropic/claude",
+    "choices": [{"index": 0, "message": {"role": "assistant", "content": "Blue.", "reasoning": "Consider the sky."}, "finish_reason": "length"}],
+    "usage": {"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": 12}}
+}

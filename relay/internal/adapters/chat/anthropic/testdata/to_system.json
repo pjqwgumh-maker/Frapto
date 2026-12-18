@@ -1,0 +1,19 @@
+[
+  {
+    "in": {
+      "model": "anthropic/claude",
+      "messages": [
+        {"role": "system", "content": "A"},
+        {"role": "system", "content": [{"type": "text", "text": "B"}]},
+        {"role": "user", "content": "one"},
+        {"role": "user", "content": "two"}
+      ],
+      "temperature": 0.5, "top_p": 0.9, "stop": "END", "max_tokens": 100, "frequency_penalty": 1
+    },
+    "out": {
+      "model": "claude-x", "system": "A\n\nB", "max_tokens": 100,
+      "temperature": 0.5, "top_p": 0.9, "stop_sequences": ["END"],
+      "messages": [{"role": "user", "content": [{"type": "text", "text": "one"}, {"type": "text", "text": "two"}]}]
+    }
+  }
+]

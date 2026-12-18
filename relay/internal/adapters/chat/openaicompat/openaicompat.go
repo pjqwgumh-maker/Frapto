@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/internal/streamutil"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/ir"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
@@ -236,9 +237,9 @@ func (a *Adapter) ChatStream(ctx context.Context, t chat.Target, key secrets.Sec
 
 func (s *stream) read() {
 	defer s.wg.Done()
-	r := newSSEReader(s.body)
+	r := streamutil.NewSSEReader(s.body)
 	for {
-		data, err := r.next()
+		data, err := r.Next()
 		if err == nil && string(data) == "[DONE]" {
 			err = io.EOF
 		}

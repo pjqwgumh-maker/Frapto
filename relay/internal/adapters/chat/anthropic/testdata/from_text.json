@@ -1,0 +1,8 @@
+{
+  "in": {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-x",
+    "content": [{"type": "text", "text": "Hello"}, {"type": "text", "text": " world"}],
+    "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 3}},
+  "out": {"id": "msg_1", "object": "chat.completion", "created": 1700000000, "model": "anthropic/claude",
+    "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello world"}, "finish_reason": "stop"}],
+    "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13}}
+}

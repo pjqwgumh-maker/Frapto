@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-package openaicompat
+
+// Package streamutil holds helpers shared by streaming chat adapters.
+package streamutil
 
 import (
 	"bufio"
@@ -13,12 +15,12 @@ const maxLineLen = 1 << 20
 
 var errLineTooLong = errors.New("sse line exceeds 1 MiB")
 
-// sseReader splits an SSE byte stream into events.
-type sseReader struct{ r *bufio.Reader }
+// SSEReader splits an SSE byte stream into events.
+type SSEReader struct{ r *bufio.Reader }
 
-func newSSEReader(r io.Reader) *sseReader { return &sseReader{r: bufio.NewReaderSize(r, 64<<10)} }
+func NewSSEReader(r io.Reader) *SSEReader { return &SSEReader{r: bufio.NewReaderSize(r, 64<<10)} }
 
-func (s *sseReader) readLine() ([]byte, error) {
+func (s *SSEReader) readLine() ([]byte, error) {
 	var line []byte
 	for {
 		frag, err := s.r.ReadSlice('\n')
@@ -39,9 +41,9 @@ func (s *sseReader) readLine() ([]byte, error) {
 	}
 }
 
-// next returns the joined data lines of the next event that has data.
+// Next returns the joined data lines of the next event that has data.
 // Comment lines (":") and non-data fields are ignored.
-func (s *sseReader) next() ([]byte, error) {
+func (s *SSEReader) Next() ([]byte, error) {
 	var data []byte
 	have := false
 	for {

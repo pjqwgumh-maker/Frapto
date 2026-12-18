@@ -1,0 +1,20 @@
+[
+  {
+    "in": {
+      "model": "anthropic/claude",
+      "messages": [{"role": "user", "content": [
+        {"type": "text", "text": "What is this?"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+        {"type": "image_url", "image_url": {"url": "https://example.com/cat.jpg"}}
+      ]}]
+    },
+    "out": {
+      "model": "claude-x", "max_tokens": 4096,
+      "messages": [{"role": "user", "content": [
+        {"type": "text", "text": "What is this?"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}},
+        {"type": "image", "source": {"type": "url", "url": "https://example.com/cat.jpg"}}
+      ]}]
+    }
+  }
+]
