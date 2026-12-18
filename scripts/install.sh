@@ -39,7 +39,8 @@ fi
 
 asset="${bin}_${os}_${arch}.tar.gz"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT INT TERM
+trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp"; exit 1' INT TERM
 
 echo "Downloading ${asset}..."
 curl -fsSL -o "$tmp/$asset" "$base/$asset" || die "download failed: $asset"
