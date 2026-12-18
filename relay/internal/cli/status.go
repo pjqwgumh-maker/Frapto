@@ -28,7 +28,7 @@ func newStatusCmd() *cobra.Command {
 				if jsonOut(cmd) {
 					_ = printJSON(cmd, map[string]any{"running": false})
 				} else {
-					fmt.Fprintln(cmd.OutOrStdout(), "not running")
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "not running")
 				}
 				return errSilent
 			}

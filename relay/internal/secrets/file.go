@@ -80,13 +80,13 @@ func (r *Resolver) writeFile(f *secretsFile) error {
 	if err != nil {
 		return fmt.Errorf("create temp secrets file: %w", err)
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return fmt.Errorf("chmod secrets file: %w", err)
 	}
 	if _, err := tmp.Write(buf.Bytes()); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return fmt.Errorf("write secrets file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {

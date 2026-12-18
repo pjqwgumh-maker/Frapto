@@ -78,7 +78,7 @@ func TestChatNoAuthHeaderWithoutKey(t *testing.T) {
 func TestChatErrorIsClassifiedAndTruncated(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(500)
-		_, _ = io.WriteString(w, string(make([]byte, 2000)))
+		_, _ = w.Write(make([]byte, 2000))
 	}))
 	defer srv.Close()
 	_, err := New(policy(time.Second, time.Second)).Chat(context.Background(), target(srv.URL), key("k1"), req(t, false))
@@ -244,7 +244,7 @@ func TestStreamRewritesChunkModel(t *testing.T) {
 	defer a.CloseIdleConnections()
 	s, err := a.ChatStream(context.Background(), target(srv.URL), key("k1"), req(t, true))
 	require.NoError(t, err)
-	defer s.Close()
+	defer func() { require.NoError(t, s.Close()) }()
 	c, err := s.Next(context.Background())
 	require.NoError(t, err)
 	require.JSONEq(t, `{"model":"groq/llama","i":0}`, string(c.Data))

@@ -28,7 +28,7 @@ func Watch(ctx context.Context, path string, s *Store, log *slog.Logger, onReloa
 	if err != nil {
 		return fmt.Errorf("start config watcher: %w", err)
 	}
-	defer w.Close()
+	defer func() { _ = w.Close() }()
 	if err := w.Add(filepath.Dir(abs)); err != nil {
 		return fmt.Errorf("watch config dir: %w", err)
 	}

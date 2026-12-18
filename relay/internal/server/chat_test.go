@@ -3,6 +3,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"go.uber.org/goleak"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/builtin"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
@@ -90,12 +93,18 @@ func TestChatStreamMidStreamError(t *testing.T) {
 	require.Len(t, ev, 2)
 	require.Contains(t, ev[0], "chat.completion.chunk")
 	var b struct {
-		Error  struct{ Type string }
-		Frapto struct{ Partial bool }
+		Error   struct{ Type string }
+		Frapto  struct{ Partial bool }
+		Choices []struct {
+			Index        int
+			FinishReason string `json:"finish_reason"`
+		}
 	}
 	require.NoError(t, json.Unmarshal([]byte(ev[1]), &b))
 	require.Equal(t, "upstream_stream_error", b.Error.Type)
 	require.True(t, b.Frapto.Partial)
+	require.Len(t, b.Choices, 1)
+	require.Equal(t, "error", b.Choices[0].FinishReason)
 	f, _ := e.reg.For("fake")
 	require.Equal(t, 0, f.(interface{ Calls(string) int }).Calls("b"))
 }
@@ -149,7 +158,7 @@ func TestStreamClientDisconnectCancelsUpstream(t *testing.T) {
 	upstreamDone := make(chan struct{}, 1)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, `data: {"object":"chat.completion.chunk","model":"x","choices":[]}`+"\n\n")
+		_, _ = fmt.Fprint(w, `data: {"object":"chat.completion.chunk","model":"x","choices":[]}`+"\n\n")
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 		upstreamDone <- struct{}{}
@@ -177,7 +186,7 @@ func TestStreamClientDisconnectCancelsUpstream(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, line, "chat.completion.chunk")
 	cancel()
-	resp.Body.Close()
+	_ = resp.Body.Close()
 
 	select {
 	case <-upstreamDone:
@@ -190,4 +199,22 @@ func TestStreamClientDisconnectCancelsUpstream(t *testing.T) {
 	a.(interface{ CloseIdleConnections() }).CloseIdleConnections()
 	srv.Client().CloseIdleConnections()
 	goleak.VerifyNone(t)
+}
+
+func TestStreamErrorMessageSanitized(t *testing.T) {
+	const base = "http://upstream.internal.example:9999/v1"
+	uerr := &url.Error{Op: "Post", URL: base + "/chat/completions", Err: io.ErrUnexpectedEOF}
+	wrapped := &chat.UpstreamError{Class: chat.ClassTimeout, Message: uerr.Error()}
+	for _, err := range []error{uerr, wrapped, context.DeadlineExceeded} {
+		var buf bytes.Buffer
+		rec := httptest.NewRecorder()
+		sw := newSSEWriter(rec)
+		require.NoError(t, sw.streamError(streamErrorMessage(err)))
+		buf.Write(rec.Body.Bytes())
+		require.NotContains(t, buf.String(), base)
+		require.NotContains(t, buf.String(), "upstream.internal")
+		require.Contains(t, buf.String(), "upstream stream interrupted")
+	}
+	// Upstream-provided messages are forwarded.
+	require.Equal(t, "rate limited", streamErrorMessage(&chat.UpstreamError{Class: chat.ClassRateLimited, Status: 429, Message: "rate limited"}))
 }

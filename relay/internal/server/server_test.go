@@ -69,7 +69,7 @@ func (e *env) do(t *testing.T, method, path string, body io.Reader, hdr map[stri
 	}
 	resp, err := e.srv.Client().Do(req)
 	require.NoError(t, err)
-	t.Cleanup(func() { resp.Body.Close() })
+	t.Cleanup(func() { _ = resp.Body.Close() })
 	return resp
 }
 
@@ -121,7 +121,7 @@ func TestRequiresToken(t *testing.T) {
 		require.Equal(t, 401, resp.StatusCode)
 		var b map[string]map[string]string
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(&b))
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		require.Equal(t, map[string]string{"type": "unauthorized", "message": "missing or invalid token"}, b["error"])
 	}
 }
@@ -130,7 +130,7 @@ func TestHealthNoAuth(t *testing.T) {
 	e := newEnv(t, nil, nil)
 	resp, err := e.srv.Client().Get(e.srv.URL + "/admin/v1/health")
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, 200, resp.StatusCode)
 	var b map[string]any
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&b))

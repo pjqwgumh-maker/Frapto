@@ -66,7 +66,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	st := res.Stream
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -87,16 +87,26 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		case ctx.Err() != nil: // client went away; deferred Close cancels upstream
 			logDone(http.StatusOK, true)
 		default:
-			msg := "upstream stream failed"
-			var ue *chat.UpstreamError
-			if errors.As(err, &ue) {
-				msg = ue.Message
-			}
-			_ = sw.streamError(msg)
+			_ = sw.streamError(streamErrorMessage(err))
 			logDone(http.StatusOK, true)
 		}
 		return
 	}
+}
+
+// genericStreamError is sent to clients when a mid-stream error did not carry
+// a message provided by the upstream itself.
+const genericStreamError = "upstream stream interrupted"
+
+// streamErrorMessage returns the message safe to show the client: only text
+// the upstream provided (an HTTP status error) is forwarded; transport and
+// context errors may embed the upstream URL and are replaced by a generic text.
+func streamErrorMessage(err error) string {
+	var ue *chat.UpstreamError
+	if errors.As(err, &ue) && ue.Status != 0 && ue.Message != "" {
+		return ue.Message
+	}
+	return genericStreamError
 }
 
 func setResultHeaders(w http.ResponseWriter, res *router.Result) {

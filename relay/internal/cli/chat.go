@@ -54,7 +54,7 @@ func newChatCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("send request: %w", err)
 			}
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 			out := cmd.OutOrStdout()
 			if resp.StatusCode != http.StatusOK {
 				return chatHTTPError(resp)

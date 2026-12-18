@@ -115,7 +115,7 @@ func Discover(ctx context.Context, path string, client *http.Client) (Info, erro
 	if err != nil {
 		return Info{}, ErrNotRunning
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return Info{}, ErrNotRunning
 	}

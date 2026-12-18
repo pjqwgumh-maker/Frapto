@@ -99,7 +99,7 @@ func TestMaskedNeverLeaks(t *testing.T) {
 	s := Secret{Ref: Ref{Scheme: "env", Name: "X"}, Value: "gsk-1234567890abcdef"}
 	require.Equal(t, "gsk-…cdef", s.Masked())
 	require.NotContains(t, fmt.Sprintf("%v", s), s.Value)
-	require.NotContains(t, fmt.Sprintf("%s", s), s.Value)
+	require.NotContains(t, s.String(), s.Value)
 	require.Equal(t, "****", Secret{Value: "short"}.Masked())
 }
 

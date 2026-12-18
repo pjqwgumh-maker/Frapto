@@ -98,7 +98,7 @@ func (a *Adapter) Chat(ctx context.Context, t chat.Target, key secrets.Secret, r
 	if err != nil {
 		return nil, transportError(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, statusError(resp)
 	}
@@ -201,7 +201,7 @@ func (a *Adapter) ChatStream(ctx context.Context, t chat.Target, key secrets.Sec
 		// Read the error body while the TTFT timer still applies.
 		err := statusError(resp)
 		ttft.Stop()
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		cancel()
 		if ttftExpired.Load() {
 			return nil, ttftErr()
@@ -214,11 +214,11 @@ func (a *Adapter) ChatStream(ctx context.Context, t chat.Target, key secrets.Sec
 	ev := <-s.events
 	if !ttft.Stop() || ttftExpired.Load() {
 		// The timer fired (and cancelled the request) around the first event.
-		s.Close()
+		_ = s.Close()
 		return nil, ttftErr()
 	}
 	if ev.err != nil {
-		s.Close()
+		_ = s.Close()
 		switch {
 		case ttftExpired.Load():
 			return nil, ttftErr()
@@ -291,7 +291,7 @@ func (s *stream) Close() error {
 	s.closeOnce.Do(func() {
 		s.cancel()
 		close(s.done)
-		s.body.Close()
+		_ = s.body.Close()
 		s.wg.Wait()
 	})
 	return nil

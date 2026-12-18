@@ -44,7 +44,7 @@ func TestFakeStreamOK(t *testing.T) {
 	a := New(policy(time.Second))
 	s, err := a.ChatStream(context.Background(), target("ok"), secrets.Secret{}, ir.ChatRequest{Model: "m", Stream: true})
 	require.NoError(t, err)
-	defer s.Close()
+	defer func() { require.NoError(t, s.Close()) }()
 	n := 0
 	for {
 		_, err := s.Next(context.Background())
@@ -61,7 +61,7 @@ func TestFakeStreamDrop(t *testing.T) {
 	a := New(policy(time.Second))
 	s, err := a.ChatStream(context.Background(), target("drop:2"), secrets.Secret{}, ir.ChatRequest{Model: "m", Stream: true})
 	require.NoError(t, err)
-	defer s.Close()
+	defer func() { require.NoError(t, s.Close()) }()
 	for i := 0; i < 2; i++ {
 		_, err := s.Next(context.Background())
 		require.NoError(t, err)

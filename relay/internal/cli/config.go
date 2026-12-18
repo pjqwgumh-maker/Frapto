@@ -55,10 +55,10 @@ func newConfigCmd() *cobra.Command {
 			if jsonOut(cmd) {
 				_ = printJSON(cmd, map[string]any{"path": path, "valid": len(errs) == 0, "errors": errs})
 			} else if len(errs) == 0 {
-				fmt.Fprintf(cmd.OutOrStdout(), "OK: %s\n", path)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "OK: %s\n", path)
 			} else {
 				for _, e := range errs {
-					fmt.Fprintln(cmd.OutOrStdout(), e)
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), e)
 				}
 			}
 			if len(errs) > 0 {

@@ -37,8 +37,10 @@ func (s *sseWriter) done() error { return s.event([]byte("[DONE]")) }
 
 func (s *sseWriter) streamError(msg string) error {
 	b, err := json.Marshal(map[string]any{
-		"error":  map[string]string{"type": "upstream_stream_error", "message": msg},
-		"frapto": map[string]bool{"partial": true},
+		"object":  "chat.completion.chunk",
+		"choices": []map[string]any{{"index": 0, "delta": map[string]any{}, "finish_reason": "error"}},
+		"error":   map[string]string{"type": "upstream_stream_error", "message": msg},
+		"frapto":  map[string]bool{"partial": true},
 	})
 	if err != nil {
 		return err

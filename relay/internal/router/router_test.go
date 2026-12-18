@@ -145,7 +145,7 @@ func TestFallbackOnEmptyStream(t *testing.T) {
 	r.Stream = true
 	res, err := e.r.Do(context.Background(), r)
 	require.NoError(t, err)
-	defer res.Stream.Close()
+	defer func() { require.NoError(t, res.Stream.Close()) }()
 	require.Equal(t, "b/m", res.Target)
 	require.Equal(t, []chat.ErrClass{chat.ClassServer, ""}, classes(res.Attempts))
 	n := 0
@@ -169,7 +169,7 @@ func TestTTFTFallback(t *testing.T) {
 	start := time.Now()
 	res, err := e.r.Do(context.Background(), r)
 	require.NoError(t, err)
-	defer res.Stream.Close()
+	defer func() { require.NoError(t, res.Stream.Close()) }()
 	require.Less(t, time.Since(start), 400*time.Millisecond)
 	require.Equal(t, "b/m", res.Target)
 	require.Equal(t, []chat.ErrClass{chat.ClassTimeout, ""}, classes(res.Attempts))

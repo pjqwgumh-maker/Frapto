@@ -122,7 +122,7 @@ func TestListenFallsBackToNextPort(t *testing.T) {
 	if err != nil {
 		t.Skipf("port range unavailable: %v", err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	port := ln.Addr().(*net.TCPAddr).Port
 	require.Greater(t, port, base)
 	require.LessOrEqual(t, port, base+9)
@@ -131,7 +131,7 @@ func TestListenFallsBackToNextPort(t *testing.T) {
 func TestListenExplicitPortNoFallback(t *testing.T) {
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	defer probe.Close()
+	defer func() { _ = probe.Close() }()
 	_, err = Listen(probe.Addr().String())
 	require.Error(t, err)
 }

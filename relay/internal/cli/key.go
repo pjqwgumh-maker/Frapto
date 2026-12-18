@@ -66,9 +66,9 @@ func newKeyAddCmd() *cobra.Command {
 func readSecret(cmd *cobra.Command) (string, error) {
 	in := cmd.InOrStdin()
 	if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		fmt.Fprint(cmd.ErrOrStderr(), "API key: ")
+		_, _ = fmt.Fprint(cmd.ErrOrStderr(), "API key: ")
 		b, err := term.ReadPassword(int(f.Fd()))
-		fmt.Fprintln(cmd.ErrOrStderr())
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr())
 		if err != nil {
 			return "", fmt.Errorf("read key: %w", err)
 		}
@@ -121,7 +121,7 @@ func newKeyListCmd() *cobra.Command {
 				return printJSON(cmd, rows)
 			}
 			for _, x := range rows {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s  %s\n", x.Name, x.Masked)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s  %s\n", x.Name, x.Masked)
 			}
 			return nil
 		},

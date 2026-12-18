@@ -55,12 +55,12 @@ chat = "fast"
 
 Check it with `frapto-relay config validate`.
 
-Routes and providers hot-reload when you save the file. Timeout settings under `[policy]` (`ttft_timeout`, `stream_idle_timeout`, ...) are read at startup: restart `frapto-relay serve` for them to take effect. A broken edit is rejected and the previous config keeps running.
+Routes, providers and the cooldown settings hot-reload when you save the file. These `[policy]` keys are read only at startup, so restart `frapto-relay serve` for them to take effect: `ttft_timeout`, `stream_idle_timeout`, `connect_timeout` and `request_deadline`. `request_deadline` (default 10m) also caps the total length of a stream. A broken edit is rejected and the previous config keeps running.
 
 ## 4. Run and try it
 
 ```sh
-frapto-relay serve            # foreground; default 127.0.0.1:4141
+frapto-relay serve            # foreground; default 127.0.0.1:4141; if 4141 is busy it uses 4142-4150
 frapto-relay status           # in another terminal
 frapto-relay chat "Hello"
 ```
@@ -69,7 +69,7 @@ frapto-relay chat "Hello"
 
 ## 5. Connect clients
 
-Use base URL `http://127.0.0.1:4141/v1`, API key = the `token` from `relay.json`, and your route name (for example `fast`) as the model.
+Use the `base_url` from `relay.json` (normally `http://127.0.0.1:4141/v1`; the port may be 4142-4150 if 4141 was busy), API key = the `token` from `relay.json`, and your route name (for example `fast`) as the model.
 
 - **Open WebUI:** Settings > Connections > OpenAI API: set the URL and key above.
 - **Continue:** in `config.yaml`, add a model with `provider: openai`, `apiBase: http://127.0.0.1:4141/v1`, `apiKey: <token from relay.json>`, `model: fast`.
@@ -103,14 +103,42 @@ frapto-relay key list          # マスクした値だけ表示
 
 ## 3. 設定を書く
 
-`frapto-relay config path` で場所を確認し、上の英語版と同じ TOML を置きます。Gemini は OpenAI 互換エンドポイント `https://generativelanguage.googleapis.com/v1beta/openai` を `openai-compat` で使います。`frapto-relay config validate` で検証できます。
+`frapto-relay config path` で場所を確認し、次の TOML を置きます。Gemini は OpenAI 互換エンドポイントを `openai-compat` で使います。
 
-ルートとプロバイダーは保存すると自動で再読み込みされます。`[policy]` のタイムアウト設定（`ttft_timeout`、`stream_idle_timeout` など）は起動時に読むため、反映するには `frapto-relay serve` の再起動が必要です。壊れた設定は拒否され、直前の設定のまま動き続けます。
+```toml
+version = 1
+
+[[providers]]
+id = "groq"
+type = "openai-compat"
+base_url = "https://api.groq.com/openai/v1"
+keys = ["keychain:groq"]
+
+[[providers]]
+id = "gemini"
+type = "openai-compat"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+keys = ["keychain:gemini"]
+
+[[routes]]
+name = "fast"
+targets = [
+  { model = "groq/llama-3.3-70b-versatile" },
+  { model = "gemini/gemini-2.0-flash" },
+]
+
+[defaults]
+chat = "fast"
+```
+
+`frapto-relay config validate` で検証できます。
+
+ルート、プロバイダー、クールダウン設定は保存すると自動で再読み込みされます。次の `[policy]` キーは起動時にだけ読むため、反映するには `frapto-relay serve` の再起動が必要です: `ttft_timeout`、`stream_idle_timeout`、`connect_timeout`、`request_deadline`。`request_deadline`（既定 10 分）はストリーム全体の長さの上限も兼ねます。壊れた設定は拒否され、直前の設定のまま動き続けます。
 
 ## 4. 起動して試す
 
 ```sh
-frapto-relay serve            # フォアグラウンドで起動（既定 127.0.0.1:4141）
+frapto-relay serve            # フォアグラウンドで起動（既定 127.0.0.1:4141。4141 が使用中なら 4142〜4150）
 frapto-relay status           # 別のターミナルで
 frapto-relay chat "こんにちは"
 ```
@@ -119,7 +147,7 @@ frapto-relay chat "こんにちは"
 
 ## 5. クライアントを接続する
 
-URL は `http://127.0.0.1:4141/v1`、API キーは `relay.json` の `token`、モデルはルート名（例: `fast`）です。
+URL は `relay.json` の `base_url`（通常 `http://127.0.0.1:4141/v1`。4141 が使用中だった場合はポートが 4142〜4150 になります）、API キーは `relay.json` の `token`、モデルはルート名（例: `fast`）です。
 
 - **Open WebUI:** 設定 > 接続 > OpenAI API に上記の URL とキーを入力。
 - **Continue:** `config.yaml` にモデルを追加し、`provider: openai`、`apiBase: http://127.0.0.1:4141/v1`、`apiKey: <relay.json の token>`、`model: fast` を指定。
