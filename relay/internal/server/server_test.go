@@ -46,7 +46,7 @@ func newEnv(t *testing.T, scripts map[string][]string, mut func(*config.Config))
 	reg := builtin.NewRegistry(c.Policy)
 	store := config.NewStore(c)
 	log := slog.New(slog.DiscardHandler)
-	rt := router.New(store, reg, &secrets.Resolver{Env: func(string) string { return "v" }}, health.NewTracker(c.Policy, nil), log)
+	rt := router.New(store, reg, &secrets.Resolver{Env: func(string) string { return "v" }}, health.NewTracker(c.Policy, nil), log, nil)
 	srv := httptest.NewUnstartedServer(nil)
 	port := srv.Listener.Addr().(*net.TCPAddr).Port
 	srv.Config.Handler = New(Options{Token: testToken, Port: port, Store: store, Router: rt, Log: log})

@@ -24,6 +24,7 @@ type env struct {
 	r    *Router
 	fake *fake.Adapter
 	tr   *health.Tracker
+	br   *health.Breaker
 	cfg  *config.Config
 }
 
@@ -43,8 +44,9 @@ func newEnv(t *testing.T, scripts map[string][]string, keys map[string][]string,
 	reg := builtin.NewRegistry(c.Policy)
 	a, _ := reg.For("fake")
 	tr := health.NewTracker(c.Policy, nil)
+	br := health.NewBreaker(c.Policy, nil)
 	res := &secrets.Resolver{Env: func(name string) string { return "value-of-" + name }}
-	return &env{r: New(config.NewStore(c), reg, res, tr, slog.New(slog.DiscardHandler)), fake: a.(*fake.Adapter), tr: tr, cfg: c}
+	return &env{r: New(config.NewStore(c), reg, res, tr, slog.New(slog.DiscardHandler), br), fake: a.(*fake.Adapter), tr: tr, br: br, cfg: c}
 }
 
 func classes(r []Attempt) []chat.ErrClass {
@@ -198,4 +200,124 @@ func TestUnknownModel(t *testing.T) {
 	e := newEnv(t, nil, nil, nil)
 	_, err := e.r.Do(context.Background(), req("nope"))
 	require.ErrorIs(t, err, ErrUnknownModel)
+}
+
+func openTarget(e *env, target string) {
+	for i := 0; i < e.cfg.Policy.BreakerFailures; i++ {
+		e.br.Report(target, chat.ClassServer)
+	}
+}
+
+func TestRouterSkipsOpenTargetFirst(t *testing.T) {
+	e := newEnv(t, nil, nil, nil)
+	openTarget(e, "a/m")
+	require.Equal(t, health.BreakerOpen, e.br.State("a/m"))
+	res, err := e.r.Do(context.Background(), req(""))
+	require.NoError(t, err)
+	require.Equal(t, "b/m", res.Target)
+	require.Equal(t, 0, e.fake.Calls("a"))
+}
+
+func TestRouterTriesOpenTargetsWhenAllOpen(t *testing.T) {
+	e := newEnv(t, nil, nil, nil)
+	for _, tg := range []string{"a/m", "b/m", "c/m"} {
+		openTarget(e, tg)
+	}
+	res, err := e.r.Do(context.Background(), req(""))
+	require.NoError(t, err)
+	require.Equal(t, "a/m", res.Target)
+	require.Equal(t, health.BreakerClosed, e.br.State("a/m")) // success closes it
+}
+
+func TestRouterOpenTargetTriedLast(t *testing.T) {
+	e := newEnv(t, map[string][]string{"b": {"500"}, "c": {"500"}}, nil, nil)
+	openTarget(e, "a/m")
+	res, err := e.r.Do(context.Background(), req(""))
+	require.NoError(t, err)
+	require.Equal(t, []string{"b/m", "c/m", "a/m"}, targets(res.Attempts))
+}
+
+func TestRouterReportsServerFailuresToBreaker(t *testing.T) {
+	e := newEnv(t, map[string][]string{"a": {"500"}}, nil, nil)
+	for i := 0; i < e.cfg.Policy.BreakerFailures; i++ {
+		_, err := e.r.Do(context.Background(), req(""))
+		require.NoError(t, err)
+	}
+	require.Equal(t, health.BreakerOpen, e.br.State("a/m"))
+	require.Equal(t, health.BreakerClosed, e.br.State("b/m"))
+}
+
+func TestRouterHalfOpenProbeReleasedOnClientCancel(t *testing.T) {
+	e := newEnv(t, map[string][]string{"a": {"ttft:5s"}}, nil, nil)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	e.r.br = health.NewBreaker(e.cfg.Policy, func() time.Time { return now })
+	e.br = e.r.br
+	openTarget(e, "a/m")
+	now = now.Add(e.cfg.Policy.BreakerOpen.Duration + time.Second)
+	require.Equal(t, health.BreakerHalfOpen, e.br.State("a/m"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	_, err := e.r.Do(ctx, req("a/m")) // a is the half-open probe; the client cancels it
+	require.ErrorIs(t, err, context.Canceled)
+
+	// The probe slot was released, not leaked: the next request may probe.
+	require.Equal(t, health.BreakerHalfOpen, e.br.State("a/m"))
+	require.True(t, e.br.Allow("a/m"))
+}
+
+func TestRouterHalfOpenSuccessCloses(t *testing.T) {
+	e := newEnv(t, nil, nil, nil)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	e.r.br = health.NewBreaker(e.cfg.Policy, func() time.Time { return now })
+	e.br = e.r.br
+	openTarget(e, "a/m")
+	now = now.Add(e.cfg.Policy.BreakerOpen.Duration + time.Second)
+	res, err := e.r.Do(context.Background(), req(""))
+	require.NoError(t, err)
+	require.Equal(t, "a/m", res.Target)
+	require.Equal(t, health.BreakerClosed, e.br.State("a/m"))
+}
+
+func TestRouterHalfOpenProbeInFlightDefersTarget(t *testing.T) {
+	e := newEnv(t, nil, nil, nil)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	e.r.br = health.NewBreaker(e.cfg.Policy, func() time.Time { return now })
+	e.br = e.r.br
+	openTarget(e, "a/m")
+	now = now.Add(e.cfg.Policy.BreakerOpen.Duration + time.Second)
+	require.True(t, e.br.Allow("a/m")) // someone else holds the probe
+	res, err := e.r.Do(context.Background(), req(""))
+	require.NoError(t, err)
+	require.Equal(t, "b/m", res.Target)
+	require.Equal(t, 0, e.fake.Calls("a"))
+}
+
+func TestContentFilterFailDefault(t *testing.T) {
+	e := newEnv(t, map[string][]string{"a": {"content_filter"}}, nil, nil)
+	_, err := e.r.Do(context.Background(), req(""))
+	var af *AllFailedError
+	require.ErrorAs(t, err, &af)
+	require.Equal(t, chat.ClassContentFilter, af.Last.Class)
+	require.Equal(t, 0, e.fake.Calls("b"))
+	require.Equal(t, health.BreakerClosed, e.br.State("a/m"))
+}
+
+func TestContentFilterFallback(t *testing.T) {
+	e := newEnv(t, map[string][]string{"a": {"content_filter"}}, nil, func(c *config.Config) {
+		c.Policy.OnContentFilter = "fallback"
+	})
+	res, err := e.r.Do(context.Background(), req(""))
+	require.NoError(t, err)
+	require.Equal(t, "b/m", res.Target)
+	require.Equal(t, []chat.ErrClass{chat.ClassContentFilter, ""}, classes(res.Attempts))
+}
+
+func TestQuotaExhaustedNextKey(t *testing.T) {
+	e := newEnv(t, map[string][]string{"a": {"quota", "ok"}}, map[string][]string{"a": {"env:K1", "env:K2"}}, nil)
+	res, err := e.r.Do(context.Background(), req(""))
+	require.NoError(t, err)
+	require.Equal(t, "a/m", res.Target)
+	require.Equal(t, []chat.ErrClass{chat.ClassQuotaExhausted, ""}, classes(res.Attempts))
+	require.Equal(t, 0, e.fake.Calls("b"))
 }

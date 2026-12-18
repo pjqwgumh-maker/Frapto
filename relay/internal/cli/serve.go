@@ -79,8 +79,9 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 
 	store := config.NewStore(cfg)
 	tracker := health.NewTracker(cfg.Policy, nil)
+	breaker := health.NewBreaker(cfg.Policy, nil)
 	resolver := &secrets.Resolver{SecretsFile: o.Dirs.SecretsFile()}
-	rt := router.New(store, builtin.NewRegistry(cfg.Policy), resolver, tracker, log)
+	rt := router.New(store, builtin.NewRegistry(cfg.Policy), resolver, tracker, log, breaker)
 	port := ln.Addr().(*net.TCPAddr).Port
 	srv := &http.Server{
 		Handler:           server.New(server.Options{Token: token, Port: port, Store: store, Router: rt, Log: log}),
@@ -114,6 +115,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 				return
 			}
 			tracker.SetPolicy(c.Policy)
+			breaker.SetPolicy(c.Policy)
 			tracker.ResetInvalid()
 		})
 		if err != nil {

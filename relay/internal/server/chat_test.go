@@ -172,7 +172,7 @@ func TestStreamClientDisconnectCancelsUpstream(t *testing.T) {
 	reg := builtin.NewRegistry(c.Policy)
 	store := config.NewStore(c)
 	log := slog.New(slog.DiscardHandler)
-	rt := router.New(store, reg, &secrets.Resolver{}, health.NewTracker(c.Policy, nil), log)
+	rt := router.New(store, reg, &secrets.Resolver{}, health.NewTracker(c.Policy, nil), log, nil)
 	srv := httptest.NewUnstartedServer(nil)
 	srv.Config.Handler = New(Options{Token: testToken, Port: srv.Listener.Addr().(*net.TCPAddr).Port, Store: store, Router: rt, Log: log})
 	srv.Start()

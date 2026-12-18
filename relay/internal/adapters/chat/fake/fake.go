@@ -4,7 +4,7 @@
 //
 // Each provider's Fake.Script is consumed one entry per call, in order; the
 // last entry repeats. Entries: "ok", "429", "429:<retry-after>", "401",
-// "500", "400", "400:context_length", "ttft:<duration>", "drop:<n>".
+// "500", "400", "400:context_length", "quota", "content_filter", "ttft:<duration>", "drop:<n>".
 package fake
 
 import (
@@ -74,6 +74,10 @@ func parse(entry string) step {
 		s.err = &chat.UpstreamError{Class: chat.ClassAuth, Status: 401, Message: "fake unauthorized"}
 	case "500":
 		s.err = &chat.UpstreamError{Class: chat.ClassServer, Status: 500, Message: "fake server error"}
+	case "quota":
+		s.err = &chat.UpstreamError{Class: chat.ClassQuotaExhausted, Status: 429, Message: "fake quota exhausted"}
+	case "content_filter":
+		s.err = &chat.UpstreamError{Class: chat.ClassContentFilter, Status: 400, Message: "fake content filtered"}
 	case "400":
 		if arg == "context_length" {
 			s.err = &chat.UpstreamError{Class: chat.ClassContextLength, Status: 400, Message: "fake context length exceeded"}

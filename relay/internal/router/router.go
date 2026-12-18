@@ -52,16 +52,17 @@ type Router struct {
 	reg   *chat.Registry
 	res   *secrets.Resolver
 	tr    *health.Tracker
+	br    *health.Breaker
 	log   *slog.Logger
 	rr    atomic.Uint64
 }
 
-// New returns a Router.
-func New(s *config.Store, reg *chat.Registry, res *secrets.Resolver, tr *health.Tracker, log *slog.Logger) *Router {
+// New returns a Router. br may be nil to disable the circuit breaker.
+func New(s *config.Store, reg *chat.Registry, res *secrets.Resolver, tr *health.Tracker, log *slog.Logger, br *health.Breaker) *Router {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Router{store: s, reg: reg, res: res, tr: tr, log: log}
+	return &Router{store: s, reg: reg, res: res, tr: tr, br: br, log: log}
 }
 
 // Do resolves req.Model and tries targets in order until one succeeds.
@@ -75,7 +76,7 @@ func (r *Router) Do(ctx context.Context, req ir.ChatRequest) (*Result, error) {
 	if !resn.AllowFallback && len(targets) > 1 {
 		targets = targets[:1]
 	}
-	plan := buildPlan(c, targets, r.tr, r.rr.Add(1)-1)
+	plan := buildPlan(c, targets, r.tr, r.br, r.rr.Add(1)-1)
 
 	route := ""
 	if resn.Route != nil {
@@ -94,12 +95,23 @@ func (r *Router) Do(ctx context.Context, req ir.ChatRequest) (*Result, error) {
 	failed := func() error { return &AllFailedError{Attempts: attempts, Last: last} }
 
 targetLoop:
-	for _, pt := range plan {
+	for i := 0; i < len(plan); i++ { // plan can grow: see "probe in flight" below
+		pt := plan[i]
 		ad, ok := r.reg.For(pt.provider.Type)
 		if !ok {
 			r.log.Warn("no adapter for provider type", "target", pt.name, "type", pt.provider.Type)
 			continue
 		}
+		if !pt.forced && !r.br.Allow(pt.name) {
+			// Another request holds the half-open probe. Like an open
+			// target, try this one last rather than never.
+			pt.forced = true
+			plan = append(plan, pt)
+			continue
+		}
+		// A half-open probe taken by Allow must always be ended, even when no
+		// attempt reaches Report (key errors, client cancel).
+		releaseProbe := func() { r.br.Release(pt.name) }
 		ct := chat.Target{Provider: pt.provider, Model: pt.model}
 		for _, ref := range pt.keys {
 			key, keyName, err := r.secret(ref)
@@ -120,6 +132,7 @@ targetLoop:
 			if err == nil {
 				attempts = append(attempts, a)
 				r.tr.ReportSuccess(kid)
+				r.br.Report(pt.name, "")
 				r.log.Info("attempt", "target", pt.name, "key", keyName, "class", "ok", "duration", a.Duration)
 				res := &Result{Route: route, Target: pt.name, Attempts: attempts, Response: resp}
 				if stream != nil {
@@ -128,7 +141,8 @@ targetLoop:
 				}
 				return res, nil
 			}
-			if ctx.Err() != nil { // client went away: not the key's fault
+			if ctx.Err() != nil { // client went away: not the key's or target's fault
+				releaseProbe()
 				return nil, ctx.Err()
 			}
 			var ue *chat.UpstreamError
@@ -143,6 +157,7 @@ targetLoop:
 			attempts = append(attempts, a)
 			last = ue
 			r.tr.ReportFailure(kid, ue)
+			r.br.Report(pt.name, ue.Class)
 			r.log.Info("attempt", "target", pt.name, "key", keyName, "class", string(ue.Class), "status", ue.Status, "duration", a.Duration)
 			if dctx.Err() != nil {
 				return nil, failed()
@@ -150,12 +165,18 @@ targetLoop:
 			switch ue.Class {
 			case chat.ClassBadRequest:
 				return nil, failed()
-			case chat.ClassRateLimited, chat.ClassAuth:
+			case chat.ClassContentFilter:
+				if c.Policy.OnContentFilter == "fallback" {
+					continue targetLoop
+				}
+				return nil, failed()
+			case chat.ClassRateLimited, chat.ClassQuotaExhausted, chat.ClassAuth:
 				continue // next key on the same target
 			default: // server, timeout, context_length
 				continue targetLoop
 			}
 		}
+		releaseProbe() // no key produced a report (e.g. unresolvable keys)
 	}
 	return nil, failed()
 }

@@ -14,6 +14,9 @@ type plannedTarget struct {
 	provider *config.Provider
 	model    string   // model name sent upstream (provider prefix removed)
 	keys     []string // config key references; [""] for a keyless provider
+	// forced marks a target placed last because its circuit is open or it has
+	// no available key; it is tried without asking the breaker.
+	forced bool
 }
 
 func keyID(providerID, ref string) health.KeyID {
@@ -22,8 +25,9 @@ func keyID(providerID, ref string) health.KeyID {
 
 // buildPlan orders targets and keys (spec §5.5). Keys are rotated
 // round-robin, starting one further along per target. Targets with no
-// available key go last and then try their cooling keys too.
-func buildPlan(c *config.Config, targets []config.Target, tr *health.Tracker, rr uint64) []plannedTarget {
+// available key go last and then try their cooling keys too. Targets whose
+// circuit is open also go last (spec §5.5); they are never dropped.
+func buildPlan(c *config.Config, targets []config.Target, tr *health.Tracker, br *health.Breaker, rr uint64) []plannedTarget {
 	var ready, deferred []plannedTarget
 	for i, t := range targets {
 		pid, model, ok := strings.Cut(t.Model, "/")
@@ -49,10 +53,16 @@ func buildPlan(c *config.Config, targets []config.Target, tr *health.Tracker, rr
 		pt := plannedTarget{name: t.Model, provider: p, model: model}
 		if len(avail) == 0 {
 			pt.keys = rotated
+			pt.forced = true
 			deferred = append(deferred, pt)
 			continue
 		}
 		pt.keys = avail
+		if br.State(t.Model) == health.BreakerOpen {
+			pt.forced = true
+			deferred = append(deferred, pt)
+			continue
+		}
 		ready = append(ready, pt)
 	}
 	return append(ready, deferred...)
