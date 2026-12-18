@@ -11,7 +11,7 @@
     "in": {"model": "m", "system": [{"type": "text", "text": "A", "cache_control": {"type": "ephemeral"}}, {"type": "text", "text": "B"}],
       "temperature": 0.5, "top_p": 0.9, "stop_sequences": ["END"], "stream": true, "metadata": {"user_id": "u"},
       "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}, {"type": "text", "text": "y"}]}]},
-    "out": {"model": "m", "max_tokens": 4096, "temperature": 0.5, "top_p": 0.9, "stop": ["END"], "stream": true,
+    "out": {"model": "m", "max_tokens": 4096, "temperature": 0.5, "top_p": 0.9, "stop": ["END"], "stream": true, "stream_options": {"include_usage": true},
       "messages": [{"role": "system", "content": "A"}, {"role": "system", "content": "B"},
         {"role": "user", "content": [{"type": "text", "text": "x"}, {"type": "text", "text": "y"}]}]}
   },
@@ -43,7 +43,7 @@
           {"id": "call_2", "type": "function", "function": {"name": "get_weather", "arguments": "{}"}, "extra_content": {"google": {"thought_signature": "abc"}}}
         ]},
         {"role": "tool", "tool_call_id": "toolu_1", "content": "sunny"},
-        {"role": "tool", "tool_call_id": "call_2", "content": "failed"},
+        {"role": "tool", "tool_call_id": "call_2", "content": "Error: failed"},
         {"role": "user", "content": "thanks"}
       ]}
   },
@@ -75,5 +75,21 @@
       {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBOR"}},
       {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
       {"type": "text", "text": "What is this?"}]}]}
+  },
+  {
+    "name": "text_before_tool_result_and_tool_result_image",
+    "in": {"model": "m", "max_tokens": 10, "messages": [
+      {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "shot", "input": {}}]},
+      {"role": "user", "content": [
+        {"type": "text", "text": "here:"},
+        {"type": "tool_result", "tool_use_id": "t1", "content": [
+          {"type": "text", "text": "took it"},
+          {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAA"}}]}]}]},
+    "out": {"model": "m", "max_tokens": 10, "messages": [
+      {"role": "assistant", "content": null, "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "shot", "arguments": "{}"}}]},
+      {"role": "tool", "tool_call_id": "t1", "content": "took it"},
+      {"role": "user", "content": [
+        {"type": "text", "text": "here:"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}]}]}
   }
 ]

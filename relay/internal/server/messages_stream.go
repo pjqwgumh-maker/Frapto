@@ -2,6 +2,8 @@
 package server
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/anthropic"
@@ -19,7 +21,14 @@ func newMessagesStream(w http.ResponseWriter, model string) messagesStream {
 	return messagesStream{anthropic.NewStreamEncoder(w, flush, model)}
 }
 
-func (m messagesStream) chunk(data []byte) error { return m.enc.Chunk(data) }
+func (m messagesStream) chunk(data []byte) error {
+	err := m.enc.Chunk(data)
+	var we *anthropic.WriteError
+	if errors.As(err, &we) {
+		return fmt.Errorf("%w: %w", errClientGone, err)
+	}
+	return err
+}
 
 func (m messagesStream) done(usage ir.Usage) error { return m.enc.Finish(&usage) }
 

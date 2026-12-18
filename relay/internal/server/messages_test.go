@@ -6,12 +6,16 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
 )
 
@@ -98,12 +102,14 @@ func TestMessagesStreamEventOrder(t *testing.T) {
 			StopReason string `json:"stop_reason"`
 		}
 		Usage struct {
+			In  int `json:"input_tokens"`
 			Out int `json:"output_tokens"`
 		}
 	}
 	require.NoError(t, json.Unmarshal([]byte(ev[6].Data), &md))
 	require.Equal(t, "end_turn", md.Delta.StopReason)
 	require.Positive(t, md.Usage.Out) // fake reports no usage: estimated
+	require.Positive(t, md.Usage.In)
 }
 
 func TestMessagesStreamMidError(t *testing.T) {
@@ -201,4 +207,77 @@ func TestMessagesRecorded(t *testing.T) {
 	require.Len(t, got, 1)
 	require.Equal(t, "a/m", got[0].Target)
 	require.Equal(t, 4, got[0].CompletionTokens)
+}
+
+func TestMessagesBodyTooLarge(t *testing.T) {
+	e := newEnv(t, nil, nil)
+	big := strings.NewReader(`{"model":"route:fast","pad":"` + strings.Repeat("x", MaxBodyBytes) + `"}`)
+	resp := e.do(t, "POST", "/v1/messages", big, nil)
+	require.Equal(t, 413, resp.StatusCode)
+	typ, _ := anthropicErr(t, resp)
+	require.Equal(t, "request_too_large", typ)
+}
+
+// compatEnv serves route "fast" = up/m on an openai-compat upstream running
+// h, with a recorder.
+func compatEnv(t *testing.T, h http.HandlerFunc) (*env, *store.Store, *store.Recorder) {
+	t.Helper()
+	up := httptest.NewServer(h)
+	t.Cleanup(up.Close)
+	path := filepath.Join(t.TempDir(), "relay.db")
+	st, err := store.Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	rec := store.NewRecorder(st, slog.New(slog.DiscardHandler))
+	e := newEnvRec(t, nil, func(c *config.Config) {
+		c.Providers = append(c.Providers, config.Provider{ID: "up", Type: "openai-compat", BaseURL: up.URL})
+		c.Routes = []config.Route{{Name: "fast", Targets: []config.Target{{Model: "up/m"}}}}
+	}, rec)
+	return e, st, rec
+}
+
+func TestMessagesStreamRequestsAndReportsUsage(t *testing.T) {
+	var sent map[string]json.RawMessage
+	e, _, rec := compatEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"id":"c","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}`+"\n\n")
+		_, _ = io.WriteString(w, `data: {"id":"c","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":34}}`+"\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	})
+	resp := e.do(t, "POST", "/v1/messages", messagesBody("route:fast", true), nil)
+	require.Equal(t, 200, resp.StatusCode)
+	ev := anthropicEvents(t, resp.Body)
+	require.NoError(t, rec.Close())
+	require.JSONEq(t, `{"include_usage":true}`, string(sent["stream_options"]))
+	md := ev[len(ev)-2]
+	require.Equal(t, "message_delta", md.Name)
+	var b struct {
+		Usage struct {
+			In  int `json:"input_tokens"`
+			Out int `json:"output_tokens"`
+		}
+	}
+	require.NoError(t, json.Unmarshal([]byte(md.Data), &b))
+	require.Equal(t, 12, b.Usage.In)
+	require.Equal(t, 34, b.Usage.Out)
+}
+
+func TestMessagesStreamUnconvertibleChunkIsStreamError(t *testing.T) {
+	e, st, rec := compatEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"id":"c","choices":[{"index":0,"delta":{"content":"hi"}}]}`+"\n\n")
+		_, _ = io.WriteString(w, `data: {"id":"c","choices":[{"index":0,"delta":{"tool_calls":[{"index":"bad"}]}}]}`+"\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	})
+	resp := e.do(t, "POST", "/v1/messages", messagesBody("route:fast", true), nil)
+	require.Equal(t, 200, resp.StatusCode)
+	ev := anthropicEvents(t, resp.Body)
+	require.Equal(t, "error", ev[len(ev)-1].Name)
+	require.JSONEq(t, `{"type":"error","error":{"type":"api_error","message":"upstream stream interrupted"}}`, ev[len(ev)-1].Data)
+	require.NoError(t, rec.Close())
+	got, err := st.ListRequests(context.Background(), store.RequestFilter{})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, "stream_error", got[0].Class)
 }

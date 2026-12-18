@@ -86,7 +86,7 @@ func (messagesProtocol) routeError(w http.ResponseWriter, r *http.Request, err e
 		return http.StatusNotFound
 	case errors.As(err, &af):
 		if af.Last != nil && (af.Last.Class == chat.ClassBadRequest || af.Last.Class == chat.ClassContentFilter) {
-			writeAnthropicError(w, http.StatusBadRequest, errInvalidRequest, af.Last.Message)
+			writeAnthropicError(w, http.StatusBadRequest, errInvalidRequest, upstreamMessage(af.Last, rejectedFallback))
 			return http.StatusBadRequest
 		}
 		msg := "all targets failed"

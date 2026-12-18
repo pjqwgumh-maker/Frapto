@@ -47,6 +47,7 @@ type inBlock struct {
 	Name      string          `json:"name"`
 	Input     json.RawMessage `json:"input"`
 	ToolUseID string          `json:"tool_use_id"`
+	IsError   bool            `json:"is_error"`
 	Content   json.RawMessage `json:"content"`
 	Source    struct {
 		Type      string `json:"type"`
@@ -84,6 +85,8 @@ func isNull(raw json.RawMessage) bool {
 	return len(raw) == 0 || string(raw) == "null"
 }
 
+// compact returns tool input as compact JSON text: only insignificant
+// whitespace changes; keys, order and values keep their bytes.
 func compact(raw json.RawMessage) (string, error) {
 	if isNull(raw) {
 		return "{}", nil
@@ -120,21 +123,6 @@ func blocks(raw json.RawMessage) ([]inBlock, []json.RawMessage, error) {
 	return out, raws, nil
 }
 
-// blocksText joins the text blocks of Anthropic content.
-func blocksText(raw json.RawMessage) (string, error) {
-	bs, _, err := blocks(raw)
-	if err != nil {
-		return "", err
-	}
-	var sb strings.Builder
-	for _, b := range bs {
-		if b.Type == "text" {
-			sb.WriteString(b.Text)
-		}
-	}
-	return sb.String(), nil
-}
-
 func imagePart(b inBlock) (any, error) {
 	var url string
 	switch b.Source.Type {
@@ -158,6 +146,10 @@ func userContent(parts []any) any {
 	return parts
 }
 
+// userMessages converts a user turn. OpenAI requires tool messages to
+// follow the assistant's tool calls directly, so every tool_result becomes a
+// tool message first, and the turn's text and images (including images from
+// tool results, which tool messages cannot carry) follow in one user message.
 func userMessages(content json.RawMessage) ([]json.RawMessage, error) {
 	bs, _, err := blocks(content)
 	if err != nil {
@@ -165,12 +157,6 @@ func userMessages(content json.RawMessage) ([]json.RawMessage, error) {
 	}
 	var out []json.RawMessage
 	var parts []any
-	flush := func() {
-		if len(parts) > 0 {
-			out = append(out, mustMarshal(map[string]any{"role": "user", "content": userContent(parts)}))
-			parts = nil
-		}
-	}
 	for _, b := range bs {
 		switch b.Type {
 		case "text":
@@ -182,21 +168,53 @@ func userMessages(content json.RawMessage) ([]json.RawMessage, error) {
 			}
 			parts = append(parts, p)
 		case "tool_result":
-			flush()
-			text, err := blocksText(b.Content)
+			text, images, err := toolResult(b.Content)
 			if err != nil {
 				return nil, err
 			}
+			if b.IsError {
+				text = "Error: " + text
+			}
 			out = append(out, mustMarshal(map[string]string{"role": "tool", "tool_call_id": b.ToolUseID, "content": text}))
+			parts = append(parts, images...)
 		default:
 			return nil, fmt.Errorf("unsupported user content block %q", b.Type)
 		}
 	}
-	flush()
-	if len(out) == 0 {
-		out = append(out, mustMarshal(map[string]string{"role": "user", "content": ""}))
+	if len(parts) > 0 || len(out) == 0 {
+		var c any = ""
+		if len(parts) > 0 {
+			c = userContent(parts)
+		}
+		out = append(out, mustMarshal(map[string]any{"role": "user", "content": c}))
 	}
 	return out, nil
+}
+
+// toolResult returns a tool_result's joined text and its images as
+// image_url parts.
+func toolResult(raw json.RawMessage) (string, []any, error) {
+	bs, _, err := blocks(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	var sb strings.Builder
+	var images []any
+	for _, b := range bs {
+		switch b.Type {
+		case "text":
+			sb.WriteString(b.Text)
+		case "image":
+			p, err := imagePart(b)
+			if err != nil {
+				return "", nil, err
+			}
+			images = append(images, p)
+		default:
+			return "", nil, fmt.Errorf("unsupported tool_result content block %q", b.Type)
+		}
+	}
+	return sb.String(), images, nil
 }
 
 func assistantMessage(content json.RawMessage) (json.RawMessage, error) {
@@ -369,6 +387,10 @@ func RequestToIR(body []byte) (ir.ChatRequest, error) {
 	if !isNull(in.StopSequences) {
 		out.Extra["stop"] = in.StopSequences
 	}
+	if in.Stream {
+		// Ask OpenAI-compatible upstreams for a final usage chunk.
+		out.Extra["stream_options"] = json.RawMessage(`{"include_usage":true}`)
+	}
 	return out, nil
 }
 
@@ -422,6 +444,7 @@ func toolUseBlock(raw json.RawMessage) (map[string]json.RawMessage, error) {
 		return nil, errors.New("invalid tool call from upstream")
 	}
 	input := json.RawMessage("{}")
+	// Arguments are compacted: only insignificant whitespace changes.
 	if strings.TrimSpace(tc.Function.Arguments) != "" {
 		var buf bytes.Buffer
 		if err := json.Compact(&buf, []byte(tc.Function.Arguments)); err != nil {

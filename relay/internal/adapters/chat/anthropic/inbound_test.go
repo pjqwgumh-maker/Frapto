@@ -5,6 +5,8 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,6 +164,110 @@ func TestStreamEncoderTextAndTools(t *testing.T) {
 	md := evs[11].Data
 	require.Equal(t, "tool_use", md["delta"].(map[string]any)["stop_reason"])
 	require.Equal(t, float64(9), md["usage"].(map[string]any)["output_tokens"])
+	require.Equal(t, float64(7), md["usage"].(map[string]any)["input_tokens"])
+}
+
+// toolStream feeds chunks with the given tool_calls deltas and returns the
+// events and each tool_use block's reassembled input by block index.
+func toolStream(t *testing.T, deltas ...string) ([]sseEvent, map[float64]string, map[float64]map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	e := NewStreamEncoder(&buf, nil, "m")
+	for _, d := range deltas {
+		require.NoError(t, e.Chunk([]byte(`{"id":"c","choices":[{"index":0,"delta":{"tool_calls":[`+d+`]}}]}`)))
+	}
+	require.NoError(t, e.Finish(nil))
+	evs := parseSSE(t, buf.String())
+	inputs := map[float64]string{}
+	starts := map[float64]map[string]any{}
+	open := map[float64]bool{}
+	for _, ev := range evs {
+		idx, _ := ev.Data["index"].(float64)
+		switch ev.Name {
+		case "content_block_start":
+			require.False(t, open[idx])
+			_, done := starts[idx]
+			require.False(t, done, "block index reused")
+			open[idx] = true
+			starts[idx] = ev.Data["content_block"].(map[string]any)
+		case "content_block_delta":
+			require.True(t, open[idx], "delta for closed block")
+			inputs[idx] += ev.Data["delta"].(map[string]any)["partial_json"].(string)
+		case "content_block_stop":
+			open[idx] = false
+		}
+	}
+	return evs, inputs, starts
+}
+
+func TestStreamEncoderPartialArgsInStartChunk(t *testing.T) {
+	_, inputs, starts := toolStream(t,
+		`{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":"{\"a\":"}}`,
+		`{"index":0,"function":{"arguments":"1}"}}`)
+	require.Len(t, starts, 1)
+	require.Equal(t, map[string]any{}, starts[0]["input"])
+	require.Equal(t, "call_1", starts[0]["id"])
+	require.Equal(t, `{"a":1}`, inputs[0])
+}
+
+func TestStreamEncoderRepeatedIDOnEachDelta(t *testing.T) {
+	_, inputs, starts := toolStream(t,
+		`{"index":0,"id":"call_1","function":{"name":"f","arguments":""}}`,
+		`{"index":0,"id":"call_1","function":{"arguments":"{\"a\""}}`,
+		`{"index":0,"id":"call_1","function":{"arguments":":2}"}}`)
+	require.Len(t, starts, 1)
+	require.Equal(t, `{"a":2}`, inputs[0])
+}
+
+func TestStreamEncoderInterleavedToolIndexes(t *testing.T) {
+	_, inputs, starts := toolStream(t,
+		`{"index":0,"id":"call_a","function":{"name":"f","arguments":"{\"x\":"}}`,
+		`{"index":1,"id":"call_b","function":{"name":"g","arguments":"{\"y\":"}}`,
+		`{"index":0,"function":{"arguments":"1}"}}`,
+		`{"index":1,"function":{"arguments":"2}"}}`)
+	require.Len(t, starts, 2)
+	require.Equal(t, "call_a", starts[0]["id"])
+	require.Equal(t, "call_b", starts[1]["id"])
+	require.Equal(t, `{"x":1}`, inputs[0])
+	require.Equal(t, `{"y":2}`, inputs[1])
+}
+
+func TestStreamEncoderTextAfterToolIsKept(t *testing.T) {
+	var buf bytes.Buffer
+	e := NewStreamEncoder(&buf, nil, "m")
+	require.NoError(t, e.Chunk([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"f","arguments":"{}"}}]}}]}`)))
+	require.NoError(t, e.Chunk([]byte(`{"choices":[{"delta":{"content":"after"}}]}`)))
+	require.NoError(t, e.Chunk([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":""}}]}}]}`)))
+	require.NoError(t, e.Finish(nil))
+	require.Contains(t, buf.String(), `"text":"after"`)
+}
+
+func TestStreamEncoderInvalidChunkIsNotWriteError(t *testing.T) {
+	e := NewStreamEncoder(&bytes.Buffer{}, nil, "m")
+	err := e.Chunk([]byte(`{bad`))
+	require.Error(t, err)
+	var we *WriteError
+	require.False(t, errors.As(err, &we))
+
+	e = NewStreamEncoder(failWriter{}, nil, "m")
+	err = e.Chunk([]byte(`{"choices":[{"delta":{"content":"a"}}]}`))
+	require.ErrorAs(t, err, &we)
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestStreamEncoderUsageOnlyFinalChunk(t *testing.T) {
+	var buf bytes.Buffer
+	e := NewStreamEncoder(&buf, nil, "m")
+	require.NoError(t, e.Chunk([]byte(`{"id":"x","choices":[{"delta":{"content":"a"},"finish_reason":"stop"}]}`)))
+	require.NoError(t, e.Chunk([]byte(`{"id":"x","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":3}}`)))
+	require.NoError(t, e.Finish(nil))
+	evs := parseSSE(t, buf.String())
+	u := evs[len(evs)-2].Data["usage"].(map[string]any)
+	require.Equal(t, float64(11), u["input_tokens"])
+	require.Equal(t, float64(3), u["output_tokens"])
 }
 
 func TestStreamEncoderFinishUsageOverride(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -40,8 +41,13 @@ type protocol interface {
 	stream(w http.ResponseWriter, req ir.ChatRequest) streamWriter
 }
 
+// errClientGone wraps stream write failures: the client went away.
+var errClientGone = errors.New("client gone")
+
 // streamWriter writes one streamed response.
 type streamWriter interface {
+	// chunk forwards one upstream chunk. A write failure wraps
+	// errClientGone; any other error means the chunk could not be converted.
 	chunk(data []byte) error
 	// done ends a complete stream; usage is the final token count.
 	done(usage ir.Usage) error
@@ -143,9 +149,15 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request, rs requestStart, 
 				base.TTFT, first = time.Since(start), false
 			}
 			scan.observe(c.Data)
-			if sw.chunk(c.Data) != nil {
+			if err := sw.chunk(c.Data); err != nil {
 				logDone(http.StatusOK, true)
-				finish("client_canceled")
+				if errors.Is(err, errClientGone) {
+					finish("client_canceled")
+					return
+				}
+				// The chunk could not be converted for the client.
+				_ = sw.fail(genericStreamError)
+				finish("stream_error")
 				return
 			}
 			continue
@@ -189,24 +201,35 @@ func (openAIProtocol) stream(w http.ResponseWriter, _ ir.ChatRequest) streamWrit
 
 type openAIStream struct{ *sseWriter }
 
-func (o openAIStream) chunk(data []byte) error { return o.event(data) }
-func (o openAIStream) done(ir.Usage) error     { return o.sseWriter.done() }
-func (o openAIStream) fail(msg string) error   { return o.streamError(msg) }
+func (o openAIStream) chunk(data []byte) error {
+	if err := o.event(data); err != nil {
+		return fmt.Errorf("%w: %w", errClientGone, err)
+	}
+	return nil
+}
+func (o openAIStream) done(ir.Usage) error   { return o.sseWriter.done() }
+func (o openAIStream) fail(msg string) error { return o.streamError(msg) }
 
 // genericStreamError is sent to clients when a mid-stream error did not carry
 // a message provided by the upstream itself.
 const genericStreamError = "upstream stream interrupted"
 
-// streamErrorMessage returns the message safe to show the client: only text
+// streamErrorMessage is upstreamMessage for mid-stream failures.
+func streamErrorMessage(err error) string { return upstreamMessage(err, genericStreamError) }
+
+// upstreamMessage returns the message safe to show the client: only text
 // the upstream provided (an HTTP status error) is forwarded; transport and
-// context errors may embed the upstream URL and are replaced by a generic text.
-func streamErrorMessage(err error) string {
+// context errors may embed the upstream URL and are replaced by fallback.
+func upstreamMessage(err error, fallback string) string {
 	var ue *chat.UpstreamError
 	if errors.As(err, &ue) && ue.Status != 0 && ue.Message != "" {
 		return ue.Message
 	}
-	return genericStreamError
+	return fallback
 }
+
+// rejectedFallback is shown for a rejected request without a safe message.
+const rejectedFallback = "upstream rejected the request"
 
 func setResultHeaders(w http.ResponseWriter, res *router.Result) {
 	h := w.Header()
@@ -245,7 +268,7 @@ func (s *server) writeRouteError(w http.ResponseWriter, r *http.Request, err err
 		return http.StatusNotFound
 	case errors.As(err, &af):
 		if af.Last != nil && af.Last.Class == chat.ClassBadRequest {
-			writeError(w, http.StatusBadRequest, apiError{Type: "bad_request", Message: af.Last.Message})
+			writeError(w, http.StatusBadRequest, apiError{Type: "bad_request", Message: upstreamMessage(af.Last, rejectedFallback)})
 			return http.StatusBadRequest
 		}
 		e := apiError{Type: "all_targets_failed", Attempts: []attemptInfo{}}
