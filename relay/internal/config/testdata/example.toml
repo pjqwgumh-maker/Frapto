@@ -1,0 +1,64 @@
+version = 1
+
+[server]
+listen = "127.0.0.1:4141"
+log_bodies = false
+
+[[providers]]
+id = "groq"
+type = "openai-compat"
+base_url = "https://api.groq.com/openai/v1"
+keys = ["keychain:groq-main", "keychain:groq-sub"]
+
+[[providers]]
+id = "openrouter"
+type = "openai-compat"
+base_url = "https://openrouter.ai/api/v1"
+keys = ["env:OPENROUTER_API_KEY"]
+
+[[providers]]
+id = "local"
+type = "openai-compat"
+base_url = "http://127.0.0.1:11434/v1"
+keys = []
+
+[[providers]]
+id = "mock"
+type = "fake"
+[providers.fake]
+script = ["ok"]
+models = ["m1"]
+
+[[providers]]
+id = "tavily"
+type = "fake"
+category = "search"
+keys = ["keychain:tavily"]
+
+[[routes]]
+name = "fast"
+category = "chat"
+strategy = "priority"
+targets = [
+  { model = "groq/llama-3.3-70b-versatile" },
+  { model = "openrouter/meta-llama/llama-3.3-70b-instruct" },
+  { model = "local/qwen2.5-coder:14b" },
+]
+
+[[routes]]
+name = "search"
+category = "search"
+targets = [{ provider = "tavily" }]
+
+[defaults]
+chat = "fast"
+search = "search"
+
+[aliases]
+quick = "fast"
+
+[policy]
+cooldown_429_base = "30s"
+cooldown_max = "10m"
+ttft_timeout = "30s"
+stream_idle_timeout = "60s"

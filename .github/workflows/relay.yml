@@ -24,3 +24,7 @@ jobs:
           working-directory: relay
       - name: go test
         run: go test -race ./...
+      - name: config schema is up to date
+        run: |
+          go run ./internal/config/cmd/genschema > ../spec/config.schema.json
+          git diff --exit-code ../spec/

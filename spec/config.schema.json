@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/pjqwgumh-maker/frapto/spec/config.schema.json",
+  "$ref": "#/$defs/Config",
+  "$defs": {
+    "Config": {
+      "properties": {
+        "version": {
+          "type": "integer",
+          "description": "Config format version (1)"
+        },
+        "server": {
+          "$ref": "#/$defs/Server"
+        },
+        "providers": {
+          "items": {
+            "$ref": "#/$defs/Provider"
+          },
+          "type": "array"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/Route"
+          },
+          "type": "array"
+        },
+        "defaults": {
+          "$ref": "#/$defs/Defaults"
+        },
+        "aliases": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "policy": {
+          "$ref": "#/$defs/Policy"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Defaults": {
+      "properties": {
+        "chat": {
+          "type": "string"
+        },
+        "search": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string"
+        },
+        "video": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Duration": {
+      "type": "string",
+      "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+      "description": "Go duration, e.g. 30s, 10m"
+    },
+    "FakeSpec": {
+      "properties": {
+        "script": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "models": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Policy": {
+      "properties": {
+        "cooldown_429_base": {
+          "$ref": "#/$defs/Duration"
+        },
+        "cooldown_max": {
+          "$ref": "#/$defs/Duration"
+        },
+        "ttft_timeout": {
+          "$ref": "#/$defs/Duration"
+        },
+        "stream_idle_timeout": {
+          "$ref": "#/$defs/Duration"
+        },
+        "connect_timeout": {
+          "$ref": "#/$defs/Duration"
+        },
+        "request_deadline": {
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Provider": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "openai-compat",
+            "fake"
+          ]
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "chat",
+            "search",
+            "image",
+            "video"
+          ]
+        },
+        "keys": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Secret references: keychain:\u003cname\u003e"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "fake": {
+          "$ref": "#/$defs/FakeSpec"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "id",
+        "type"
+      ]
+    },
+    "Route": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "chat",
+            "search",
+            "image",
+            "video"
+          ]
+        },
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "priority"
+          ]
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/Target"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "targets"
+      ]
+    },
+    "Server": {
+      "properties": {
+        "listen": {
+          "type": "string"
+        },
+        "log_bodies": {
+          "type": "boolean"
+        },
+        "allowed_hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Target": {
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "provider/model"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    }
+  }
+}
