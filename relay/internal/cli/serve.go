@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -25,10 +26,15 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/server"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/version"
 )
 
-const shutdownTimeout = 10 * time.Second
+const (
+	shutdownTimeout = 10 * time.Second
+	retention       = 30 * 24 * time.Hour // requests / attempts
+	pruneInterval   = 24 * time.Hour
+)
 
 // ServeOptions configures RunServe.
 type ServeOptions struct {
@@ -77,14 +83,29 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		return err
 	}
 
-	store := config.NewStore(cfg)
+	db, err := store.Open(filepath.Join(o.Dirs.Data, "relay.db"))
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	// Close order on exit: Recorder drains into the Store, then the Store closes.
+	recorder := store.NewRecorder(db, log)
+	defer func() {
+		_ = recorder.Close()
+		_ = db.Close()
+	}()
+	if err := db.Prune(ctx, retention); err != nil {
+		log.Warn("prune request log failed", "error", err)
+	}
+
+	cfgStore := config.NewStore(cfg)
 	tracker := health.NewTracker(cfg.Policy, nil)
 	breaker := health.NewBreaker(cfg.Policy, nil)
 	resolver := &secrets.Resolver{SecretsFile: o.Dirs.SecretsFile()}
-	rt := router.New(store, builtin.NewRegistry(cfg.Policy), resolver, tracker, log, breaker)
+	rt := router.New(cfgStore, builtin.NewRegistry(cfg.Policy), resolver, tracker, log, breaker)
 	port := ln.Addr().(*net.TCPAddr).Port
 	srv := &http.Server{
-		Handler:           server.New(server.Options{Token: token, Port: port, Store: store, Router: rt, Log: log}),
+		Handler:           server.New(server.Options{Token: token, Port: port, Store: cfgStore, Router: rt, Log: log, Recorder: recorder}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: streaming responses can be long.
 	}
@@ -110,7 +131,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		err := config.Watch(watchCtx, cfgPath, store, log, func(c *config.Config, err error) {
+		err := config.Watch(watchCtx, cfgPath, cfgStore, log, func(c *config.Config, err error) {
 			if err != nil {
 				return
 			}
@@ -123,6 +144,23 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		}
 	}()
 	defer func() { stopWatch(); wg.Wait() }()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		t := time.NewTicker(pruneInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-t.C:
+				if err := db.Prune(watchCtx, retention); err != nil && watchCtx.Err() == nil {
+					log.Warn("prune request log failed", "error", err)
+				}
+			}
+		}
+	}()
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()

@@ -16,6 +16,7 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/ir"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
 )
 
 func newRequestID() string {
@@ -39,12 +40,19 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	base := store.RequestRecord{ID: id, ReceivedAt: start.UTC(), Client: clientName(r)}
+
 	res, err := s.Router.Do(r.Context(), req)
 	if err != nil {
 		status := s.writeRouteError(w, r, err)
 		log.Info("chat", "status", status, "duration", time.Since(start))
+		rec := s.failureRecord(base, req, err, status)
+		rec.Latency = time.Since(start)
+		s.record(rec)
 		return
 	}
+	base.Route, base.Target, base.Attempts = res.Route, res.Target, attemptRecords(res.Attempts)
+	var scan usageScan
 	setResultHeaders(w, res)
 	logDone := func(status int, partial bool) {
 		log.Info("chat", "route", res.Route, "target", res.Target, "attempts", len(res.Attempts),
@@ -56,12 +64,19 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeError(w, http.StatusBadGateway, apiError{Type: "upstream_invalid_response", Message: "upstream returned a non-object body"})
 			logDone(http.StatusBadGateway, false)
+			base.Status, base.Class, base.Latency = http.StatusBadGateway, "upstream_invalid_response", time.Since(start)
+			s.record(base)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)
 		logDone(http.StatusOK, false)
+		scan.observe(res.Response.Raw)
+		base.Status, base.Latency = http.StatusOK, time.Since(start)
+		base.TTFT = base.Latency
+		applyUsage(&base, &scan, req, res.Response.Usage)
+		s.record(base)
 		return
 	}
 
@@ -72,23 +87,38 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	sw := newSSEWriter(w)
 	ctx := r.Context()
+	base.Status = http.StatusOK
+	finish := func(class string) {
+		base.Class, base.Latency = class, time.Since(start)
+		applyUsage(&base, &scan, req, nil)
+		s.record(base)
+	}
+	first := true
 	for {
 		c, err := st.Next(ctx)
 		switch {
 		case err == nil:
+			if first {
+				base.TTFT, first = time.Since(start), false
+			}
+			scan.observe(c.Data)
 			if sw.event(c.Data) != nil {
 				logDone(http.StatusOK, true)
+				finish("client_canceled")
 				return
 			}
 			continue
 		case errors.Is(err, io.EOF):
 			_ = sw.done()
 			logDone(http.StatusOK, false)
+			finish("")
 		case ctx.Err() != nil: // client went away; deferred Close cancels upstream
 			logDone(http.StatusOK, true)
+			finish("client_canceled")
 		default:
 			_ = sw.streamError(streamErrorMessage(err))
 			logDone(http.StatusOK, true)
+			finish("stream_error")
 		}
 		return
 	}

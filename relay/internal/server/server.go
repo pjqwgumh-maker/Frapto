@@ -13,6 +13,7 @@ import (
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
 )
 
 // MaxBodyBytes is the largest accepted request body (32 MiB).
@@ -25,6 +26,8 @@ type Options struct {
 	Store  *config.Store
 	Router *router.Router
 	Log    *slog.Logger
+	// Recorder logs finished requests; nil disables recording.
+	Recorder *store.Recorder
 }
 
 type server struct {

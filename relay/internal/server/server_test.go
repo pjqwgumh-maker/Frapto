@@ -20,6 +20,7 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
 )
 
 const testToken = "frl_testtoken"
@@ -32,6 +33,11 @@ type env struct {
 
 // newEnv serves route "fast" = a/m, b/m (fake providers with the given scripts).
 func newEnv(t *testing.T, scripts map[string][]string, mut func(*config.Config)) *env {
+	t.Helper()
+	return newEnvRec(t, scripts, mut, nil)
+}
+
+func newEnvRec(t *testing.T, scripts map[string][]string, mut func(*config.Config), rec *store.Recorder) *env {
 	t.Helper()
 	c := &config.Config{Defaults: config.Defaults{Chat: "fast"}}
 	for _, id := range []string{"a", "b"} {
@@ -49,7 +55,7 @@ func newEnv(t *testing.T, scripts map[string][]string, mut func(*config.Config))
 	rt := router.New(store, reg, &secrets.Resolver{Env: func(string) string { return "v" }}, health.NewTracker(c.Policy, nil), log, nil)
 	srv := httptest.NewUnstartedServer(nil)
 	port := srv.Listener.Addr().(*net.TCPAddr).Port
-	srv.Config.Handler = New(Options{Token: testToken, Port: port, Store: store, Router: rt, Log: log})
+	srv.Config.Handler = New(Options{Token: testToken, Port: port, Store: store, Router: rt, Log: log, Recorder: rec})
 	srv.Start()
 	t.Cleanup(srv.Close)
 	return &env{srv: srv, reg: reg, cfg: c}
