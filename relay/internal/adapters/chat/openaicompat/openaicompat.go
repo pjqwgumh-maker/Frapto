@@ -28,10 +28,6 @@ const ProviderType = "openai-compat"
 // maxBodyLen bounds a non-streaming upstream body.
 const maxBodyLen = 32 << 20
 
-func init() {
-	chat.RegisterBuiltin(ProviderType, func(p config.Policy) chat.Adapter { return New(p) })
-}
-
 // Adapter is the openai-compat chat adapter.
 type Adapter struct {
 	policy config.Policy
@@ -124,16 +120,36 @@ func (a *Adapter) Chat(ctx context.Context, t chat.Target, key secrets.Secret, r
 			out.Usage = &ir.Usage{PromptTokens: uu.PromptTokens, CompletionTokens: uu.CompletionTokens}
 		}
 	}
-	if req.Model != "" {
-		if _, ok := obj["model"]; ok {
-			m, _ := json.Marshal(req.Model)
-			obj["model"] = m
-			if raw, err := json.Marshal(obj); err == nil {
-				out.Raw = raw
-			}
-		}
-	}
+	out.Raw = rewriteObjModel(b, obj, req.Model)
 	return out, nil
+}
+
+// rewriteObjModel replaces a top-level "model" in obj (decoded from raw).
+func rewriteObjModel(raw []byte, obj map[string]json.RawMessage, model string) []byte {
+	if model == "" {
+		return raw
+	}
+	if _, ok := obj["model"]; !ok {
+		return raw
+	}
+	m, _ := json.Marshal(model)
+	obj["model"] = m
+	if out, err := json.Marshal(obj); err == nil {
+		return out
+	}
+	return raw
+}
+
+// rewriteModel replaces the top-level "model" of a JSON chunk; other data is returned unchanged.
+func rewriteModel(data []byte, model string) []byte {
+	if model == "" || !bytes.Contains(data, []byte(`"model"`)) {
+		return data
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(data, &obj) != nil {
+		return data
+	}
+	return rewriteObjModel(data, obj, model)
 }
 
 type event struct {
@@ -150,6 +166,7 @@ type stream struct {
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 	idle      time.Duration
+	model     string // client's requested model, written into chunks
 	first     *event
 	finished  error
 }
@@ -181,17 +198,25 @@ func (a *Adapter) ChatStream(ctx context.Context, t chat.Target, key secrets.Sec
 		return nil, transportError(err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		ttft.Stop()
+		// Read the error body while the TTFT timer still applies.
 		err := statusError(resp)
+		ttft.Stop()
 		resp.Body.Close()
 		cancel()
+		if ttftExpired.Load() {
+			return nil, ttftErr()
+		}
 		return nil, err
 	}
-	s := &stream{cancel: cancel, body: resp.Body, events: make(chan event), done: make(chan struct{}), idle: a.policy.StreamIdleTimeout.Duration}
+	s := &stream{model: req.Model, cancel: cancel, body: resp.Body, events: make(chan event), done: make(chan struct{}), idle: a.policy.StreamIdleTimeout.Duration}
 	s.wg.Add(1)
 	go s.read()
 	ev := <-s.events
-	ttft.Stop()
+	if !ttft.Stop() || ttftExpired.Load() {
+		// The timer fired (and cancelled the request) around the first event.
+		s.Close()
+		return nil, ttftErr()
+	}
 	if ev.err != nil {
 		s.Close()
 		switch {
@@ -234,7 +259,7 @@ func (s *stream) Next(ctx context.Context) (ir.Chunk, error) {
 	if s.first != nil {
 		ev := s.first
 		s.first = nil
-		return ir.Chunk{Data: ev.data}, nil
+		return ir.Chunk{Data: rewriteModel(ev.data, s.model)}, nil
 	}
 	if s.finished != nil {
 		return ir.Chunk{}, s.finished
@@ -251,7 +276,7 @@ func (s *stream) Next(ctx context.Context) (ir.Chunk, error) {
 			}
 			return ir.Chunk{}, s.finished
 		}
-		return ir.Chunk{Data: ev.data}, nil
+		return ir.Chunk{Data: rewriteModel(ev.data, s.model)}, nil
 	case <-timer.C:
 		s.finished = &chat.UpstreamError{Class: chat.ClassTimeout, Message: "stream idle timeout"}
 		s.cancel()

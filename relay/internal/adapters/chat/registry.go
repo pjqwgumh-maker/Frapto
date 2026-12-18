@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package chat
 
-import (
-	"sync"
-
-	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
-)
+import "sync"
 
 // Registry maps a provider type name to its Adapter.
 type Registry struct {
@@ -13,30 +9,9 @@ type Registry struct {
 	adapters map[string]Adapter
 }
 
-var (
-	builtinMu sync.Mutex
-	builtins  = map[string]func(config.Policy) Adapter{}
-)
-
-// RegisterBuiltin records a constructor that NewRegistry instantiates. Adapter
-// packages call it from init (adapter packages import this one, so the
-// registry cannot import them directly without an import cycle).
-func RegisterBuiltin(providerType string, f func(config.Policy) Adapter) {
-	builtinMu.Lock()
-	defer builtinMu.Unlock()
-	builtins[providerType] = f
-}
-
-// NewRegistry builds a registry holding every builtin adapter (openai-compat).
-func NewRegistry(p config.Policy) *Registry {
-	r := &Registry{adapters: map[string]Adapter{}}
-	builtinMu.Lock()
-	defer builtinMu.Unlock()
-	for name, f := range builtins {
-		r.adapters[name] = f(p)
-	}
-	return r
-}
+// NewRegistry returns an empty registry. See package builtin for the
+// registry pre-filled with the relay's own adapters.
+func NewRegistry() *Registry { return &Registry{adapters: map[string]Adapter{}} }
 
 // Register adds or replaces the adapter for providerType.
 func (r *Registry) Register(providerType string, a Adapter) {

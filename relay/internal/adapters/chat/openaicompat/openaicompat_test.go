@@ -232,14 +232,70 @@ func TestStream429ReturnsRetryAfter(t *testing.T) {
 	require.Equal(t, 429, ue.Status)
 }
 
-func TestRegistryHasOpenAICompat(t *testing.T) {
-	r := chat.NewRegistry(policy(time.Second, time.Second))
-	a, ok := r.For("openai-compat")
-	require.True(t, ok)
-	require.IsType(t, &Adapter{}, a)
-	_, ok = r.For("fake")
-	require.False(t, ok)
-	r.Register("fake", a)
-	_, ok = r.For("fake")
-	require.True(t, ok)
+func TestStreamRewritesChunkModel(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sse(w, "data: {\"model\":\"llama\",\"i\":0}\n\n")
+		sse(w, "data: {\"i\":1}\n\n")
+		sse(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	a := New(policy(time.Second, time.Second))
+	defer a.CloseIdleConnections()
+	s, err := a.ChatStream(context.Background(), target(srv.URL), key("k1"), req(t, true))
+	require.NoError(t, err)
+	defer s.Close()
+	c, err := s.Next(context.Background())
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"groq/llama","i":0}`, string(c.Data))
+	c, err = s.Next(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, `{"i":1}`, string(c.Data))
+}
+
+func TestStreamTTFTRaceNeverReturnsDeadStream(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+	const d = 20 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		time.Sleep(d)
+		sse(w, "data: {\"i\":0}\n\n")
+		sse(w, "data: {\"i\":1}\n\n")
+		sse(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	a := New(policy(d, time.Second))
+	defer a.CloseIdleConnections()
+	for i := 0; i < 50; i++ {
+		s, err := a.ChatStream(context.Background(), target(srv.URL), key("k1"), req(t, true))
+		if err != nil {
+			var ue *chat.UpstreamError
+			require.ErrorAs(t, err, &ue, "iteration %d", i)
+			require.Equal(t, chat.ClassTimeout, ue.Class)
+			continue
+		}
+		for j := 0; j < 2; j++ {
+			_, err = s.Next(context.Background())
+			require.NoError(t, err, "iteration %d chunk %d", i, j)
+		}
+		_, err = s.Next(context.Background())
+		require.ErrorIs(t, err, io.EOF)
+		require.NoError(t, s.Close())
+	}
+}
+
+func TestStreamSlowErrorBodyBoundedByTTFT(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+	start := time.Now()
+	ue := streamErr(t, policy(100*time.Millisecond, time.Second), func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(500)
+		w.(http.Flusher).Flush()
+		select {
+		case <-time.After(3 * time.Second):
+		case <-r.Context().Done():
+		}
+	})
+	require.Equal(t, chat.ClassTimeout, ue.Class)
+	require.Less(t, time.Since(start), time.Second)
 }
