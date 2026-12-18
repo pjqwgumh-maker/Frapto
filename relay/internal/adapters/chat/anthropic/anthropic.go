@@ -118,7 +118,7 @@ func (a *Adapter) Chat(ctx context.Context, t chat.Target, key secrets.Secret, r
 	}
 	out, usage, err := FromAnthropic(b, req.Model)
 	if err != nil {
-		return nil, &chat.UpstreamError{Class: chat.ClassServer, Status: resp.StatusCode, Message: err.Error()}
+		return nil, &chat.UpstreamError{Class: chat.ClassServer, Status: resp.StatusCode, Message: chat.TruncateMessage(err.Error())}
 	}
 	return &ir.ChatResponse{Raw: out, Usage: usage}, nil
 }

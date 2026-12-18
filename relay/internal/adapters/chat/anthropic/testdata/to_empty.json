@@ -1,0 +1,13 @@
+[
+  {"in": {"model": "m", "messages": [
+      {"role": "user", "content": "a"},
+      {"role": "assistant", "content": ""},
+      {"role": "user", "content": []},
+      {"role": "user", "content": "b"},
+      {"role": "assistant", "content": null}
+    ]},
+   "out": {"model": "claude-x", "max_tokens": 4096, "messages": [
+      {"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]},
+      {"role": "assistant", "content": []}
+    ]}}
+]

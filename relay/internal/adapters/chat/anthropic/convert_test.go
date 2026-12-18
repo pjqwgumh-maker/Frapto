@@ -20,7 +20,7 @@ func fixedNow(t *testing.T) {
 }
 
 func TestToAnthropicGolden(t *testing.T) {
-	for _, name := range []string{"to_text", "to_system", "to_tools", "to_image", "to_tool_choice"} {
+	for _, name := range []string{"to_text", "to_system", "to_tools", "to_image", "to_tool_choice", "to_params", "to_empty"} {
 		b, err := os.ReadFile(filepath.Join("testdata", name+".json"))
 		require.NoError(t, err)
 		var cases []struct{ In, Out json.RawMessage }

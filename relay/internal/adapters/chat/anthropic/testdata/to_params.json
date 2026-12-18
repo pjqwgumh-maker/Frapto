@@ -1,0 +1,18 @@
+[
+  {"in": {"model": "m", "messages": [{"role": "user", "content": "x"}], "temperature": 1.7},
+   "out": {"model": "claude-x", "max_tokens": 4096, "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}]}], "temperature": 1}},
+  {"in": {"model": "m", "messages": [{"role": "user", "content": "x"}], "temperature": -0.5},
+   "out": {"model": "claude-x", "max_tokens": 4096, "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}]}], "temperature": 0}},
+  {"in": {"model": "m", "messages": [{"role": "user", "content": "x"}], "temperature": 0.3},
+   "out": {"model": "claude-x", "max_tokens": 4096, "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}]}], "temperature": 0.3}},
+  {"in": {"model": "m", "messages": [{"role": "user", "content": "x"}], "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}], "parallel_tool_calls": false},
+   "out": {"model": "claude-x", "max_tokens": 4096, "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}]}], "tools": [{"name": "f", "input_schema": {"type": "object"}}], "tool_choice": {"type": "auto", "disable_parallel_tool_use": true}}},
+  {"in": {"model": "m", "messages": [{"role": "user", "content": "x"}], "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}], "tool_choice": "required", "parallel_tool_calls": false},
+   "out": {"model": "claude-x", "max_tokens": 4096, "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}]}], "tools": [{"name": "f", "input_schema": {"type": "object"}}], "tool_choice": {"type": "any", "disable_parallel_tool_use": true}}},
+  {"in": {"model": "m", "messages": [{"role": "user", "content": "x"}], "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}], "tool_choice": {"type": "function", "function": {"name": "f"}}, "parallel_tool_calls": false},
+   "out": {"model": "claude-x", "max_tokens": 4096, "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}]}], "tools": [{"name": "f", "input_schema": {"type": "object"}}], "tool_choice": {"type": "tool", "name": "f", "disable_parallel_tool_use": true}}},
+  {"in": {"model": "m", "messages": [{"role": "user", "content": "x"}], "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}], "tool_choice": "none", "parallel_tool_calls": false},
+   "out": {"model": "claude-x", "max_tokens": 4096, "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}]}], "tools": [{"name": "f", "input_schema": {"type": "object"}}], "tool_choice": {"type": "none"}}},
+  {"in": {"model": "m", "messages": [{"role": "user", "content": "x"}], "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}], "parallel_tool_calls": true},
+   "out": {"model": "claude-x", "max_tokens": 4096, "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}]}], "tools": [{"name": "f", "input_schema": {"type": "object"}}]}}
+]

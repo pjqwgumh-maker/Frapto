@@ -18,6 +18,7 @@ var errLineTooLong = errors.New("sse line exceeds 1 MiB")
 // SSEReader splits an SSE byte stream into events.
 type SSEReader struct{ r *bufio.Reader }
 
+// NewSSEReader returns a reader that splits r into SSE events.
 func NewSSEReader(r io.Reader) *SSEReader { return &SSEReader{r: bufio.NewReaderSize(r, 64<<10)} }
 
 func (s *SSEReader) readLine() ([]byte, error) {

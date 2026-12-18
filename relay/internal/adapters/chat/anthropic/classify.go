@@ -9,7 +9,8 @@ import (
 
 var contextLengthMarkers = [][]byte{
 	[]byte("prompt is too long"),
-	[]byte("context"),
+	[]byte("context limit"),
+	[]byte("context window"),
 }
 
 // Classify maps an upstream HTTP status and body to an error class.

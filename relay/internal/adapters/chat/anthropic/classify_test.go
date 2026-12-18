@@ -28,6 +28,8 @@ func TestClassify(t *testing.T) {
 		{400, `{"error":{"message":"input exceeds the context window"}}`, chat.ClassContextLength},
 		{400, `{"error":{"message":"max_tokens: Field required"}}`, chat.ClassBadRequest},
 		{404, "", chat.ClassBadRequest},
+		{400, `{"error":{"message":"invalid context_management setting"}}`, chat.ClassBadRequest},
+		{400, `{"error":{"message":"request exceeds the model context limit"}}`, chat.ClassContextLength},
 	}
 	for _, c := range cases {
 		require.Equal(t, c.want, Classify(c.status, []byte(c.body)), "status %d body %q", c.status, c.body)

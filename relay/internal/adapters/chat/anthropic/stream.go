@@ -4,11 +4,7 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
-	"sync"
-	"sync/atomic"
-	"time"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/internal/streamutil"
@@ -140,25 +136,6 @@ func (c *converter) convert(data []byte) ([][]byte, error) {
 	return nil, nil
 }
 
-type event struct {
-	data []byte
-	err  error
-}
-
-// stream is a ChunkStream backed by one reader goroutine.
-type stream struct {
-	cancel    context.CancelFunc
-	body      io.ReadCloser
-	conv      *converter
-	events    chan event
-	done      chan struct{}
-	wg        sync.WaitGroup
-	closeOnce sync.Once
-	idle      time.Duration
-	first     *event
-	finished  error
-}
-
 // ChatStream sends a streaming request and returns once the first chunk has
 // arrived. Cancelling ctx aborts the upstream request.
 func (a *Adapter) ChatStream(ctx context.Context, t chat.Target, key secrets.Secret, req ir.ChatRequest) (ir.ChunkStream, error) {
@@ -168,143 +145,13 @@ func (a *Adapter) ChatStream(ctx context.Context, t chat.Target, key secrets.Sec
 		cancel()
 		return nil, err
 	}
-	var ttftExpired atomic.Bool
-	ttft := time.AfterFunc(a.policy.TTFTTimeout.Duration, func() {
-		ttftExpired.Store(true)
-		cancel()
+	conv := &converter{model: req.Model, created: now().Unix(), tools: map[int]int{}}
+	return streamutil.Open(ctx, a.client, hr, cancel, streamutil.Config{
+		TTFT:           a.policy.TTFTTimeout.Duration,
+		Idle:           a.policy.StreamIdleTimeout.Duration,
+		Convert:        conv.convert,
+		EndErr:         errNoMessageStop,
+		StatusError:    statusError,
+		TransportError: transportError,
 	})
-	ttftErr := func() error {
-		return &chat.UpstreamError{Class: chat.ClassTimeout, Message: "no first chunk within ttft_timeout"}
-	}
-	resp, err := a.client.Do(hr)
-	if err != nil {
-		ttft.Stop()
-		cancel()
-		if ttftExpired.Load() {
-			return nil, ttftErr()
-		}
-		return nil, transportError(err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		// Read the error body while the TTFT timer still applies.
-		err := statusError(resp)
-		ttft.Stop()
-		_ = resp.Body.Close()
-		cancel()
-		if ttftExpired.Load() {
-			return nil, ttftErr()
-		}
-		return nil, err
-	}
-	s := &stream{
-		cancel: cancel, body: resp.Body, events: make(chan event), done: make(chan struct{}),
-		idle: a.policy.StreamIdleTimeout.Duration,
-		conv: &converter{model: req.Model, created: now().Unix(), tools: map[int]int{}},
-	}
-	s.wg.Add(1)
-	go s.read()
-	ev := <-s.events
-	if !ttft.Stop() || ttftExpired.Load() {
-		// The timer fired (and cancelled the request) around the first event.
-		_ = s.Close()
-		return nil, ttftErr()
-	}
-	if ev.err != nil {
-		_ = s.Close()
-		var ue *chat.UpstreamError
-		switch {
-		case errors.Is(ev.err, io.EOF), errors.Is(ev.err, errNoMessageStop):
-			return nil, &chat.UpstreamError{Class: chat.ClassServer, Status: resp.StatusCode, Message: "stream ended before first chunk"}
-		case errors.As(ev.err, &ue):
-			return nil, ue
-		case ctx.Err() != nil:
-			return nil, ctx.Err()
-		default:
-			return nil, transportError(ev.err)
-		}
-	}
-	s.first = &ev
-	return s, nil
-}
-
-func (s *stream) send(ev event) bool {
-	select {
-	case s.events <- ev:
-		return true
-	case <-s.done:
-		return false
-	}
-}
-
-func (s *stream) read() {
-	defer s.wg.Done()
-	r := streamutil.NewSSEReader(s.body)
-	for {
-		data, err := r.Next()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				err = errNoMessageStop
-			}
-			s.send(event{err: err})
-			return
-		}
-		chunks, err := s.conv.convert(data)
-		for _, c := range chunks {
-			if !s.send(event{data: c}) {
-				return
-			}
-		}
-		if err != nil {
-			s.send(event{err: err})
-			return
-		}
-	}
-}
-
-// Next returns the next chunk, io.EOF at the end, or a timeout UpstreamError
-// when no chunk arrives within stream_idle_timeout.
-func (s *stream) Next(ctx context.Context) (ir.Chunk, error) {
-	if s.first != nil {
-		ev := s.first
-		s.first = nil
-		return ir.Chunk{Data: ev.data}, nil
-	}
-	if s.finished != nil {
-		return ir.Chunk{}, s.finished
-	}
-	timer := time.NewTimer(s.idle)
-	defer timer.Stop()
-	select {
-	case ev := <-s.events:
-		if ev.err != nil {
-			var ue *chat.UpstreamError
-			switch {
-			case errors.Is(ev.err, io.EOF):
-				s.finished = io.EOF
-			case errors.As(ev.err, &ue):
-				s.finished = ue
-			default:
-				s.finished = transportError(ev.err)
-			}
-			return ir.Chunk{}, s.finished
-		}
-		return ir.Chunk{Data: ev.data}, nil
-	case <-timer.C:
-		s.finished = &chat.UpstreamError{Class: chat.ClassTimeout, Message: "stream idle timeout"}
-		s.cancel()
-		return ir.Chunk{}, s.finished
-	case <-ctx.Done():
-		return ir.Chunk{}, ctx.Err()
-	}
-}
-
-// Close aborts the upstream request and waits for the reader goroutine.
-func (s *stream) Close() error {
-	s.closeOnce.Do(func() {
-		s.cancel()
-		close(s.done)
-		_ = s.body.Close()
-		s.wg.Wait()
-	})
-	return nil
 }

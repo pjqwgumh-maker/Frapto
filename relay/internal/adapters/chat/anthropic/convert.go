@@ -193,8 +193,8 @@ func convertTools(raw json.RawMessage) ([]aTool, error) {
 	return out, nil
 }
 
-// convertToolChoice returns the Anthropic tool_choice, or none=true when the
-// request asks for no tool use.
+// convertToolChoice returns the Anthropic tool_choice; none is true for "none",
+// which takes no disable_parallel_tool_use.
 func convertToolChoice(raw json.RawMessage) (out json.RawMessage, none bool, err error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, false, nil
@@ -207,7 +207,7 @@ func convertToolChoice(raw json.RawMessage) (out json.RawMessage, none bool, err
 		case "required":
 			return json.RawMessage(`{"type":"any"}`), false, nil
 		case "none":
-			return nil, true, nil
+			return json.RawMessage(`{"type":"none"}`), true, nil
 		}
 		return nil, false, fmt.Errorf("unsupported tool_choice %q", s)
 	}
@@ -257,12 +257,31 @@ func nonNull(raw json.RawMessage) json.RawMessage {
 	return raw
 }
 
+// clampTemperature limits temperature to Anthropic's range [0, 1].
+func clampTemperature(raw json.RawMessage) (json.RawMessage, error) {
+	raw = nonNull(raw)
+	if raw == nil {
+		return nil, nil
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, errors.New("invalid temperature")
+	}
+	switch {
+	case f < 0:
+		return json.RawMessage("0"), nil
+	case f > 1:
+		return json.RawMessage("1"), nil
+	}
+	return raw, nil
+}
+
 // ToAnthropic converts an OpenAI-shaped request into a Messages API body for
 // model. Fields the Messages API has no counterpart for are dropped.
 func ToAnthropic(req ir.ChatRequest, model string) ([]byte, error) {
 	out := aRequest{Model: model, Stream: req.Stream, Messages: []aMessage{}}
 	var system []string
-	for _, rawMsg := range req.Messages {
+	for i, rawMsg := range req.Messages {
 		var m oaMessage
 		if err := json.Unmarshal(rawMsg, &m); err != nil {
 			return nil, errors.New("invalid message")
@@ -295,6 +314,9 @@ func ToAnthropic(req ir.ChatRequest, model string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if len(blocks) == 0 && (role != "assistant" || i != len(req.Messages)-1) {
+			continue // Anthropic rejects empty messages
+		}
 		if n := len(out.Messages); n > 0 && out.Messages[n-1].Role == role {
 			out.Messages[n-1].Content = append(out.Messages[n-1].Content, blocks...)
 			continue
@@ -312,7 +334,9 @@ func ToAnthropic(req ir.ChatRequest, model string) ([]byte, error) {
 	if out.MaxTokens, err = maxTokens(req.Extra); err != nil {
 		return nil, err
 	}
-	out.Temperature = nonNull(req.Extra["temperature"])
+	if out.Temperature, err = clampTemperature(req.Extra["temperature"]); err != nil {
+		return nil, err
+	}
 	out.TopP = nonNull(req.Extra["top_p"])
 	if out.StopSequences, err = stopSequences(req.Extra["stop"]); err != nil {
 		return nil, err
@@ -321,13 +345,20 @@ func ToAnthropic(req ir.ChatRequest, model string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !none {
-		if out.Tools, err = convertTools(req.Tools); err != nil {
-			return nil, err
+	if out.Tools, err = convertTools(req.Tools); err != nil {
+		return nil, err
+	}
+	if len(out.Tools) > 0 {
+		if !none && string(req.Extra["parallel_tool_calls"]) == "false" {
+			if choice == nil {
+				choice = json.RawMessage(`{"type":"auto"}`)
+			}
+			var c map[string]any
+			_ = json.Unmarshal(choice, &c)
+			c["disable_parallel_tool_use"] = true
+			choice = mustJSON(c)
 		}
-		if len(out.Tools) > 0 {
-			out.ToolChoice = choice
-		}
+		out.ToolChoice = choice
 	}
 	return json.Marshal(out)
 }

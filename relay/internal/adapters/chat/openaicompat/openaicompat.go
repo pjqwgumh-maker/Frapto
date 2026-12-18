@@ -12,8 +12,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
@@ -153,25 +151,6 @@ func rewriteModel(data []byte, model string) []byte {
 	return rewriteObjModel(data, obj, model)
 }
 
-type event struct {
-	data []byte
-	err  error
-}
-
-// stream is a ChunkStream backed by one reader goroutine.
-type stream struct {
-	cancel    context.CancelFunc
-	body      io.ReadCloser
-	events    chan event
-	done      chan struct{}
-	wg        sync.WaitGroup
-	closeOnce sync.Once
-	idle      time.Duration
-	model     string // client's requested model, written into chunks
-	first     *event
-	finished  error
-}
-
 // ChatStream sends a streaming request and returns once the first chunk has
 // arrived. Cancelling ctx aborts the upstream request.
 func (a *Adapter) ChatStream(ctx context.Context, t chat.Target, key secrets.Secret, req ir.ChatRequest) (ir.ChunkStream, error) {
@@ -181,119 +160,16 @@ func (a *Adapter) ChatStream(ctx context.Context, t chat.Target, key secrets.Sec
 		cancel()
 		return nil, err
 	}
-	var ttftExpired atomic.Bool
-	ttft := time.AfterFunc(a.policy.TTFTTimeout.Duration, func() {
-		ttftExpired.Store(true)
-		cancel()
-	})
-	ttftErr := func() error {
-		return &chat.UpstreamError{Class: chat.ClassTimeout, Message: "no first chunk within ttft_timeout"}
-	}
-	resp, err := a.client.Do(hr)
-	if err != nil {
-		ttft.Stop()
-		cancel()
-		if ttftExpired.Load() {
-			return nil, ttftErr()
-		}
-		return nil, transportError(err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		// Read the error body while the TTFT timer still applies.
-		err := statusError(resp)
-		ttft.Stop()
-		_ = resp.Body.Close()
-		cancel()
-		if ttftExpired.Load() {
-			return nil, ttftErr()
-		}
-		return nil, err
-	}
-	s := &stream{model: req.Model, cancel: cancel, body: resp.Body, events: make(chan event), done: make(chan struct{}), idle: a.policy.StreamIdleTimeout.Duration}
-	s.wg.Add(1)
-	go s.read()
-	ev := <-s.events
-	if !ttft.Stop() || ttftExpired.Load() {
-		// The timer fired (and cancelled the request) around the first event.
-		_ = s.Close()
-		return nil, ttftErr()
-	}
-	if ev.err != nil {
-		_ = s.Close()
-		switch {
-		case ttftExpired.Load():
-			return nil, ttftErr()
-		case errors.Is(ev.err, io.EOF):
-			return nil, &chat.UpstreamError{Class: chat.ClassServer, Status: resp.StatusCode, Message: "stream ended before first chunk"}
-		case ctx.Err() != nil:
-			return nil, ctx.Err()
-		default:
-			return nil, transportError(ev.err)
-		}
-	}
-	s.first = &ev
-	return s, nil
-}
-
-func (s *stream) read() {
-	defer s.wg.Done()
-	r := streamutil.NewSSEReader(s.body)
-	for {
-		data, err := r.Next()
-		if err == nil && string(data) == "[DONE]" {
-			err = io.EOF
-		}
-		select {
-		case s.events <- event{data: data, err: err}:
-		case <-s.done:
-			return
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// Next returns the next chunk, io.EOF at the end, or a timeout UpstreamError
-// when no chunk arrives within stream_idle_timeout.
-func (s *stream) Next(ctx context.Context) (ir.Chunk, error) {
-	if s.first != nil {
-		ev := s.first
-		s.first = nil
-		return ir.Chunk{Data: rewriteModel(ev.data, s.model)}, nil
-	}
-	if s.finished != nil {
-		return ir.Chunk{}, s.finished
-	}
-	timer := time.NewTimer(s.idle)
-	defer timer.Stop()
-	select {
-	case ev := <-s.events:
-		if ev.err != nil {
-			if errors.Is(ev.err, io.EOF) {
-				s.finished = io.EOF
-			} else {
-				s.finished = transportError(ev.err)
+	return streamutil.Open(ctx, a.client, hr, cancel, streamutil.Config{
+		TTFT: a.policy.TTFTTimeout.Duration,
+		Idle: a.policy.StreamIdleTimeout.Duration,
+		Convert: func(data []byte) ([][]byte, error) {
+			if string(data) == "[DONE]" {
+				return nil, io.EOF
 			}
-			return ir.Chunk{}, s.finished
-		}
-		return ir.Chunk{Data: rewriteModel(ev.data, s.model)}, nil
-	case <-timer.C:
-		s.finished = &chat.UpstreamError{Class: chat.ClassTimeout, Message: "stream idle timeout"}
-		s.cancel()
-		return ir.Chunk{}, s.finished
-	case <-ctx.Done():
-		return ir.Chunk{}, ctx.Err()
-	}
-}
-
-// Close aborts the upstream request and waits for the reader goroutine.
-func (s *stream) Close() error {
-	s.closeOnce.Do(func() {
-		s.cancel()
-		close(s.done)
-		_ = s.body.Close()
-		s.wg.Wait()
+			return [][]byte{rewriteModel(data, req.Model)}, nil
+		},
+		StatusError:    statusError,
+		TransportError: transportError,
 	})
-	return nil
 }
