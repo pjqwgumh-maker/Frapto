@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -23,12 +24,46 @@ func newRequestID() string {
 	return "req_" + ulid.MustNew(ulid.Timestamp(time.Now()), rand.Reader).String()
 }
 
-func (s *server) chat(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
+// protocol is the client-facing wire format of a chat endpoint: how routing
+// failures, complete responses and streams are written.
+type protocol interface {
+	// name labels log lines.
+	name() string
+	// routeError writes a router failure and returns the HTTP status.
+	routeError(w http.ResponseWriter, r *http.Request, err error) int
+	// body renders a non-streaming response; an error means the upstream
+	// body was unusable.
+	body(res *router.Result, req ir.ChatRequest) ([]byte, error)
+	// invalidUpstream writes the 502 for an unusable upstream body.
+	invalidUpstream(w http.ResponseWriter)
+	// stream returns the writer for a streaming response (headers sent).
+	stream(w http.ResponseWriter, req ir.ChatRequest) streamWriter
+}
+
+// streamWriter writes one streamed response.
+type streamWriter interface {
+	chunk(data []byte) error
+	// done ends a complete stream; usage is the final token count.
+	done(usage ir.Usage) error
+	// fail ends an interrupted stream with a client-safe message.
+	fail(msg string) error
+}
+
+// requestStart is set up by each handler before decoding its body.
+type requestStart struct {
+	start time.Time
+	id    string
+	log   *slog.Logger
+}
+
+func (s *server) begin(w http.ResponseWriter) requestStart {
 	id := newRequestID()
 	w.Header().Set("X-Frapto-Request-Id", id)
-	log := s.Log.With("request_id", id)
+	return requestStart{start: time.Now(), id: id, log: s.Log.With("request_id", id)}
+}
 
+func (s *server) chat(w http.ResponseWriter, r *http.Request) {
+	rs := s.begin(w)
 	var req ir.ChatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		var mbe *http.MaxBytesError
@@ -39,13 +74,19 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "request body is not valid JSON"})
 		return
 	}
+	s.serve(w, r, rs, req, openAIProtocol{s})
+}
 
-	base := store.RequestRecord{ID: id, ReceivedAt: start.UTC(), Client: clientName(r)}
+// serve routes req and writes the outcome in protocol p's format, recording
+// the request and setting the X-Frapto-* headers.
+func (s *server) serve(w http.ResponseWriter, r *http.Request, rs requestStart, req ir.ChatRequest, p protocol) {
+	start, log := rs.start, rs.log
+	base := store.RequestRecord{ID: rs.id, ReceivedAt: start.UTC(), Client: clientName(r)}
 
 	res, err := s.Router.Do(r.Context(), req)
 	if err != nil {
-		status := s.writeRouteError(w, r, err)
-		log.Info("chat", "status", status, "duration", time.Since(start))
+		status := p.routeError(w, r, err)
+		log.Info(p.name(), "status", status, "duration", time.Since(start))
 		rec := s.failureRecord(base, req, err, status)
 		rec.Latency = time.Since(start)
 		s.record(rec)
@@ -55,14 +96,14 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	var scan usageScan
 	setResultHeaders(w, res)
 	logDone := func(status int, partial bool) {
-		log.Info("chat", "route", res.Route, "target", res.Target, "attempts", len(res.Attempts),
+		log.Info(p.name(), "route", res.Route, "target", res.Target, "attempts", len(res.Attempts),
 			"status", status, "stream", req.Stream, "partial", partial, "duration", time.Since(start))
 	}
 
 	if res.Stream == nil {
-		body, err := withFrapto(res)
+		body, err := p.body(res, req)
 		if err != nil {
-			writeError(w, http.StatusBadGateway, apiError{Type: "upstream_invalid_response", Message: "upstream returned a non-object body"})
+			p.invalidUpstream(w)
 			logDone(http.StatusBadGateway, false)
 			base.Status, base.Class, base.Latency = http.StatusBadGateway, "upstream_invalid_response", time.Since(start)
 			s.record(base)
@@ -85,7 +126,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	sw := newSSEWriter(w)
+	sw := p.stream(w, req)
 	ctx := r.Context()
 	base.Status = http.StatusOK
 	finish := func(class string) {
@@ -102,27 +143,55 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 				base.TTFT, first = time.Since(start), false
 			}
 			scan.observe(c.Data)
-			if sw.event(c.Data) != nil {
+			if sw.chunk(c.Data) != nil {
 				logDone(http.StatusOK, true)
 				finish("client_canceled")
 				return
 			}
 			continue
 		case errors.Is(err, io.EOF):
-			_ = sw.done()
+			usage, _ := finalUsage(&scan, req, nil)
+			_ = sw.done(usage)
 			logDone(http.StatusOK, false)
 			finish("")
 		case ctx.Err() != nil: // client went away; deferred Close cancels upstream
 			logDone(http.StatusOK, true)
 			finish("client_canceled")
 		default:
-			_ = sw.streamError(streamErrorMessage(err))
+			_ = sw.fail(streamErrorMessage(err))
 			logDone(http.StatusOK, true)
 			finish("stream_error")
 		}
 		return
 	}
 }
+
+// openAIProtocol is the /v1/chat/completions wire format.
+type openAIProtocol struct{ s *server }
+
+func (openAIProtocol) name() string { return "chat" }
+
+func (p openAIProtocol) routeError(w http.ResponseWriter, r *http.Request, err error) int {
+	return p.s.writeRouteError(w, r, err)
+}
+
+func (openAIProtocol) body(res *router.Result, _ ir.ChatRequest) ([]byte, error) {
+	return withFrapto(res)
+}
+
+func (openAIProtocol) invalidUpstream(w http.ResponseWriter) {
+	writeError(w, http.StatusBadGateway, apiError{Type: "upstream_invalid_response", Message: "upstream returned a non-object body"})
+}
+
+func (openAIProtocol) stream(w http.ResponseWriter, _ ir.ChatRequest) streamWriter {
+	return openAIStream{newSSEWriter(w)}
+}
+
+type openAIStream struct{ *sseWriter }
+
+func (o openAIStream) chunk(data []byte) error { return o.event(data) }
+func (o openAIStream) done(ir.Usage) error     { return o.sseWriter.done() }
+func (o openAIStream) fail(msg string) error   { return o.streamError(msg) }
 
 // genericStreamError is sent to clients when a mid-stream error did not carry
 // a message provided by the upstream itself.

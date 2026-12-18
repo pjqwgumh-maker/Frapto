@@ -1,0 +1,33 @@
+[
+  {
+    "name": "text",
+    "in": {"id": "chatcmpl-1", "object": "chat.completion", "model": "a/m",
+      "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Hello <b>"}}],
+      "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}},
+    "out": {"id": "msg_chatcmpl-1", "type": "message", "role": "assistant", "model": "route:fast",
+      "content": [{"type": "text", "text": "Hello <b>"}],
+      "stop_reason": "end_turn", "stop_sequence": null, "usage": {"input_tokens": 3, "output_tokens": 5}}
+  },
+  {
+    "name": "tools_reasoning",
+    "in": {"id": "msg_x", "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": null,
+      "reasoning": "think", "tool_calls": [
+        {"id": "toolu_1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\": \"Tokyo\"}"}},
+        {"id": "call_2", "type": "function", "function": {"name": "f", "arguments": ""}, "extra_content": {"google": {"thought_signature": "abc"}}}
+      ]}}]},
+    "out": {"id": "msg_x", "type": "message", "role": "assistant", "model": "route:fast",
+      "content": [
+        {"type": "thinking", "thinking": "think", "signature": ""},
+        {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {"city": "Tokyo"}},
+        {"type": "tool_use", "id": "call_2", "name": "f", "input": {}, "extra_content": {"google": {"thought_signature": "abc"}}}
+      ],
+      "stop_reason": "tool_use", "stop_sequence": null, "usage": {"input_tokens": 0, "output_tokens": 0}}
+  },
+  {
+    "name": "length",
+    "in": {"id": "r", "choices": [{"index": 0, "finish_reason": "length", "message": {"role": "assistant", "content": [{"type": "text", "text": "par"}, {"type": "text", "text": "tial"}]}}]},
+    "out": {"id": "msg_r", "type": "message", "role": "assistant", "model": "route:fast",
+      "content": [{"type": "text", "text": "partial"}],
+      "stop_reason": "max_tokens", "stop_sequence": null, "usage": {"input_tokens": 0, "output_tokens": 0}}
+  }
+]

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package server is the Relay's HTTP API: auth, Host/Origin checks,
-// /v1/chat/completions, /v1/models and /admin/v1/health.
+// /v1/chat/completions, /v1/messages (Anthropic-compatible), /v1/models
+// and /admin/v1/health.
 package server
 
 import (
@@ -59,6 +60,7 @@ func New(o Options) http.Handler {
 		r.Post("/v1/chat/completions", s.chat)
 		r.Get("/v1/models", s.models)
 	})
+	r.With(s.requireMessagesToken).Post("/v1/messages", s.messages)
 	return r
 }
 

@@ -1,0 +1,79 @@
+[
+  {
+    "name": "system",
+    "in": {"model": "route:fast", "max_tokens": 100, "system": "Be brief.",
+      "messages": [{"role": "user", "content": "Hi"}]},
+    "out": {"model": "route:fast", "max_tokens": 100,
+      "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"}]}
+  },
+  {
+    "name": "system_blocks_and_params",
+    "in": {"model": "m", "system": [{"type": "text", "text": "A", "cache_control": {"type": "ephemeral"}}, {"type": "text", "text": "B"}],
+      "temperature": 0.5, "top_p": 0.9, "stop_sequences": ["END"], "stream": true, "metadata": {"user_id": "u"},
+      "messages": [{"role": "user", "content": [{"type": "text", "text": "x"}, {"type": "text", "text": "y"}]}]},
+    "out": {"model": "m", "max_tokens": 4096, "temperature": 0.5, "top_p": 0.9, "stop": ["END"], "stream": true,
+      "messages": [{"role": "system", "content": "A"}, {"role": "system", "content": "B"},
+        {"role": "user", "content": [{"type": "text", "text": "x"}, {"type": "text", "text": "y"}]}]}
+  },
+  {
+    "name": "tool_use_and_result",
+    "in": {"model": "m", "max_tokens": 50,
+      "tools": [{"name": "get_weather", "description": "Get weather", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}}}],
+      "tool_choice": {"type": "any", "disable_parallel_tool_use": true},
+      "messages": [
+        {"role": "user", "content": "Weather?"},
+        {"role": "assistant", "content": [
+          {"type": "thinking", "thinking": "need tool", "signature": "sig"},
+          {"type": "text", "text": "Checking."},
+          {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {"city": "Tokyo", "q": "<a&b>"}},
+          {"type": "tool_use", "id": "call_2", "name": "get_weather", "input": {}, "extra_content": {"google": {"thought_signature": "abc"}}}
+        ]},
+        {"role": "user", "content": [
+          {"type": "tool_result", "tool_use_id": "toolu_1", "content": "sunny"},
+          {"type": "tool_result", "tool_use_id": "call_2", "is_error": true, "content": [{"type": "text", "text": "fail"}, {"type": "text", "text": "ed"}]},
+          {"type": "text", "text": "thanks"}
+        ]}
+      ]},
+    "out": {"model": "m", "max_tokens": 50, "parallel_tool_calls": false, "tool_choice": "required",
+      "tools": [{"type": "function", "function": {"name": "get_weather", "description": "Get weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}],
+      "messages": [
+        {"role": "user", "content": "Weather?"},
+        {"role": "assistant", "content": "Checking.", "reasoning": "need tool", "tool_calls": [
+          {"id": "toolu_1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Tokyo\",\"q\":\"<a&b>\"}"}},
+          {"id": "call_2", "type": "function", "function": {"name": "get_weather", "arguments": "{}"}, "extra_content": {"google": {"thought_signature": "abc"}}}
+        ]},
+        {"role": "tool", "tool_call_id": "toolu_1", "content": "sunny"},
+        {"role": "tool", "tool_call_id": "call_2", "content": "failed"},
+        {"role": "user", "content": "thanks"}
+      ]}
+  },
+  {
+    "name": "tool_choice_variants",
+    "in": {"model": "m", "max_tokens": 1, "tool_choice": {"type": "tool", "name": "f"},
+      "tools": [{"name": "f", "input_schema": {"type": "object"}}],
+      "messages": [{"role": "user", "content": "x"}]},
+    "out": {"model": "m", "max_tokens": 1, "tool_choice": {"type": "function", "function": {"name": "f"}},
+      "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}],
+      "messages": [{"role": "user", "content": "x"}]}
+  },
+  {
+    "name": "tool_choice_none",
+    "in": {"model": "m", "max_tokens": 1, "tool_choice": {"type": "none"},
+      "tools": [{"name": "f", "input_schema": {"type": "object"}}],
+      "messages": [{"role": "user", "content": "x"}]},
+    "out": {"model": "m", "max_tokens": 1, "tool_choice": "none",
+      "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}],
+      "messages": [{"role": "user", "content": "x"}]}
+  },
+  {
+    "name": "image",
+    "in": {"model": "m", "max_tokens": 10, "messages": [{"role": "user", "content": [
+      {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBOR"}},
+      {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}},
+      {"type": "text", "text": "What is this?"}]}]},
+    "out": {"model": "m", "max_tokens": 10, "messages": [{"role": "user", "content": [
+      {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBOR"}},
+      {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+      {"type": "text", "text": "What is this?"}]}]}
+  }
+]

@@ -127,17 +127,20 @@ func (s *server) cost(rec store.RequestRecord) float64 {
 // applyUsage fills the token fields from the scan, estimating when the
 // upstream reported nothing.
 func applyUsage(rec *store.RequestRecord, u *usageScan, req ir.ChatRequest, fallback *ir.Usage) {
-	usage := u.usage
-	if usage == nil {
-		usage = fallback
+	us, est := finalUsage(u, req, fallback)
+	rec.PromptTokens, rec.CompletionTokens, rec.UsageEstimated = us.PromptTokens, us.CompletionTokens, est
+}
+
+// finalUsage is the scanned usage, else fallback, else an estimate
+// (estimated is then true).
+func finalUsage(u *usageScan, req ir.ChatRequest, fallback *ir.Usage) (usage ir.Usage, estimated bool) {
+	switch {
+	case u.usage != nil:
+		return *u.usage, false
+	case fallback != nil:
+		return *fallback, false
 	}
-	if usage != nil {
-		rec.PromptTokens, rec.CompletionTokens = usage.PromptTokens, usage.CompletionTokens
-		return
-	}
-	rec.PromptTokens = estimateTokens(requestChars(req))
-	rec.CompletionTokens = estimateTokens(u.chars)
-	rec.UsageEstimated = true
+	return ir.Usage{PromptTokens: estimateTokens(requestChars(req)), CompletionTokens: estimateTokens(u.chars)}, true
 }
 
 // failureRecord describes a request the router could not serve.
