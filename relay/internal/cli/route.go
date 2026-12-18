@@ -107,7 +107,7 @@ func newRouteSetCmd() *cobra.Command {
 			for _, m := range args[1:] {
 				targets = append(targets, config.Target{Model: m})
 			}
-			if err := editConfig(cmd.Context(), d, func(c *config.Config) error {
+			if err := editConfig(cmd.Context(), d, cmd.ErrOrStderr(), func(c *config.Config) error {
 				for i := range c.Routes {
 					if c.Routes[i].Name == name {
 						c.Routes[i].Targets = targets

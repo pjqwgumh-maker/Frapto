@@ -152,6 +152,8 @@ func checkProviderKeys(ctx context.Context, d paths.Dirs, cfg *config.Config) []
 }
 
 // checkClock compares the relay's Date header from deep health with local time.
+// Best-effort: a local relay shares this machine's clock, so the check is only
+// meaningful for a remote relay (FRAPTO_RELAY_URL).
 func checkClock(ctx context.Context, info discovery.Info) check {
 	resp, err := adminDo(ctx, info, http.MethodGet, "/admin/v1/health?deep=true", nil)
 	if err != nil || resp == nil {

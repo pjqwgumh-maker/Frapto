@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +26,7 @@ func TestProviderAddWritesConfig(t *testing.T) {
 	d := home(t)
 	out, err := run(t, "", "provider", "add", "anthropic", "--id", "claude", "--key", "anth-main")
 	require.NoError(t, err, out)
+	require.Contains(t, out, "comments in config.toml are not preserved")
 	c, err := config.Load(d.ConfigFile())
 	require.NoError(t, err)
 	p, ok := c.Provider("claude")
@@ -47,6 +49,12 @@ func TestProviderAddWritesConfig(t *testing.T) {
 	after, err := os.ReadFile(d.ConfigFile())
 	require.NoError(t, err)
 	require.Equal(t, string(before), string(after))
+	bak, err := os.ReadFile(d.ConfigFile() + ".bak")
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(bak))
+	fi, err = os.Stat(d.ConfigFile() + ".bak")
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
 
 	_, err = run(t, "", "provider", "rm", "claude")
 	require.NoError(t, err)
@@ -216,6 +224,17 @@ func TestServiceInstallDryRunLinux(t *testing.T) {
 	require.Contains(t, out, exe)
 	require.Contains(t, out, `" serve`)
 	require.NoFileExists(t, filepath.Join(os.Getenv("HOME"), ".config", "systemd", "user", "frapto-relay.service"))
+	require.Contains(t, out, `Environment="FRAPTO_HOME=`+os.Getenv("FRAPTO_HOME")+`"`)
+
+	t.Setenv("FRAPTO_HOME", `/tmp/a b/100%$x"q`)
+	out, err = run(t, "", "service", "install", "--dry-run")
+	require.NoError(t, err)
+	require.Contains(t, out, `Environment="FRAPTO_HOME=/tmp/a b/100%%$$x\"q"`)
+
+	t.Setenv("FRAPTO_HOME", "")
+	out, err = run(t, "", "service", "install", "--dry-run")
+	require.NoError(t, err)
+	require.NotContains(t, out, "Environment=")
 }
 
 func TestServiceInstallDryRunDarwin(t *testing.T) {
@@ -230,6 +249,12 @@ func TestServiceInstallDryRunDarwin(t *testing.T) {
 	require.Contains(t, out, "dev.frapto.relay.plist")
 	require.Contains(t, out, "<string>serve</string>")
 	require.Contains(t, out, exe)
+	require.Contains(t, out, "<key>FRAPTO_HOME</key>")
+
+	t.Setenv("FRAPTO_HOME", "/tmp/a&b<c>")
+	out, err = run(t, "", "service", "install", "--dry-run")
+	require.NoError(t, err)
+	require.Contains(t, out, "<string>/tmp/a&amp;b&lt;c&gt;</string>")
 
 	serviceGOOS = "windows"
 	out, err = run(t, "", "service", "install")
@@ -292,4 +317,59 @@ func TestTokenRotate(t *testing.T) {
 	}
 	require.Eventually(t, func() bool { return status(got.Token) == 200 }, 2*time.Second, 20*time.Millisecond)
 	require.Equal(t, 401, status(info.Token))
+}
+
+// startWithReload runs RunServe with a Reload channel and returns it.
+func startWithReload(t *testing.T, d paths.Dirs) (discovery.Info, chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	reload := make(chan struct{})
+	ready := make(chan discovery.Info, 1)
+	done := make(chan error, 1)
+	go func() { done <- RunServe(ctx, ServeOptions{Dirs: d, Ready: ready, Reload: reload}) }()
+	info := <-ready
+	t.Cleanup(func() { cancel(); <-done })
+	return info, reload
+}
+
+func TestTokenRotateRollsBackWhenSignalFails(t *testing.T) {
+	d := home(t)
+	startWithReload(t, d)
+	before, err := os.ReadFile(d.DiscoveryFile())
+	require.NoError(t, err)
+	old := signalReload
+	t.Cleanup(func() { signalReload = old })
+	signalReload = func(int) error { return errors.New("boom") }
+	_, err = run(t, "", "token", "rotate")
+	require.ErrorContains(t, err, "restored")
+	after, err := os.ReadFile(d.DiscoveryFile())
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(after))
+}
+
+func TestTokenRotateRollsBackWhenNotAccepted(t *testing.T) {
+	d := home(t)
+	startWithReload(t, d)
+	before, _ := os.ReadFile(d.DiscoveryFile())
+	old := signalReload
+	t.Cleanup(func() { signalReload = old })
+	signalReload = func(int) error { return nil } // relay never reloads
+	_, err := run(t, "", "token", "rotate")
+	require.ErrorContains(t, err, "did not accept")
+	after, _ := os.ReadFile(d.DiscoveryFile())
+	require.Equal(t, string(before), string(after))
+}
+
+func TestTokenRotateRefusesOnWindows(t *testing.T) {
+	d := home(t)
+	startWithReload(t, d)
+	before, _ := os.ReadFile(d.DiscoveryFile())
+	oldOS, oldSig := rotateGOOS, signalReload
+	t.Cleanup(func() { rotateGOOS, signalReload = oldOS, oldSig })
+	rotateGOOS = "windows"
+	signalReload = func(int) error { t.Fatal("must not signal"); return nil }
+	_, err := run(t, "", "token", "rotate")
+	require.ErrorContains(t, err, "stop")
+	after, _ := os.ReadFile(d.DiscoveryFile())
+	require.Equal(t, string(before), string(after))
 }

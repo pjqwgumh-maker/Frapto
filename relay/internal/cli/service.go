@@ -37,7 +37,8 @@ Description=Frapto Relay (local LLM gateway)
 After=network-online.target
 
 [Service]
-ExecStart={{q .Exe}} serve
+{{if .Home}}Environment={{q (print "FRAPTO_HOME=" .Home)}}
+{{end}}ExecStart={{q .Exe}} serve
 Restart=on-failure
 RestartSec=5
 
@@ -56,7 +57,12 @@ var launchdTmpl = template.Must(template.New("plist").Funcs(template.FuncMap{"x"
     <string>{{x .Exe}}</string>
     <string>serve</string>
   </array>
-  <key>RunAtLoad</key>
+{{if .Home}}  <key>EnvironmentVariables</key>
+  <dict>
+    <key>FRAPTO_HOME</key>
+    <string>{{x .Home}}</string>
+  </dict>
+{{end}}  <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <dict>
@@ -67,9 +73,9 @@ var launchdTmpl = template.Must(template.New("plist").Funcs(template.FuncMap{"x"
 </plist>
 `))
 
-// systemdQuote quotes a path for ExecStart (handles spaces, quotes, %).
+// systemdQuote quotes a value for ExecStart/Environment (spaces, quotes, %, $).
 func systemdQuote(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`)
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`, "\n", " ")
 	return `"` + r.Replace(s) + `"`
 }
 
@@ -92,7 +98,9 @@ func buildService(goos string) (serviceSpec, error) {
 	if err != nil {
 		return serviceSpec{}, err
 	}
-	data := map[string]string{"Exe": exe, "Label": launchdLabel}
+	// FRAPTO_HOME is forwarded. Other variables are not: keys referenced as
+	// env:VAR must also be set in the service manager's environment.
+	data := map[string]string{"Exe": exe, "Label": launchdLabel, "Home": os.Getenv("FRAPTO_HOME")}
 	var buf bytes.Buffer
 	switch goos {
 	case "linux":
@@ -147,7 +155,10 @@ func newServiceCmd() *cobra.Command {
 	install := &cobra.Command{
 		Use:   "install",
 		Short: "Install and start a systemd user unit (Linux) or LaunchAgent (macOS)",
-		Args:  cobra.NoArgs,
+		Long: "Install and start a per-user service. FRAPTO_HOME is forwarded to the unit when set.\n" +
+			"Keys referenced as env:VAR need VAR set in the service manager's environment too\n" +
+			"(systemctl --user set-environment, or launchctl setenv); prefer keychain: keys.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			spec, err := buildService(serviceGOOS)
 			if errors.Is(err, errUnsupportedService) {

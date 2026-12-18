@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,8 +27,9 @@ const configLockTimeout = 5 * time.Second
 // decoded without defaults, re-encoded, written via a temp file and rename,
 // and validated with config.Load; if validation fails the original bytes
 // are restored. A running relay picks the change up through hot reload.
-// Note: re-encoding drops comments and reorders keys.
-func editConfig(ctx context.Context, d paths.Dirs, fn func(c *config.Config) error) error {
+// Re-encoding drops comments and reorders keys, so the original is kept
+// as config.toml.bak (0600) and a notice is printed to notice.
+func editConfig(ctx context.Context, d paths.Dirs, notice io.Writer, fn func(c *config.Config) error) error {
 	if err := d.Ensure(); err != nil {
 		return err
 	}
@@ -56,6 +58,12 @@ func editConfig(ctx context.Context, d paths.Dirs, fn func(c *config.Config) err
 	}
 	if err := fn(&c); err != nil {
 		return err
+	}
+	if orig != nil {
+		if err := writeFileAtomic(path+".bak", orig); err != nil {
+			return fmt.Errorf("back up config: %w", err)
+		}
+		_, _ = fmt.Fprintf(notice, "note: comments in config.toml are not preserved; the previous file is saved as %s.bak\n", path)
 	}
 	var buf bytes.Buffer
 	if err := toml.NewEncoder(&buf).Encode(c); err != nil {
@@ -134,7 +142,7 @@ func newProviderAddCmd() *cobra.Command {
 			if key != "" {
 				p.Keys = []string{"keychain:" + key}
 			}
-			if err := editConfig(cmd.Context(), d, func(c *config.Config) error {
+			if err := editConfig(cmd.Context(), d, cmd.ErrOrStderr(), func(c *config.Config) error {
 				c.Providers = append(c.Providers, p)
 				return nil
 			}); err != nil {
@@ -198,7 +206,7 @@ func newProviderRmCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := editConfig(cmd.Context(), d, func(c *config.Config) error {
+			if err := editConfig(cmd.Context(), d, cmd.ErrOrStderr(), func(c *config.Config) error {
 				for i, p := range c.Providers {
 					if p.ID == args[0] {
 						c.Providers = append(c.Providers[:i], c.Providers[i+1:]...)

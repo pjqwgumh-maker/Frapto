@@ -96,6 +96,6 @@ func newUsageCmd() *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&since, "since", "7d", "how far back, e.g. 7d or 12h")
+	cmd.Flags().StringVar(&since, "since", "7d", "how far back: Nd or a Go duration (e.g. 7d, 12h); a running relay also accepts an RFC 3339 time")
 	return cmd
 }

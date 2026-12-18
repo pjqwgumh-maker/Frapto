@@ -6,9 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -23,8 +26,11 @@ const (
 	pollEvery = 100 * time.Millisecond
 )
 
+const rotateWait = 3 * time.Second
+
 // Replaced in tests.
 var (
+	rotateGOOS   = runtime.GOOS
 	spawnServe   = spawnServeProcess
 	stopProcess  = terminate
 	signalReload = sendReload
@@ -168,26 +174,56 @@ func newTokenCmd() *cobra.Command {
 			if !ok {
 				return fmt.Errorf("a new token is issued at every start: %w", discovery.ErrNotRunning)
 			}
-			cur, err := discovery.Read(d.DiscoveryFile())
+			if rotateGOOS == "windows" {
+				return errors.New("the running relay cannot reload its token on Windows; run `frapto-relay stop` (or `restart`), then rotate again")
+			}
+			prev, err := discovery.Read(d.DiscoveryFile())
 			if err != nil {
 				return err
 			}
-			if cur.PID != info.PID {
+			if prev.PID != info.PID {
 				return errors.New("relay.json changed while rotating; try again")
 			}
 			tok, err := discovery.NewToken()
 			if err != nil {
 				return err
 			}
-			cur.Token = tok
-			if err := discovery.Write(d.DiscoveryFile(), cur); err != nil {
+			next := prev
+			next.Token = tok
+			if err := discovery.Write(d.DiscoveryFile(), next); err != nil {
 				return err
 			}
-			if err := signalReload(cur.PID); err != nil {
-				return fmt.Errorf("token written but the relay was not told to reload: %w", err)
+			restore := func(cause error) error {
+				if err := discovery.Write(d.DiscoveryFile(), prev); err != nil {
+					return fmt.Errorf("%w; restoring relay.json also failed: %v", cause, err)
+				}
+				return fmt.Errorf("%w; relay.json restored, the old token stays valid", cause)
 			}
-			return report(cmd, map[string]any{"rotated": true, "pid": cur.PID},
+			if err := signalReload(prev.PID); err != nil {
+				return restore(fmt.Errorf("could not tell the relay to reload: %w", err))
+			}
+			if !waitFor(cmd.Context(), rotateWait, func() bool { return tokenAccepted(cmd.Context(), info.BaseURL, tok) }) {
+				return restore(fmt.Errorf("relay did not accept the new token within %s", rotateWait))
+			}
+			return report(cmd, map[string]any{"rotated": true, "pid": prev.PID},
 				"token rotated; clients reading relay.json pick up the new one")
 		}))
 	return cmd
+}
+
+// tokenAccepted reports whether the relay accepts tok on an authenticated endpoint.
+func tokenAccepted(ctx context.Context, baseURL, tok string) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/v1/models", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
 }
