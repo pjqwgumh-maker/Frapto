@@ -204,7 +204,7 @@ func TestUnknownModel(t *testing.T) {
 
 func openTarget(e *env, target string) {
 	for i := 0; i < e.cfg.Policy.BreakerFailures; i++ {
-		e.br.Report(target, chat.ClassServer)
+		e.br.Report(target, chat.ClassServer, false)
 	}
 }
 
@@ -257,13 +257,14 @@ func TestRouterHalfOpenProbeReleasedOnClientCancel(t *testing.T) {
 	require.Equal(t, health.BreakerHalfOpen, e.br.State("a/m"))
 
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(50*time.Millisecond, cancel)
+	time.AfterFunc(20*time.Millisecond, cancel)
 	_, err := e.r.Do(ctx, req("a/m")) // a is the half-open probe; the client cancels it
 	require.ErrorIs(t, err, context.Canceled)
 
 	// The probe slot was released, not leaked: the next request may probe.
 	require.Equal(t, health.BreakerHalfOpen, e.br.State("a/m"))
-	require.True(t, e.br.Allow("a/m"))
+	ok, probe := e.br.Allow("a/m")
+	require.True(t, ok && probe)
 }
 
 func TestRouterHalfOpenSuccessCloses(t *testing.T) {
@@ -286,7 +287,7 @@ func TestRouterHalfOpenProbeInFlightDefersTarget(t *testing.T) {
 	e.br = e.r.br
 	openTarget(e, "a/m")
 	now = now.Add(e.cfg.Policy.BreakerOpen.Duration + time.Second)
-	require.True(t, e.br.Allow("a/m")) // someone else holds the probe
+	_, _ = e.br.Allow("a/m") // someone else holds the probe
 	res, err := e.r.Do(context.Background(), req(""))
 	require.NoError(t, err)
 	require.Equal(t, "b/m", res.Target)
@@ -320,4 +321,64 @@ func TestQuotaExhaustedNextKey(t *testing.T) {
 	require.Equal(t, "a/m", res.Target)
 	require.Equal(t, []chat.ErrClass{chat.ClassQuotaExhausted, ""}, classes(res.Attempts))
 	require.Equal(t, 0, e.fake.Calls("b"))
+}
+
+// halfOpenHeldByOther returns an env where "a/m" is half-open and the probe is
+// held by someone else (not by the router under test).
+func halfOpenHeldByOther(t *testing.T, scripts map[string][]string, keys map[string][]string) *env {
+	t.Helper()
+	e := newEnv(t, scripts, keys, nil)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	e.r.br = health.NewBreaker(e.cfg.Policy, func() time.Time { return now })
+	e.br = e.r.br
+	openTarget(e, "a/m")
+	now = now.Add(e.cfg.Policy.BreakerOpen.Duration + time.Second)
+	ok, probe := e.br.Allow("a/m")
+	require.True(t, ok && probe)
+	return e
+}
+
+func requireProbeStillHeld(t *testing.T, e *env) {
+	t.Helper()
+	ok, probe := e.br.Allow("a/m")
+	require.False(t, ok || probe, "a request that does not own the probe must not release it")
+}
+
+func TestForcedAttemptCancelDoesNotReleaseOthersProbe(t *testing.T) {
+	e := halfOpenHeldByOther(t, map[string][]string{"a": {"ttft:5s"}}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	_, err := e.r.Do(ctx, req("a/m")) // forced: probe is held elsewhere
+	require.ErrorIs(t, err, context.Canceled)
+	requireProbeStillHeld(t, e)
+}
+
+func TestForcedAttemptRateLimitedDoesNotReleaseOthersProbe(t *testing.T) {
+	e := halfOpenHeldByOther(t, map[string][]string{"a": {"429"}}, nil)
+	_, err := e.r.Do(context.Background(), req("a/m"))
+	require.Error(t, err)
+	requireProbeStillHeld(t, e)
+	require.Equal(t, 1, e.fake.Calls("a"))
+}
+
+func TestForcedAttemptUnresolvableKeysDoNotReleaseOthersProbe(t *testing.T) {
+	e := halfOpenHeldByOther(t, nil, map[string][]string{"a": {"file:/nonexistent/frapto-key"}})
+	_, err := e.r.Do(context.Background(), req("a/m"))
+	require.Error(t, err)
+	requireProbeStillHeld(t, e)
+	require.Equal(t, 0, e.fake.Calls("a"))
+}
+
+func TestOwnerKeepsProbeThroughRateLimitThenReleases(t *testing.T) {
+	e := newEnv(t, map[string][]string{"a": {"429"}}, nil, nil)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	e.r.br = health.NewBreaker(e.cfg.Policy, func() time.Time { return now })
+	e.br = e.r.br
+	openTarget(e, "a/m")
+	now = now.Add(e.cfg.Policy.BreakerOpen.Duration + time.Second)
+	res, err := e.r.Do(context.Background(), req("")) // a probes, 429, falls back to b
+	require.NoError(t, err)
+	require.Equal(t, "b/m", res.Target)
+	ok, probe := e.br.Allow("a/m") // owner released when done with a
+	require.True(t, ok && probe)
 }

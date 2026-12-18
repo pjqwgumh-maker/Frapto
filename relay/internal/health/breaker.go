@@ -78,35 +78,41 @@ func (b *Breaker) State(target string) BreakerState {
 }
 
 // Allow reports whether a request may go to the target. A closed circuit
-// always allows. Once the open period has passed, exactly one caller gets true
-// (the half-open probe) until that probe is reported or released.
-func (b *Breaker) Allow(target string) bool {
+// allows with probe=false. Once the open period has passed, exactly one caller
+// gets ok=true, probe=true (it owns the half-open probe) until that owner
+// reports or releases it. Everyone else gets false.
+func (b *Breaker) Allow(target string) (ok, probe bool) {
 	if b == nil {
-		return true
+		return true, false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	c := b.c[target]
 	switch b.state(c) {
 	case BreakerClosed:
-		return true
+		return true, false
 	case BreakerHalfOpen:
 		if c.probing {
-			return false
+			return false, false
 		}
 		c.probing = true
-		return true
+		return true, true
 	default:
-		return false
+		return false, false
 	}
 }
 
-// Report records the outcome of an attempt; class "" is a success. Only
-// server and timeout count as failures. Any report ends a half-open probe: a
-// success closes the circuit, a failure reopens it, and any other class leaves
-// it half-open for the next probe. A success also closes an open circuit that
-// was tried anyway because every target was open.
-func (b *Breaker) Report(target string, class chat.ErrClass) {
+// Report records the outcome of an attempt; class "" is a success. probe says
+// whether the caller owns the half-open probe (from Allow). Only server and
+// timeout count as failures.
+//
+//   - Owner: a success closes the circuit, a failure reopens it. Any other
+//     class changes nothing: the owner keeps the probe until it finishes with
+//     the target (Release, or a later success/failure).
+//   - Not the owner (closed, or tried anyway while open or probe-held):
+//     failures count only while closed, never touch the probe; a success
+//     closes a tripped circuit.
+func (b *Breaker) Report(target string, class chat.ErrClass, probe bool) {
 	if b == nil {
 		return
 	}
@@ -120,16 +126,16 @@ func (b *Breaker) Report(target string, class chat.ErrClass) {
 			delete(b.c, target)
 		}
 	case chat.ClassServer, chat.ClassTimeout:
-		if c == nil {
-			c = &circuit{}
-			b.c[target] = c
-		}
-		if c.tripped() {
-			if c.probing || !now.Before(c.openUntil) { // failed probe: reopen
+		if c != nil && c.tripped() {
+			if probe {
 				c.probing = false
 				c.openUntil = now.Add(b.policy.BreakerOpen.Duration)
 			}
-			return // failures while open do not extend it
+			return // forced failures while open do not extend or reopen it
+		}
+		if c == nil {
+			c = &circuit{}
+			b.c[target] = c
 		}
 		cutoff := now.Add(-b.policy.BreakerWindow.Duration)
 		kept := c.failures[:0]
@@ -143,16 +149,12 @@ func (b *Breaker) Report(target string, class chat.ErrClass) {
 			c.failures = nil
 			c.openUntil = now.Add(b.policy.BreakerOpen.Duration)
 		}
-	default:
-		if c != nil {
-			c.probing = false
-		}
 	}
 }
 
-// Release ends a half-open probe without recording an outcome, e.g. when the
-// client cancelled. The circuit stays half-open so the next request probes
-// again. It is a no-op when no probe is in flight.
+// Release ends a half-open probe without recording an outcome. Only the
+// owner (Allow returned probe=true) may call it, e.g. after a client cancel.
+// The circuit stays half-open so the next request probes again.
 func (b *Breaker) Release(target string) {
 	if b == nil {
 		return
@@ -164,8 +166,8 @@ func (b *Breaker) Release(target string) {
 	}
 }
 
-// Snapshot returns the state of every target that has failures or a tripped
-// circuit.
+// Snapshot returns the state of every target the breaker has recorded a
+// failure for and not yet cleared by a success; targets never seen are absent.
 func (b *Breaker) Snapshot() map[string]BreakerState {
 	out := map[string]BreakerState{}
 	if b == nil {

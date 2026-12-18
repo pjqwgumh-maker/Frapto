@@ -102,16 +102,27 @@ targetLoop:
 			r.log.Warn("no adapter for provider type", "target", pt.name, "type", pt.provider.Type)
 			continue
 		}
-		if !pt.forced && !r.br.Allow(pt.name) {
-			// Another request holds the half-open probe. Like an open
-			// target, try this one last rather than never.
-			pt.forced = true
-			plan = append(plan, pt)
-			continue
+		owner := false // this request owns the half-open probe for pt
+		if !pt.forced {
+			var allowed bool
+			allowed, owner = r.br.Allow(pt.name)
+			if !allowed {
+				// Another request holds the half-open probe. Like an open
+				// target, try this one last rather than never.
+				pt.forced = true
+				plan = append(plan, pt)
+				continue
+			}
 		}
-		// A half-open probe taken by Allow must always be ended, even when no
-		// attempt reaches Report (key errors, client cancel).
-		releaseProbe := func() { r.br.Release(pt.name) }
+		// The owner must end the probe on every path out of this target, even
+		// when no attempt reaches a final Report (key errors, client cancel,
+		// non-failure classes). Only the owner ever releases.
+		releaseProbe := func() {
+			if owner {
+				r.br.Release(pt.name)
+				owner = false
+			}
+		}
 		ct := chat.Target{Provider: pt.provider, Model: pt.model}
 		for _, ref := range pt.keys {
 			key, keyName, err := r.secret(ref)
@@ -132,7 +143,8 @@ targetLoop:
 			if err == nil {
 				attempts = append(attempts, a)
 				r.tr.ReportSuccess(kid)
-				r.br.Report(pt.name, "")
+				r.br.Report(pt.name, "", owner)
+				owner = false
 				r.log.Info("attempt", "target", pt.name, "key", keyName, "class", "ok", "duration", a.Duration)
 				res := &Result{Route: route, Target: pt.name, Attempts: attempts, Response: resp}
 				if stream != nil {
@@ -157,15 +169,21 @@ targetLoop:
 			attempts = append(attempts, a)
 			last = ue
 			r.tr.ReportFailure(kid, ue)
-			r.br.Report(pt.name, ue.Class)
+			r.br.Report(pt.name, ue.Class, owner)
+			if ue.Class == chat.ClassServer || ue.Class == chat.ClassTimeout {
+				owner = false // the report reopened the circuit and ended the probe
+			}
 			r.log.Info("attempt", "target", pt.name, "key", keyName, "class", string(ue.Class), "status", ue.Status, "duration", a.Duration)
 			if dctx.Err() != nil {
+				releaseProbe()
 				return nil, failed()
 			}
 			switch ue.Class {
 			case chat.ClassBadRequest:
+				releaseProbe()
 				return nil, failed()
 			case chat.ClassContentFilter:
+				releaseProbe()
 				if c.Policy.OnContentFilter == "fallback" {
 					continue targetLoop
 				}
@@ -173,6 +191,7 @@ targetLoop:
 			case chat.ClassRateLimited, chat.ClassQuotaExhausted, chat.ClassAuth:
 				continue // next key on the same target
 			default: // server, timeout, context_length
+				releaseProbe()
 				continue targetLoop
 			}
 		}
