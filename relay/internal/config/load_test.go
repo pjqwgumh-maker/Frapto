@@ -59,6 +59,8 @@ func TestValidateRejects(t *testing.T) {
 		{"dup route", okProvider + "[[routes]]\nname=\"r\"\ntargets=[{model=\"a/x\"}]\n[[routes]]\nname=\"r\"\ntargets=[{model=\"a/x\"}]\n", "duplicate route name"},
 		{"bad duration", "[policy]\nttft_timeout=\"abc\"\n", "ttft_timeout"},
 		{"negative duration", "[policy]\nttft_timeout=\"-5s\"\n", "must be positive"},
+		{"negative breaker_failures", "[policy]\nbreaker_failures=-1\n", "policy.breaker_failures: must be positive"},
+		{"negative breaker_window", "[policy]\nbreaker_window=\"-1s\"\n", "policy.breaker_window: must be positive"},
 		{"openai no base_url", "[[providers]]\nid=\"a\"\ntype=\"openai-compat\"\n", "base_url is required"},
 	}
 	for _, tc := range cases {

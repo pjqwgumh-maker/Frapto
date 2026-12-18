@@ -233,4 +233,7 @@ func TestContentFilterDoesNotChangeKey(t *testing.T) {
 	if !tr.Available("p/k") {
 		t.Fatal("content_filter must not change key state")
 	}
+	if s, _ := tr.State("p/k"); s != StateOK {
+		t.Fatalf("state = %s, want ok", s)
+	}
 }

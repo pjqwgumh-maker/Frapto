@@ -8,11 +8,22 @@ import "strings"
 // quota or billing problem rather than a transient rate limit.
 func IsQuotaMessage(msg string) bool {
 	m := strings.ToLower(msg)
+	if strings.Contains(m, "insufficient_quota") || strings.Contains(m, "credit balance") {
+		return true
+	}
 	if strings.Contains(m, "quota") &&
 		(strings.Contains(m, "exceeded") || strings.Contains(m, "exhausted") || strings.Contains(m, "insufficient")) {
 		return true
 	}
-	return strings.Contains(m, "billing") || strings.Contains(m, "credit balance")
+	// "billing" alone also appears in transient rate-limit texts (e.g. a link
+	// to /account/billing), so require a hard-limit style phrase.
+	if strings.Contains(m, "billing") {
+		if strings.Contains(m, "hard limit") || strings.Contains(m, "not active") {
+			return true
+		}
+		return strings.Contains(m, "limit reached") && !strings.Contains(m, "rate limit")
+	}
+	return false
 }
 
 // IsContentFilterMessage reports whether an upstream message says the request

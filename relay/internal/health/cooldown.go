@@ -100,8 +100,9 @@ func (t *Tracker) ReportFailure(k KeyID, ue *chat.UpstreamError) {
 		e := t.entry(k)
 		e.invalid = true
 	case chat.ClassQuotaExhausted:
+		// Not counted in e.failures: the cooldown is a fixed daily reset, and a
+		// leftover count would inflate the 429 backoff once the quota returns.
 		e := t.entry(k)
-		e.failures++
 		now := t.now().UTC()
 		e.until = time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
 	case chat.ClassRateLimited:

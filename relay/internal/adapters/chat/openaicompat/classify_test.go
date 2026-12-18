@@ -46,6 +46,9 @@ func TestClassifyQuotaAndContentFilter(t *testing.T) {
 		{400, `{"error":{"code":"content_filter"}}`, chat.ClassContentFilter},
 		{403, `{"error":{"message":"blocked by content policy"}}`, chat.ClassContentFilter},
 		{403, `{"error":{"message":"invalid api key"}}`, chat.ClassAuth},
+		{403, `{"error":{"message":"your IP is blocked"}}`, chat.ClassAuth},
+		{403, `{"error":{"message":"account blocked"}}`, chat.ClassAuth},
+		{429, `{"error":{"message":"Rate limit reached for gpt-4. Visit https://platform.openai.com/account/billing to add a payment method"}}`, chat.ClassRateLimited},
 		{400, `{"error":{"message":"maximum context length, blocked"}}`, chat.ClassContextLength},
 	}
 	for _, c := range cases {

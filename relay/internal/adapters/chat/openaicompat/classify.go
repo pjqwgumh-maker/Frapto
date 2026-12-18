@@ -3,9 +3,14 @@ package openaicompat
 
 import (
 	"bytes"
+	"regexp"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
 )
+
+// authTerms marks 403 bodies that are about the caller (IP, account, key)
+// rather than the content, even if they contain words like "blocked".
+var authTerms = regexp.MustCompile(`(?i)\b(ip|account|api[ _-]?key)\b`)
 
 var contextLengthMarkers = [][]byte{
 	[]byte("context_length"),
@@ -22,7 +27,7 @@ func Classify(status int, body []byte) chat.ErrClass {
 		}
 		return chat.ClassRateLimited
 	case 403:
-		if chat.IsContentFilterMessage(string(body)) {
+		if chat.IsContentFilterMessage(string(body)) && !authTerms.Match(body) {
 			return chat.ClassContentFilter
 		}
 		return chat.ClassAuth

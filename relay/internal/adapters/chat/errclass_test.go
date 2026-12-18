@@ -15,10 +15,13 @@ func TestIsQuotaMessage(t *testing.T) {
 		"Your credit balance is too low",
 		"Billing hard limit reached",
 		"insufficient quota",
+		"Your account is not active, please check your billing details",
 	} {
 		require.True(t, IsQuotaMessage(m), m)
 	}
-	for _, m := range []string{"rate limit reached", "too many requests", "quota", "exceeded"} {
+	for _, m := range []string{"rate limit reached", "too many requests", "quota", "exceeded",
+		"Rate limit reached for gpt-4. Visit https://platform.openai.com/account/billing to add a payment method",
+		"Rate limit reached"} {
 		require.False(t, IsQuotaMessage(m), m)
 	}
 }
