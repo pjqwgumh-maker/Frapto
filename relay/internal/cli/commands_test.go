@@ -229,7 +229,11 @@ func TestServiceInstallDryRunLinux(t *testing.T) {
 	t.Setenv("FRAPTO_HOME", `/tmp/a b/100%$x"q`)
 	out, err = run(t, "", "service", "install", "--dry-run")
 	require.NoError(t, err)
-	require.Contains(t, out, `Environment="FRAPTO_HOME=/tmp/a b/100%%$$x\"q"`)
+	require.Contains(t, out, `Environment="FRAPTO_HOME=/tmp/a b/100%%$x\"q"`)
+
+	t.Setenv("FRAPTO_HOME", "/tmp/a\nb")
+	_, err = run(t, "", "service", "install", "--dry-run")
+	require.ErrorContains(t, err, "newline")
 
 	t.Setenv("FRAPTO_HOME", "")
 	out, err = run(t, "", "service", "install", "--dry-run")
@@ -353,9 +357,12 @@ func TestTokenRotateRollsBackWhenNotAccepted(t *testing.T) {
 	before, _ := os.ReadFile(d.DiscoveryFile())
 	old := signalReload
 	t.Cleanup(func() { signalReload = old })
-	signalReload = func(int) error { return nil } // relay never reloads
+	calls := 0
+	signalReload = func(int) error { calls++; return nil } // relay never reloads
 	_, err := run(t, "", "token", "rotate")
 	require.ErrorContains(t, err, "did not accept")
+	require.ErrorContains(t, err, "restart")
+	require.Equal(t, 2, calls)
 	after, _ := os.ReadFile(d.DiscoveryFile())
 	require.Equal(t, string(before), string(after))
 }

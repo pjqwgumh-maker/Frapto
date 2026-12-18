@@ -32,12 +32,12 @@ var (
 const systemdUnitName = "frapto-relay.service"
 const launchdLabel = "dev.frapto.relay"
 
-var systemdTmpl = template.Must(template.New("unit").Funcs(template.FuncMap{"q": systemdQuote}).Parse(`[Unit]
+var systemdTmpl = template.Must(template.New("unit").Funcs(template.FuncMap{"q": systemdQuote, "qe": systemdEnvQuote}).Parse(`[Unit]
 Description=Frapto Relay (local LLM gateway)
 After=network-online.target
 
 [Service]
-{{if .Home}}Environment={{q (print "FRAPTO_HOME=" .Home)}}
+{{if .Home}}Environment={{qe (print "FRAPTO_HOME=" .Home)}}
 {{end}}ExecStart={{q .Exe}} serve
 Restart=on-failure
 RestartSec=5
@@ -73,9 +73,15 @@ var launchdTmpl = template.Must(template.New("plist").Funcs(template.FuncMap{"x"
 </plist>
 `))
 
-// systemdQuote quotes a value for ExecStart/Environment (spaces, quotes, %, $).
+// systemdQuote quotes a value for ExecStart (\, ", % and $ are special there).
 func systemdQuote(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`, "\n", " ")
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`)
+	return `"` + r.Replace(s) + `"`
+}
+
+// systemdEnvQuote quotes a value for Environment= ($ is not expanded there).
+func systemdEnvQuote(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`)
 	return `"` + r.Replace(s) + `"`
 }
 
@@ -100,6 +106,9 @@ func buildService(goos string) (serviceSpec, error) {
 	}
 	// FRAPTO_HOME is forwarded. Other variables are not: keys referenced as
 	// env:VAR must also be set in the service manager's environment.
+	if strings.ContainsAny(exe+os.Getenv("FRAPTO_HOME"), "\r\n") {
+		return serviceSpec{}, errors.New("the executable path or FRAPTO_HOME contains a newline; cannot write a service unit")
+	}
 	data := map[string]string{"Exe": exe, "Label": launchdLabel, "Home": os.Getenv("FRAPTO_HOME")}
 	var buf bytes.Buffer
 	switch goos {

@@ -203,7 +203,9 @@ func newTokenCmd() *cobra.Command {
 				return restore(fmt.Errorf("could not tell the relay to reload: %w", err))
 			}
 			if !waitFor(cmd.Context(), rotateWait, func() bool { return tokenAccepted(cmd.Context(), info.BaseURL, tok) }) {
-				return restore(fmt.Errorf("relay did not accept the new token within %s", rotateWait))
+				err := restore(fmt.Errorf("relay did not accept the new token within %s", rotateWait))
+				_ = signalReload(prev.PID) // best effort: reload the restored token
+				return fmt.Errorf("%w; if clients fail, run `frapto-relay restart`", err)
 			}
 			return report(cmd, map[string]any{"rotated": true, "pid": prev.PID},
 				"token rotated; clients reading relay.json pick up the new one")
