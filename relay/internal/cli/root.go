@@ -26,7 +26,10 @@ func NewRootCmd() *cobra.Command {
 		SilenceErrors: true,
 	}
 	root.PersistentFlags().Bool("json", false, "print machine-readable JSON")
-	root.AddCommand(newVersionCmd(), newServeCmd(), newStatusCmd(), newKeyCmd(), newChatCmd(), newConfigCmd())
+	root.AddCommand(newVersionCmd(), newServeCmd(), newStatusCmd(), newKeyCmd(), newChatCmd(), newConfigCmd(),
+		newProviderCmd(), newRouteCmd(), newModelsCmd(), newLogsCmd(), newUsageCmd(),
+		newDoctorCmd(), newServiceCmd(), newTokenCmd())
+	root.AddCommand(newLifecycleCmds()...)
 	return root
 }
 

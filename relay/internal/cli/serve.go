@@ -12,7 +12,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -44,6 +46,9 @@ type ServeOptions struct {
 	ConfigPath string                // defaults to Dirs.ConfigFile()
 	Listen     string                // overrides server.listen in the config
 	Ready      chan<- discovery.Info // receives the discovery info once serving
+	// Reload, when it receives, makes the relay re-read its token from
+	// relay.json (serve wires SIGHUP to it; see `token rotate`).
+	Reload <-chan struct{}
 }
 
 // RunServe runs the relay until ctx is done, then shuts down gracefully,
@@ -108,9 +113,11 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	rt.SetCatalog(cat)
 	syncer := catalog.NewSyncer(db, reg, resolver, cat, log)
 	syncer.UseRecorder(recorder)
+	var curToken atomic.Pointer[string]
+	curToken.Store(&token)
 	port := ln.Addr().(*net.TCPAddr).Port
 	srv := &http.Server{
-		Handler:           server.New(server.Options{Token: token, Port: port, Store: cfgStore, Router: rt, Log: log, Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer}),
+		Handler:           server.New(server.Options{TokenSource: func() string { return *curToken.Load() }, Port: port, Store: cfgStore, Router: rt, Log: log, Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: streaming responses can be long.
 	}
@@ -180,6 +187,25 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		}
 	}()
 
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-o.Reload:
+				got, err := discovery.Read(o.Dirs.DiscoveryFile())
+				if err != nil || !strings.HasPrefix(got.Token, "frl_") {
+					log.Warn("token reload failed; keeping the current token")
+					continue
+				}
+				curToken.Store(&got.Token)
+				log.Info("token reloaded")
+			}
+		}
+	}()
+
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 	log.Info("frapto-relay serving", "base_url", info.BaseURL, "version", version.Version)
@@ -242,6 +268,7 @@ func newServeCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+			o.Reload = notifyReload(ctx)
 			return RunServe(ctx, o)
 		},
 	}

@@ -30,7 +30,11 @@ func writeAnthropicError(w http.ResponseWriter, status int, typ, msg string) {
 
 // tokenValid compares got with the Relay token in constant time.
 func (s *server) tokenValid(got string) bool {
-	return s.Token != "" && subtle.ConstantTimeCompare([]byte(got), []byte(s.Token)) == 1
+	tok := s.Token
+	if s.TokenSource != nil {
+		tok = s.TokenSource()
+	}
+	return tok != "" && subtle.ConstantTimeCompare([]byte(got), []byte(tok)) == 1
 }
 
 // requireMessagesToken accepts the token as a Bearer token or, as Anthropic

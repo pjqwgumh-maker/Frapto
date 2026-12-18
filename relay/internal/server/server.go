@@ -25,11 +25,14 @@ const MaxBodyBytes = 32 << 20
 
 // Options configures the HTTP handler.
 type Options struct {
-	Token  string
-	Port   int
-	Store  *config.Store
-	Router *router.Router
-	Log    *slog.Logger
+	Token string
+	// TokenSource, if set, returns the current token and takes precedence
+	// over Token (serve reloads it on SIGHUP after `token rotate`).
+	TokenSource func() string
+	Port        int
+	Store       *config.Store
+	Router      *router.Router
+	Log         *slog.Logger
 	// Recorder logs finished requests; nil disables recording.
 	Recorder *store.Recorder
 	// Models supplies synced provider models for /v1/models; nil lists none.
