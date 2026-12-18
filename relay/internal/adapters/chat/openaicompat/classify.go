@@ -17,8 +17,16 @@ var contextLengthMarkers = [][]byte{
 func Classify(status int, body []byte) chat.ErrClass {
 	switch status {
 	case 429:
+		if chat.IsQuotaMessage(string(body)) {
+			return chat.ClassQuotaExhausted
+		}
 		return chat.ClassRateLimited
-	case 401, 403:
+	case 403:
+		if chat.IsContentFilterMessage(string(body)) {
+			return chat.ClassContentFilter
+		}
+		return chat.ClassAuth
+	case 401:
 		return chat.ClassAuth
 	case 500, 502, 503, 504, 529:
 		return chat.ClassServer
@@ -30,6 +38,9 @@ func Classify(status int, body []byte) chat.ErrClass {
 				return chat.ClassContextLength
 			}
 		}
+	}
+	if status == 400 && chat.IsContentFilterMessage(string(body)) {
+		return chat.ClassContentFilter
 	}
 	if status >= 400 && status < 500 {
 		return chat.ClassBadRequest

@@ -17,12 +17,14 @@ type ErrClass string
 
 // Error classes (spec §5.6).
 const (
-	ClassRateLimited   ErrClass = "rate_limited"
-	ClassAuth          ErrClass = "auth"
-	ClassServer        ErrClass = "server"
-	ClassTimeout       ErrClass = "timeout"
-	ClassContextLength ErrClass = "context_length"
-	ClassBadRequest    ErrClass = "bad_request"
+	ClassRateLimited    ErrClass = "rate_limited"
+	ClassAuth           ErrClass = "auth"
+	ClassServer         ErrClass = "server"
+	ClassTimeout        ErrClass = "timeout"
+	ClassContextLength  ErrClass = "context_length"
+	ClassBadRequest     ErrClass = "bad_request"
+	ClassQuotaExhausted ErrClass = "quota_exhausted"
+	ClassContentFilter  ErrClass = "content_filter"
 )
 
 // MaxMessageLen is the maximum length, in characters, of UpstreamError.Message.

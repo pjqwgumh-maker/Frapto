@@ -100,6 +100,23 @@
         },
         "request_deadline": {
           "$ref": "#/$defs/Duration"
+        },
+        "breaker_failures": {
+          "type": "integer",
+          "description": "Failures within breaker_window that open the circuit"
+        },
+        "breaker_window": {
+          "$ref": "#/$defs/Duration"
+        },
+        "breaker_open": {
+          "$ref": "#/$defs/Duration"
+        },
+        "on_content_filter": {
+          "type": "string",
+          "enum": [
+            "fail",
+            "fallback"
+          ]
         }
       },
       "additionalProperties": false,
@@ -114,6 +131,8 @@
           "type": "string",
           "enum": [
             "openai-compat",
+            "anthropic",
+            "gemini",
             "fake"
           ]
         },

@@ -99,6 +99,11 @@ func (t *Tracker) ReportFailure(k KeyID, ue *chat.UpstreamError) {
 	case chat.ClassAuth:
 		e := t.entry(k)
 		e.invalid = true
+	case chat.ClassQuotaExhausted:
+		e := t.entry(k)
+		e.failures++
+		now := t.now().UTC()
+		e.until = time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
 	case chat.ClassRateLimited:
 		e := t.entry(k)
 		e.failures++

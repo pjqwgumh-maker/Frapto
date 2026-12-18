@@ -49,7 +49,7 @@ func TestValidateRejects(t *testing.T) {
 		{"no slash", okProvider + "[[routes]]\nname=\"r\"\ntargets=[{model=\"x\"}]\n", "must be provider/model"},
 		{"version", "version = 2\n", "unsupported config version 2"},
 		{"defaults route", "[defaults]\nchat=\"zzz\"\n", "defaults.chat: unknown route"},
-		{"anthropic", "[[providers]]\nid=\"c\"\ntype=\"anthropic\"\n", "not supported yet"},
+		{"unknown type", "[[providers]]\nid=\"c\"\ntype=\"bogus\"\n", "not supported yet"},
 		{"strategy", okProvider + "[[routes]]\nname=\"r\"\nstrategy=\"round-robin\"\ntargets=[{model=\"a/x\"}]\n", "1b"},
 		{"unknown key", "[server]\nlisten=\"127.0.0.1:1\"\nbogus=1\n", "unknown config key server.bogus"},
 		{"unknown target key", okProvider + "[[routes]]\nname=\"r\"\ntargets=[{model=\"a/x\", only_if=\"offline\"}]\n", "unknown config key"},
@@ -82,4 +82,29 @@ func TestSchemaUpToDate(t *testing.T) {
 	want, err := os.ReadFile("../../../spec/config.schema.json")
 	require.NoError(t, err)
 	require.Equal(t, string(want), string(got))
+}
+
+func TestPolicyBreakerDefaults(t *testing.T) {
+	c, err := Parse([]byte(""))
+	require.NoError(t, err)
+	require.Equal(t, 5, c.Policy.BreakerFailures)
+	require.Equal(t, 60*time.Second, c.Policy.BreakerWindow.Duration)
+	require.Equal(t, 60*time.Second, c.Policy.BreakerOpen.Duration)
+	require.Equal(t, "fail", c.Policy.OnContentFilter)
+}
+
+func TestValidateOnContentFilter(t *testing.T) {
+	c, err := Parse([]byte("[policy]\non_content_filter = \"fallback\"\n"))
+	require.NoError(t, err)
+	require.Equal(t, "fallback", c.Policy.OnContentFilter)
+	_, err = Parse([]byte("[policy]\non_content_filter = \"retry\"\n"))
+	require.ErrorContains(t, err, "policy.on_content_filter")
+}
+
+func TestAcceptsAnthropicAndGemini(t *testing.T) {
+	c, err := Parse([]byte("[[providers]]\nid = \"a\"\ntype = \"anthropic\"\n[[providers]]\nid = \"g\"\ntype = \"gemini\"\n"))
+	require.NoError(t, err)
+	require.Len(t, c.Providers, 2)
+	_, err = Parse([]byte("[[providers]]\nid = \"x\"\ntype = \"bogus\"\n"))
+	require.ErrorContains(t, err, "not supported yet")
 }

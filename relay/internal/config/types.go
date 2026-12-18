@@ -31,7 +31,7 @@ type Server struct {
 // Provider is an upstream service with its credential references.
 type Provider struct {
 	ID       string            `toml:"id"`
-	Type     string            `toml:"type" jsonschema:"enum=openai-compat,enum=fake"`
+	Type     string            `toml:"type" jsonschema:"enum=openai-compat,enum=anthropic,enum=gemini,enum=fake"`
 	BaseURL  string            `toml:"base_url,omitempty"`
 	Category string            `toml:"category,omitempty" jsonschema:"enum=chat,enum=search,enum=image,enum=video"`
 	Keys     []string          `toml:"keys,omitempty" jsonschema:"description=Secret references: keychain:<name>, env:<VAR> or file:<path>"`
@@ -75,6 +75,10 @@ type Policy struct {
 	StreamIdleTimeout Duration `toml:"stream_idle_timeout,omitempty"`
 	ConnectTimeout    Duration `toml:"connect_timeout,omitempty"`
 	RequestDeadline   Duration `toml:"request_deadline,omitempty"`
+	BreakerFailures   int      `toml:"breaker_failures,omitempty" jsonschema:"description=Failures within breaker_window that open the circuit"`
+	BreakerWindow     Duration `toml:"breaker_window,omitempty"`
+	BreakerOpen       Duration `toml:"breaker_open,omitempty"`
+	OnContentFilter   string   `toml:"on_content_filter,omitempty" jsonschema:"enum=fail,enum=fallback"`
 }
 
 // Duration is a time.Duration written as a string such as "30s" in TOML.

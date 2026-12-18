@@ -34,3 +34,21 @@ func TestClassify(t *testing.T) {
 		require.Equal(t, c.want, Classify(c.status, []byte(c.body)), "status %d body %q", c.status, c.body)
 	}
 }
+
+func TestClassifyQuotaAndContentFilter(t *testing.T) {
+	cases := []struct {
+		status int
+		body   string
+		want   chat.ErrClass
+	}{
+		{429, `{"error":{"message":"You exceeded your current quota"}}`, chat.ClassQuotaExhausted},
+		{429, `{"error":{"message":"rate limit"}}`, chat.ClassRateLimited},
+		{400, `{"error":{"code":"content_filter"}}`, chat.ClassContentFilter},
+		{403, `{"error":{"message":"blocked by content policy"}}`, chat.ClassContentFilter},
+		{403, `{"error":{"message":"invalid api key"}}`, chat.ClassAuth},
+		{400, `{"error":{"message":"maximum context length, blocked"}}`, chat.ClassContextLength},
+	}
+	for _, c := range cases {
+		require.Equal(t, c.want, Classify(c.status, []byte(c.body)), "status %d body %q", c.status, c.body)
+	}
+}

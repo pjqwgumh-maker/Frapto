@@ -216,3 +216,21 @@ func TestResetInvalid(t *testing.T) {
 		t.Fatalf("cooldown changed: %v", got)
 	}
 }
+
+func TestQuotaCoolsUntilUTCMidnight(t *testing.T) {
+	tr, c := newTestTracker()
+	c.t = time.Date(2026, 12, 19, 15, 0, 0, 0, time.UTC)
+	tr.ReportFailure("p/k", &chat.UpstreamError{Class: chat.ClassQuotaExhausted, Status: 429})
+	until := untilOf(t, tr, "p/k")
+	if want := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC); !until.Equal(want) {
+		t.Fatalf("until = %v, want %v (not capped by CooldownMax)", until, want)
+	}
+}
+
+func TestContentFilterDoesNotChangeKey(t *testing.T) {
+	tr, _ := newTestTracker()
+	tr.ReportFailure("p/k", &chat.UpstreamError{Class: chat.ClassContentFilter, Status: 400})
+	if !tr.Available("p/k") {
+		t.Fatal("content_filter must not change key state")
+	}
+}

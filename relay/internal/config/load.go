@@ -79,6 +79,14 @@ func (c *Config) ApplyDefaults() {
 	def(&c.Policy.StreamIdleTimeout, 60*time.Second)
 	def(&c.Policy.ConnectTimeout, 10*time.Second)
 	def(&c.Policy.RequestDeadline, 10*time.Minute)
+	def(&c.Policy.BreakerWindow, 60*time.Second)
+	def(&c.Policy.BreakerOpen, 60*time.Second)
+	if c.Policy.BreakerFailures == 0 {
+		c.Policy.BreakerFailures = 5
+	}
+	if c.Policy.OnContentFilter == "" {
+		c.Policy.OnContentFilter = "fail"
+	}
 }
 
 var categories = map[string]bool{"chat": true, "search": true, "image": true, "video": true}
@@ -108,7 +116,7 @@ func (c *Config) Validate() error {
 			if p.BaseURL == "" {
 				add("providers[%d].base_url is required for openai-compat", i)
 			}
-		case "fake":
+		case "anthropic", "gemini", "fake":
 		default:
 			add("providers[%d].type %q: not supported yet", i, p.Type)
 		}
@@ -160,10 +168,17 @@ func (c *Config) Validate() error {
 		"cooldown_429_base": c.Policy.Cooldown429Base, "cooldown_max": c.Policy.CooldownMax,
 		"ttft_timeout": c.Policy.TTFTTimeout, "stream_idle_timeout": c.Policy.StreamIdleTimeout,
 		"connect_timeout": c.Policy.ConnectTimeout, "request_deadline": c.Policy.RequestDeadline,
+		"breaker_window": c.Policy.BreakerWindow, "breaker_open": c.Policy.BreakerOpen,
 	} {
 		if d.Duration <= 0 {
 			add("policy.%s: must be positive", name)
 		}
+	}
+	if c.Policy.BreakerFailures <= 0 {
+		add("policy.breaker_failures: must be positive")
+	}
+	if c.Policy.OnContentFilter != "fail" && c.Policy.OnContentFilter != "fallback" {
+		add("policy.on_content_filter %q: must be \"fail\" or \"fallback\"", c.Policy.OnContentFilter)
 	}
 	return errors.Join(errs...)
 }
