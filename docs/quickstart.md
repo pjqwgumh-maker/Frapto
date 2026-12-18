@@ -6,12 +6,44 @@ Frapto Relay is a local OpenAI-compatible gateway that falls back along a route 
 - **Check provider terms.** Make sure your use of Groq, Gemini and any other provider complies with that provider's terms of service (for example free-tier limits and rules about using multiple keys or accounts).
 - Never paste real API keys into config files or docs. Keys live in the OS keychain (`keychain:<name>`), an environment variable (`env:<VAR>`) or a file (`file:<path>`).
 
-## 1. Install (from source)
+## 1. Install
+
+Pick one. Homebrew and Scoop work once the tap/bucket repositories are published.
 
 ```sh
+# macOS / Linux: install script (verifies SHA256 against checksums.txt; installs to ~/.local/bin, no sudo)
+curl -fsSL https://raw.githubusercontent.com/pjqwgumh-maker/frapto/main/scripts/install.sh | sh
+# FRAPTO_INSTALL_DIR=/some/dir chooses another directory
+
+# Homebrew
+brew install --cask pjqwgumh-maker/tap/frapto-relay
+
+# Windows: Scoop
+scoop bucket add frapto https://github.com/pjqwgumh-maker/scoop-bucket
+scoop install frapto-relay
+
+# From source (Go 1.24+)
 go install github.com/pjqwgumh-maker/frapto/relay/cmd/frapto-relay@latest
+
 frapto-relay version
 ```
+
+`.deb` / `.rpm` packages and plain archives are on the GitHub Releases page.
+
+### Verify a release (optional)
+
+`checksums.txt` is signed with Sigstore cosign (keyless, from the release workflow). Download `checksums.txt`, `checksums.txt.sig`, `checksums.txt.pem` and your archive, then:
+
+```sh
+cosign verify-blob \
+  --certificate checksums.txt.pem --signature checksums.txt.sig \
+  --certificate-identity-regexp '^https://github.com/pjqwgumh-maker/frapto/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+```
+
+Binaries are not code-signed or notarized during the v0.x preview.
 
 ## 2. Store your keys
 
@@ -73,6 +105,14 @@ Use the `base_url` from `relay.json` (normally `http://127.0.0.1:4141/v1`; the p
 
 - **Open WebUI:** Settings > Connections > OpenAI API: set the URL and key above.
 - **Continue:** in `config.yaml`, add a model with `provider: openai`, `apiBase: http://127.0.0.1:4141/v1`, `apiKey: <token from relay.json>`, `model: fast`.
+- **Claude Code:** Relay also serves the Anthropic Messages API (`/v1/messages`). Point Claude Code at it (no `/v1` suffix) and use a route name as the model:
+
+  ```sh
+  export ANTHROPIC_BASE_URL=http://127.0.0.1:4141
+  export ANTHROPIC_API_KEY=<token from relay.json>
+  export ANTHROPIC_MODEL=fast
+  claude
+  ```
 
 ---
 
@@ -84,12 +124,44 @@ Frapto Relay は、ローカルで動く OpenAI 互換ゲートウェイです�
 - **利用規約の確認。** Groq や Gemini などの利用規約（無料枠の上限、複数キー・複数アカウントの扱いなど）に沿った使い方かどうかは、各自で確認してください。
 - 実際のキーを設定ファイルやドキュメントに貼らないでください。キーは OS のキーチェーン（`keychain:<name>`）、環境変数（`env:<VAR>`）、ファイル（`file:<path>`）で参照します。
 
-## 1. インストール（ソースから）
+## 1. インストール
+
+どれか一つを選びます。Homebrew と Scoop は、タップ／バケットのリポジトリが公開されてから使えます。
 
 ```sh
+# macOS / Linux: インストールスクリプト（checksums.txt で SHA256 を検証し、~/.local/bin に置きます。sudo は使いません）
+curl -fsSL https://raw.githubusercontent.com/pjqwgumh-maker/frapto/main/scripts/install.sh | sh
+# 別のディレクトリに置くときは FRAPTO_INSTALL_DIR=/some/dir
+
+# Homebrew
+brew install --cask pjqwgumh-maker/tap/frapto-relay
+
+# Windows: Scoop
+scoop bucket add frapto https://github.com/pjqwgumh-maker/scoop-bucket
+scoop install frapto-relay
+
+# ソースから（Go 1.24 以上）
 go install github.com/pjqwgumh-maker/frapto/relay/cmd/frapto-relay@latest
+
 frapto-relay version
 ```
+
+`.deb` / `.rpm` パッケージとアーカイブは GitHub Releases のページにあります。
+
+### リリースの検証（任意）
+
+`checksums.txt` には Sigstore cosign の署名（リリース用ワークフローによるキーレス署名）が付いています。`checksums.txt`、`checksums.txt.sig`、`checksums.txt.pem` とアーカイブをダウンロードして、次を実行します。
+
+```sh
+cosign verify-blob \
+  --certificate checksums.txt.pem --signature checksums.txt.sig \
+  --certificate-identity-regexp '^https://github.com/pjqwgumh-maker/frapto/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+```
+
+v0.x プレビューの間、バイナリのコード署名と公証はしていません。
 
 ## 2. キーを保存する
 
@@ -151,3 +223,11 @@ URL は `relay.json` の `base_url`（通常 `http://127.0.0.1:4141/v1`。4141 �
 
 - **Open WebUI:** 設定 > 接続 > OpenAI API に上記の URL とキーを入力。
 - **Continue:** `config.yaml` にモデルを追加し、`provider: openai`、`apiBase: http://127.0.0.1:4141/v1`、`apiKey: <relay.json の token>`、`model: fast` を指定。
+- **Claude Code:** Relay は Anthropic Messages API（`/v1/messages`）にも対応しています。Claude Code の接続先を Relay にし（`/v1` は付けない）、モデルにルート名を指定します。
+
+  ```sh
+  export ANTHROPIC_BASE_URL=http://127.0.0.1:4141
+  export ANTHROPIC_API_KEY=<relay.json の token>
+  export ANTHROPIC_MODEL=fast
+  claude
+  ```

@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: Apache-2.0
+# GoReleaser v2 configuration for frapto-relay.
+# Validate: goreleaser check
+version: 2
+
+project_name: frapto-relay
+
+before:
+  hooks:
+    - sh -c "cd relay && go mod download"
+
+builds:
+  - id: frapto-relay
+    dir: relay
+    main: ./cmd/frapto-relay
+    binary: frapto-relay
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/pjqwgumh-maker/frapto/relay/internal/version.Version={{.Version}}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: default
+    ids: [frapto-relay]
+    # No version in the name so that scripts/install.sh can use
+    # releases/latest/download/<name>.
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+# Keyless Sigstore signature of checksums.txt using the GitHub Actions OIDC
+# token (free; spec D5). Verify with cosign verify-blob (see README).
+signs:
+  - id: cosign
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sig"
+    certificate: "${artifact}.pem"
+    args:
+      - sign-blob
+      - "--output-signature=${signature}"
+      - "--output-certificate=${certificate}"
+      - "${artifact}"
+      - "--yes"
+
+nfpms:
+  - id: packages
+    ids: [frapto-relay]
+    package_name: frapto-relay
+    file_name_template: "{{ .ConventionalFileName }}"
+    vendor: Frapto
+    homepage: https://github.com/pjqwgumh-maker/frapto
+    maintainer: Frapto maintainers <noreply@github.com>
+    description: Local OpenAI- and Anthropic-compatible LLM gateway with automatic fallback.
+    license: Apache-2.0
+    formats: [deb, rpm]
+    bindir: /usr/bin
+
+# The tap/bucket repositories may not exist yet: publishing is skipped unless
+# TAP_GITHUB_TOKEN is non-empty, and is "auto" (skipped for prereleases) then.
+# Homebrew: GoReleaser v2.10+ replaces the deprecated `brews` with casks.
+homebrew_casks:
+  - name: frapto-relay
+    ids: [default]
+    repository:
+      owner: pjqwgumh-maker
+      name: homebrew-tap
+      token: '{{ envOrDefault "TAP_GITHUB_TOKEN" "" }}'
+    directory: Casks
+    homepage: https://github.com/pjqwgumh-maker/frapto
+    description: Local OpenAI- and Anthropic-compatible LLM gateway with automatic fallback.
+    license: Apache-2.0
+    skip_upload: '{{ if ne (envOrDefault "TAP_GITHUB_TOKEN" "") "" }}auto{{ else }}true{{ end }}'
+    hooks:
+      post:
+        # The binary is not notarized before v1.0 (spec D5); clear the
+        # quarantine flag so macOS does not block the CLI.
+        install: |
+          if OS.mac?
+            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/frapto-relay"]
+          end
+
+scoops:
+  - name: frapto-relay
+    ids: [default]
+    repository:
+      owner: pjqwgumh-maker
+      name: scoop-bucket
+      token: '{{ envOrDefault "TAP_GITHUB_TOKEN" "" }}'
+    homepage: https://github.com/pjqwgumh-maker/frapto
+    description: Local OpenAI- and Anthropic-compatible LLM gateway with automatic fallback.
+    license: Apache-2.0
+    skip_upload: '{{ if ne (envOrDefault "TAP_GITHUB_TOKEN" "") "" }}auto{{ else }}true{{ end }}'
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+
+release:
+  github:
+    owner: pjqwgumh-maker
+    name: frapto
+  prerelease: auto
