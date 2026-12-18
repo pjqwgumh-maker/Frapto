@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+package router
+
+import (
+	"strings"
+
+	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
+)
+
+// plannedTarget is one target with the keys to try on it, in order.
+type plannedTarget struct {
+	name     string // "provider/model"
+	provider *config.Provider
+	model    string   // model name sent upstream (provider prefix removed)
+	keys     []string // config key references; [""] for a keyless provider
+}
+
+func keyID(providerID, ref string) health.KeyID {
+	return health.KeyID(providerID + "/" + ref)
+}
+
+// buildPlan orders targets and keys (spec §5.5). Keys are rotated
+// round-robin, starting one further along per target. Targets with no
+// available key go last and then try their cooling keys too.
+func buildPlan(c *config.Config, targets []config.Target, tr *health.Tracker, rr uint64) []plannedTarget {
+	var ready, deferred []plannedTarget
+	for i, t := range targets {
+		pid, model, ok := strings.Cut(t.Model, "/")
+		if !ok {
+			continue
+		}
+		p, ok := c.Provider(pid)
+		if !ok {
+			continue
+		}
+		keys := p.Keys
+		if len(keys) == 0 {
+			keys = []string{""}
+		}
+		start := int((rr + uint64(i)) % uint64(len(keys)))
+		rotated := append(append([]string(nil), keys[start:]...), keys[:start]...)
+		var avail []string
+		for _, k := range rotated {
+			if tr.Available(keyID(p.ID, k)) {
+				avail = append(avail, k)
+			}
+		}
+		pt := plannedTarget{name: t.Model, provider: p, model: model}
+		if len(avail) == 0 {
+			pt.keys = rotated
+			deferred = append(deferred, pt)
+			continue
+		}
+		pt.keys = avail
+		ready = append(ready, pt)
+	}
+	return append(ready, deferred...)
+}

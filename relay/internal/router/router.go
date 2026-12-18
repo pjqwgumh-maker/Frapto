@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+package router
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync/atomic"
+	"time"
+
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/ir"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
+)
+
+// Attempt records one upstream call.
+type Attempt struct {
+	Target   string        // "groq/llama-3.3-70b-versatile"
+	KeyName  string        // the key Ref's Name, never its value
+	Class    chat.ErrClass // "" on success
+	Duration time.Duration
+}
+
+// Result is a successful routing outcome.
+type Result struct {
+	Route    string // route name; "" for a direct model
+	Target   string // the target that succeeded
+	Attempts []Attempt
+	Response *ir.ChatResponse // non-streaming
+	Stream   ir.ChunkStream   // streaming (first chunk already fetched)
+}
+
+// AllFailedError is returned when no attempt succeeded.
+type AllFailedError struct {
+	Attempts []Attempt
+	Last     *chat.UpstreamError
+}
+
+func (e *AllFailedError) Error() string {
+	if e.Last == nil {
+		return fmt.Sprintf("all %d attempts failed", len(e.Attempts))
+	}
+	return fmt.Sprintf("all %d attempts failed; last: %v", len(e.Attempts), e.Last)
+}
+
+// Router runs requests against the configured routes.
+type Router struct {
+	store *config.Store
+	reg   *chat.Registry
+	res   *secrets.Resolver
+	tr    *health.Tracker
+	log   *slog.Logger
+	rr    atomic.Uint64
+}
+
+// New returns a Router.
+func New(s *config.Store, reg *chat.Registry, res *secrets.Resolver, tr *health.Tracker, log *slog.Logger) *Router {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Router{store: s, reg: reg, res: res, tr: tr, log: log}
+}
+
+// Do resolves req.Model and tries targets in order until one succeeds.
+func (r *Router) Do(ctx context.Context, req ir.ChatRequest) (*Result, error) {
+	c := r.store.Current() // one immutable snapshot per call
+	resn, err := Resolve(c, req.Model)
+	if err != nil {
+		return nil, err
+	}
+	targets := resn.Targets
+	if !resn.AllowFallback && len(targets) > 1 {
+		targets = targets[:1]
+	}
+	plan := buildPlan(c, targets, r.tr, r.rr.Add(1)-1)
+
+	route := ""
+	if resn.Route != nil {
+		route = resn.Route.Name
+	}
+	dctx, cancel := context.WithTimeout(ctx, c.Policy.RequestDeadline.Duration)
+	keepCtx := false
+	defer func() {
+		if !keepCtx {
+			cancel()
+		}
+	}()
+
+	var attempts []Attempt
+	var last *chat.UpstreamError
+	failed := func() error { return &AllFailedError{Attempts: attempts, Last: last} }
+
+targetLoop:
+	for _, pt := range plan {
+		ad, ok := r.reg.For(pt.provider.Type)
+		if !ok {
+			r.log.Warn("no adapter for provider type", "target", pt.name, "type", pt.provider.Type)
+			continue
+		}
+		ct := chat.Target{Provider: pt.provider, Model: pt.model}
+		for _, ref := range pt.keys {
+			key, keyName, err := r.secret(ref)
+			if err != nil {
+				r.log.Warn("cannot resolve key", "target", pt.name, "key", keyName, "err", err)
+				continue
+			}
+			start := time.Now()
+			var resp *ir.ChatResponse
+			var stream ir.ChunkStream
+			if req.Stream {
+				stream, err = ad.ChatStream(dctx, ct, key, req)
+			} else {
+				resp, err = ad.Chat(dctx, ct, key, req)
+			}
+			a := Attempt{Target: pt.name, KeyName: keyName, Duration: time.Since(start)}
+			kid := keyID(pt.provider.ID, ref)
+			if err == nil {
+				attempts = append(attempts, a)
+				r.tr.ReportSuccess(kid)
+				r.log.Info("attempt", "target", pt.name, "key", keyName, "class", "ok", "duration", a.Duration)
+				res := &Result{Route: route, Target: pt.name, Attempts: attempts, Response: resp}
+				if stream != nil {
+					keepCtx = true
+					res.Stream = &cancelStream{ChunkStream: stream, cancel: cancel}
+				}
+				return res, nil
+			}
+			if ctx.Err() != nil { // client went away: not the key's fault
+				return nil, ctx.Err()
+			}
+			var ue *chat.UpstreamError
+			if !errors.As(err, &ue) {
+				if dctx.Err() != nil {
+					ue = &chat.UpstreamError{Class: chat.ClassTimeout, Message: "request deadline exceeded"}
+				} else {
+					ue = &chat.UpstreamError{Class: chat.ClassServer, Message: chat.TruncateMessage(err.Error())}
+				}
+			}
+			a.Class = ue.Class
+			attempts = append(attempts, a)
+			last = ue
+			r.tr.ReportFailure(kid, ue)
+			r.log.Info("attempt", "target", pt.name, "key", keyName, "class", string(ue.Class), "status", ue.Status, "duration", a.Duration)
+			if dctx.Err() != nil {
+				return nil, failed()
+			}
+			switch ue.Class {
+			case chat.ClassBadRequest:
+				return nil, failed()
+			case chat.ClassRateLimited, chat.ClassAuth:
+				continue // next key on the same target
+			default: // server, timeout, context_length
+				continue targetLoop
+			}
+		}
+	}
+	return nil, failed()
+}
+
+func (r *Router) secret(ref string) (secrets.Secret, string, error) {
+	if ref == "" {
+		return secrets.Secret{}, "", nil
+	}
+	pr, err := secrets.ParseRef(ref)
+	if err != nil {
+		return secrets.Secret{}, "", err
+	}
+	s, err := r.res.Resolve(pr)
+	return s, pr.Name, err
+}
+
+// cancelStream releases the request deadline context when closed.
+type cancelStream struct {
+	ir.ChunkStream
+	cancel context.CancelFunc
+}
+
+func (s *cancelStream) Close() error {
+	err := s.ChunkStream.Close()
+	s.cancel()
+	return err
+}
