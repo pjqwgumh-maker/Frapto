@@ -160,7 +160,7 @@
             "type": "string"
           },
           "type": "object",
-          "description": "Extra request headers. A value may be a keychain:/env:/file: reference; Authorization and x-api-key and x-goog-api-key must be one."
+          "description": "Extra request headers. Any value of the form keychain:\u003cname\u003e or env:\u003cVAR\u003e or file:\u003cpath\u003e is treated as a secret reference and resolved per request; Authorization and x-api-key and x-goog-api-key must be one."
         },
         "fake": {
           "$ref": "#/$defs/FakeSpec"

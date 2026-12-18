@@ -378,6 +378,8 @@ Phase 1 で実装するアダプター:
 | `bad_request` | その他の 400（スキーマ不正など） | なし | **フォールバックしない**。クライアントのバグをモデルの切り替えで隠さないため |
 | `content_filter` | セーフティによるブロック | なし | 設定 `on_content_filter = "fail" \| "fallback"`（デフォルト: `fail`） |
 
+**Router-local classes (not upstream errors)**: `key_unavailable` means the key reference, or a secret reference in a header value, could not be resolved. `no_adapter` means no adapter is registered for the provider type. The router records each as an Attempt, then moves on to the next key or target. These classes are never reported to the key tracker or the circuit breaker. They can appear in the `X-Frapto-Fallback-Reason` header, in the `attempts` list of a 503, and in the logs.
+
 **サーキットブレーカー**: ターゲット（プロバイダー + モデル）単位。60 秒間に 5 回失敗すると open（60 秒）→ half-open で 1 リクエストだけ試す → 成功すれば closed に戻る。
 
 ### 5.7 ストリーミングとフォールバック

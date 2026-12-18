@@ -138,7 +138,7 @@ targetLoop:
 				owner = false
 			}
 		}
-		prov, err := r.withHeaders(pt.provider)
+		prov, err := chat.ResolveHeaders(r.res, pt.provider)
 		if err != nil {
 			r.log.Warn("cannot resolve header secret", "target", pt.name, "err", err)
 			last = &chat.UpstreamError{Class: ClassKeyUnavailable, Message: "a header secret could not be resolved"}
@@ -225,38 +225,6 @@ targetLoop:
 		releaseProbe() // no key produced a report (e.g. unresolvable keys)
 	}
 	return nil, failed()
-}
-
-// withHeaders returns p with secret references in header values resolved.
-// p itself (part of the immutable config snapshot) is not modified.
-func (r *Router) withHeaders(p *config.Provider) (*config.Provider, error) {
-	var out map[string]string
-	for k, v := range p.Headers {
-		if !config.IsSecretRef(v) {
-			continue
-		}
-		if out == nil {
-			out = make(map[string]string, len(p.Headers))
-			for k2, v2 := range p.Headers {
-				out[k2] = v2
-			}
-		}
-		pr, err := secrets.ParseRef(v)
-		if err != nil {
-			return nil, fmt.Errorf("header %s: %w", k, err)
-		}
-		s, err := r.res.Resolve(pr)
-		if err != nil {
-			return nil, fmt.Errorf("header %s: %w", k, err)
-		}
-		out[k] = s.Value
-	}
-	if out == nil {
-		return p, nil
-	}
-	cp := *p
-	cp.Headers = out
-	return &cp, nil
 }
 
 func (r *Router) secret(ref string) (secrets.Secret, string, error) {

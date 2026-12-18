@@ -59,3 +59,25 @@ func TestSyncAllStoresModels(t *testing.T) {
 	require.Equal(t, []pm{{"f", "m", false}, {"groq", "llama-3.3-70b-versatile", true}, {"groq", "mystery-model", false}}, got)
 	require.Equal(t, 131072, ms[1].Info.ContextWindow)
 }
+
+func TestSyncAllResolvesHeaderRefs(t *testing.T) {
+	var gotAuth string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"x"}]}`))
+	}))
+	defer up.Close()
+	st, err := store.Open(filepath.Join(t.TempDir(), "relay.db"))
+	require.NoError(t, err)
+	defer func() { _ = st.Close() }()
+	c := &config.Config{Providers: []config.Provider{
+		{ID: "gw", Type: "openai-compat", BaseURL: up.URL + "/v1", Headers: map[string]string{"Authorization": "env:GW_TOKEN"}},
+	}}
+	c.ApplyDefaults()
+	res := &secrets.Resolver{Env: func(n string) string { return "resolved-" + n }}
+	s := NewSyncer(st, builtin.NewRegistry(c.Policy), res, Embedded(), slog.New(slog.DiscardHandler))
+	require.NoError(t, s.SyncAll(context.Background(), c))
+	require.Equal(t, "resolved-GW_TOKEN", gotAuth)
+	require.Equal(t, "env:GW_TOKEN", c.Providers[0].Headers["Authorization"], "config snapshot must stay unchanged")
+}

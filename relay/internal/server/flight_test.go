@@ -50,3 +50,10 @@ func TestFlightWaiterHonoursContext(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, f.do(ctx, func() error { return nil }), context.Canceled)
 }
+
+func TestFlightRecoversAfterPanic(t *testing.T) {
+	var f flight
+	require.Panics(t, func() { _ = f.do(context.Background(), func() error { panic("boom") }) })
+	require.False(t, f.busy())
+	require.NoError(t, f.do(context.Background(), func() error { return nil }))
+}

@@ -35,7 +35,7 @@ type Provider struct {
 	BaseURL  string            `toml:"base_url,omitempty"`
 	Category string            `toml:"category,omitempty" jsonschema:"enum=chat,enum=search,enum=image,enum=video"`
 	Keys     []string          `toml:"keys,omitempty" jsonschema:"description=Secret references: keychain:<name> or env:<VAR> or file:<path>"`
-	Headers  map[string]string `toml:"headers,omitempty" jsonschema:"description=Extra request headers. A value may be a keychain:/env:/file: reference; Authorization and x-api-key and x-goog-api-key must be one."`
+	Headers  map[string]string `toml:"headers,omitempty" jsonschema:"description=Extra request headers. Any value of the form keychain:<name> or env:<VAR> or file:<path> is treated as a secret reference and resolved per request; Authorization and x-api-key and x-goog-api-key must be one."`
 	Fake     *FakeSpec         `toml:"fake,omitempty"`
 }
 

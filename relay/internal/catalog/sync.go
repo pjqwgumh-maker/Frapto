@@ -68,6 +68,11 @@ func (s *Syncer) SyncAll(ctx context.Context, c *config.Config) error {
 			s.log.Warn("model sync skipped: no usable key", "provider", p.ID)
 			continue
 		}
+		p, err := chat.ResolveHeaders(s.res, p)
+		if err != nil {
+			s.log.Warn("model sync skipped: a header secret could not be resolved", "provider", c.Providers[i].ID)
+			continue
+		}
 		lctx, cancel := context.WithTimeout(ctx, listTimeout)
 		models, err := lister.ListModels(lctx, p, key)
 		cancel()

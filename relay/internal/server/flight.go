@@ -3,8 +3,11 @@ package server
 
 import (
 	"context"
+	"errors"
 	"sync"
 )
+
+var errFlightPanicked = errors.New("call panicked")
 
 // flight runs at most one call of a function at a time; callers that arrive
 // while it runs wait for it and share its result.
@@ -27,11 +30,16 @@ func (f *flight) do(ctx context.Context, fn func() error) error {
 		c = &flightCall{done: make(chan struct{})}
 		f.call = c
 		f.mu.Unlock()
+		// Waiters see errFlightPanicked if fn panics; the deferred cleanup
+		// lets later calls run even then.
+		c.err = errFlightPanicked
+		defer func() {
+			f.mu.Lock()
+			f.call = nil
+			f.mu.Unlock()
+			close(c.done)
+		}()
 		c.err = fn()
-		f.mu.Lock()
-		f.call = nil
-		f.mu.Unlock()
-		close(c.done)
 		return c.err
 	}
 	f.mu.Unlock()
