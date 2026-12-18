@@ -8,6 +8,7 @@ import (
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/anthropic"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/fake"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/gemini"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/openaicompat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 )
@@ -20,6 +21,9 @@ func TestRegistryHasBuiltins(t *testing.T) {
 	an, ok := r.For("anthropic")
 	require.True(t, ok)
 	require.IsType(t, &anthropic.Adapter{}, an)
+	g, ok := r.For("gemini")
+	require.True(t, ok)
+	require.IsType(t, &gemini.Adapter{}, g)
 	f, ok := r.For("fake")
 	require.True(t, ok)
 	require.IsType(t, &fake.Adapter{}, f)

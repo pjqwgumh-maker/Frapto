@@ -1,0 +1,12 @@
+[
+  {
+    "in": {"responseId": "r4", "candidates": [{"content": {"role": "model", "parts": [
+        {"text": "Thinking about it.", "thought": true},
+        {"text": "42"}
+      ]}, "finishReason": "STOP"}],
+      "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 1}},
+    "out": {"id": "r4", "object": "chat.completion", "created": 1700000000, "model": "gemini/flash",
+      "choices": [{"index": 0, "message": {"role": "assistant", "content": "42", "reasoning": "Thinking about it."}, "finish_reason": "stop"}],
+      "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6}}
+  }
+]

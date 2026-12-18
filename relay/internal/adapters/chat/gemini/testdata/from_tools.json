@@ -1,0 +1,16 @@
+[
+  {
+    "in": {"responseId": "r3", "candidates": [{"content": {"role": "model", "parts": [
+        {"text": "Let me check."},
+        {"functionCall": {"name": "get_weather", "args": {"city": "Tokyo"}}},
+        {"functionCall": {"name": "get_weather", "args": {"city": "Osaka", "unit": "c"}}}
+      ]}, "finishReason": "STOP"}],
+      "usageMetadata": {"promptTokenCount": 20, "candidatesTokenCount": 30}},
+    "out": {"id": "r3", "object": "chat.completion", "created": 1700000000, "model": "gemini/flash",
+      "choices": [{"index": 0, "message": {"role": "assistant", "content": "Let me check.", "tool_calls": [
+        {"id": "call_e3f9dac88e50ac92fce", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Tokyo\"}"}},
+        {"id": "call_c52965f3c7b54cffd7f", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Osaka\",\"unit\":\"c\"}"}}
+      ]}, "finish_reason": "tool_calls"}],
+      "usage": {"prompt_tokens": 20, "completion_tokens": 30, "total_tokens": 50}}
+  }
+]

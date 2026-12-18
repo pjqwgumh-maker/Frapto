@@ -1,0 +1,45 @@
+[
+  {
+    "in": {
+      "model": "gemini/flash", "tool_choice": "required",
+      "tools": [
+        {"type": "function", "function": {"name": "get_weather", "description": "Get weather",
+          "parameters": {"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "additionalProperties": false,
+            "properties": {"city": {"type": "string", "pattern": "^[A-Z]", "default": "Tokyo"},
+              "days": {"type": "integer", "exclusiveMinimum": 0, "maximum": 7}},
+            "required": ["city"]}}},
+        {"type": "function", "function": {"name": "get_time", "parameters": {"type": "object", "properties": {}}}}
+      ],
+      "messages": [
+        {"role": "user", "content": "Weather in Tokyo and Osaka?"},
+        {"role": "assistant", "content": null, "tool_calls": [
+          {"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Tokyo\"}"}},
+          {"id": "call_2", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Osaka\"}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "sunny"},
+        {"role": "tool", "tool_call_id": "call_2", "content": [{"type": "text", "text": "rain"}]},
+        {"role": "assistant", "content": "Tokyo is sunny, Osaka has rain."}
+      ]
+    },
+    "out": {
+      "tools": [{"functionDeclarations": [
+        {"name": "get_weather", "description": "Get weather",
+          "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer", "maximum": 7}}, "required": ["city"]}},
+        {"name": "get_time"}
+      ]}],
+      "toolConfig": {"functionCallingConfig": {"mode": "ANY"}},
+      "contents": [
+        {"role": "user", "parts": [{"text": "Weather in Tokyo and Osaka?"}]},
+        {"role": "model", "parts": [
+          {"functionCall": {"name": "get_weather", "args": {"city": "Tokyo"}}},
+          {"functionCall": {"name": "get_weather", "args": {"city": "Osaka"}}}
+        ]},
+        {"role": "user", "parts": [
+          {"functionResponse": {"name": "get_weather", "response": {"content": "sunny"}}},
+          {"functionResponse": {"name": "get_weather", "response": {"content": "rain"}}}
+        ]},
+        {"role": "model", "parts": [{"text": "Tokyo is sunny, Osaka has rain."}]}
+      ]
+    }
+  }
+]

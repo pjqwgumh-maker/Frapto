@@ -1,0 +1,13 @@
+[
+  {
+    "in": {"model": "gemini/flash", "messages": [
+      {"role": "system", "content": "Be brief."},
+      {"role": "developer", "content": [{"type": "text", "text": "Use English."}]},
+      {"role": "user", "content": "hi"}
+    ]},
+    "out": {
+      "systemInstruction": {"parts": [{"text": "Be brief.\n\nUse English."}]},
+      "contents": [{"role": "user", "parts": [{"text": "hi"}]}]
+    }
+  }
+]

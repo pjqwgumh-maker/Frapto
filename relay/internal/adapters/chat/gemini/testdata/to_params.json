@@ -1,0 +1,17 @@
+[
+  {
+    "in": {"model": "gemini/flash", "max_tokens": 100, "temperature": 1.5, "top_p": 0.9, "stop": ["END"],
+      "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": "hi"}]},
+    "out": {
+      "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+      "generationConfig": {"maxOutputTokens": 100, "temperature": 1.5, "topP": 0.9, "stopSequences": ["END"], "responseMimeType": "application/json"}
+    }
+  },
+  {
+    "in": {"model": "gemini/flash", "max_completion_tokens": 50, "stop": "X", "messages": [{"role": "user", "content": "hi"}]},
+    "out": {
+      "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+      "generationConfig": {"maxOutputTokens": 50, "stopSequences": ["X"]}
+    }
+  }
+]

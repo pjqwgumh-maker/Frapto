@@ -1,0 +1,18 @@
+[
+  {
+    "in": {"model": "gemini/flash", "messages": [{"role": "user", "content": "hi"}]},
+    "out": {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}
+  },
+  {
+    "in": {"model": "gemini/flash", "messages": [
+      {"role": "user", "content": [{"type": "text", "text": "what is"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]},
+      {"role": "assistant", "content": "a square"},
+      {"role": "user", "content": "thanks"}
+    ]},
+    "out": {"contents": [
+      {"role": "user", "parts": [{"text": "what is"}, {"inlineData": {"mimeType": "image/png", "data": "AAAA"}}]},
+      {"role": "model", "parts": [{"text": "a square"}]},
+      {"role": "user", "parts": [{"text": "thanks"}]}
+    ]}
+  }
+]

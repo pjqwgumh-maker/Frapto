@@ -1,0 +1,16 @@
+[
+  {
+    "in": {"responseId": "r1", "candidates": [{"content": {"role": "model", "parts": [{"text": "Hel"}, {"text": "lo"}]}, "finishReason": "STOP"}],
+      "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 2, "totalTokenCount": 5}},
+    "out": {"id": "r1", "object": "chat.completion", "created": 1700000000, "model": "gemini/flash",
+      "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello"}, "finish_reason": "stop"}],
+      "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}
+  },
+  {
+    "in": {"responseId": "r2", "candidates": [{"content": {"role": "model", "parts": [{"text": "cut"}]}, "finishReason": "MAX_TOKENS"}],
+      "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1}},
+    "out": {"id": "r2", "object": "chat.completion", "created": 1700000000, "model": "gemini/flash",
+      "choices": [{"index": 0, "message": {"role": "assistant", "content": "cut"}, "finish_reason": "length"}],
+      "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}
+  }
+]
