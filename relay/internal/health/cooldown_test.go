@@ -202,3 +202,17 @@ func TestConcurrent(t *testing.T) {
 		<-done
 	}
 }
+
+func TestResetInvalid(t *testing.T) {
+	tr, c := newTestTracker()
+	bad, cool := KeyID("p/bad"), KeyID("p/cool")
+	tr.ReportFailure(bad, &chat.UpstreamError{Class: chat.ClassAuth, Status: 401})
+	tr.ReportFailure(cool, rl(""))
+	tr.ResetInvalid()
+	if s, _ := tr.State(bad); s != StateOK {
+		t.Fatalf("bad state = %s, want ok", s)
+	}
+	if got := untilOf(t, tr, cool).Sub(c.t); got != 30*time.Second {
+		t.Fatalf("cooldown changed: %v", got)
+	}
+}

@@ -135,3 +135,10 @@ func TestListenExplicitPortNoFallback(t *testing.T) {
 	_, err = Listen(probe.Addr().String())
 	require.Error(t, err)
 }
+
+func TestDiscoverCorruptFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relay.json")
+	require.NoError(t, os.WriteFile(path, []byte("{not json"), 0o600))
+	_, err := Discover(context.Background(), path, nil)
+	require.ErrorIs(t, err, ErrNotRunning)
+}

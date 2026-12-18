@@ -4,6 +4,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/cli"
@@ -11,6 +12,9 @@ import (
 
 func main() {
 	if err := cli.NewRootCmd().Execute(); err != nil {
+		if !cli.IsSilent(err) {
+			fmt.Fprintln(os.Stderr, "Error:", err)
+		}
 		os.Exit(1)
 	}
 }

@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/builtin"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/discovery"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/paths"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/server"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/version"
+)
+
+const shutdownTimeout = 10 * time.Second
+
+// ServeOptions configures RunServe.
+type ServeOptions struct {
+	Dirs       paths.Dirs
+	ConfigPath string                // defaults to Dirs.ConfigFile()
+	Listen     string                // overrides server.listen in the config
+	Ready      chan<- discovery.Info // receives the discovery info once serving
+}
+
+// RunServe runs the relay until ctx is done, then shuts down gracefully,
+// removes relay.json and releases the instance lock.
+func RunServe(ctx context.Context, o ServeOptions) error {
+	log := slog.Default()
+	if err := o.Dirs.Ensure(); err != nil {
+		return fmt.Errorf("create directories: %w", err)
+	}
+	cfgPath := o.ConfigPath
+	if cfgPath == "" {
+		cfgPath = o.Dirs.ConfigFile()
+	}
+	if err := ensureConfig(cfgPath); err != nil {
+		return err
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+
+	lock, err := discovery.AcquireLock(o.Dirs.LockFile())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Release() }()
+
+	addr := o.Listen
+	if addr == "" {
+		addr = cfg.Server.Listen
+	}
+	ln, err := discovery.Listen(addr)
+	if err != nil {
+		return err
+	}
+	token, err := discovery.NewToken()
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+
+	store := config.NewStore(cfg)
+	tracker := health.NewTracker(cfg.Policy, nil)
+	resolver := &secrets.Resolver{SecretsFile: o.Dirs.SecretsFile()}
+	rt := router.New(store, builtin.NewRegistry(cfg.Policy), resolver, tracker, log)
+	port := ln.Addr().(*net.TCPAddr).Port
+	srv := &http.Server{
+		Handler:           server.New(server.Options{Token: token, Port: port, Store: store, Router: rt, Log: log}),
+		ReadHeaderTimeout: 10 * time.Second,
+		// No WriteTimeout: streaming responses can be long.
+	}
+
+	info := discovery.Info{
+		Version:      1,
+		PID:          os.Getpid(),
+		BaseURL:      "http://" + ln.Addr().String(),
+		Token:        token,
+		RelayVersion: version.Version,
+		Mode:         "daemon",
+		StartedAt:    time.Now().UTC(),
+	}
+	// A stale relay.json from a crashed relay is simply overwritten.
+	if err := discovery.Write(o.Dirs.DiscoveryFile(), info); err != nil {
+		_ = ln.Close()
+		return err
+	}
+	defer func() { _ = os.Remove(o.Dirs.DiscoveryFile()) }()
+
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		err := config.Watch(watchCtx, cfgPath, store, log, func(c *config.Config, err error) {
+			if err != nil {
+				return
+			}
+			tracker.SetPolicy(c.Policy)
+			tracker.ResetInvalid()
+		})
+		if err != nil {
+			log.Warn("config hot reload disabled", "error", err)
+		}
+	}()
+	defer func() { stopWatch(); wg.Wait() }()
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ln) }()
+	log.Info("frapto-relay serving", "base_url", info.BaseURL, "version", version.Version)
+
+	if o.Ready != nil {
+		select {
+		case o.Ready <- info:
+		case <-ctx.Done():
+		}
+	}
+
+	select {
+	case err := <-serveErr:
+		return fmt.Errorf("serve: %w", err)
+	case <-ctx.Done():
+	}
+	shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(shutCtx); err != nil {
+		_ = srv.Close()
+		log.Warn("graceful shutdown incomplete", "error", err)
+	}
+	if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("serve: %w", err)
+	}
+	log.Info("frapto-relay stopped")
+	return nil
+}
+
+// ensureConfig creates a minimal config (version = 1 only) if none exists.
+func ensureConfig(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("create config: %w", err)
+	}
+	if _, err := f.WriteString("version = 1\n"); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write config: %w", err)
+	}
+	return f.Close()
+}
+
+func newServeCmd() *cobra.Command {
+	var o ServeOptions
+	cmd := &cobra.Command{
+		Use:   "serve",
+		Short: "Run the relay in the foreground",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			d, err := paths.Resolve()
+			if err != nil {
+				return err
+			}
+			o.Dirs = d
+			if jsonOut(cmd) {
+				slog.SetDefault(slog.New(slog.NewJSONHandler(cmd.ErrOrStderr(), nil)))
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return RunServe(ctx, o)
+		},
+	}
+	cmd.Flags().StringVar(&o.Listen, "listen", "", "listen address (default from config, 127.0.0.1:4141)")
+	cmd.Flags().StringVar(&o.ConfigPath, "config", "", "config file path")
+	return cmd
+}

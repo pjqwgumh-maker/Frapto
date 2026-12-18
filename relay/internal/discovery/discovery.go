@@ -91,7 +91,9 @@ func Discover(ctx context.Context, path string, client *http.Client) (Info, erro
 		var err error
 		info, err = Read(path)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+			var syn *json.SyntaxError
+			var typ *json.UnmarshalTypeError
+			if errors.Is(err, os.ErrNotExist) || errors.As(err, &syn) || errors.As(err, &typ) {
 				return Info{}, ErrNotRunning
 			}
 			return Info{}, err

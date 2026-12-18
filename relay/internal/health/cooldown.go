@@ -114,6 +114,22 @@ func (t *Tracker) ReportFailure(k KeyID, ue *chat.UpstreamError) {
 	}
 }
 
+// ResetInvalid clears the invalid state of every key (e.g. after a config
+// reload in which keys may have been replaced). Cooldowns are kept.
+func (t *Tracker) ResetInvalid() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k, e := range t.keys {
+		if !e.invalid {
+			continue
+		}
+		e.invalid = false
+		if e.failures == 0 && e.until.IsZero() {
+			delete(t.keys, k)
+		}
+	}
+}
+
 func (t *Tracker) entry(k KeyID) *entry {
 	e, ok := t.keys[k]
 	if !ok {
