@@ -382,3 +382,57 @@ func TestOwnerKeepsProbeThroughRateLimitThenReleases(t *testing.T) {
 	ok, probe := e.br.Allow("a/m") // owner released when done with a
 	require.True(t, ok && probe)
 }
+
+func TestDeadlineExpiryDoesNotFailKey(t *testing.T) {
+	e := newEnv(t, map[string][]string{"a": {"ttft:5s"}}, map[string][]string{"a": {"env:K1"}}, func(c *config.Config) {
+		c.Policy.RequestDeadline = config.Duration{Duration: 50 * time.Millisecond}
+	})
+	_, err := e.r.Do(context.Background(), req(""))
+	var af *AllFailedError
+	require.ErrorAs(t, err, &af)
+	require.Equal(t, chat.ClassTimeout, af.Last.Class)
+	require.True(t, e.tr.Available("a/env:K1"), "deadline expiry must not count against the key")
+}
+
+func TestUnresolvableKeyIsRecordedAsAttempt(t *testing.T) {
+	e := newEnv(t, nil, map[string][]string{"a": {"file:/nonexistent/frapto-key"}}, nil)
+	_, err := e.r.Do(context.Background(), req("a/m"))
+	var af *AllFailedError
+	require.ErrorAs(t, err, &af)
+	require.Equal(t, []chat.ErrClass{ClassKeyUnavailable}, classes(af.Attempts))
+	require.Equal(t, "/nonexistent/frapto-key", af.Attempts[0].KeyName)
+	require.NotNil(t, af.Last)
+	require.Equal(t, ClassKeyUnavailable, af.Last.Class)
+}
+
+func TestMissingAdapterIsRecordedAsAttempt(t *testing.T) {
+	e := newEnv(t, nil, nil, nil)
+	e.cfg.Providers[0].Type = "none"
+	_, err := e.r.Do(context.Background(), req("a/m"))
+	var af *AllFailedError
+	require.ErrorAs(t, err, &af)
+	require.Equal(t, []chat.ErrClass{ClassNoAdapter}, classes(af.Attempts))
+	require.Equal(t, ClassNoAdapter, af.Last.Class)
+}
+
+type headerCapture struct {
+	chat.Adapter
+	got map[string]string
+}
+
+func (h *headerCapture) Chat(ctx context.Context, t chat.Target, k secrets.Secret, r ir.ChatRequest) (*ir.ChatResponse, error) {
+	h.got = t.Provider.Headers
+	return h.Adapter.Chat(ctx, t, k, r)
+}
+
+func TestHeaderSecretRefsResolved(t *testing.T) {
+	e := newEnv(t, map[string][]string{"a": {"ok"}}, nil, func(c *config.Config) {
+		c.Providers[0].Headers = map[string]string{"X-Org": "env:ORG", "X-Plain": "hello"}
+	})
+	hc := &headerCapture{Adapter: e.fake}
+	e.r.reg.Register("fake", hc)
+	_, err := e.r.Do(context.Background(), req("a/m"))
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"X-Org": "value-of-ORG", "X-Plain": "hello"}, hc.got)
+	require.Equal(t, "env:ORG", e.cfg.Providers[0].Headers["X-Org"], "config snapshot must stay unchanged")
+}

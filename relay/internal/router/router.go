@@ -47,6 +47,13 @@ func (e *AllFailedError) Error() string {
 	return fmt.Sprintf("all %d attempts failed; last: %v", len(e.Attempts), e.Last)
 }
 
+// Attempt classes for targets that could not be called at all. They are
+// never reported to the key tracker or the circuit breaker.
+const (
+	ClassKeyUnavailable chat.ErrClass = "key_unavailable" // the key reference could not be resolved
+	ClassNoAdapter      chat.ErrClass = "no_adapter"      // no adapter for the provider type
+)
+
 // Router runs requests against the configured routes.
 type Router struct {
 	store *config.Store
@@ -106,6 +113,8 @@ targetLoop:
 		ad, ok := r.reg.For(pt.provider.Type)
 		if !ok {
 			r.log.Warn("no adapter for provider type", "target", pt.name, "type", pt.provider.Type)
+			last = &chat.UpstreamError{Class: ClassNoAdapter, Message: "no adapter for the provider type"}
+			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassNoAdapter})
 			continue
 		}
 		owner := false // this request owns the half-open probe for pt
@@ -129,11 +138,21 @@ targetLoop:
 				owner = false
 			}
 		}
-		ct := chat.Target{Provider: pt.provider, Model: pt.model}
+		prov, err := r.withHeaders(pt.provider)
+		if err != nil {
+			r.log.Warn("cannot resolve header secret", "target", pt.name, "err", err)
+			last = &chat.UpstreamError{Class: ClassKeyUnavailable, Message: "a header secret could not be resolved"}
+			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassKeyUnavailable})
+			releaseProbe()
+			continue
+		}
+		ct := chat.Target{Provider: prov, Model: pt.model}
 		for _, ref := range pt.keys {
 			key, keyName, err := r.secret(ref)
 			if err != nil {
 				r.log.Warn("cannot resolve key", "target", pt.name, "key", keyName, "err", err)
+				last = &chat.UpstreamError{Class: ClassKeyUnavailable, Message: "the key could not be resolved"}
+				attempts = append(attempts, Attempt{Target: pt.name, KeyName: keyName, Class: ClassKeyUnavailable})
 				continue
 			}
 			start := time.Now()
@@ -174,15 +193,17 @@ targetLoop:
 			a.Class = ue.Class
 			attempts = append(attempts, a)
 			last = ue
+			r.log.Info("attempt", "target", pt.name, "key", keyName, "class", string(ue.Class), "status", ue.Status, "duration", a.Duration)
+			if dctx.Err() != nil {
+				// The whole-request deadline ran out: the request's budget,
+				// not the key's or the target's fault.
+				releaseProbe()
+				return nil, failed()
+			}
 			r.tr.ReportFailure(kid, ue)
 			r.br.Report(pt.name, ue.Class, owner)
 			if ue.Class == chat.ClassServer || ue.Class == chat.ClassTimeout {
 				owner = false // the report reopened the circuit and ended the probe
-			}
-			r.log.Info("attempt", "target", pt.name, "key", keyName, "class", string(ue.Class), "status", ue.Status, "duration", a.Duration)
-			if dctx.Err() != nil {
-				releaseProbe()
-				return nil, failed()
 			}
 			switch ue.Class {
 			case chat.ClassBadRequest:
@@ -204,6 +225,38 @@ targetLoop:
 		releaseProbe() // no key produced a report (e.g. unresolvable keys)
 	}
 	return nil, failed()
+}
+
+// withHeaders returns p with secret references in header values resolved.
+// p itself (part of the immutable config snapshot) is not modified.
+func (r *Router) withHeaders(p *config.Provider) (*config.Provider, error) {
+	var out map[string]string
+	for k, v := range p.Headers {
+		if !config.IsSecretRef(v) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string, len(p.Headers))
+			for k2, v2 := range p.Headers {
+				out[k2] = v2
+			}
+		}
+		pr, err := secrets.ParseRef(v)
+		if err != nil {
+			return nil, fmt.Errorf("header %s: %w", k, err)
+		}
+		s, err := r.res.Resolve(pr)
+		if err != nil {
+			return nil, fmt.Errorf("header %s: %w", k, err)
+		}
+		out[k] = s.Value
+	}
+	if out == nil {
+		return p, nil
+	}
+	cp := *p
+	cp.Headers = out
+	return &cp, nil
 }
 
 func (r *Router) secret(ref string) (secrets.Secret, string, error) {

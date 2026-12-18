@@ -65,8 +65,9 @@ func startWatch(t *testing.T, initial string) (path string, s *Store, rec *reloa
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
+	ready := make(chan struct{})
 	go func() {
-		done <- Watch(ctx, path, s, slog.New(slog.DiscardHandler), rec.record)
+		done <- watch(ctx, path, s, slog.New(slog.DiscardHandler), rec.record, func() { close(ready) })
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -77,8 +78,11 @@ func startWatch(t *testing.T, initial string) (path string, s *Store, rec *reloa
 			t.Error("Watch did not return after ctx cancel")
 		}
 	})
-	// Give the watcher a moment to register before the first write.
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-ready: // the watcher is registered before the first write
+	case <-time.After(2 * time.Second):
+		t.Fatal("watcher did not become ready")
+	}
 	return path, s, rec
 }
 

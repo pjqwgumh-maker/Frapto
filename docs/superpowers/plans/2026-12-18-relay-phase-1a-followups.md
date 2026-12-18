@@ -30,3 +30,16 @@ Decisions made during implementation and minor findings deferred to Phase 1b. So
 
 ## Not done
 - Plan Task 12 Step 4 (manual acceptance with real Groq/Gemini keys) was not run: no keys in the build environment.
+
+## Resolved in Phase 1b (Task 11)
+- [x] Bearer scheme case-insensitive (RFC 7235) — one shared check for requireToken, deep health and /v1/messages.
+- [x] allowed_hosts entry without a port matches that host on any port.
+- [x] Stream 429 with a stalled error body keeps status 429 and Retry-After.
+- [x] Request deadline expiry is not reported as a key (or breaker) failure.
+- [x] Key-resolve failure and missing adapter are recorded as attempts (`key_unavailable`, `no_adapter`); AllFailedError always has Last.
+- [x] config.Validate error order is deterministic (no map iteration; header names sorted).
+- [x] Schema `keys` description no longer cut at a comma.
+- [x] Provider.Headers values may be keychain:/env:/file: references (resolved per request by the router); plaintext Authorization / x-api-key / x-goog-api-key is a validation error.
+- [x] Watch tests wait for a ready hook instead of sleeping.
+- [x] openai-compat transportError message is generic (no upstream URL).
+Still open from the lists above: everything not marked here.

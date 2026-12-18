@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -89,6 +90,9 @@ func (c *Config) ApplyDefaults() {
 	}
 }
 
+// credentialHeaders must never hold a plaintext value in the config.
+var credentialHeaders = map[string]bool{"authorization": true, "x-api-key": true, "x-goog-api-key": true}
+
 var categories = map[string]bool{"chat": true, "search": true, "image": true, "video": true}
 
 // Validate checks the config and returns every problem found, joined.
@@ -123,6 +127,17 @@ func (c *Config) Validate() error {
 		if !categories[p.Category] {
 			add("providers[%d].category: unknown category %q", i, p.Category)
 		}
+		names := make([]string, 0, len(p.Headers))
+		for h := range p.Headers {
+			names = append(names, h)
+		}
+		sort.Strings(names)
+		for _, h := range names {
+			v := p.Headers[h]
+			if credentialHeaders[strings.ToLower(h)] && !validSecretRef(v) {
+				add("providers[%d].headers.%s: must be a keychain:, env: or file: reference", i, h)
+			}
+		}
 		for j, k := range p.Keys {
 			if !validSecretRef(k) {
 				add("providers[%d].keys[%d]: must be keychain:, env: or file: reference", i, j)
@@ -152,10 +167,11 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	for name, route := range map[string]string{
-		"chat": c.Defaults.Chat, "search": c.Defaults.Search,
-		"image": c.Defaults.Image, "video": c.Defaults.Video,
+	for _, d := range []struct{ name, route string }{
+		{"chat", c.Defaults.Chat}, {"search", c.Defaults.Search},
+		{"image", c.Defaults.Image}, {"video", c.Defaults.Video},
 	} {
+		name, route := d.name, d.route
 		if route == "" {
 			continue
 		}
@@ -164,14 +180,17 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	for name, d := range map[string]Duration{
-		"cooldown_429_base": c.Policy.Cooldown429Base, "cooldown_max": c.Policy.CooldownMax,
-		"ttft_timeout": c.Policy.TTFTTimeout, "stream_idle_timeout": c.Policy.StreamIdleTimeout,
-		"connect_timeout": c.Policy.ConnectTimeout, "request_deadline": c.Policy.RequestDeadline,
-		"breaker_window": c.Policy.BreakerWindow, "breaker_open": c.Policy.BreakerOpen,
+	for _, p := range []struct {
+		name string
+		d    Duration
+	}{
+		{"cooldown_429_base", c.Policy.Cooldown429Base}, {"cooldown_max", c.Policy.CooldownMax},
+		{"ttft_timeout", c.Policy.TTFTTimeout}, {"stream_idle_timeout", c.Policy.StreamIdleTimeout},
+		{"connect_timeout", c.Policy.ConnectTimeout}, {"request_deadline", c.Policy.RequestDeadline},
+		{"breaker_window", c.Policy.BreakerWindow}, {"breaker_open", c.Policy.BreakerOpen},
 	} {
-		if d.Duration <= 0 {
-			add("policy.%s: must be positive", name)
+		if p.d.Duration <= 0 {
+			add("policy.%s: must be positive", p.name)
 		}
 	}
 	if c.Policy.BreakerFailures <= 0 {
@@ -206,6 +225,9 @@ func (c *Config) validateTarget(where, category string, t Target, add func(strin
 		add("%s.model: unknown provider %q", where, pid)
 	}
 }
+
+// IsSecretRef reports whether s is a keychain:, env: or file: reference.
+func IsSecretRef(s string) bool { return validSecretRef(s) }
 
 func validSecretRef(s string) bool {
 	for _, p := range []string{"keychain:", "env:", "file:"} {

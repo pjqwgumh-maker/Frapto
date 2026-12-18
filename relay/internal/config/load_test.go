@@ -4,6 +4,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,4 +110,37 @@ func TestAcceptsAnthropicAndGemini(t *testing.T) {
 	require.Len(t, c.Providers, 2)
 	_, err = Parse([]byte("[[providers]]\nid = \"x\"\ntype = \"bogus\"\n"))
 	require.ErrorContains(t, err, "not supported yet")
+}
+
+func TestValidateErrorOrderDeterministic(t *testing.T) {
+	src := "[defaults]\nchat=\"z1\"\nsearch=\"z2\"\nimage=\"z3\"\nvideo=\"z4\"\n" +
+		"[policy]\ncooldown_429_base=\"-1s\"\ncooldown_max=\"-1s\"\nttft_timeout=\"-1s\"\nstream_idle_timeout=\"-1s\"\nconnect_timeout=\"-1s\"\nrequest_deadline=\"-1s\"\nbreaker_window=\"-1s\"\nbreaker_open=\"-1s\"\n"
+	_, first := Parse([]byte(src))
+	require.Error(t, first)
+	for i := 0; i < 20; i++ {
+		_, err := Parse([]byte(src))
+		require.Equal(t, first.Error(), err.Error())
+	}
+	msg := first.Error()
+	require.Less(t, strings.Index(msg, "defaults.chat"), strings.Index(msg, "defaults.video"))
+	require.Less(t, strings.Index(msg, "policy.cooldown_429_base"), strings.Index(msg, "policy.breaker_open"))
+}
+
+func TestSchemaKeysDescriptionComplete(t *testing.T) {
+	got, err := Schema()
+	require.NoError(t, err)
+	require.Contains(t, string(got), `keychain:\u003cname\u003e or env:\u003cVAR\u003e or file:\u003cpath\u003e`)
+}
+
+func TestValidateHeaders(t *testing.T) {
+	base := "[[providers]]\nid=\"p\"\ntype=\"fake\"\n[providers.headers]\n"
+	for _, h := range []string{"Authorization", "x-api-key", "X-Goog-Api-Key"} {
+		_, err := Parse([]byte(base + h + "=\"plain-secret\"\n"))
+		require.ErrorContains(t, err, "must be a keychain:, env: or file: reference", h)
+		require.NotContains(t, err.Error(), "plain-secret")
+		_, err = Parse([]byte(base + h + "=\"env:TOKEN\"\n"))
+		require.NoError(t, err, h)
+	}
+	_, err := Parse([]byte(base + "X-Org=\"acme\"\n"))
+	require.NoError(t, err)
 }

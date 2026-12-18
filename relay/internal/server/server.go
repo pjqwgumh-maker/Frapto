@@ -57,6 +57,7 @@ type ModelSource interface {
 
 type server struct {
 	Options
+	syncs flight // one models:sync at a time
 }
 
 // New returns the Relay's HTTP handler.

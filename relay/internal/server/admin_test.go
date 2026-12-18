@@ -227,7 +227,7 @@ func TestUsage(t *testing.T) {
 	}
 	require.Equal(t, 13, total)
 
-	// Default since is 7d too; only 1 day back excludes the 48h-old request.
+	// since=0d keeps only the current UTC day, which excludes the 48h-old request.
 	resp2 := e.do(t, http.MethodGet, "/admin/v1/usage?since=0d", nil, nil)
 	defer func() { _ = resp2.Body.Close() }()
 	got.Usage = nil
@@ -343,4 +343,18 @@ func TestAdminNotAvailable(t *testing.T) {
 	resp := e.do(t, http.MethodPost, "/admin/v1/routes/fast:simulate", strings.NewReader(""), nil)
 	_ = resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func TestParseSinceBoundsDays(t *testing.T) {
+	_, err := parseSince("3650d", time.Time{})
+	require.NoError(t, err)
+	_, err = parseSince("3651d", time.Time{})
+	require.ErrorContains(t, err, "at most 3650d")
+	_, err = parseSince("999999999999d", time.Time{})
+	require.Error(t, err)
+
+	e := newAdminEnv(t, false)
+	resp := e.do(t, http.MethodGet, "/admin/v1/usage?since=100000d", nil, nil)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }

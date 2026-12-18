@@ -20,6 +20,12 @@ const reloadDebounce = 200 * time.Millisecond
 // onReload (which may be nil). Watch blocks until ctx is done and then returns
 // nil; it returns an error only if the watcher cannot be started.
 func Watch(ctx context.Context, path string, s *Store, log *slog.Logger, onReload func(*Config, error)) error {
+	return watch(ctx, path, s, log, onReload, nil)
+}
+
+// watch is Watch with a ready hook (may be nil), called once the watcher is
+// registered and changes from then on will be seen.
+func watch(ctx context.Context, path string, s *Store, log *slog.Logger, onReload func(*Config, error), ready func()) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return fmt.Errorf("resolve config path: %w", err)
@@ -31,6 +37,9 @@ func Watch(ctx context.Context, path string, s *Store, log *slog.Logger, onReloa
 	defer func() { _ = w.Close() }()
 	if err := w.Add(filepath.Dir(abs)); err != nil {
 		return fmt.Errorf("watch config dir: %w", err)
+	}
+	if ready != nil {
+		ready()
 	}
 
 	timer := time.NewTimer(reloadDebounce)

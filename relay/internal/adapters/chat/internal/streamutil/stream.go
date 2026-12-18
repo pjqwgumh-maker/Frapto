@@ -74,7 +74,9 @@ func Open(ctx context.Context, client *http.Client, hr *http.Request, cancel con
 		ttft.Stop()
 		_ = resp.Body.Close()
 		cancel()
-		if ttftExpired.Load() {
+		// A 429 whose body stalls past the TTFT still carries its status and
+		// Retry-After header, which matter more than the body.
+		if ttftExpired.Load() && resp.StatusCode != http.StatusTooManyRequests {
 			return nil, ttftErr()
 		}
 		return nil, err

@@ -2,7 +2,9 @@
 package server
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -89,6 +91,9 @@ func (s *server) deepHealth(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+// maxSinceDays bounds "<N>d" so that N days cannot overflow a Duration.
+const maxSinceDays = 3650
+
 // parseSince accepts "<N>d", a Go duration ("1h30m", both meaning that long
 // ago) or an RFC 3339 time. Empty returns def.
 func parseSince(v string, def time.Time) (time.Time, error) {
@@ -97,6 +102,9 @@ func parseSince(v string, def time.Time) (time.Time, error) {
 	}
 	if n, ok := strings.CutSuffix(v, "d"); ok {
 		days, err := strconv.Atoi(n)
+		if err == nil && days > maxSinceDays {
+			return time.Time{}, fmt.Errorf("since must be at most %dd", maxSinceDays)
+		}
 		if err == nil && days >= 0 {
 			return time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour), nil
 		}
@@ -280,7 +288,10 @@ func (s *server) adminModelsSync(w http.ResponseWriter, r *http.Request) {
 		notAvailable(w, "model sync")
 		return
 	}
-	if err := s.Syncer.SyncAll(r.Context(), s.Store.Current()); err != nil {
+	// Concurrent requests share one sync. The run is detached from the first
+	// caller's context so that its disconnect does not fail the others.
+	runSync := func() error { return s.Syncer.SyncAll(context.WithoutCancel(r.Context()), s.Store.Current()) }
+	if err := s.syncs.do(r.Context(), runSync); err != nil {
 		writeError(w, http.StatusServiceUnavailable, apiError{Type: "sync_failed", Message: "model sync was interrupted"})
 		return
 	}
@@ -299,6 +310,7 @@ func (s *server) adminSimulate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		s.Log.Debug("simulate: cannot resolve route", "route", name, "err", err)
 		badQuery(w, "cannot resolve route")
 		return
 	}

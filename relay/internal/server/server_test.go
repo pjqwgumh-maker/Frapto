@@ -186,3 +186,23 @@ func chatBody(model string, stream bool) io.Reader {
 	b, _ := json.Marshal(map[string]any{"model": model, "stream": stream, "messages": []any{map[string]string{"role": "user", "content": "hi"}}})
 	return strings.NewReader(string(b))
 }
+
+func TestBearerSchemeCaseInsensitive(t *testing.T) {
+	e := newEnv(t, nil, nil)
+	for _, scheme := range []string{"bearer", "BEARER", "Bearer"} {
+		for _, path := range []string{"/v1/models", "/admin/v1/health?deep=true"} {
+			resp := e.do(t, "GET", path, nil, map[string]string{"Authorization": scheme + " " + testToken})
+			require.NotEqual(t, 401, resp.StatusCode, "%s %s", scheme, path)
+		}
+	}
+}
+
+func TestAllowedHostWithoutPortMatchesAnyPort(t *testing.T) {
+	e := newEnv(t, nil, func(c *config.Config) { c.Server.AllowedHosts = []string{"relay.local"} })
+	for _, h := range []string{"relay.local", "relay.local:9999", "RELAY.local:4141"} {
+		resp := e.do(t, "GET", "/v1/models", nil, map[string]string{"Host": h})
+		require.Equal(t, 200, resp.StatusCode, h)
+	}
+	resp := e.do(t, "GET", "/v1/models", nil, map[string]string{"Host": "other.local:9999"})
+	require.Equal(t, 403, resp.StatusCode)
+}

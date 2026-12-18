@@ -4,7 +4,6 @@ package server
 import (
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/version"
 )
@@ -19,8 +18,7 @@ func (s *server) health(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if deep {
-			got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if !ok || !s.tokenValid(got) {
+			if !s.bearerValid(r) {
 				writeError(w, http.StatusUnauthorized, apiError{Type: "unauthorized", Message: "missing or invalid token"})
 				return
 			}

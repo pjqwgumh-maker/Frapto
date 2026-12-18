@@ -69,12 +69,13 @@ func (a *Adapter) newRequest(ctx context.Context, t chat.Target, key secrets.Sec
 	return hr, nil
 }
 
-// transportError classifies a failure to get a response.
+// transportError classifies a failure to get a response. The message is
+// generic so that upstream URLs never reach responses or logs.
 func transportError(err error) error {
 	if errors.Is(err, context.Canceled) {
 		return err
 	}
-	return &chat.UpstreamError{Class: chat.ClassTimeout, Message: chat.TruncateMessage(err.Error())}
+	return &chat.UpstreamError{Class: chat.ClassTimeout, Message: "upstream connection failed"}
 }
 
 func statusError(resp *http.Response) error {

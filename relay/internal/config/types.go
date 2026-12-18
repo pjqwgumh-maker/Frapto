@@ -34,8 +34,8 @@ type Provider struct {
 	Type     string            `toml:"type" jsonschema:"enum=openai-compat,enum=anthropic,enum=gemini,enum=fake"`
 	BaseURL  string            `toml:"base_url,omitempty"`
 	Category string            `toml:"category,omitempty" jsonschema:"enum=chat,enum=search,enum=image,enum=video"`
-	Keys     []string          `toml:"keys,omitempty" jsonschema:"description=Secret references: keychain:<name>, env:<VAR> or file:<path>"`
-	Headers  map[string]string `toml:"headers,omitempty"`
+	Keys     []string          `toml:"keys,omitempty" jsonschema:"description=Secret references: keychain:<name> or env:<VAR> or file:<path>"`
+	Headers  map[string]string `toml:"headers,omitempty" jsonschema:"description=Extra request headers. A value may be a keychain:/env:/file: reference; Authorization and x-api-key and x-goog-api-key must be one."`
 	Fake     *FakeSpec         `toml:"fake,omitempty"`
 }
 

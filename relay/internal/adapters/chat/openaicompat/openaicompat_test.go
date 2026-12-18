@@ -299,3 +299,32 @@ func TestStreamSlowErrorBodyBoundedByTTFT(t *testing.T) {
 	require.Equal(t, chat.ClassTimeout, ue.Class)
 	require.Less(t, time.Since(start), time.Second)
 }
+
+func TestStream429StalledBodyKeepsRetryAfter(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+	start := time.Now()
+	ue := streamErr(t, policy(100*time.Millisecond, time.Second), func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "9")
+		w.WriteHeader(429)
+		w.(http.Flusher).Flush()
+		select {
+		case <-time.After(3 * time.Second):
+		case <-r.Context().Done():
+		}
+	})
+	require.Equal(t, chat.ClassRateLimited, ue.Class)
+	require.Equal(t, "9", ue.RetryAfter)
+	require.Equal(t, 429, ue.Status)
+	require.Less(t, time.Since(start), time.Second)
+}
+
+func TestChatTransportErrorHidesURL(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close()
+	_, err := New(policy(time.Second, time.Second)).Chat(context.Background(), target(url), key("k1"), req(t, false))
+	var ue *chat.UpstreamError
+	require.ErrorAs(t, err, &ue)
+	require.NotContains(t, ue.Message, url[len("http://"):])
+	require.NotContains(t, err.Error(), "127.0.0.1")
+}

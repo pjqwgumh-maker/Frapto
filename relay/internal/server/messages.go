@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/anthropic"
@@ -42,7 +41,7 @@ func (s *server) tokenValid(got string) bool {
 // and not checked.
 func (s *server) requireMessagesToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		got, ok := bearerToken(r)
 		if !ok || got == "" {
 			got = r.Header.Get("X-Api-Key")
 		}

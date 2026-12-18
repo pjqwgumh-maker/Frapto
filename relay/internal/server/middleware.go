@@ -22,6 +22,10 @@ func (s *server) hostAllowed(host string) bool {
 			if strings.EqualFold(host, h) {
 				return true
 			}
+			// An entry without a port matches the host on any port.
+			if hn, _, err := net.SplitHostPort(host); err == nil && !strings.Contains(strings.Trim(h, "[]"), ":") && strings.EqualFold(hn, strings.Trim(h, "[]")) {
+				return true
+			}
 		}
 	}
 	return false
@@ -74,11 +78,26 @@ func (s *server) limitBody(next http.Handler) http.Handler {
 
 func (s *server) requireToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || !s.tokenValid(got) {
+		if !s.bearerValid(r) {
 			writeError(w, http.StatusUnauthorized, apiError{Type: "unauthorized", Message: "missing or invalid token"})
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// bearerToken returns the token of an "Authorization: Bearer" header. The
+// scheme is matched case-insensitively (RFC 7235).
+func bearerToken(r *http.Request) (string, bool) {
+	scheme, tok, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	return tok, true
+}
+
+// bearerValid reports whether r carries the Relay token as a Bearer token.
+func (s *server) bearerValid(r *http.Request) bool {
+	tok, ok := bearerToken(r)
+	return ok && s.tokenValid(tok)
 }
