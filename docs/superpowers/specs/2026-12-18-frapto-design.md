@@ -1,7 +1,7 @@
 # Frapto 技術設計書 v0.1
 
 - 作成日: 2026-12-18
-- 状態: ドラフト（レビュー待ち）
+- 状態: v0.2（§16 のオーナー決定を反映）
 - 対象: Frapto Relay / Frapto Relay Desktop / Frapto CLI / Frapto Desktop
 
 > この設計書は、元の企画書（コンセプトレベル）を実装可能な粒度まで落としたもの。
@@ -290,7 +290,7 @@ stream_idle_timeout = "60s"
 | POST | `/v1/chat/completions` | OpenAI | `stream`, `tools`, `tool_choice`, `response_format`, 画像入力に対応 |
 | GET | `/v1/models` | OpenAI | ルート名（`route:fast`）と、`provider/model` 形式の実モデルを列挙 |
 | POST | `/v1/images/generations` | OpenAI | 同期で返せないプロバイダーは、Relay 内部でポーリングして待つ（上限 120 秒） |
-| POST | `/v1/messages` | Anthropic | **Phase 1c**。Claude Code 等の Anthropic 形式クライアントを Relay に向けられるようにする |
+| POST | `/v1/messages` | Anthropic | **Phase 1b**。Claude Code 等の Anthropic 形式クライアントを Relay に向けられるようにする |
 | POST | `/frapto/v1/search` | 独自 | §5.9 |
 | POST | `/frapto/v1/videos` | 独自 | 非同期。`job_id` を返す |
 | GET | `/frapto/v1/jobs/{id}` | 独自 | ジョブ状態・結果 URL |
@@ -655,8 +655,8 @@ JSON-RPC 2.0 を stdio 上の改行区切り JSON で送る。主なメソッド
 | マイルストーン | 内容 | 完了条件 |
 |---------------|------|---------|
 | 1a: 骨格 | 設定（TOML、スキーマ、ホットリロード）、キーチェーン、ディスカバリ、認証、openai-compat アダプター、`/v1/chat/completions`（ストリーム対応）、`/v1/models`、priority 戦略 + 429 フォールバック、`fake` アダプター | Groq → Gemini（OpenAI 互換エンドポイント）のフォールバックが、`fake` と実キーの両方で動く。Open WebUI を Relay に向けて会話できる |
-| 1b: 本格化 | anthropic / gemini ネイティブアダプター、ツール呼び出し変換、エラー分類の全表、サーキットブレーカー、SQLite ログ・利用量、モデル同期 + カタログ、CLI コマンド一式、`doctor`、`service install` | 往復テストがすべて通る。§12 の性能目標を満たす。1 週間、自分の日常利用で問題が出ない |
-| 1c: ツール API | Search（Tavily / Brave / Serper）、画像（OpenAI / BFL / Stability / Imagen）、動画ジョブ（Runway / Luma / Kling / Veo のうち 2 つ以上）、`/v1/messages`（Anthropic 互換） | CLI から curl で、検索・画像・動画の各フローが完了する |
+| 1b: 本格化 | anthropic / gemini ネイティブアダプター、ツール呼び出し変換、エラー分類の全表、サーキットブレーカー、SQLite ログ・利用量、モデル同期 + カタログ、CLI コマンド一式、`doctor`、`service install`、`/v1/messages`（Anthropic 互換）、GoReleaser による全 OS 向けリリース（v0.1 プレビュー） | 往復テストがすべて通る。§12 の性能目標を満たす。Claude Code を Relay に向けて動作する。1 週間、日常利用で問題が出ない。Homebrew / Scoop / curl インストールで導入できる |
+| 1c: ツール API | Search（Tavily / Brave / Serper）、画像（OpenAI / BFL / Stability / Imagen）、動画ジョブ（Runway / Luma / Kling / Veo のうち 2 つ以上） | CLI から curl で、検索・画像・動画の各フローが完了する |
 
 ※ 元の企画書では Search / 画像 / 動画の中継は Phase 2 だったが、エンジン側の機能であり、GUI がなくても CLI（Phase 3）から必要になるため、Phase 1c に移した【判断】。
 
@@ -681,7 +681,7 @@ JSON-RPC 2.0 を stdio 上の改行区切り JSON で送る。主なメソッド
 - **Relay**: GoReleaser で linux / darwin / windows × amd64 / arm64 向けにビルドする。配布先は GitHub Releases、Homebrew tap、Scoop、`.deb` / `.rpm`。
 - **CLI**: npm + プラットフォーム別の optionalDependencies（Relay と ripgrep のバイナリ入り）。加えて、bun の単一バイナリを GitHub Releases で配布する。
 - **Desktop 2 種**: Tauri bundler（`.dmg` / `.msi` / `.AppImage` / `.deb`）。Tauri updater で自動更新する（署名鍵は GitHub Actions の secret で管理）。
-- **コード署名**: macOS の公証（notarization）には Apple Developer 登録（年額費用）が、Windows の SmartScreen 対策にはコード署名証明書が必要。→ 【要決定】公開配布の段階で判断する。
+- **コード署名**: macOS の公証（notarization）には Apple Developer 登録（年額費用）が、Windows の SmartScreen 対策にはコード署名証明書が必要。→ 決定事項 D5 を参照。
 - CI: GitHub Actions。PR ごとに lint、テスト、生成物の差分チェック、全 OS でのビルド。タグを打つとリリース。
 
 ---
@@ -700,13 +700,34 @@ JSON-RPC 2.0 を stdio 上の改行区切り JSON で送る。主なメソッド
 
 ---
 
-## 16. オーナーの決定が必要な事項【要決定】
+## 16. 決定事項（2026-12-18 オーナー回答を反映）
 
-1. **最初の完成形の対象**: 自分用（Phase 1 から署名・インストーラーを省く）か、公開版か。→ この設計書は「アーキテクチャは公開前提、Phase 1 の配布物は自分用で十分」という立場で書いている。
-2. **ライセンス**: OSS にするか。する場合、Apache-2.0（特許条項あり、企業が採用しやすい）/ MIT / AGPL（クラウドでの再配布を抑止できる）のどれにするか。
-3. **Anthropic 互換エンドポイント（`/v1/messages`）の優先度**: Claude Code を Relay 経由で使いたいなら 1a に前倒しする。
-4. **CLI の言語**: この設計書では TypeScript（Ink）としている。Relay と揃えて Go（Bubble Tea）にすると単一言語になり配布も楽になるが、TUI の表現力と Desktop との UI 部品の共有では TS が有利。
-5. **コード署名の費用**（Apple Developer、Windows 証明書）を負担するかどうかと、その時期。
+| # | 事項 | 決定 | 決めた人 |
+|---|------|------|---------|
+| D1 | 最初の完成形 | **公開版**。Phase 1 から公開リリースの体裁（インストーラー、ドキュメント、設定互換性の約束）を整える | オーナー |
+| D2 | ライセンス | **オープンソース**。ライセンスは **Apache-2.0**（特許条項があり企業でも採用しやすい。MIT 同様に自由度が高い）【判断】 | オーナー（OSS）/ 設計者（種類） |
+| D3 | `/v1/messages`（Anthropic 互換） | **Phase 1b に前倒し**。Claude Code など既存の有力 CLI を Relay に向けられることは、公開時の最大の訴求点になるため【判断】 | 設計者 |
+| D4 | CLI の言語 | **TypeScript を維持**。Relay は Go、エージェントは TS の組み合わせ。TUI（Ink）の表現力、Desktop との UI・型の共有、MCP SDK の充実度で TS が有利。配布の弱点は bun 単一バイナリ + optionalDependencies で補う【判断】 | 設計者（オーナーは「どちらでも」） |
+| D5 | コード署名 | 下記の段階方式【判断】 | 設計者（オーナー「よくわからん」） |
+
+### D5 コード署名の段階方式（説明付き）
+
+コード署名とは、「このアプリは確かにこの開発者が作り、改ざんされていない」と OS に証明する仕組み。署名が無いと、macOS は「開発元を検証できません」と起動を止め、Windows は「PC が保護されました」という青い警告を出す。
+
+| 段階 | 対象 | 署名 | 費用 |
+|------|------|------|------|
+| プレビュー（v0.x） | Relay / CLI（コマンドライン） | 不要に近い。Homebrew・Scoop・npm 経由のインストールなら警告はほぼ出ない。リリースには SHA256 チェックサムと **Sigstore（cosign）署名**を付ける（無料） | 0 円 |
+| プレビュー（v0.x） | Relay Desktop / Desktop（GUI） | 署名なしで配布し、README に「警告が出たときの開き方」を書く | 0 円 |
+| 正式版（v1.0 前） | GUI アプリ | macOS: Apple Developer Program（年 99 USD）で署名と公証。Windows: Azure Trusted Signing（月 10 USD 前後）で署名 | 年 2〜3 万円程度 |
+
+→ 費用が発生するのは Phase 4 の終盤（v1.0 の直前）。それまではオーナーの支払いは不要。v1.0 の時点で改めて確認する。
+
+### 公開版にすることで Phase 1 に追加される作業
+- リポジトリの整備: `LICENSE`（Apache-2.0）、`README`（英語 + 日本語）、`CONTRIBUTING.md`、`SECURITY.md`（脆弱性の報告窓口）、Issue / PR テンプレート
+- **設定ファイル `version = 1` の互換性の約束**: v1.0 までは破壊的変更があり得るが、必ず自動マイグレーションを付ける
+- **テレメトリーなし**（外部への送信は、ユーザーが設定したプロバイダーへのリクエストと、オプトインのカタログ更新だけ）を README に明記する
+- ドキュメントサイト（`docs/` → GitHub Pages）: クイックスタート、プロバイダー別の設定例、既存ツール（Claude Code / Continue / Open WebUI）との接続方法
+- ドキュメントで、各プロバイダーの利用規約の確認を促す（§15）
 
 ---
 
