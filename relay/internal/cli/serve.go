@@ -94,9 +94,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		_ = recorder.Close()
 		_ = db.Close()
 	}()
-	if err := db.Prune(ctx, retention); err != nil {
-		log.Warn("prune request log failed", "error", err)
-	}
+	recorder.Prune(retention)
 
 	cfgStore := config.NewStore(cfg)
 	tracker := health.NewTracker(cfg.Policy, nil)
@@ -155,9 +153,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 			case <-watchCtx.Done():
 				return
 			case <-t.C:
-				if err := db.Prune(watchCtx, retention); err != nil && watchCtx.Err() == nil {
-					log.Warn("prune request log failed", "error", err)
-				}
+				recorder.Prune(retention)
 			}
 		}
 	}()

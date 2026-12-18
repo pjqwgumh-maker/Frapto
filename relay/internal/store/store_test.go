@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -116,7 +118,8 @@ func TestPrune(t *testing.T) {
 
 func TestRecorderDropsWhenFull(t *testing.T) {
 	s := openTemp(t)
-	r := newRecorder(s, slog.New(slog.DiscardHandler), false) // writer not started
+	var buf syncBuf
+	r := newRecorder(s, slog.New(slog.NewTextHandler(&buf, nil)), false) // writer not started
 	done := make(chan struct{})
 	go func() {
 		for i := 0; i < 2000; i++ {
@@ -130,6 +133,7 @@ func TestRecorderDropsWhenFull(t *testing.T) {
 		t.Fatal("Record blocked")
 	}
 	require.Len(t, r.ch, queueSize)
+	require.Equal(t, 1, strings.Count(buf.String(), "level=WARN"), "one warning per rate-limit window")
 	r.start()
 	require.NoError(t, r.Close())
 }
@@ -146,4 +150,41 @@ func TestRecorderCloseFlushes(t *testing.T) {
 	require.Len(t, got, 50)
 	r.Record(rec("late", time.Now(), "b/m", 200)) // after Close: no panic
 	require.NoError(t, r.Close())                 // idempotent
+}
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func TestRecorderPruneRunsOnWriter(t *testing.T) {
+	s := openTemp(t)
+	now := time.Now().UTC()
+	require.NoError(t, s.insert(rec("old", now.Add(-40*24*time.Hour), "b/m", 200)))
+	r := newRecorder(s, slog.New(slog.DiscardHandler), false)
+	r.Record(rec("new", now, "b/m", 200))
+	r.Prune(30 * 24 * time.Hour)
+	// Nothing runs until the writer starts: Prune is queued, not executed inline.
+	got, err := s.ListRequests(context.Background(), RequestFilter{})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, "old", got[0].ID)
+	r.start()
+	require.NoError(t, r.Close())
+	got, err = s.ListRequests(context.Background(), RequestFilter{})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, "new", got[0].ID)
 }

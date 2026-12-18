@@ -62,6 +62,10 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One connection: SQLite has a single writer anyway, and sharing it keeps
+	// reads from contending with the Recorder's writes (busy errors).
+	// Callers must not hold a result set open while issuing another query.
+	db.SetMaxOpenConns(1)
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("open database: %w", err)

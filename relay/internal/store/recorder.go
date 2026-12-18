@@ -2,6 +2,7 @@
 package store
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"time"
@@ -12,12 +13,19 @@ const (
 	warnInterval = time.Minute
 )
 
+// op is one queued unit of work for the writer goroutine: either a request
+// to insert or (rec == nil) a prune of rows older than keep.
+type op struct {
+	rec  *RequestRecord
+	keep time.Duration
+}
+
 // Recorder queues request records and writes them from a single goroutine.
 // Record never blocks the caller.
 type Recorder struct {
 	s   *Store
 	log *slog.Logger
-	ch  chan RequestRecord
+	ch  chan op
 
 	mu      sync.RWMutex // guards closed, started and sends on ch
 	closed  bool
@@ -37,7 +45,7 @@ func newRecorder(s *Store, log *slog.Logger, start bool) *Recorder {
 	if log == nil {
 		log = slog.Default()
 	}
-	r := &Recorder{s: s, log: log, ch: make(chan RequestRecord, queueSize), done: make(chan struct{})}
+	r := &Recorder{s: s, log: log, ch: make(chan op, queueSize), done: make(chan struct{})}
 	if start {
 		r.start()
 	}
@@ -60,23 +68,36 @@ func (r *Recorder) startLocked() {
 
 func (r *Recorder) run() {
 	defer close(r.done)
-	for rec := range r.ch {
-		if err := r.s.insert(rec); err != nil {
-			r.log.Warn("record request failed", "request_id", rec.ID, "error", err)
+	for o := range r.ch {
+		if o.rec == nil {
+			if err := r.s.Prune(context.Background(), o.keep); err != nil {
+				r.log.Warn("prune request log failed", "error", err)
+			}
+			continue
+		}
+		if err := r.s.insert(*o.rec); err != nil {
+			r.log.Warn("record request failed", "request_id", o.rec.ID, "error", err)
 		}
 	}
 }
 
 // Record queues rec. If the queue is full (or the recorder is closed) the
 // record is dropped; a warning is logged at most once a minute.
-func (r *Recorder) Record(rec RequestRecord) {
+func (r *Recorder) Record(rec RequestRecord) { r.enqueue(op{rec: &rec}) }
+
+// Prune queues deletion of requests and attempts older than keep, run by the
+// writer goroutine so the database has a single writer. Like Record it never
+// blocks and is dropped if the queue is full (the next call retries).
+func (r *Recorder) Prune(keep time.Duration) { r.enqueue(op{keep: keep}) }
+
+func (r *Recorder) enqueue(o op) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.closed {
 		return
 	}
 	select {
-	case r.ch <- rec:
+	case r.ch <- o:
 	default:
 		r.warnDropped()
 	}

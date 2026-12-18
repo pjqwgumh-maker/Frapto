@@ -67,12 +67,12 @@ func (u *usageScan) observe(data []byte) {
 // estimateTokens is a rough 4-characters-per-token estimate.
 func estimateTokens(chars int) int { return (chars + 3) / 4 }
 
-// requestChars counts the characters of the request messages. Only the
+// requestChars counts the bytes of the raw request messages. Only the
 // count is used; the text itself is never kept.
 func requestChars(req ir.ChatRequest) int {
 	n := 0
 	for _, m := range req.Messages {
-		n += utf8.RuneCount(m)
+		n += len(m)
 	}
 	return n
 }
