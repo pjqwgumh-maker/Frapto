@@ -188,3 +188,16 @@ func TestRecorderPruneRunsOnWriter(t *testing.T) {
 	require.Len(t, got, 1)
 	require.Equal(t, "new", got[0].ID)
 }
+
+func TestGetRequest(t *testing.T) {
+	s := openTemp(t)
+	require.NoError(t, s.insert(rec("req_1", time.Now().UTC(), "b/m", 200)))
+	got, ok, err := s.GetRequest(context.Background(), "req_1")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "req_1", got.ID)
+	require.Len(t, got.Attempts, 2)
+	_, ok, err = s.GetRequest(context.Background(), "nope")
+	require.NoError(t, err)
+	require.False(t, ok)
+}

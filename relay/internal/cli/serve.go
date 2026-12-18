@@ -110,7 +110,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	syncer.UseRecorder(recorder)
 	port := ln.Addr().(*net.TCPAddr).Port
 	srv := &http.Server{
-		Handler:           server.New(server.Options{Token: token, Port: port, Store: cfgStore, Router: rt, Log: log, Recorder: recorder, Models: syncer, Catalog: cat}),
+		Handler:           server.New(server.Options{Token: token, Port: port, Store: cfgStore, Router: rt, Log: log, Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: streaming responses can be long.
 	}

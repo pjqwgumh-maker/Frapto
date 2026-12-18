@@ -2,7 +2,7 @@
 
 // Package server is the Relay's HTTP API: auth, Host/Origin checks,
 // /v1/chat/completions, /v1/messages (Anthropic-compatible), /v1/models
-// and /admin/v1/health.
+// /admin/v1/health and the authenticated admin API (admin.go).
 package server
 
 import (
@@ -15,6 +15,7 @@ import (
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/catalog"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
 )
@@ -35,6 +36,15 @@ type Options struct {
 	Models ModelSource
 	// Catalog prices recorded requests; nil records cost 0.
 	Catalog *catalog.Catalog
+	// DB serves /admin/v1/logs and /usage; nil answers 503 not_available.
+	// (Named DB because Store is the config store.)
+	DB *store.Store
+	// Tracker and Breaker serve /admin/v1/health?deep=true; a nil Tracker
+	// answers 503, a nil Breaker reports every target closed.
+	Tracker *health.Tracker
+	Breaker *health.Breaker
+	// Syncer serves /admin/v1/models and models:sync; nil answers 503.
+	Syncer *catalog.Syncer
 }
 
 // ModelSource lists synced models (catalog.Syncer implements it).
@@ -59,6 +69,7 @@ func New(o Options) http.Handler {
 		r.Use(s.requireToken)
 		r.Post("/v1/chat/completions", s.chat)
 		r.Get("/v1/models", s.models)
+		s.adminRoutes(r)
 	})
 	r.With(s.requireMessagesToken).Post("/v1/messages", s.messages)
 	return r

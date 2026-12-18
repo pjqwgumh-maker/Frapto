@@ -19,6 +19,7 @@ type plannedTarget struct {
 	// forced marks a target placed last because its circuit is open or it has
 	// no available key; it is tried without asking the breaker.
 	forced bool
+	reason string // why forced: ReasonCircuitOpen or ReasonNoAvailableKey
 }
 
 func keyID(providerID, ref string) health.KeyID {
@@ -56,12 +57,14 @@ func buildPlan(c *config.Config, targets []config.Target, tr *health.Tracker, br
 		if len(avail) == 0 {
 			pt.keys = rotated
 			pt.forced = true
+			pt.reason = ReasonNoAvailableKey
 			deferred = append(deferred, pt)
 			continue
 		}
 		pt.keys = avail
 		if br.State(t.Model) == health.BreakerOpen {
 			pt.forced = true
+			pt.reason = ReasonCircuitOpen
 			deferred = append(deferred, pt)
 			continue
 		}

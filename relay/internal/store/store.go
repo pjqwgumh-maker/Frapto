@@ -43,6 +43,7 @@ type AttemptRecord struct {
 
 // RequestFilter selects requests for ListRequests.
 type RequestFilter struct {
+	ID         string // exact request id; empty matches all
 	Since      time.Time
 	Route      string
 	ErrorsOnly bool
@@ -134,6 +135,10 @@ func (s *Store) ListRequests(ctx context.Context, f RequestFilter) ([]RequestRec
 		q += ` AND received_at >= ?`
 		args = append(args, f.Since.UnixMilli())
 	}
+	if f.ID != "" {
+		q += ` AND id = ?`
+		args = append(args, f.ID)
+	}
 	if f.Route != "" {
 		q += ` AND route = ?`
 		args = append(args, f.Route)
@@ -214,4 +219,17 @@ func (s *Store) Prune(ctx context.Context, keep time.Duration) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// GetRequest returns the request with the given id; found is false if there
+// is none.
+func (s *Store) GetRequest(ctx context.Context, id string) (rec RequestRecord, found bool, err error) {
+	if id == "" {
+		return RequestRecord{}, false, nil
+	}
+	rs, err := s.ListRequests(ctx, RequestFilter{ID: id, Limit: 1})
+	if err != nil || len(rs) == 0 {
+		return RequestRecord{}, false, err
+	}
+	return rs[0], true, nil
 }
