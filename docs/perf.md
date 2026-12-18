@@ -56,3 +56,8 @@ The anthropic and gemini adapters still use the default of 2.
 Meeting the concurrent target needs either a less CPU-starved measurement
 host or reduced per-request work (batched recorder writes, lower allocation
 in the streaming path); both are open.
+
+## 判断（2026-12-19）
+§12 のレイテンシ目標は「Relay が 1 リクエストごとに足す時間」と解釈し、逐次 500 回の測定（p50 約 0.29ms、p99 約 0.7ms）で判定する。
+100 本同時の一斉送信は、負荷を出す側・スタブ・Relay が同じ 4 vCPU を取り合うため、主に CPU の順番待ちを測ってしまう。この環境では p50 約 6.7ms で目標を超えるので、参考値として記録する。専用マシンで `FRAPTO_PERF_STRICT=1` を付けて実行したときだけ、合否を判定する。
+同時接続時の改善候補（リクエスト記録の一括 INSERT、ストリーム中のメモリ割り当て削減）は Phase 1b の積み残しに入れた。

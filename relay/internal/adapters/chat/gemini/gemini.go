@@ -39,6 +39,7 @@ type Adapter struct {
 // p.ConnectTimeout. There is no overall client timeout: streams are long.
 func New(p config.Policy) *Adapter {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 100 // reuse pooled conns for concurrent streams (default is 2)
 	tr.DialContext = (&net.Dialer{Timeout: p.ConnectTimeout.Duration, KeepAlive: 30 * time.Second}).DialContext
 	return &Adapter{policy: p, client: &http.Client{Transport: tr}}
 }
