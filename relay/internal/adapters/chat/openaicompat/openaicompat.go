@@ -27,6 +27,9 @@ const ProviderType = "openai-compat"
 // maxBodyLen bounds a non-streaming upstream body.
 const maxBodyLen = 32 << 20
 
+// maxIdleConnsPerHost bounds pooled idle upstream connections per host.
+const maxIdleConnsPerHost = 100
+
 // Adapter is the openai-compat chat adapter.
 type Adapter struct {
 	policy config.Policy
@@ -35,8 +38,11 @@ type Adapter struct {
 
 // New returns an adapter using one http.Client whose dial timeout is
 // p.ConnectTimeout. There is no overall client timeout: streams are long.
+// Idle connections per host are raised from net/http's default of 2 so
+// concurrent streams to one provider reuse pooled connections.
 func New(p config.Policy) *Adapter {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = maxIdleConnsPerHost
 	tr.DialContext = (&net.Dialer{Timeout: p.ConnectTimeout.Duration, KeepAlive: 30 * time.Second}).DialContext
 	return &Adapter{policy: p, client: &http.Client{Transport: tr}}
 }

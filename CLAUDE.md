@@ -9,6 +9,7 @@ Local AI ecosystem: Relay (Go API router with fallback), CLI agent (TS), two Tau
 ## Commands (run in `relay/`)
 - Test: `go test -race ./...`
 - E2E: `go test -tags e2e ./test/e2e/`
+- Perf (spec §12): `go test -tags perf -count=1 -v ./test/perf/` (see `docs/perf.md`)
 - Lint: `go vet ./... && golangci-lint run`
 - Regenerate config schema: `go run ./internal/config/cmd/genschema > ../spec/config.schema.json`
 

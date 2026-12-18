@@ -328,3 +328,13 @@ func TestChatTransportErrorHidesURL(t *testing.T) {
 	require.NotContains(t, ue.Message, url[len("http://"):])
 	require.NotContains(t, err.Error(), "127.0.0.1")
 }
+
+// Concurrent streams to one provider must reuse pooled connections; the
+// net/http default of 2 idle conns per host forces a new dial (and TLS
+// handshake) for most of them.
+func TestNewKeepsEnoughIdleConnsPerHost(t *testing.T) {
+	a := New(config.Policy{})
+	tr, ok := a.client.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.GreaterOrEqual(t, tr.MaxIdleConnsPerHost, 100)
+}
