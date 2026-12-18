@@ -35,6 +35,7 @@ type toolDelta struct {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
 	} `json:"function"`
+	ExtraContent *extraContent `json:"extra_content,omitempty"`
 }
 
 func (c *converter) chunk(delta any, finish *string, usage *oaUsage) []byte {
@@ -87,15 +88,17 @@ func (c *converter) convert(data []byte) ([][]byte, error) {
 		return out, nil
 	}
 	cand := r.Candidates[0]
+	c.ids.setSeed(c.id, candidateContent(data))
 	for _, p := range cand.Content.Parts {
 		switch {
 		case p.FunctionCall != nil:
-			tc, err := toolCall(p.FunctionCall, c.ids)
+			tc, err := toolCall(p, c.ids)
 			if err != nil {
 				return out, &chat.UpstreamError{Class: chat.ClassServer, Message: err.Error()}
 			}
 			td := toolDelta{Index: c.calls, ID: tc.ID, Type: "function"}
 			td.Function.Name, td.Function.Arguments = tc.Function.Name, tc.Function.Arguments
+			td.ExtraContent = tc.ExtraContent
 			c.calls++
 			emit(map[string]any{"tool_calls": []toolDelta{td}})
 		case p.Thought:

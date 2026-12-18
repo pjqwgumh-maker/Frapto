@@ -9,7 +9,7 @@ import (
 // supportedSchemaKeywords lists the JSON Schema keywords Gemini's function
 // declarations accept. SanitizeSchema keeps only these and removes every other
 // keyword ($schema, additionalProperties, $ref, $defs, default, examples,
-// pattern, exclusiveMinimum, ...) recursively. An allow-list is used instead of
+// exclusiveMinimum, ...) recursively. An allow-list is used instead of
 // the plan's remove-list so that unknown keywords can never reach Gemini, which
 // rejects the whole request on any keyword it does not know.
 var supportedSchemaKeywords = map[string]bool{
@@ -17,11 +17,13 @@ var supportedSchemaKeywords = map[string]bool{
 	"enum": true, "properties": true, "required": true, "items": true,
 	"minItems": true, "maxItems": true, "minimum": true, "maximum": true,
 	"anyOf": true, "propertyOrdering": true, "title": true,
+	"minLength": true, "maxLength": true, "pattern": true,
 }
 
 // SanitizeSchema returns s without the JSON Schema keywords Gemini does not
 // accept. A type list such as ["string","null"] becomes "string" with
-// nullable: true.
+// nullable: true; several non-null types become an anyOf with one schema per
+// type. A type list decides nullable, overriding an explicit nullable.
 func SanitizeSchema(s json.RawMessage) (json.RawMessage, error) {
 	var v any
 	if err := json.Unmarshal(s, &v); err != nil {
@@ -70,25 +72,44 @@ func sanitize(in map[string]any) map[string]any {
 			}
 			out[k] = clean
 		case "type":
-			types, ok := v.([]any)
-			if !ok {
+			if _, isList := v.([]any); !isList {
 				out[k] = v
-				continue
-			}
-			var rest []any
-			for _, t := range types {
-				if t == "null" {
-					out["nullable"] = true
-				} else {
-					rest = append(rest, t)
-				}
-			}
-			if len(rest) > 0 {
-				out[k] = rest[0]
 			}
 		default:
 			out[k] = v
 		}
 	}
+	if types, ok := in["type"].([]any); ok {
+		applyTypeList(out, types)
+	}
 	return out
+}
+
+// applyTypeList rewrites a JSON Schema type list into Gemini's single type,
+// nullable and anyOf.
+func applyTypeList(out map[string]any, types []any) {
+	var rest []any
+	nullable := false
+	for _, t := range types {
+		if t == "null" {
+			nullable = true
+		} else {
+			rest = append(rest, t)
+		}
+	}
+	delete(out, "nullable")
+	if nullable {
+		out["nullable"] = true
+	}
+	switch len(rest) {
+	case 0:
+	case 1:
+		out["type"] = rest[0]
+	default:
+		alts := make([]any, 0, len(rest))
+		for _, t := range rest {
+			alts = append(alts, map[string]any{"type": t})
+		}
+		out["anyOf"] = alts
+	}
 }

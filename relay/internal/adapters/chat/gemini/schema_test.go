@@ -19,7 +19,10 @@ func TestSanitizeSchemaRemovesUnsupported(t *testing.T) {
 			"tags": {"type": "array", "items": {"type": "string", "enum": ["a", "b"], "default": "a"}, "minItems": 1, "maxItems": 3, "uniqueItems": true},
 			"ref": {"$ref": "#/$defs/x"},
 			"opt": {"type": ["string", "null"]},
-			"u": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "integer", "nullable": true}]}
+			"u": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "integer", "nullable": true}]},
+			"multi": {"type": ["string", "integer", "null"]},
+			"listWins": {"type": ["string"], "nullable": true},
+			"s": {"type": "string", "minLength": 1, "maxLength": 5}
 		},
 		"required": ["pattern"], "propertyOrdering": ["pattern", "n"]
 	}`
@@ -28,12 +31,15 @@ func TestSanitizeSchemaRemovesUnsupported(t *testing.T) {
 	require.JSONEq(t, `{
 		"type": "object", "title": "T", "description": "d",
 		"properties": {
-			"pattern": {"type": "string", "format": "date-time"},
+			"pattern": {"type": "string", "pattern": "^a", "format": "date-time"},
 			"n": {"type": "number", "minimum": 1, "maximum": 9},
 			"tags": {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}, "minItems": 1, "maxItems": 3},
 			"ref": {},
 			"opt": {"type": "string", "nullable": true},
-			"u": {"anyOf": [{"type": "string"}, {"type": "integer", "nullable": true}]}
+			"u": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "integer", "nullable": true}]},
+			"multi": {"anyOf": [{"type": "string"}, {"type": "integer"}], "nullable": true},
+			"listWins": {"type": "string"},
+			"s": {"type": "string", "minLength": 1, "maxLength": 5}
 		},
 		"required": ["pattern"], "propertyOrdering": ["pattern", "n"]
 	}`, string(out))

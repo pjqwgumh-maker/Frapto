@@ -155,14 +155,20 @@ func collect(t *testing.T, s ir.ChunkStream) []chunk {
 	}
 }
 
+// Tool-call IDs for the two calls of response resp_1 in TestStreamConverts.
+const (
+	streamIDA = "call_e0d43553468426b85ce"
+	streamIDB = "call_cae81476ae4ea7094bc"
+)
+
 func TestStreamConverts(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		sse(w, `{"responseId":"resp_1","candidates":[{"content":{"role":"model","parts":[{"text":"hmm","thought":true}]}}]}`)
 		sse(w, `{"responseId":"resp_1","candidates":[{"content":{"role":"model","parts":[{"text":"Hel"}]}}]}`)
-		sse(w, `{"responseId":"resp_1","candidates":[{"content":{"role":"model","parts":[{"text":"lo"},{"functionCall":{"name":"get_weather","args":{"city":"Tokyo"}}}]}}]}`)
-		sse(w, `{"responseId":"resp_1","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"get_weather","args":{"city":"Osaka","unit":"c"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":15}}`)
+		sse(w, `{"responseId":"resp_1","candidates":[{"content":{"role":"model","parts":[{"text":"lo"},{"functionCall":{"name":"get_weather","args":{"city":"Tokyo"}},"thoughtSignature":"c2lnLTE="}]}}]}`)
+		sse(w, `{"responseId":"resp_1","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"get_weather","args":{"city":"Osaka","unit":"c"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":12,"thoughtsTokenCount":3}}`)
 	}))
 	defer srv.Close()
 	a := New(policy(time.Second, time.Second))
@@ -180,9 +186,9 @@ func TestStreamConverts(t *testing.T) {
 	require.JSONEq(t, `{"reasoning":"hmm"}`, delta(1))
 	require.JSONEq(t, `{"content":"Hel"}`, delta(2))
 	require.JSONEq(t, `{"content":"lo"}`, delta(3))
-	// IDs match the non-streaming conversion of the same calls (testdata/from_tools.json).
-	require.JSONEq(t, `{"tool_calls":[{"index":0,"id":"call_e3f9dac88e50ac92fce","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}}]}`, delta(4))
-	require.JSONEq(t, `{"tool_calls":[{"index":1,"id":"call_c52965f3c7b54cffd7f","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Osaka\",\"unit\":\"c\"}"}}]}`, delta(5))
+	// IDs are the same as FromGemini gives for a response with responseId resp_1 (TestStreamIDsMatchNonStream).
+	require.JSONEq(t, `{"tool_calls":[{"index":0,"id":"`+streamIDA+`","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"},"extra_content":{"google":{"thought_signature":"c2lnLTE="}}}]}`, delta(4))
+	require.JSONEq(t, `{"tool_calls":[{"index":1,"id":"`+streamIDB+`","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Osaka\",\"unit\":\"c\"}"}}]}`, delta(5))
 	require.JSONEq(t, `{}`, delta(6))
 	for i := 0; i < 6; i++ {
 		require.Nil(t, got[i].Choices[0].FinishReason, "chunk %d", i)

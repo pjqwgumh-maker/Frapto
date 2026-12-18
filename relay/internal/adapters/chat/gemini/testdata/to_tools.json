@@ -24,14 +24,14 @@
     "out": {
       "tools": [{"functionDeclarations": [
         {"name": "get_weather", "description": "Get weather",
-          "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer", "maximum": 7}}, "required": ["city"]}},
+          "parameters": {"type": "object", "properties": {"city": {"type": "string", "pattern": "^[A-Z]"}, "days": {"type": "integer", "maximum": 7}}, "required": ["city"]}},
         {"name": "get_time"}
       ]}],
       "toolConfig": {"functionCallingConfig": {"mode": "ANY"}},
       "contents": [
         {"role": "user", "parts": [{"text": "Weather in Tokyo and Osaka?"}]},
         {"role": "model", "parts": [
-          {"functionCall": {"name": "get_weather", "args": {"city": "Tokyo"}}},
+          {"functionCall": {"name": "get_weather", "args": {"city": "Tokyo"}}, "thoughtSignature": "skip_thought_signature_validator"},
           {"functionCall": {"name": "get_weather", "args": {"city": "Osaka"}}}
         ]},
         {"role": "user", "parts": [

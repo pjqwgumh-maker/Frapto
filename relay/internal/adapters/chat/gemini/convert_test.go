@@ -21,7 +21,7 @@ func fixedNow(t *testing.T) {
 }
 
 func TestToGeminiGolden(t *testing.T) {
-	for _, name := range []string{"to_text", "to_system", "to_params", "to_tools"} {
+	for _, name := range []string{"to_text", "to_system", "to_params", "to_tools", "to_thought_signature"} {
 		b, err := os.ReadFile(filepath.Join("testdata", name+".json"))
 		require.NoError(t, err)
 		var cases []struct{ In, Out json.RawMessage }
@@ -79,7 +79,7 @@ func TestSafetyBlockIsContentFilter(t *testing.T) {
 
 func TestGeminiToolCallIDRoundTrip(t *testing.T) {
 	resp := `{"candidates":[{"content":{"role":"model","parts":[
-		{"functionCall":{"name":"get_weather","args":{"city":"Tokyo"}}},
+		{"functionCall":{"name":"get_weather","args":{"city":"Tokyo"}},"thoughtSignature":"c2lnLTE="},
 		{"functionCall":{"name":"get_time","args":{}}}]},"finishReason":"STOP"}]}`
 	ids := NewToolIDs()
 	out, _, err := FromGemini([]byte(resp), "gemini/flash", ids)
@@ -129,7 +129,7 @@ func TestGeminiToolCallIDRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"contents":[
 		{"role":"user","parts":[{"text":"go"}]},
-		{"role":"model","parts":[{"functionCall":{"name":"get_weather","args":{"city":"Tokyo"}}},{"functionCall":{"name":"get_time","args":{}}}]},
+		{"role":"model","parts":[{"functionCall":{"name":"get_weather","args":{"city":"Tokyo"}},"thoughtSignature":"c2lnLTE="},{"functionCall":{"name":"get_time","args":{}}}]},
 		{"role":"user","parts":[
 			{"functionResponse":{"name":"get_time","response":{"content":"12:00"}}},
 			{"functionResponse":{"name":"get_weather","response":{"content":"sunny"}}}]}]}`, string(body))
@@ -140,4 +140,45 @@ func TestToGeminiUnknownToolCallID(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{"model":"m","messages":[{"role":"tool","tool_call_id":"call_x","content":"a"}]}`), &req))
 	_, err := ToGemini(req)
 	require.Error(t, err)
+}
+
+func firstToolCallID(t *testing.T, out []byte) string {
+	var r struct {
+		Choices []struct {
+			Message struct {
+				ToolCalls []struct{ ID string } `json:"tool_calls"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	require.NoError(t, json.Unmarshal(out, &r))
+	require.NotEmpty(t, r.Choices[0].Message.ToolCalls)
+	return r.Choices[0].Message.ToolCalls[0].ID
+}
+
+func TestToolIDsDifferAcrossResponses(t *testing.T) {
+	body := func(rid string) []byte {
+		return []byte(`{"responseId":"` + rid + `","candidates":[{"content":{"parts":[{"functionCall":{"name":"f","args":{"a":1}}}]},"finishReason":"STOP"}]}`)
+	}
+	o1, _, err := FromGemini(body("r1"), "m", NewToolIDs())
+	require.NoError(t, err)
+	o2, _, err := FromGemini(body("r2"), "m", NewToolIDs())
+	require.NoError(t, err)
+	require.NotEqual(t, firstToolCallID(t, o1), firstToolCallID(t, o2))
+
+	// Without responseId the candidate content seeds the hash.
+	n1, _, err := FromGemini([]byte(`{"candidates":[{"content":{"parts":[{"text":"x"},{"functionCall":{"name":"f","args":{}}}]}}]}`), "m", NewToolIDs())
+	require.NoError(t, err)
+	n2, _, err := FromGemini([]byte(`{"candidates":[{"content":{"parts":[{"text":"y"},{"functionCall":{"name":"f","args":{}}}]}}]}`), "m", NewToolIDs())
+	require.NoError(t, err)
+	require.NotEqual(t, firstToolCallID(t, n1), firstToolCallID(t, n2))
+	require.Len(t, firstToolCallID(t, n1), 24)
+}
+
+func TestStreamIDsMatchNonStream(t *testing.T) {
+	out, _, err := FromGemini([]byte(`{"responseId":"resp_1","candidates":[{"content":{"parts":[
+		{"functionCall":{"name":"get_weather","args":{"city":"Tokyo"}}},
+		{"functionCall":{"name":"get_weather","args":{"city":"Osaka","unit":"c"}}}]},"finishReason":"STOP"}]}`), "m", NewToolIDs())
+	require.NoError(t, err)
+	require.Contains(t, string(out), `"id":"`+streamIDA+`"`)
+	require.Contains(t, string(out), `"id":"`+streamIDB+`"`)
 }

@@ -1,0 +1,32 @@
+[
+  {
+    "in": {"model": "gemini/flash", "messages": [
+      {"role": "user", "content": "go"},
+      {"role": "assistant", "content": null, "tool_calls": [
+        {"id": "call_a", "type": "function", "function": {"name": "f", "arguments": "{}"}, "extra_content": {"google": {"thought_signature": "c2lnLTE="}}},
+        {"id": "call_b", "type": "function", "function": {"name": "g", "arguments": "{}"}}
+      ]},
+      {"role": "tool", "tool_call_id": "call_a", "content": "1"},
+      {"role": "tool", "tool_call_id": "call_b", "content": "2"},
+      {"role": "assistant", "content": null, "tool_calls": [
+        {"id": "call_c", "type": "function", "function": {"name": "f", "arguments": "{}"}},
+        {"id": "call_d", "type": "function", "function": {"name": "g", "arguments": "{}"}, "extra_content": {"google": {"thought_signature": "c2lnLTI="}}}
+      ]}
+    ]},
+    "out": {"contents": [
+      {"role": "user", "parts": [{"text": "go"}]},
+      {"role": "model", "parts": [
+        {"functionCall": {"name": "f", "args": {}}, "thoughtSignature": "c2lnLTE="},
+        {"functionCall": {"name": "g", "args": {}}}
+      ]},
+      {"role": "user", "parts": [
+        {"functionResponse": {"name": "f", "response": {"content": "1"}}},
+        {"functionResponse": {"name": "g", "response": {"content": "2"}}}
+      ]},
+      {"role": "model", "parts": [
+        {"functionCall": {"name": "f", "args": {}}, "thoughtSignature": "skip_thought_signature_validator"},
+        {"functionCall": {"name": "g", "args": {}}, "thoughtSignature": "c2lnLTI="}
+      ]}
+    ]}
+  }
+]

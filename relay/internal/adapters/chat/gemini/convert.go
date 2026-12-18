@@ -19,12 +19,14 @@ import (
 var now = time.Now
 
 // ToolIDs assigns OpenAI tool-call IDs to Gemini function calls, which carry
-// none. An ID is "call_" plus 19 hex characters of a SHA-256 over the candidate
-// index, the call's position among the response's function calls, the function
+// none. An ID is "call_" plus 19 hex characters of a SHA-256 over the
+// response's responseId (or, when absent, a hash of the candidate content), the
+// candidate index, the call's position among the response's function calls, the function
 // name and its compact arguments, so the same response always gets the same
 // IDs and the relay keeps no state between requests. A later request maps the
 // ID back to the name from its own assistant tool_calls.
 type ToolIDs struct {
+	seed  string
 	n     int
 	names map[string]string
 }
@@ -34,11 +36,24 @@ func NewToolIDs() *ToolIDs { return &ToolIDs{names: map[string]string{}} }
 
 // next returns the ID of the next function call of candidate 0.
 func (t *ToolIDs) next(name, args string) string {
-	sum := sha256.Sum256(fmt.Appendf(nil, "%d:%d:%s:%s", 0, t.n, name, args))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s:%d:%d:%s:%s", t.seed, 0, t.n, name, args))
 	t.n++
 	id := "call_" + hex.EncodeToString(sum[:])[:19]
 	t.names[id] = name
 	return id
+}
+
+// setSeed fixes the per-response part of the hash input once.
+func (t *ToolIDs) setSeed(responseID string, content json.RawMessage) {
+	if t.seed != "" {
+		return
+	}
+	if responseID != "" {
+		t.seed = responseID
+		return
+	}
+	sum := sha256.Sum256(content)
+	t.seed = "content-" + hex.EncodeToString(sum[:])
 }
 
 // Name returns the function name an assigned ID belongs to.
@@ -61,6 +76,29 @@ type oaToolCall struct {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
 	} `json:"function"`
+	ExtraContent *extraContent `json:"extra_content,omitempty"`
+}
+
+// extraContent carries Gemini's thoughtSignature on an OpenAI tool call, in the
+// same shape as Google's own OpenAI-compatible endpoint, so the relay stays
+// stateless across turns.
+type extraContent struct {
+	Google struct {
+		ThoughtSignature string `json:"thought_signature,omitempty"`
+	} `json:"google"`
+}
+
+// skipThoughtSignature is Gemini's documented placeholder for a function call
+// whose signature is unknown (e.g. a turn produced by another model).
+const skipThoughtSignature = "skip_thought_signature_validator"
+
+func signatureExtra(sig string) *extraContent {
+	if sig == "" {
+		return nil
+	}
+	e := &extraContent{}
+	e.Google.ThoughtSignature = sig
+	return e
 }
 
 type oaPart struct {
@@ -74,6 +112,7 @@ type oaPart struct {
 type gPart struct {
 	Text             string         `json:"text,omitempty"`
 	Thought          bool           `json:"thought,omitempty"`
+	ThoughtSignature string         `json:"thoughtSignature,omitempty"`
 	InlineData       *gInlineData   `json:"inlineData,omitempty"`
 	FunctionCall     *gFuncCall     `json:"functionCall,omitempty"`
 	FunctionResponse *gFuncResponse `json:"functionResponse,omitempty"`
@@ -360,13 +399,21 @@ func ToGemini(req ir.ChatRequest) ([]byte, error) {
 		case "assistant":
 			role = "model"
 			parts, err = userParts(m.Content)
-			for _, tc := range m.ToolCalls {
+			for i, tc := range m.ToolCalls {
 				args, cerr := compactArgs(tc.Function.Arguments)
 				if cerr != nil {
 					return nil, fmt.Errorf("invalid arguments in tool call %q", tc.ID)
 				}
 				names[tc.ID] = tc.Function.Name
-				parts = append(parts, gPart{FunctionCall: &gFuncCall{Name: tc.Function.Name, Args: args}})
+				part := gPart{FunctionCall: &gFuncCall{Name: tc.Function.Name, Args: args}}
+				if tc.ExtraContent != nil {
+					part.ThoughtSignature = tc.ExtraContent.Google.ThoughtSignature
+				}
+				if i == 0 && part.ThoughtSignature == "" {
+					// The first call of a model turn must carry a signature.
+					part.ThoughtSignature = skipThoughtSignature
+				}
+				parts = append(parts, part)
 			}
 		case "tool":
 			role = "user"
@@ -424,6 +471,7 @@ type gResponse struct {
 	UsageMetadata *struct {
 		PromptTokenCount     int `json:"promptTokenCount"`
 		CandidatesTokenCount int `json:"candidatesTokenCount"`
+		ThoughtsTokenCount   int `json:"thoughtsTokenCount"`
 	} `json:"usageMetadata"`
 }
 
@@ -441,7 +489,7 @@ func (r *gResponse) usage() *ir.Usage {
 	if r.UsageMetadata == nil {
 		return &ir.Usage{}
 	}
-	return &ir.Usage{PromptTokens: r.UsageMetadata.PromptTokenCount, CompletionTokens: r.UsageMetadata.CandidatesTokenCount}
+	return &ir.Usage{PromptTokens: r.UsageMetadata.PromptTokenCount, CompletionTokens: r.UsageMetadata.CandidatesTokenCount + r.UsageMetadata.ThoughtsTokenCount}
 }
 
 func isFilterReason(s string) bool {
@@ -481,7 +529,23 @@ func (r *gResponse) blocked() error {
 	return nil
 }
 
-func toolCall(fc *gFuncCall, ids *ToolIDs) (oaToolCall, error) {
+// candidateContent returns the raw content of candidate 0, used to seed tool
+// IDs when the response has no responseId.
+func candidateContent(body []byte) json.RawMessage {
+	var raw struct {
+		Candidates []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"candidates"`
+	}
+	_ = json.Unmarshal(body, &raw)
+	if len(raw.Candidates) == 0 {
+		return nil
+	}
+	return raw.Candidates[0].Content
+}
+
+func toolCall(p gPart, ids *ToolIDs) (oaToolCall, error) {
+	fc := p.FunctionCall
 	args := "{}"
 	if a := nonNull(fc.Args); len(a) > 0 {
 		var buf bytes.Buffer
@@ -492,6 +556,7 @@ func toolCall(fc *gFuncCall, ids *ToolIDs) (oaToolCall, error) {
 	}
 	tc := oaToolCall{ID: ids.next(fc.Name, args), Type: "function"}
 	tc.Function.Name, tc.Function.Arguments = fc.Name, args
+	tc.ExtraContent = signatureExtra(p.ThoughtSignature)
 	return tc, nil
 }
 
@@ -509,12 +574,13 @@ func FromGemini(body []byte, clientModel string, ids *ToolIDs) ([]byte, *ir.Usag
 		return nil, nil, errors.New("no candidates from upstream")
 	}
 	cand := r.Candidates[0]
+	ids.setSeed(r.ResponseID, candidateContent(body))
 	var text, reasoning strings.Builder
 	var calls []oaToolCall
 	for _, p := range cand.Content.Parts {
 		switch {
 		case p.FunctionCall != nil:
-			tc, err := toolCall(p.FunctionCall, ids)
+			tc, err := toolCall(p, ids)
 			if err != nil {
 				return nil, nil, err
 			}
