@@ -87,7 +87,7 @@ func (c *Catalog) Lookup(providerType, model string) (ModelInfo, bool) {
 	var best ModelInfo
 	found := false
 	for id, m := range ms {
-		if strings.HasPrefix(model, id) && len(id) > len(best.ID) {
+		if prefixMatch(model, id) && len(id) > len(best.ID) {
 			best, found = m, true
 		}
 	}
@@ -174,4 +174,14 @@ func HasImages(req ir.ChatRequest) bool {
 		}
 	}
 	return false
+}
+
+// prefixMatch reports whether id is a prefix of model that ends at a version
+// separator: "gpt-4-turbo-2024" matches "gpt-4-turbo", "gpt-4o" not "gpt-4".
+func prefixMatch(model, id string) bool {
+	if !strings.HasPrefix(model, id) {
+		return false
+	}
+	rest := model[len(id):]
+	return rest == "" || rest[0] == '-' || rest[0] == '@'
 }

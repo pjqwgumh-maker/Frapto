@@ -350,13 +350,9 @@ func ToAnthropic(req ir.ChatRequest, model string) ([]byte, error) {
 	}
 	if len(out.Tools) > 0 {
 		if !none && string(req.Extra["parallel_tool_calls"]) == "false" {
-			if choice == nil {
-				choice = json.RawMessage(`{"type":"auto"}`)
+			if choice, err = disableParallelToolUse(choice); err != nil {
+				return nil, err
 			}
-			var c map[string]any
-			_ = json.Unmarshal(choice, &c)
-			c["disable_parallel_tool_use"] = true
-			choice = mustJSON(c)
 		}
 		out.ToolChoice = choice
 	}
@@ -460,4 +456,18 @@ func FromAnthropic(body []byte, clientModel string) ([]byte, *ir.Usage, error) {
 		return nil, nil, err
 	}
 	return out, usage, nil
+}
+
+// disableParallelToolUse adds disable_parallel_tool_use to the Anthropic
+// tool_choice object choice (auto when nil).
+func disableParallelToolUse(choice json.RawMessage) (json.RawMessage, error) {
+	if choice == nil {
+		choice = json.RawMessage(`{"type":"auto"}`)
+	}
+	var c map[string]any
+	if err := json.Unmarshal(choice, &c); err != nil || c == nil {
+		return nil, errors.New("invalid tool_choice")
+	}
+	c["disable_parallel_tool_use"] = true
+	return mustJSON(c), nil
 }

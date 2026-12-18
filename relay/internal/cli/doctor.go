@@ -131,8 +131,13 @@ func checkProviderKeys(ctx context.Context, d paths.Dirs, cfg *config.Config) []
 				continue
 			}
 		}
+		rp, err := chat.ResolveHeaders(res, p)
+		if err != nil {
+			out = append(out, check{name, checkFail, "a header secret could not be resolved"})
+			continue
+		}
 		cctx, cancel := context.WithTimeout(ctx, doctorKeyTimeout)
-		models, err := lister.ListModels(cctx, p, key)
+		models, err := lister.ListModels(cctx, rp, key)
 		cancel()
 		if err != nil {
 			detail := "unreachable"

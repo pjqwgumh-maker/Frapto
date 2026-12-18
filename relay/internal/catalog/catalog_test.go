@@ -73,3 +73,18 @@ func TestCostUSD(t *testing.T) {
 	require.InDelta(t, 0.003+0.0075, CostUSD(info, 1000, 500), 1e-12)
 	require.InDelta(t, 0.0, CostUSD(ModelInfo{}, 1000, 500), 1e-12)
 }
+
+func TestLookupPrefixNeedsSeparator(t *testing.T) {
+	c, err := FromJSON([]byte(`{"_source":"test","openai-compat":{
+		"gpt-4":       {"context_window":8192,"input_usd_per_mtok":30,"output_usd_per_mtok":60},
+		"gpt-4-turbo": {"context_window":128000,"input_usd_per_mtok":10,"output_usd_per_mtok":30}}}`))
+	require.NoError(t, err)
+	_, ok := c.Lookup("openai-compat", "gpt-4o")
+	require.False(t, ok, "gpt-4o must not match gpt-4")
+	m, ok := c.Lookup("openai-compat", "gpt-4-turbo-2024")
+	require.True(t, ok)
+	require.Equal(t, "gpt-4-turbo", m.ID)
+	m, ok = c.Lookup("openai-compat", "gpt-4@latest")
+	require.True(t, ok)
+	require.Equal(t, "gpt-4", m.ID)
+}

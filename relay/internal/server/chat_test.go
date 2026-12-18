@@ -154,6 +154,23 @@ func TestBadRequestPassthrough400(t *testing.T) {
 	require.Equal(t, "fake bad request", b.Error.Message)
 }
 
+func TestContentFilter400OnBothEndpoints(t *testing.T) {
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+		e := newEnv(t, map[string][]string{"a": {"content_filter"}, "b": {"content_filter"}}, nil)
+		body := chatBody("route:fast", false)
+		if path == "/v1/messages" {
+			body = messagesBody("route:fast", false)
+		}
+		resp := e.do(t, "POST", path, body, nil)
+		require.Equal(t, 400, resp.StatusCode, path)
+		var b struct {
+			Error struct{ Type, Message string }
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&b))
+		require.Equal(t, "fake content filtered", b.Error.Message, path)
+	}
+}
+
 func TestStreamClientDisconnectCancelsUpstream(t *testing.T) {
 	upstreamDone := make(chan struct{}, 1)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -267,7 +267,7 @@ func (s *server) writeRouteError(w http.ResponseWriter, r *http.Request, err err
 		writeError(w, http.StatusNotFound, apiError{Type: "model_not_found", Message: "unknown model or route"})
 		return http.StatusNotFound
 	case errors.As(err, &af):
-		if af.Last != nil && af.Last.Class == chat.ClassBadRequest {
+		if af.Last != nil && (af.Last.Class == chat.ClassBadRequest || af.Last.Class == chat.ClassContentFilter) {
 			writeError(w, http.StatusBadRequest, apiError{Type: "bad_request", Message: upstreamMessage(af.Last, rejectedFallback)})
 			return http.StatusBadRequest
 		}

@@ -227,6 +227,18 @@ func TestQuotaCoolsUntilUTCMidnight(t *testing.T) {
 	}
 }
 
+func TestQuotaDoesNotInflateRateLimitBackoff(t *testing.T) {
+	tr, c := newTestTracker()
+	c.t = time.Date(2026, 12, 19, 15, 0, 0, 0, time.UTC)
+	tr.ReportFailure("p/k", &chat.UpstreamError{Class: chat.ClassQuotaExhausted, Status: 429})
+	tr.ReportFailure("p/k", &chat.UpstreamError{Class: chat.ClassQuotaExhausted, Status: 429})
+	c.t = time.Date(2026, 12, 20, 0, 0, 1, 0, time.UTC)
+	tr.ReportFailure("p/k", rl(""))
+	if got := untilOf(t, tr, "p/k").Sub(c.t); got != 30*time.Second {
+		t.Fatalf("backoff after quota = %v, want first-step 30s", got)
+	}
+}
+
 func TestContentFilterDoesNotChangeKey(t *testing.T) {
 	tr, _ := newTestTracker()
 	tr.ReportFailure("p/k", &chat.UpstreamError{Class: chat.ClassContentFilter, Status: 400})

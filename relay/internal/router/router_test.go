@@ -104,6 +104,16 @@ func TestBadRequestDoesNotFallback(t *testing.T) {
 	require.Equal(t, 0, e.fake.Calls("b"))
 }
 
+func TestNonUpstreamErrorStoresFixedMessage(t *testing.T) {
+	e := newEnv(t, map[string][]string{"a": {"bogus"}, "b": {"bogus"}, "c": {"bogus"}}, nil, nil)
+	_, err := e.r.Do(context.Background(), req(""))
+	var af *AllFailedError
+	require.ErrorAs(t, err, &af)
+	require.Equal(t, chat.ClassServer, af.Last.Class)
+	require.NotContains(t, af.Last.Message, "bogus")
+	require.Equal(t, adapterErrorMessage, af.Last.Message)
+}
+
 func TestContextLengthFallsBack(t *testing.T) {
 	e := newEnv(t, map[string][]string{"a": {"400:context_length"}}, nil, nil)
 	res, err := e.r.Do(context.Background(), req(""))

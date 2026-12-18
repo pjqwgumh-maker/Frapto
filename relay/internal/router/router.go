@@ -187,7 +187,7 @@ targetLoop:
 				if dctx.Err() != nil {
 					ue = &chat.UpstreamError{Class: chat.ClassTimeout, Message: "request deadline exceeded"}
 				} else {
-					ue = &chat.UpstreamError{Class: chat.ClassServer, Message: chat.TruncateMessage(err.Error())}
+					ue = &chat.UpstreamError{Class: chat.ClassServer, Message: adapterErrorMessage}
 				}
 			}
 			a.Class = ue.Class
@@ -250,3 +250,7 @@ func (s *cancelStream) Close() error {
 	s.cancel()
 	return err
 }
+
+// adapterErrorMessage replaces the text of an adapter error that is not an
+// UpstreamError: such errors may embed upstream URLs or request details.
+const adapterErrorMessage = "adapter request failed"

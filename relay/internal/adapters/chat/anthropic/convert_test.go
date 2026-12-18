@@ -116,3 +116,16 @@ func TestToolRoundTrip(t *testing.T) {
 		require.Equal(t, c.args, tc.Function.Arguments)
 	}
 }
+
+func TestDisableParallelToolUse(t *testing.T) {
+	out, err := disableParallelToolUse(nil)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"auto","disable_parallel_tool_use":true}`, string(out))
+	out, err = disableParallelToolUse(json.RawMessage(`{"type":"tool","name":"f"}`))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"tool","name":"f","disable_parallel_tool_use":true}`, string(out))
+	for _, bad := range []string{`"auto"`, `null`, `{bad`} {
+		_, err = disableParallelToolUse(json.RawMessage(bad))
+		require.Error(t, err, bad)
+	}
+}

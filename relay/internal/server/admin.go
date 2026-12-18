@@ -292,7 +292,7 @@ func (s *server) adminModelsSync(w http.ResponseWriter, r *http.Request) {
 	// caller's context so that its disconnect does not fail the others.
 	runSync := func() error { return s.Syncer.SyncAll(context.WithoutCancel(r.Context()), s.Store.Current()) }
 	if err := s.syncs.do(r.Context(), runSync); err != nil {
-		writeError(w, http.StatusServiceUnavailable, apiError{Type: "sync_failed", Message: "model sync was interrupted"})
+		writeError(w, http.StatusServiceUnavailable, apiError{Type: "sync_failed", Message: syncErrorMessage(err)})
 		return
 	}
 	s.writeAdminModels(w, r)
@@ -318,4 +318,14 @@ func (s *server) adminSimulate(w http.ResponseWriter, r *http.Request) {
 		attempts = []router.PlannedAttempt{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"route": name, "attempts": attempts})
+}
+
+// syncErrorMessage is the client message for a failed model sync. SyncAll
+// returns only ctx errors, but the shared flight can also fail on its own
+// (errFlightPanicked), which is not an interruption.
+func syncErrorMessage(err error) string {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "model sync was interrupted"
+	}
+	return "model sync failed"
 }

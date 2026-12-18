@@ -2,7 +2,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -357,4 +359,10 @@ func TestParseSinceBoundsDays(t *testing.T) {
 	resp := e.do(t, http.MethodGet, "/admin/v1/usage?since=100000d", nil, nil)
 	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+func TestSyncErrorMessage(t *testing.T) {
+	require.Equal(t, "model sync was interrupted", syncErrorMessage(context.Canceled))
+	require.Equal(t, "model sync was interrupted", syncErrorMessage(fmt.Errorf("x: %w", context.DeadlineExceeded)))
+	require.Equal(t, "model sync failed", syncErrorMessage(errFlightPanicked))
 }
