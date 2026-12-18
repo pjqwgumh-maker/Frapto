@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package server is the Relay's HTTP API: auth, Host/Origin checks,
+// /v1/chat/completions, /v1/models and /admin/v1/health.
+package server
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
+)
+
+// MaxBodyBytes is the largest accepted request body (32 MiB).
+const MaxBodyBytes = 32 << 20
+
+// Options configures the HTTP handler.
+type Options struct {
+	Token  string
+	Port   int
+	Store  *config.Store
+	Router *router.Router
+	Log    *slog.Logger
+}
+
+type server struct {
+	Options
+}
+
+// New returns the Relay's HTTP handler.
+func New(o Options) http.Handler {
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	s := &server{Options: o}
+	r := chi.NewRouter()
+	r.Use(s.checkHost, s.checkOrigin, s.limitBody)
+	r.Get("/admin/v1/health", s.health)
+	r.Group(func(r chi.Router) {
+		r.Use(s.requireToken)
+		r.Post("/v1/chat/completions", s.chat)
+		r.Get("/v1/models", s.models)
+	})
+	return r
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+type apiError struct {
+	Type     string        `json:"type"`
+	Message  string        `json:"message,omitempty"`
+	Attempts []attemptInfo `json:"attempts,omitempty"`
+}
+
+type attemptInfo struct {
+	Target string `json:"target"`
+	Class  string `json:"class"`
+}
+
+func writeError(w http.ResponseWriter, status int, e apiError) {
+	writeJSON(w, status, map[string]apiError{"error": e})
+}
