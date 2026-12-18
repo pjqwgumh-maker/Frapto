@@ -5,6 +5,7 @@
 package secrets
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -63,6 +64,34 @@ func (s Secret) String() string { return s.Masked() }
 // GoString keeps %#v from leaking the value.
 func (s Secret) GoString() string { return s.Masked() }
 
+// MarshalJSON emits the masked value only.
+func (s Secret) MarshalJSON() ([]byte, error) { return json.Marshal(s.Masked()) }
+
+// MarshalText emits the masked value only.
+func (s Secret) MarshalText() ([]byte, error) { return []byte(s.Masked()), nil }
+
+// LogValue implements slog.LogValuer and logs the masked value only.
+func (s Secret) LogValue() slog.Value { return slog.StringValue(s.Masked()) }
+
+// keychainUnavailable reports whether err means the OS keychain cannot be used
+// at all (no platform support, or no reachable Secret Service / D-Bus).
+func keychainUnavailable(err error) bool {
+	return unavailableReason(err) != ""
+}
+
+func unavailableReason(err error) string {
+	if errors.Is(err, keyring.ErrUnsupportedPlatform) {
+		return "unsupported platform"
+	}
+	m := strings.ToLower(err.Error())
+	for _, k := range []string{"org.freedesktop.secrets", "dbus", "d-bus", "secret service", "secretservice"} {
+		if strings.Contains(m, k) {
+			return "secret service unreachable"
+		}
+	}
+	return ""
+}
+
 // Resolver resolves and stores secrets. The zero value is usable except that
 // file-fallback storage requires SecretsFile.
 type Resolver struct {
@@ -120,17 +149,25 @@ func (r *Resolver) Store(name, value string) (Ref, error) {
 		return Ref{}, err
 	}
 	err = keychainSet(name, value)
-	if err == nil {
+	switch {
+	case err == nil:
 		delete(f.Secrets, name)
-	} else if errors.Is(err, keyring.ErrNotFound) {
-		return Ref{}, fmt.Errorf("store secret %q in keychain: %w", name, err)
-	} else {
+	case keychainUnavailable(err):
+		if r.SecretsFile == "" {
+			return Ref{}, errors.New("OS keychain unavailable and no secrets file configured")
+		}
 		r.warnOnce.Do(func() {
-			slog.Warn("OS keychain unavailable; storing secrets in plaintext file", "file", r.SecretsFile)
+			slog.Warn("OS keychain unavailable; storing secrets in plaintext file",
+				"reason", unavailableReason(err), "file", r.SecretsFile)
 		})
 		f.Secrets[name] = value
+	default:
+		return Ref{}, fmt.Errorf("store secret %q in keychain: %w", name, err)
 	}
 	f.Index[name] = true
+	if r.SecretsFile == "" {
+		return ref, nil
+	}
 	if err := r.writeFile(f); err != nil {
 		return Ref{}, err
 	}
@@ -145,10 +182,16 @@ func (r *Resolver) Delete(name string) error {
 	if err != nil {
 		return err
 	}
-	// Keychain errors (not found, unavailable) are not fatal for deletion.
-	_ = keychainDelete(name)
+	// Not-found and keychain-unavailable are not fatal for deletion.
+	if err := keychainDelete(name); err != nil &&
+		!errors.Is(err, keyring.ErrNotFound) && !keychainUnavailable(err) {
+		return fmt.Errorf("delete secret %q from keychain: %w", name, err)
+	}
 	delete(f.Secrets, name)
 	delete(f.Index, name)
+	if r.SecretsFile == "" {
+		return nil
+	}
 	return r.writeFile(f)
 }
 

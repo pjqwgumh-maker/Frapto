@@ -3,7 +3,11 @@
 package secrets
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -100,8 +104,84 @@ func TestMaskedNeverLeaks(t *testing.T) {
 }
 
 func TestErrorsNeverContainValue(t *testing.T) {
-	keyring.MockInit()
+	const val = "gsk-SUPERSECRETVALUE-123456"
+	keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
 	r := &Resolver{SecretsFile: filepath.Join(t.TempDir(), "secrets.toml")}
-	_, err := r.Resolve(Ref{Scheme: "keychain", Name: "nope"})
+	_, err := r.Store("groq", val)
+	require.NoError(t, err)
+	// corrupt the file so that it still contains the value
+	require.NoError(t, os.WriteFile(r.SecretsFile, []byte("[secrets\ngroq = \""+val+"\n"), 0o600))
+
+	_, err = r.Resolve(Ref{Scheme: "keychain", Name: "groq"})
 	require.Error(t, err)
+	require.NotContains(t, err.Error(), val)
+	_, err = r.List()
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), val)
+	_, err = r.Store("other", val)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), val)
+	err = r.Delete("groq")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), val)
+}
+
+func TestStoreOtherKeychainErrorDoesNotWritePlaintext(t *testing.T) {
+	keyring.MockInitWithError(errors.New("password too long"))
+	r := &Resolver{SecretsFile: filepath.Join(t.TempDir(), "secrets.toml")}
+	_, err := r.Store("groq", "gsk-value12345")
+	require.Error(t, err)
+	_, statErr := os.Stat(r.SecretsFile)
+	require.True(t, os.IsNotExist(statErr))
+}
+
+func TestFallbackOnDBusError(t *testing.T) {
+	keyring.MockInitWithError(errors.New("The name org.freedesktop.secrets was not provided by any .service files"))
+	r := &Resolver{SecretsFile: filepath.Join(t.TempDir(), "secrets.toml")}
+	_, err := r.Store("groq", "gsk-value12345")
+	require.NoError(t, err)
+	_, err = os.Stat(r.SecretsFile)
+	require.NoError(t, err)
+}
+
+func TestEmptySecretsFile(t *testing.T) {
+	keyring.MockInit()
+	r := &Resolver{}
+	ref, err := r.Store("groq", "gsk-value12345")
+	require.NoError(t, err)
+	s, err := r.Resolve(ref)
+	require.NoError(t, err)
+	require.Equal(t, "gsk-value12345", s.Value)
+	require.NoError(t, r.Delete("groq"))
+
+	keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
+	_, err = r.Store("groq", "gsk-value12345")
+	require.Error(t, err)
+}
+
+func TestDeleteReturnsOtherKeychainErrors(t *testing.T) {
+	keyring.MockInitWithError(errors.New("boom"))
+	r := &Resolver{SecretsFile: filepath.Join(t.TempDir(), "secrets.toml")}
+	require.Error(t, r.Delete("groq"))
+	keyring.MockInitWithError(keyring.ErrNotFound)
+	require.NoError(t, r.Delete("groq"))
+}
+
+func TestSecretMarshalAndSlogMasked(t *testing.T) {
+	const val = "gsk-1234567890abcdef"
+	s := Secret{Ref: Ref{Scheme: "env", Name: "X"}, Value: val}
+	b, err := json.Marshal(s)
+	require.NoError(t, err)
+	require.NotContains(t, string(b), val)
+	b, err = json.Marshal(map[string]Secret{"k": s})
+	require.NoError(t, err)
+	require.NotContains(t, string(b), val)
+	tb, _ := s.MarshalText()
+	require.NotContains(t, string(tb), val)
+
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("x", "secret", s)
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("x", "secret", s)
+	require.NotContains(t, buf.String(), val)
+	require.Contains(t, buf.String(), "gsk-…cdef")
 }
