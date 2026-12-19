@@ -482,7 +482,9 @@ paths:
       tags: [providers]
       summary: Add a provider.
       description: |
-        The id must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. Keys and secret
+        The id is required on create (a missing id is rejected with 422
+        invalid_config), unlike PUT, where it defaults to the path id. It must
+        match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. Keys and secret
         headers are references. The answer carries warnings for references that
         do not resolve yet and the lint warnings of the whole config.
       parameters:
@@ -1205,7 +1207,10 @@ paths:
           description: "`7d`, a Go duration such as `1h30m` (both meaning that long ago), or an RFC 3339 time."
           schema: { type: string }
         - { name: errors, in: query, description: Only failed requests., schema: { type: boolean } }
-        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
+        - name: limit
+          in: query
+          description: Values above 1000 are clamped to 1000. A value below 1 is rejected with 400 invalid_request.
+          schema: { type: integer, minimum: 1, default: 100 }
       responses:
         "200":
           description: The requests.

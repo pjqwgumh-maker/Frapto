@@ -35,6 +35,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
@@ -1047,6 +1048,22 @@ func (s *specDoc) check(doc string, schema any, v any, path string, errs *[]stri
 			*errs = append(*errs, fmt.Sprintf("%s: %q does not match %s", path, str, p))
 		}
 	}
+	if n, isNum := v.(float64); isNum {
+		if m, has := numOf(sm["minimum"]); has && n < m {
+			*errs = append(*errs, fmt.Sprintf("%s: %v is below minimum %v", path, n, m))
+		}
+		if m, has := numOf(sm["maximum"]); has && n > m {
+			*errs = append(*errs, fmt.Sprintf("%s: %v is above maximum %v", path, n, m))
+		}
+	}
+	if str, isStr := v.(string); isStr {
+		if m, has := numOf(sm["minLength"]); has && float64(utf8.RuneCountInString(str)) < m {
+			*errs = append(*errs, fmt.Sprintf("%s: %q is shorter than %v", path, str, m))
+		}
+		if m, has := numOf(sm["maxLength"]); has && float64(utf8.RuneCountInString(str)) > m {
+			*errs = append(*errs, fmt.Sprintf("%s: %q is longer than %v", path, str, m))
+		}
+	}
 	switch x := v.(type) {
 	case map[string]any:
 		props := asMap(sm["properties"])
@@ -1457,4 +1474,19 @@ func pascal(eventType string) string {
 		b.WriteString(strings.ToUpper(part[:1]) + part[1:])
 	}
 	return b.String()
+}
+
+// numOf reads a YAML number (int or float) as float64.
+func numOf(v any) (float64, bool) {
+	switch n := v.(type) {
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case uint64:
+		return float64(n), true
+	case float64:
+		return n, true
+	}
+	return 0, false
 }
