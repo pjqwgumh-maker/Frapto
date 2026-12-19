@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +50,9 @@ const (
 // chat.ErrClass values from the adapter).
 const (
 	ClassInterrupted     = "interrupted"
+	ClassProviderGone    = "provider_gone"
+	ClassKeyUnavailable  = "key_unavailable"
+	ClassInternal        = "internal"
 	ClassTimeout         = "timeout"
 	ClassDownloadFailed  = "download_failed"
 	ClassTooLarge        = "too_large"
@@ -64,6 +68,7 @@ const (
 	messageKeyGone       = "the key is no longer available"
 	messageSubmitFailed  = "the job could not be submitted"
 	messageUpstreamError = "the provider reported an error"
+	messageInternal      = "the job failed because of an internal error"
 )
 
 // ErrClosed is returned by Submit after Close.
@@ -72,10 +77,18 @@ var ErrClosed = errors.New("job manager is closed")
 // ErrStore wraps a failure to persist job state.
 var ErrStore = errors.New("job state could not be stored")
 
+// JobStore is the part of *store.Store the manager uses.
+type JobStore interface {
+	PutJob(ctx context.Context, j store.JobRecord) error
+	GetJob(ctx context.Context, id string) (store.JobRecord, bool, error)
+	ListUnfinishedJobs(ctx context.Context, afterID string, limit int) ([]store.JobRecord, error)
+	PruneJobs(ctx context.Context, keep time.Duration) ([]string, error)
+}
+
 // Options configures a Manager.
 type Options struct {
 	Router  *router.Router
-	Store   *store.Store
+	Store   JobStore
 	Media   *media.Store
 	Tools   *tool.Registry
 	Secrets *secrets.Resolver
@@ -90,6 +103,9 @@ type Options struct {
 	Log   *slog.Logger
 	// OnUpdate is called after every stored state change, outside any lock.
 	OnUpdate func(store.JobRecord)
+	// RetrySleep waits between attempts to write a final job state (default
+	// time.Sleep). Tests inject a fake.
+	RetrySleep func(time.Duration)
 	// Retention overrides Retention (tests).
 	Retention time.Duration
 }
@@ -108,6 +124,7 @@ type Manager struct {
 
 	mu        sync.Mutex // guards closed, active and the state writes of polled jobs
 	closed    bool
+	started   bool
 	active    map[string]*active
 	wg        sync.WaitGroup
 	stopAfter func() bool
@@ -121,6 +138,9 @@ func NewManager(o Options) *Manager {
 	}
 	if o.Sleep == nil {
 		o.Sleep = sleepCtx
+	}
+	if o.RetrySleep == nil {
+		o.RetrySleep = time.Sleep
 	}
 	if o.Log == nil {
 		o.Log = slog.Default()
@@ -162,42 +182,69 @@ func (m *Manager) Start(ctx context.Context) error {
 		m.mu.Unlock()
 		return ErrClosed
 	}
+	if m.started { // a second call does nothing
+		m.mu.Unlock()
+		return nil
+	}
+	m.started = true
 	m.stopAfter = context.AfterFunc(ctx, m.cancel)
+	m.wg.Add(1) // the sweep goroutine below
 	m.mu.Unlock()
 
-	jobs, err := m.o.Store.ListJobs(ctx, []string{tool.StateQueued, tool.StateRunning}, 1000)
-	if err != nil {
+	if err := m.resume(ctx); err != nil {
+		m.wg.Done()
 		return err
 	}
-	for _, j := range jobs {
-		if j.UpstreamID == "" {
-			m.finish(j, store.JobRecord{State: tool.StateFailed, ErrClass: ClassInterrupted, ErrMessage: messageInterrupted})
-			continue
-		}
-		ct, key, ok := m.pollTarget(j)
-		if !ok {
-			m.finish(j, store.JobRecord{State: tool.StateFailed, ErrClass: ClassInterrupted, ErrMessage: messageProviderGone})
-			continue
-		}
-		if !m.startPoller(j, ct, key) {
-			return ErrClosed
-		}
-	}
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return ErrClosed
-	}
-	m.wg.Add(1)
-	m.mu.Unlock()
 	go func() {
 		defer m.wg.Done()
+		defer m.recoverSweep()
 		m.sweep()
 		for sleepCtx(m.ctx, sweepInterval) == nil {
 			m.sweep()
 		}
 	}()
 	return nil
+}
+
+// resumePage is how many unfinished jobs Start reads at a time.
+const resumePage = 500
+
+// resume restarts the polling of every unfinished job, page by page.
+func (m *Manager) resume(ctx context.Context) error {
+	after := ""
+	for {
+		page, err := m.o.Store.ListUnfinishedJobs(ctx, after, resumePage)
+		if err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return nil
+		}
+		for _, j := range page {
+			after = j.ID
+			switch {
+			case j.UpstreamID == "":
+				m.finish(j, failure(ClassInterrupted, messageInterrupted))
+			case m.pollTarget(j).why == reasonProviderGone:
+				m.finish(j, failure(ClassProviderGone, messageProviderGone))
+			default:
+				// A key that cannot be resolved right now does not fail the
+				// job: the poller retries the lookup until the polling limit.
+				m.startPoller(j)
+			}
+		}
+	}
+}
+
+func failure(class, msg string) store.JobRecord {
+	return store.JobRecord{State: tool.StateFailed, ErrClass: class, ErrMessage: msg}
+}
+
+// recoverSweep keeps a panic in the retention sweep from killing the relay.
+func (m *Manager) recoverSweep() {
+	if recover() != nil {
+		m.o.Log.Error("job retention sweep panicked")
+	}
 }
 
 // sweep deletes jobs older than the retention period with their result files,
@@ -261,7 +308,7 @@ func (m *Manager) write(j store.JobRecord) (store.JobRecord, error) {
 	defer cancel()
 	j.UpdatedAt = m.o.Now().UTC()
 	if err := m.o.Store.PutJob(ctx, j); err != nil {
-		m.o.Log.Error("job state write failed", "job", j.ID, "state", j.State, "err", err)
+		m.o.Log.Error("job state write failed", "job", j.ID, "state", j.State)
 		return j, errors.Join(ErrStore, err)
 	}
 	return j, nil
@@ -287,11 +334,13 @@ func (m *Manager) notify(j store.JobRecord) {
 // error unchanged (the job is recorded as failed and no job id is returned).
 func (m *Manager) Submit(ctx context.Context, spec string, req tool.VideoRequest, reqCap float64) (SubmitResult, error) {
 	m.mu.Lock()
-	closed := m.closed
-	m.mu.Unlock()
-	if closed {
+	if m.closed {
+		m.mu.Unlock()
 		return SubmitResult{}, ErrClosed
 	}
+	m.wg.Add(1) // Close waits for a submission in flight
+	m.mu.Unlock()
+	defer m.wg.Done()
 	now := m.o.Now().UTC()
 	j := store.JobRecord{ID: newJobID(), Kind: "video", State: tool.StateQueued, CreatedAt: now, UpdatedAt: now}
 	if err := m.put(j); err != nil {
@@ -315,14 +364,15 @@ func (m *Manager) Submit(ctx context.Context, spec string, req tool.VideoRequest
 		return SubmitResult{}, err
 	}
 	out := SubmitResult{Job: j, Route: res.Route, Attempts: len(res.Attempts)}
-	ct, _, ok := m.pollTarget(j)
-	if !ok {
-		// The config changed under the request; the job stays queued with its
-		// upstream id and resumes at the next start (or is failed there).
+	if m.pollTarget(j).why == reasonProviderGone {
+		// The config changed under the request. The job is paid for but can no
+		// longer be polled.
+		m.finish(j, failure(ClassProviderGone, messageProviderGone))
 		return out, nil
 	}
-	// If the manager is closing, the job likewise resumes at the next start.
-	m.startPoller(j, ct, res.Key.Secret)
+	// If the manager is closing, the job stays queued with its upstream id and
+	// resumes at the next start.
+	m.startPoller(j)
 	return out, nil
 }
 
@@ -392,43 +442,60 @@ func terminal(state string) bool {
 	return state == tool.StateSucceeded || state == tool.StateFailed || state == "canceled"
 }
 
+const (
+	reasonProviderGone = "provider"
+	reasonKeyGone      = "key"
+)
+
+type pollSetup struct {
+	ct  chat.Target
+	key secrets.Secret
+	why string // "", reasonProviderGone or reasonKeyGone
+}
+
 // pollTarget rebuilds the chat.Target and key a job polls with from the
 // current config; secret values are resolved again and never stored.
-func (m *Manager) pollTarget(j store.JobRecord) (chat.Target, secrets.Secret, bool) {
+func (m *Manager) pollTarget(j store.JobRecord) pollSetup {
 	if m.o.Config == nil {
-		return chat.Target{}, secrets.Secret{}, false
+		return pollSetup{why: reasonProviderGone}
 	}
 	p, ok := m.o.Config.Current().Provider(j.ProviderID)
 	if !ok {
-		return chat.Target{}, secrets.Secret{}, false
+		return pollSetup{why: reasonProviderGone}
 	}
 	prov, err := chat.ResolveHeaders(m.o.Secrets, p)
 	if err != nil {
-		m.o.Log.Warn("cannot resolve header secret", "job", j.ID, "err", err)
-		return chat.Target{}, secrets.Secret{}, false
+		m.o.Log.Warn("cannot resolve header secret", "job", j.ID)
+		return pollSetup{why: reasonKeyGone}
 	}
 	_, model, _ := strings.Cut(j.Target, "/")
-	ct := chat.Target{Provider: prov, Model: model}
-	var key secrets.Secret
+	out := pollSetup{ct: chat.Target{Provider: prov, Model: model}}
+	if j.KeyName == "" {
+		return out
+	}
 	for _, ref := range p.Keys {
 		pr, err := secrets.ParseRef(ref)
 		if err != nil || pr.Name != j.KeyName {
 			continue
 		}
-		if m.o.Secrets != nil {
-			if key, err = m.o.Secrets.Resolve(pr); err != nil {
-				m.o.Log.Warn("cannot resolve key", "job", j.ID, "key", j.KeyName)
-				return chat.Target{}, secrets.Secret{}, false
-			}
+		if m.o.Secrets == nil {
+			break
 		}
-		break
+		key, err := m.o.Secrets.Resolve(pr)
+		if err != nil {
+			m.o.Log.Warn("cannot resolve key", "job", j.ID, "key", j.KeyName)
+			return pollSetup{why: reasonKeyGone}
+		}
+		out.key = key
+		return out
 	}
-	return ct, key, true
+	return pollSetup{why: reasonKeyGone}
 }
 
 // startPoller launches the poller of j. It reports false when the manager is
-// closed (nothing was started).
-func (m *Manager) startPoller(j store.JobRecord, ct chat.Target, key secrets.Secret) bool {
+// closed (nothing was started). The goroutine always cleans up after itself
+// and turns a panic into a failed job instead of killing the relay.
+func (m *Manager) startPoller(j store.JobRecord) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -440,40 +507,88 @@ func (m *Manager) startPoller(j store.JobRecord, ct chat.Target, key secrets.Sec
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
+		defer func() { // after the panic handler below has run
+			m.mu.Lock()
+			delete(m.active, j.ID)
+			m.mu.Unlock()
+		}()
 		defer cancel()
-		m.poll(ctx, a, j, ct, key)
-		m.mu.Lock()
-		delete(m.active, j.ID)
-		m.mu.Unlock()
+		defer func() {
+			if recover() != nil { // never log the panic value: it may hold request data
+				m.o.Log.Error("job poller panicked", "job", j.ID)
+				m.finish(j, failure(ClassInternal, messageInternal))
+			}
+		}()
+		m.poll(ctx, j)
 	}()
 	return true
 }
 
-// finish writes a terminal state for j unless the job was canceled (or already
-// finished) meanwhile. It reports whether the state was written.
-func (m *Manager) finish(j store.JobRecord, to store.JobRecord) bool {
+// outcome is what finish did.
+type outcome int
+
+const (
+	written     outcome = iota // the final state is stored
+	skipped                    // the job was canceled or is already final: nothing written
+	writeFailed                // the store kept failing; the row is left for the next Start
+)
+
+const (
+	finishAttempts   = 3
+	finishRetryDelay = 200 * time.Millisecond
+)
+
+var urlRe = regexp.MustCompile(`https?://\S+`)
+
+// storedMessage prepares an upstream or adapter message for the jobs table and
+// for clients: the key value is scrubbed and truncated (tool.Scrub), then any
+// URL (which may be signed) is replaced by "[url]".
+func storedMessage(msg string, key secrets.Secret) string {
+	return urlRe.ReplaceAllString(tool.Scrub(msg, key), "[url]")
+}
+
+// finish writes a final state for j unless the job was canceled (or already
+// finished) meanwhile. A failing write is retried a few times with a detached
+// context; if it keeps failing the row is left as it is (the next Start
+// resumes it) and only the job id is logged.
+func (m *Manager) finish(j store.JobRecord, to store.JobRecord) outcome {
+	for attempt := 1; ; attempt++ {
+		res, rec := m.tryFinish(j, to)
+		if res != writeFailed {
+			if res == written {
+				m.notify(rec)
+			}
+			return res
+		}
+		if attempt >= finishAttempts {
+			m.o.Log.Error("final job state could not be stored; the job resumes at the next start", "job", j.ID)
+			return writeFailed
+		}
+		m.o.RetrySleep(finishRetryDelay)
+	}
+}
+
+func (m *Manager) tryFinish(j store.JobRecord, to store.JobRecord) (outcome, store.JobRecord) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if a := m.active[j.ID]; a != nil && a.canceled {
-		m.mu.Unlock()
-		return false
+		return skipped, j
 	}
 	ctx, cancel := detached()
 	cur, ok, err := m.o.Store.GetJob(ctx, j.ID)
 	cancel()
 	if err == nil && ok && terminal(cur.State) {
-		m.mu.Unlock()
-		return false
+		return skipped, j
 	}
 	fin := m.o.Now().UTC()
-	j.State, j.FileID, j.ErrClass, j.ErrMessage, j.FinishedAt = to.State, to.FileID, to.ErrClass, to.ErrMessage, &fin
+	j.State, j.FileID, j.ErrClass, j.FinishedAt = to.State, to.FileID, to.ErrClass, &fin
+	j.ErrMessage = urlRe.ReplaceAllString(to.ErrMessage, "[url]")
 	if to.State == tool.StateSucceeded {
 		j.Progress = 1
 	}
-	j, err = m.write(j)
-	m.mu.Unlock()
+	w, err := m.write(j)
 	if err != nil {
-		return false
+		return writeFailed, j
 	}
-	m.notify(j)
-	return true
+	return written, w
 }

@@ -36,6 +36,10 @@ type UpstreamError struct {
 	Status     int
 	RetryAfter string // raw Retry-After header; health interprets it
 	Message    string // upstream message, at most MaxMessageLen characters
+	// NotSent is set when the request certainly never reached the provider
+	// (a connect or dial failure). With Status != 0 it is how a caller knows
+	// that the provider did not accept the request.
+	NotSent bool
 }
 
 func (e *UpstreamError) Error() string {

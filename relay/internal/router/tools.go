@@ -146,12 +146,14 @@ func (r *Router) SetTools(reg *tool.Registry, l *cost.Ledger) {
 
 // toolCall describes one tool request for runTool.
 type toolCall struct {
-	category   string
-	spec       string
-	reqCap     float64
-	maxWait    time.Duration // upper bound for the whole request; 0 = policy request deadline
-	hasAdapter func(reg *tool.Registry, typ string) bool
-	call       func(reg *tool.Registry) func(ctx context.Context, ct chat.Target, key secrets.Secret) error
+	category string
+	spec     string
+	reqCap   float64
+	// stopIfUncertain: see loopSpec.stopIfUncertain.
+	stopIfUncertain bool
+	maxWait         time.Duration // upper bound for the whole request; 0 = policy request deadline
+	hasAdapter      func(reg *tool.Registry, typ string) bool
+	call            func(reg *tool.Registry) func(ctx context.Context, ct chat.Target, key secrets.Secret) error
 	// price returns the cost estimate for a target given its catalog price lookup.
 	price func(cat *catalog.Catalog, pt plannedTarget) cost.Estimate
 }
@@ -206,6 +208,7 @@ func (r *Router) runTool(ctx context.Context, tc toolCall) (*toolOutcome, error)
 		},
 		call:                      tc.call(deps.reg),
 		contextLengthIsBadRequest: true,
+		stopIfUncertain:           tc.stopIfUncertain,
 	})
 	if err != nil {
 		var af *AllFailedError
@@ -316,14 +319,18 @@ func (r *Router) imageWait() time.Duration {
 
 // SubmitVideo submits a video job to the targets of spec and returns the
 // upstream job ID. Fallback covers Submit failures only; the caller polls the
-// returned target with Key and never resubmits (spec §5.9).
+// returned target with Key and never resubmits (spec §5.9). A submit that
+// fails in a way that leaves acceptance uncertain (read timeout, transport
+// error after sending) does not fall back either: the job may be running
+// upstream already and a second submit would pay twice.
 func (r *Router) SubmitVideo(ctx context.Context, spec string, req tool.VideoRequest, reqCap float64) (*ToolResult[string], error) {
 	var id string
 	o, err := r.runTool(ctx, toolCall{
-		category:   "video",
-		spec:       spec,
-		reqCap:     reqCap,
-		hasAdapter: func(reg *tool.Registry, typ string) bool { _, ok := reg.Video(typ); return ok },
+		category:        "video",
+		spec:            spec,
+		reqCap:          reqCap,
+		stopIfUncertain: true, // fall back only where non-acceptance is certain
+		hasAdapter:      func(reg *tool.Registry, typ string) bool { _, ok := reg.Video(typ); return ok },
 		call: func(reg *tool.Registry) func(context.Context, chat.Target, secrets.Secret) error {
 			return func(ctx context.Context, ct chat.Target, key secrets.Secret) error {
 				ad, _ := reg.Video(ct.Provider.Type)

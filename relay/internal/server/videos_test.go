@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/builtin"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/cost"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/jobs"
@@ -37,7 +39,7 @@ type videoEnv struct {
 
 // newVideoEnv serves video providers v1,v2 (route "vid") with a job manager
 // whose sleeps are instant. Everything is closed at cleanup, manager first.
-func newVideoEnv(t *testing.T, scripts, polls map[string][]string, mut func(*config.Config)) *videoEnv {
+func newVideoEnv(t *testing.T, scripts, polls map[string][]string, mut func(*config.Config), wrap ...func(tool.VideoAdapter) tool.VideoAdapter) *videoEnv {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "relay.db"))
@@ -62,6 +64,10 @@ func newVideoEnv(t *testing.T, scripts, polls map[string][]string, mut func(*con
 		o.Log = slog.New(slog.NewTextHandler(ve.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		o.Media = ms
 		reg := builtin.NewToolRegistry(o.Store.Current().Policy)
+		for _, w := range wrap {
+			a, _ := reg.Video("fake")
+			reg.RegisterVideo("fake", w(a))
+		}
 		o.Router.SetTools(reg, cost.NewLedger(st, nil))
 		ve.mgr = jobs.NewManager(jobs.Options{
 			Router: o.Router, Store: st, Media: ms, Tools: reg, Config: o.Store,
@@ -244,4 +250,26 @@ func TestVideosAfterManagerCloseReturns503(t *testing.T) {
 	code, out := ve.post(t, `{"prompt":"p"}`)
 	require.Equal(t, 503, code)
 	require.Equal(t, "shutting_down", out["error"].(map[string]any)["type"])
+}
+
+// urlFail fails every poll with a message that carries a signed URL.
+type urlFail struct{ tool.VideoAdapter }
+
+func (urlFail) Poll(context.Context, chat.Target, secrets.Secret, string) (tool.VideoStatus, error) {
+	return tool.VideoStatus{}, &chat.UpstreamError{Class: chat.ClassBadRequest, Message: "cannot fetch https://x.example/f?sig=SECRET now"}
+}
+
+func TestJobErrorHasNoURLOverTheAPI(t *testing.T) {
+	ve := newVideoEnv(t, nil, nil, nil, func(a tool.VideoAdapter) tool.VideoAdapter { return urlFail{a} })
+	_, out := ve.post(t, `{"prompt":"p"}`)
+	id := out["job_id"].(string)
+	j := ve.waitJob(t, id, "failed")
+	require.Equal(t, "cannot fetch [url] now", j["error"].(map[string]any)["message"])
+	_, _, raw := ve.getJob(t, id)
+	row, _, err := ve.st.GetJob(context.Background(), id)
+	require.NoError(t, err)
+	for _, s := range []string{raw, row.ErrMessage, ve.logs.String()} {
+		require.NotContains(t, s, "SECRET")
+		require.NotContains(t, s, "x.example")
+	}
 }

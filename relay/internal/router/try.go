@@ -32,6 +32,20 @@ type loopSpec struct {
 	// bad_request (tools have no context window), instead of trying the next
 	// target (chat).
 	contextLengthIsBadRequest bool
+	// stopIfUncertain ends the loop, without trying another target, on a
+	// failure after which the provider may still have accepted the request
+	// (see certainNotAccepted). Used for video submits, which cost money.
+	stopIfUncertain bool
+}
+
+// certainNotAccepted reports whether a failed call certainly did not make the
+// provider accept (and bill) the request: it answered with an HTTP status
+// (4xx or 5xx), or the connection was never made. A read timeout, or a
+// transport error after the request was sent, leaves it uncertain: the
+// provider may have started the job, and submitting the same job to the next
+// target would then pay for it twice.
+func certainNotAccepted(ue *chat.UpstreamError) bool {
+	return ue.Status != 0 || ue.NotSent
 }
 
 // loopOutcome describes a successful loop.
@@ -158,6 +172,10 @@ targetLoop:
 			r.br.Report(pt.name, ue.Class, owner)
 			if ue.Class == chat.ClassServer || ue.Class == chat.ClassTimeout {
 				owner = false // the report reopened the circuit and ended the probe
+			}
+			if spec.stopIfUncertain && !certainNotAccepted(ue) {
+				releaseProbe()
+				return nil, failed()
 			}
 			switch ue.Class {
 			case chat.ClassBadRequest:

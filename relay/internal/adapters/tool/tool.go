@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 
@@ -170,6 +171,11 @@ func DoJSON(ctx context.Context, c *http.Client, req *http.Request, key secrets.
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
+		}
+		var oe *net.OpError
+		if errors.As(err, &oe) && oe.Op == "dial" {
+			// Never connected: the provider certainly did not see the request.
+			return &chat.UpstreamError{Class: chat.ClassServer, NotSent: true, Message: "upstream connection failed"}
 		}
 		var ne interface{ Timeout() bool }
 		if errors.As(err, &ne) && ne.Timeout() {

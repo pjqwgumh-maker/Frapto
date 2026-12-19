@@ -135,8 +135,34 @@ func repeatComma(n int) string {
 	return s
 }
 
-// PruneJobs deletes jobs created more than keep ago and returns the file ids
-// of their results so the caller can remove the files.
+// ListUnfinishedJobs returns queued and running jobs with an id greater than
+// afterID, ordered by id, at most limit (100 if limit <= 0). Start with
+// afterID "" and pass the last id of each page to read the next one.
+func (s *Store) ListUnfinishedJobs(ctx context.Context, afterID string, limit int) ([]JobRecord, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+jobCols+` FROM jobs
+		WHERE state IN ('queued','running') AND id > ? ORDER BY id LIMIT ?`, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []JobRecord
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// PruneJobs deletes finished jobs (succeeded, failed, canceled) created more
+// than keep ago and returns the file ids of their results so the caller can
+// remove the files. A queued or running job is never deleted, however old: it
+// may still be polled, and its upstream cost is already spent.
 func (s *Store) PruneJobs(ctx context.Context, keep time.Duration) ([]string, error) {
 	cutoff := time.Now().Add(-keep).UnixMilli()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -144,7 +170,7 @@ func (s *Store) PruneJobs(ctx context.Context, keep time.Duration) ([]string, er
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, `SELECT file_id FROM jobs WHERE created_at < ? AND file_id <> '' ORDER BY created_at, id`, cutoff)
+	rows, err := tx.QueryContext(ctx, `SELECT file_id FROM jobs WHERE created_at < ? AND state IN ('succeeded','failed','canceled') AND file_id <> '' ORDER BY created_at, id`, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +188,7 @@ func (s *Store) PruneJobs(ctx context.Context, keep time.Duration) ([]string, er
 		return nil, err
 	}
 	_ = rows.Close() // closed before the next statement on the single connection
-	if _, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE created_at < ?`, cutoff); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE created_at < ? AND state IN ('succeeded','failed','canceled')`, cutoff); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

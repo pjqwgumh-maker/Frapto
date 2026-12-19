@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,7 +71,7 @@ type env struct {
 	video tool.VideoAdapter
 	fake  *toolfake.VideoAdapter
 	clk   *clock
-	logs  *bytes.Buffer
+	logs  *syncBuf
 	cfg   *config.Store
 	reg   *tool.Registry
 	rt    *router.Router
@@ -94,13 +95,15 @@ func (e *env) updates() []store.JobRecord {
 }
 
 type envOpt struct {
-	scripts  map[string][]string // submit scripts by provider
-	polls    map[string][]string // poll scripts by provider
-	mut      func(*config.Config)
-	video    func(*toolfake.VideoAdapter) tool.VideoAdapter
-	gate     bool
-	dbPath   string // reuse a database (restart tests)
-	mediaDir string
+	scripts   map[string][]string // submit scripts by provider
+	polls     map[string][]string // poll scripts by provider
+	mut       func(*config.Config)
+	video     func(*toolfake.VideoAdapter) tool.VideoAdapter
+	gate      bool
+	wrapStore func(*store.Store) JobStore
+	keyOK     *atomic.Bool
+	dbPath    string // reuse a database (restart tests)
+	mediaDir  string
 }
 
 func newEnv(t *testing.T, o envOpt) *env {
@@ -134,7 +137,12 @@ func newEnv(t *testing.T, o envOpt) *env {
 	c.ApplyDefaults()
 	require.NoError(t, c.Validate())
 	cfg := config.NewStore(c)
-	res := &secrets.Resolver{Env: func(name string) string { return "value-of-" + name }}
+	res := &secrets.Resolver{Env: func(name string) string {
+		if o.keyOK != nil && !o.keyOK.Load() {
+			return ""
+		}
+		return "value-of-" + name
+	}}
 	rt := router.New(cfg, builtin.NewRegistry(c.Policy), res, health.NewTracker(c.Policy, nil), slog.New(slog.DiscardHandler), health.NewBreaker(c.Policy, nil))
 	fake := toolfake.NewVideo()
 	var va tool.VideoAdapter = fake
@@ -146,12 +154,16 @@ func newEnv(t *testing.T, o envOpt) *env {
 	led := cost.NewLedger(st, nil)
 	rt.SetTools(reg, led)
 
-	e := &env{st: st, ms: ms, video: va, fake: fake, clk: &clock{now: time.Now().UTC()}, logs: &bytes.Buffer{}, cfg: cfg, reg: reg, rt: rt, led: led}
+	e := &env{st: st, ms: ms, video: va, fake: fake, clk: &clock{now: time.Now().UTC()}, logs: &syncBuf{}, cfg: cfg, reg: reg, rt: rt, led: led}
 	if o.gate {
 		e.clk.gate = make(chan struct{}, 1000)
 	}
+	var js JobStore = st
+	if o.wrapStore != nil {
+		js = o.wrapStore(st)
+	}
 	e.opts = Options{
-		Router: rt, Store: st, Media: ms, Tools: reg, Secrets: res, Config: cfg,
+		Router: rt, Store: js, Media: ms, Tools: reg, Secrets: res, Config: cfg,
 		Now: e.clk.Now, Sleep: e.clk.Sleep, OnUpdate: e.onUpdate,
 		Log: slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
@@ -331,7 +343,7 @@ func TestResumeFailsJobWhoseProviderIsGone(t *testing.T) {
 	seedJob(t, e.st, store.JobRecord{ID: "job_01HZZZZZZZZZZZZZZZZZZZZZZZ", State: tool.StateRunning, Target: "gone/m", ProviderID: "gone", KeyName: "K1", UpstreamID: "x"})
 	require.NoError(t, e.m.Start(context.Background()))
 	j := e.waitState(t, "job_01HZZZZZZZZZZZZZZZZZZZZZZZ", tool.StateFailed)
-	require.Equal(t, ClassInterrupted, j.ErrClass)
+	require.Equal(t, ClassProviderGone, j.ErrClass)
 }
 
 func TestCancelStopsPolling(t *testing.T) {
@@ -521,4 +533,22 @@ func TestSweepRemovesOldJobsAndMedia(t *testing.T) {
 	f, _, err := e.ms.Open(keepFile)
 	require.NoError(t, err)
 	_ = f.Close()
+}
+
+// syncBuf is a bytes.Buffer safe for a logger and a test reading at once.
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

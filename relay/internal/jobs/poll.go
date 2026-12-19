@@ -16,17 +16,23 @@ import (
 // poll drives one job to a final state. It returns without writing anything
 // when ctx ends (Close, or Cancel, which writes the state itself), leaving an
 // unfinished job to resume at the next start. It never calls Submit.
-func (m *Manager) poll(ctx context.Context, a *active, j store.JobRecord, ct chat.Target, key secrets.Secret) {
-	ad, ok := m.o.Tools.Video(ct.Provider.Type)
-	if !ok {
-		m.finish(j, store.JobRecord{State: tool.StateFailed, ErrClass: ClassInterrupted, ErrMessage: messageProviderGone})
-		return
-	}
+//
+// The target and key are resolved from the config at each round until that
+// works, so a key that is briefly unavailable (a locked keychain, a file being
+// rewritten) does not fail a job that is already paid for; only a provider
+// that is gone, or a key still missing at the polling limit, does.
+func (m *Manager) poll(ctx context.Context, j store.JobRecord) {
 	limit := m.o.Policy().VideoPollMax.Duration
 	if limit <= 0 {
 		limit = defaultPollMax
 	}
 	deadline := j.CreatedAt.Add(limit)
+	var (
+		ct      chat.Target
+		key     secrets.Secret
+		ad      tool.VideoAdapter
+		haveKey bool
+	)
 	delay := pollFirst
 	for {
 		if err := m.o.Sleep(ctx, delay); err != nil {
@@ -35,44 +41,76 @@ func (m *Manager) poll(ctx context.Context, a *active, j store.JobRecord, ct cha
 		if delay *= 2; delay > pollMax {
 			delay = pollMax
 		}
-		if !m.o.Now().Before(deadline) {
-			m.finish(j, store.JobRecord{State: tool.StateFailed, ErrClass: ClassTimeout, ErrMessage: messageTimeout})
+		if !haveKey {
+			ps := m.pollTarget(j)
+			switch ps.why {
+			case reasonProviderGone:
+				m.finish(j, failure(ClassProviderGone, messageProviderGone))
+				return
+			case "":
+				a, ok := m.o.Tools.Video(ps.ct.Provider.Type)
+				if !ok {
+					m.finish(j, failure(ClassProviderGone, messageProviderGone))
+					return
+				}
+				ct, key, ad, haveKey = ps.ct, ps.key, a, true
+			}
+		}
+		if haveKey && m.pollOnce(ctx, &j, ct, key, ad) {
 			return
 		}
-		pctx, cancel := context.WithTimeout(ctx, pollCallTimeout)
-		st, err := ad.Poll(pctx, ct, key, j.UpstreamID)
-		cancel()
 		if ctx.Err() != nil {
 			return
 		}
-		if err != nil {
-			var ue *chat.UpstreamError
-			if errors.As(err, &ue) && !transient(ue.Class) {
-				m.finish(j, store.JobRecord{State: tool.StateFailed, ErrClass: string(ue.Class), ErrMessage: tool.Scrub(ue.Message, key)})
-				return
+		// The limit is checked after a poll, so a job that finished just
+		// before it is not failed.
+		if !m.o.Now().Before(deadline) {
+			if haveKey {
+				m.finish(j, failure(ClassTimeout, messageTimeout))
+			} else {
+				m.finish(j, failure(ClassKeyUnavailable, messageKeyGone))
 			}
-			// Server errors, timeouts, rate limits and anything unclassified:
-			// keep polling with backoff until the limit.
-			m.o.Log.Info("job poll failed; will retry", "job", j.ID)
-			continue
-		}
-		switch st.State {
-		case tool.StateSucceeded:
-			m.complete(ctx, j, ct, key, ad, st)
 			return
-		case tool.StateFailed:
-			ue := tool.ScrubErr(st.Err, key)
-			class, msg := "server", messageUpstreamError
-			if ue != nil {
-				class, msg = string(ue.Class), ue.Message
-			}
-			m.finish(j, store.JobRecord{State: tool.StateFailed, ErrClass: class, ErrMessage: msg})
-			return
-		default: // queued, running
-			if st.State == tool.StateRunning && (j.State != tool.StateRunning || st.Progress != j.Progress) {
-				j = m.progress(j, st.Progress)
-			}
 		}
+	}
+}
+
+// pollOnce polls the upstream once and acts on the answer. It reports whether
+// the poller is done (a final state was handled, or ctx ended).
+func (m *Manager) pollOnce(ctx context.Context, j *store.JobRecord, ct chat.Target, key secrets.Secret, ad tool.VideoAdapter) bool {
+	pctx, cancel := context.WithTimeout(ctx, pollCallTimeout)
+	st, err := ad.Poll(pctx, ct, key, j.UpstreamID)
+	cancel()
+	if ctx.Err() != nil {
+		return true
+	}
+	if err != nil {
+		var ue *chat.UpstreamError
+		if errors.As(err, &ue) && !transient(ue.Class) {
+			m.finish(*j, failure(string(ue.Class), storedMessage(ue.Message, key)))
+			return true
+		}
+		// Server errors, timeouts, rate limits and anything unclassified:
+		// keep polling with backoff until the limit.
+		m.o.Log.Info("job poll failed; will retry", "job", j.ID)
+		return false
+	}
+	switch st.State {
+	case tool.StateSucceeded:
+		m.complete(ctx, *j, ct, key, ad, st)
+		return true
+	case tool.StateFailed:
+		class, msg := "server", messageUpstreamError
+		if st.Err != nil {
+			class, msg = string(st.Err.Class), storedMessage(st.Err.Message, key)
+		}
+		m.finish(*j, failure(class, msg))
+		return true
+	default: // queued, running
+		if st.State == tool.StateRunning && (j.State != tool.StateRunning || st.Progress != j.Progress) {
+			*j = m.progress(*j, st.Progress)
+		}
+		return false
 	}
 }
 
@@ -100,6 +138,9 @@ func (m *Manager) progress(j store.JobRecord, p float64) store.JobRecord {
 }
 
 // complete downloads and stores the result. The download URL lives only in st.
+// The stored file is removed only when the job is really canceled or already
+// final; if the state could not be written the file stays (the next start
+// polls the job again, and the retention sweep removes any orphan).
 func (m *Manager) complete(ctx context.Context, j store.JobRecord, ct chat.Target, key secrets.Secret, ad tool.VideoAdapter, st tool.VideoStatus) {
 	dctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
@@ -113,7 +154,7 @@ func (m *Manager) complete(ctx context.Context, j store.JobRecord, ct chat.Targe
 	}
 	defer func() { _ = rc.Close() }()
 	if m.o.Media == nil {
-		m.finish(j, store.JobRecord{State: tool.StateFailed, ErrClass: ClassStoreFailed, ErrMessage: messageStore})
+		m.finish(j, failure(ClassStoreFailed, messageStore))
 		return
 	}
 	id, err := m.o.Media.Save(tool.LimitDownload(rc), mt, tool.MaxDownloadBytes)
@@ -124,21 +165,21 @@ func (m *Manager) complete(ctx context.Context, j store.JobRecord, ct chat.Targe
 		m.finish(j, downloadFailure(err, key))
 		return
 	}
-	if !m.finish(j, store.JobRecord{State: tool.StateSucceeded, FileID: id}) {
-		_ = m.o.Media.Remove(id) // canceled meanwhile: nothing points to the file
+	if m.finish(j, store.JobRecord{State: tool.StateSucceeded, FileID: id}) == skipped {
+		_ = m.o.Media.Remove(id) // canceled or already final: nothing points to the file
 	}
 }
 
 // downloadFailure maps a download or save error to a terminal job state. The
-// message is always a fixed string: errors from here may name upstream URLs.
+// message is a fixed string or scrubbed: errors from here may name upstream URLs.
 func downloadFailure(err error, key secrets.Secret) store.JobRecord {
 	switch {
 	case errors.Is(err, tool.ErrTooLarge), errors.Is(err, media.ErrTooLarge):
-		return store.JobRecord{State: tool.StateFailed, ErrClass: ClassTooLarge, ErrMessage: messageTooLarge}
+		return failure(ClassTooLarge, messageTooLarge)
 	}
 	var ue *chat.UpstreamError
 	if errors.As(err, &ue) && ue.Class == chat.ClassAuth {
-		return store.JobRecord{State: tool.StateFailed, ErrClass: string(ue.Class), ErrMessage: tool.Scrub(ue.Message, key)}
+		return failure(string(ue.Class), storedMessage(ue.Message, key))
 	}
-	return store.JobRecord{State: tool.StateFailed, ErrClass: ClassDownloadFailed, ErrMessage: messageDownload}
+	return failure(ClassDownloadFailed, messageDownload)
 }
