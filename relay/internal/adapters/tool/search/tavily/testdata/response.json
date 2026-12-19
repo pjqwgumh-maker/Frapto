@@ -1,0 +1,11 @@
+{
+  "query": "ignored",
+  "answer": null,
+  "images": [],
+  "results": [
+    {"title": "First", "url": "https://a.example/1", "content": "snippet one", "raw_content": "full text one", "score": 0.9, "published_date": "2026-12-01"},
+    {"title": "Second", "url": "https://b.example/2", "content": "snippet two", "raw_content": null, "score": 0.5},
+    {"title": "Third", "url": "https://c.example/3", "content": "snippet three", "score": 0.1}
+  ],
+  "response_time": 1.2
+}

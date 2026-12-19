@@ -1,0 +1,8 @@
+{
+  "searchParameters": {"q": "ignored", "type": "search"},
+  "organic": [
+    {"title": "First", "link": "https://a.example/1", "snippet": "snippet one", "date": "Dec 1, 2026", "position": 1},
+    {"title": "Second", "link": "https://b.example/2", "snippet": "snippet two", "position": 2},
+    {"title": "Third", "link": "https://c.example/3", "snippet": "snippet three", "position": 3}
+  ]
+}

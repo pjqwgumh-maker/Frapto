@@ -11,6 +11,9 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/openaicompat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool"
 	toolfake "github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/fake"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/search/brave"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/search/serper"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/search/tavily"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 )
 
@@ -25,10 +28,13 @@ func NewRegistry(p config.Policy) *chat.Registry {
 }
 
 // NewToolRegistry returns a registry holding every builtin search, image and
-// video adapter. The policy is reserved for adapters that need it.
-func NewToolRegistry(_ config.Policy) *tool.Registry {
+// video adapter. The policy supplies the connect timeout.
+func NewToolRegistry(p config.Policy) *tool.Registry {
 	r := tool.NewRegistry()
 	r.RegisterSearch(toolfake.ProviderType, toolfake.NewSearch())
+	r.RegisterSearch(tavily.ProviderType, tavily.New(p))
+	r.RegisterSearch(brave.ProviderType, brave.New(p))
+	r.RegisterSearch(serper.ProviderType, serper.New(p))
 	r.RegisterImage(toolfake.ProviderType, toolfake.NewImage())
 	r.RegisterVideo(toolfake.ProviderType, toolfake.NewVideo())
 	return r

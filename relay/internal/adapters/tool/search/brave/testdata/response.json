@@ -1,0 +1,12 @@
+{
+  "type": "search",
+  "query": {"original": "ignored"},
+  "web": {
+    "type": "search",
+    "results": [
+      {"title": "First", "url": "https://a.example/1", "description": "snippet one", "page_age": "2026-12-01T10:00:00", "age": "2 days ago"},
+      {"title": "Second", "url": "https://b.example/2", "description": "snippet two"},
+      {"title": "Third", "url": "https://c.example/3", "description": "snippet three", "page_age": "2026-11-20T00:00:00"}
+    ]
+  }
+}
