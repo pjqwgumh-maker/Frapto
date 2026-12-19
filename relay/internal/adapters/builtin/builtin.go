@@ -18,6 +18,8 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/search/brave"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/search/serper"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/search/tavily"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/video/luma"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/video/veo"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 )
 
@@ -45,5 +47,7 @@ func NewToolRegistry(p config.Policy) *tool.Registry {
 	r.RegisterImage(stability.ProviderType, stability.New(p))
 	r.RegisterImage(imagen.ProviderType, imagen.New(p))
 	r.RegisterVideo(toolfake.ProviderType, toolfake.NewVideo())
+	r.RegisterVideo(luma.ProviderType, luma.New(p))
+	r.RegisterVideo(veo.ProviderType, veo.New(p))
 	return r
 }

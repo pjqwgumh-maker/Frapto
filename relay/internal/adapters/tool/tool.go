@@ -134,6 +134,10 @@ func ScrubErr(e *chat.UpstreamError, key secrets.Secret) *chat.UpstreamError {
 // fails with ErrTooLarge instead of truncating silently.
 func LimitDownload(rc io.ReadCloser) io.ReadCloser { return limitDownload(rc, MaxDownloadBytes) }
 
+// LimitDownloadN is LimitDownload with a cap of n bytes. Adapters use it so
+// that tests can exercise the oversize path without a 512 MiB body.
+func LimitDownloadN(rc io.ReadCloser, n int64) io.ReadCloser { return limitDownload(rc, n) }
+
 func limitDownload(rc io.ReadCloser, n int64) io.ReadCloser { return &capReader{rc: rc, left: n} }
 
 type capReader struct {
