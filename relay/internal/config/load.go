@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -24,7 +26,7 @@ func Parse(data []byte) (*Config, error) {
 	var c Config
 	md, err := toml.Decode(string(data), &c)
 	if err != nil {
-		return nil, fmt.Errorf("parse config: %w", err)
+		return nil, decodeError(err)
 	}
 	var errs []error
 	for _, k := range md.Undecoded() {
@@ -38,6 +40,21 @@ func Parse(data []byte) (*Config, error) {
 		return nil, err
 	}
 	return &c, nil
+}
+
+// quotedFragment matches the quoted fragments that the TOML parser copies out
+// of the document into its messages ("expected value but found \"sk\"").
+var quotedFragment = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'[^']*'`)
+
+// decodeError turns a TOML decode failure into an error that never repeats
+// document text: the parser quotes the offending token, which may be the start
+// of a plaintext key, so only the line number and the redacted message remain.
+func decodeError(err error) error {
+	var pe toml.ParseError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("parse config: line %d (last key %q): %s", pe.Position.Line, pe.LastKey, quotedFragment.ReplaceAllString(pe.Message, "…"))
+	}
+	return errors.New("parse config: invalid TOML")
 }
 
 // Load reads and parses the file at path.
@@ -144,6 +161,12 @@ func (c *Config) Validate() error {
 
 	if c.Version != currentVersion {
 		add("unsupported config version %d", c.Version)
+	}
+
+	for i, o := range c.Server.AllowedOrigins {
+		if !validOrigin(o) {
+			add("server.allowed_origins[%d]: must be scheme://host[:port] with an http, https or tauri scheme, no path, query, credentials or wildcard", i)
+		}
 	}
 
 	seenP := map[string]bool{}
@@ -304,6 +327,26 @@ func (c *Config) validateTarget(where, category string, t Target, add func(strin
 		add("%s.model: unknown provider %q", where, pid)
 	}
 	checkCategory(pid)
+}
+
+// validOrigin reports whether o is an exact browser origin: scheme://host[:port]
+// with an http, https or tauri scheme and nothing else (no wildcard, path,
+// query, fragment or credentials; the round trip rejects a trailing slash and
+// upper-case schemes, which a browser would never send).
+func validOrigin(o string) bool {
+	if strings.ContainsAny(o, "*?#@ ") {
+		return false
+	}
+	u, err := url.Parse(o)
+	if err != nil || u.Host == "" || u.Hostname() == "" {
+		return false
+	}
+	switch u.Scheme {
+	case "http", "https", "tauri":
+	default:
+		return false
+	}
+	return o == u.Scheme+"://"+u.Host
 }
 
 // validCost reports whether a USD amount is finite and not negative.

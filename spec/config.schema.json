@@ -249,6 +249,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "allowed_origins": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Extra browser origins allowed to call the admin API (exact scheme://host[:port] with no wildcard or path). tauri://localhost and http://tauri.localhost are always allowed"
         }
       },
       "additionalProperties": false,

@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,76 +10,48 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
-	"github.com/BurntSushi/toml"
-	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/paths"
 )
 
-const configLockTimeout = 5 * time.Second
-
-// editConfig applies fn to the config file under config.lock. The file is
-// decoded without defaults, re-encoded, written via a temp file and rename,
-// and validated with config.Load; if validation fails the original bytes
-// are restored. A running relay picks the change up through hot reload.
-// Re-encoding drops comments and reorders keys, so the original is kept
-// as config.toml.bak (0600) and a notice is printed to notice.
+// editConfig applies fn to the config file with config.EditFile: under
+// config.lock, validated before anything is written, replaced atomically. A
+// rejected change leaves the config unchanged. A running relay picks the change
+// up through hot reload. Re-encoding drops comments and reorders keys, so the
+// original is kept as config.toml.bak (0600) and a notice is printed to notice.
 func editConfig(ctx context.Context, d paths.Dirs, notice io.Writer, fn func(c *config.Config) error) error {
 	if err := d.Ensure(); err != nil {
 		return err
 	}
 	path := d.ConfigFile()
-	lockCtx, cancel := context.WithTimeout(ctx, configLockTimeout)
-	defer cancel()
-	fl := flock.New(filepath.Join(d.Config, "config.lock"))
-	ok, err := fl.TryLockContext(lockCtx, 50*time.Millisecond)
-	if err != nil || !ok {
-		return fmt.Errorf("lock config: another process holds config.lock")
-	}
-	defer func() { _ = fl.Unlock() }()
-
-	orig, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		orig = nil
-	} else if err != nil {
-		return fmt.Errorf("read config: %w", err)
-	}
-	var c config.Config
-	if _, err := toml.Decode(string(orig), &c); err != nil {
-		return fmt.Errorf("parse config: %w", err)
-	}
-	if c.Version == 0 {
-		c.Version = 1
-	}
-	if err := fn(&c); err != nil {
+	res, err := config.EditFile(ctx, path, "", fn)
+	var verr *config.ValidationError
+	switch {
+	case errors.As(err, &verr):
+		// The CLI has always left the rejected edit's original in config.toml.bak.
+		if res.Before != nil {
+			if berr := writeFileAtomic(path+".bak", res.Before); berr != nil {
+				return fmt.Errorf("back up config: %w", berr)
+			}
+			noteBackup(notice, path)
+		}
+		return fmt.Errorf("change rejected, config left unchanged:\n%w", err)
+	case errors.Is(err, config.ErrLocked):
+		return fmt.Errorf("lock config: %w", err)
+	case err != nil:
 		return err
 	}
-	if orig != nil {
-		if err := writeFileAtomic(path+".bak", orig); err != nil {
-			return fmt.Errorf("back up config: %w", err)
-		}
-		_, _ = fmt.Fprintf(notice, "note: comments in config.toml are not preserved; the previous file is saved as %s.bak\n", path)
-	}
-	var buf bytes.Buffer
-	if err := toml.NewEncoder(&buf).Encode(c); err != nil {
-		return fmt.Errorf("encode config: %w", err)
-	}
-	if err := writeFileAtomic(path, buf.Bytes()); err != nil {
-		return err
-	}
-	if _, verr := config.Load(path); verr != nil {
-		if orig == nil {
-			_ = os.Remove(path)
-		} else if err := writeFileAtomic(path, orig); err != nil {
-			return fmt.Errorf("config invalid (%v) and restoring it failed: %w", verr, err)
-		}
-		return fmt.Errorf("change rejected, config left unchanged:\n%w", verr)
+	if res.Changed && res.Before != nil {
+		noteBackup(notice, path)
 	}
 	return nil
+}
+
+func noteBackup(w io.Writer, path string) {
+	_, _ = fmt.Fprintf(w, "note: comments in config.toml are not preserved; the previous file is saved as %s.bak\n", path)
 }
 
 // writeFileAtomic writes data to path (mode 0600) via a temp file and rename.

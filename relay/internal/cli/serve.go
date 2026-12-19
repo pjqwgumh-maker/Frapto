@@ -72,7 +72,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	if err := ensureConfig(cfgPath); err != nil {
 		return err
 	}
-	cfg, err := config.Load(cfgPath)
+	cfg, cfgETag, err := config.LoadWithETag(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -111,8 +111,17 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	recorder.Prune(retention)
 
 	cfgStore := config.NewStore(cfg)
+	cfgMgr := config.NewManager(cfgPath, cfgStore, cfgETag, log)
 	tracker := health.NewTracker(cfg.Policy, nil)
 	breaker := health.NewBreaker(cfg.Policy, nil)
+	cfgMgr.OnReload(func(ev config.ReloadEvent) {
+		if ev.Err != nil {
+			return
+		}
+		tracker.SetPolicy(ev.Config.Policy)
+		breaker.SetPolicy(ev.Config.Policy)
+		tracker.ResetInvalid()
+	})
 	resolver := &secrets.Resolver{SecretsFile: o.Dirs.SecretsFile()}
 	reg := builtin.NewRegistry(cfg.Policy)
 	cat := catalog.Embedded()
@@ -168,15 +177,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		err := config.Watch(watchCtx, cfgPath, cfgStore, log, func(c *config.Config, err error) {
-			if err != nil {
-				return
-			}
-			tracker.SetPolicy(c.Policy)
-			breaker.SetPolicy(c.Policy)
-			tracker.ResetInvalid()
-		})
-		if err != nil {
+		if err := cfgMgr.Run(watchCtx); err != nil {
 			log.Warn("config hot reload disabled", "error", err)
 		}
 	}()

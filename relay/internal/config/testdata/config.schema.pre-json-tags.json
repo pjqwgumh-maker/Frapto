@@ -1,0 +1,275 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/pjqwgumh-maker/frapto/spec/config.schema.json",
+  "$ref": "#/$defs/Config",
+  "$defs": {
+    "Config": {
+      "properties": {
+        "version": {
+          "type": "integer",
+          "description": "Config format version (1)"
+        },
+        "server": {
+          "$ref": "#/$defs/Server"
+        },
+        "providers": {
+          "items": {
+            "$ref": "#/$defs/Provider"
+          },
+          "type": "array"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/Route"
+          },
+          "type": "array"
+        },
+        "defaults": {
+          "$ref": "#/$defs/Defaults"
+        },
+        "aliases": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "policy": {
+          "$ref": "#/$defs/Policy"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Defaults": {
+      "properties": {
+        "chat": {
+          "type": "string"
+        },
+        "search": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string"
+        },
+        "video": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Duration": {
+      "type": "string",
+      "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+      "description": "Go duration, e.g. 30s, 10m"
+    },
+    "FakeSpec": {
+      "properties": {
+        "script": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "models": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "poll_script": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Policy": {
+      "properties": {
+        "cooldown_429_base": {
+          "$ref": "#/$defs/Duration"
+        },
+        "cooldown_max": {
+          "$ref": "#/$defs/Duration"
+        },
+        "ttft_timeout": {
+          "$ref": "#/$defs/Duration"
+        },
+        "stream_idle_timeout": {
+          "$ref": "#/$defs/Duration"
+        },
+        "connect_timeout": {
+          "$ref": "#/$defs/Duration"
+        },
+        "request_deadline": {
+          "$ref": "#/$defs/Duration"
+        },
+        "breaker_failures": {
+          "type": "integer",
+          "description": "Failures within breaker_window that open the circuit"
+        },
+        "breaker_window": {
+          "$ref": "#/$defs/Duration"
+        },
+        "breaker_open": {
+          "$ref": "#/$defs/Duration"
+        },
+        "on_content_filter": {
+          "type": "string",
+          "enum": [
+            "fail",
+            "fallback"
+          ]
+        },
+        "max_cost_usd_per_job": {
+          "type": "number",
+          "description": "Estimated cost cap per search/image/video request in USD; 0 means unlimited"
+        },
+        "daily_budget_usd": {
+          "type": "number",
+          "description": "Daily spend cap across search/image/video in USD (UTC day); 0 means unlimited"
+        },
+        "image_wait": {
+          "$ref": "#/$defs/Duration"
+        },
+        "video_poll_max": {
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Provider": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "openai-compat",
+            "anthropic",
+            "gemini",
+            "tavily",
+            "brave",
+            "serper",
+            "openai-image",
+            "bfl",
+            "stability",
+            "imagen",
+            "luma",
+            "veo",
+            "fake"
+          ]
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "chat",
+            "search",
+            "image",
+            "video"
+          ]
+        },
+        "keys": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Secret references: keychain:\u003cname\u003e or env:\u003cVAR\u003e or file:\u003cpath\u003e"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Extra request headers. Any value of the form keychain:\u003cname\u003e or env:\u003cVAR\u003e or file:\u003cpath\u003e is treated as a secret reference and resolved per request; Authorization and x-api-key and x-goog-api-key must be one."
+        },
+        "fake": {
+          "$ref": "#/$defs/FakeSpec"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "id",
+        "type"
+      ]
+    },
+    "Route": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "chat",
+            "search",
+            "image",
+            "video"
+          ]
+        },
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "priority"
+          ]
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/Target"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "targets"
+      ]
+    },
+    "Server": {
+      "properties": {
+        "listen": {
+          "type": "string"
+        },
+        "log_bodies": {
+          "type": "boolean"
+        },
+        "allowed_hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Target": {
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "provider/model"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "max_daily_usd": {
+          "type": "number",
+          "description": "Daily spend cap for this target in USD (UTC day); 0 means unlimited. Enforced for search/image/video routes only (also binds direct requests for the same provider/model); chat does not enforce it yet"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    }
+  }
+}

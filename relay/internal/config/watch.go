@@ -19,6 +19,9 @@ const reloadDebounce = 200 * time.Millisecond
 // A failed reload keeps the previous config and is reported via log and
 // onReload (which may be nil). Watch blocks until ctx is done and then returns
 // nil; it returns an error only if the watcher cannot be started.
+//
+// Watch reloads on every change event. Code that also writes the file itself
+// should use a Manager, which skips reloads of content it already applied.
 func Watch(ctx context.Context, path string, s *Store, log *slog.Logger, onReload func(*Config, error)) error {
 	return watch(ctx, path, s, log, onReload, nil)
 }
@@ -26,6 +29,29 @@ func Watch(ctx context.Context, path string, s *Store, log *slog.Logger, onReloa
 // watch is Watch with a ready hook (may be nil), called once the watcher is
 // registered and changes from then on will be seen.
 func watch(ctx context.Context, path string, s *Store, log *slog.Logger, onReload func(*Config, error), ready func()) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("resolve config path: %w", err)
+	}
+	return watchFile(ctx, abs, log, func() {
+		c, err := Load(abs)
+		if err != nil {
+			log.Warn("config reload failed; keeping previous config", "error", err)
+		} else {
+			s.Swap(c)
+			log.Info("config reloaded", "path", abs)
+		}
+		if onReload != nil {
+			onReload(c, err)
+		}
+	}, ready)
+}
+
+// watchFile calls reload (debounced, from this goroutine) whenever the file at
+// path changes. ready may be nil; it is called once the watcher is registered
+// and changes from then on will be seen. It blocks until ctx is done and
+// returns an error only if the watcher cannot be started.
+func watchFile(ctx context.Context, path string, log *slog.Logger, reload func(), ready func()) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return fmt.Errorf("resolve config path: %w", err)
@@ -73,16 +99,7 @@ func watch(ctx context.Context, path string, s *Store, log *slog.Logger, onReloa
 			}
 			log.Warn("config watcher error", "error", err)
 		case <-timer.C:
-			c, err := Load(abs)
-			if err != nil {
-				log.Warn("config reload failed; keeping previous config", "error", err)
-			} else {
-				s.Swap(c)
-				log.Info("config reloaded", "path", abs)
-			}
-			if onReload != nil {
-				onReload(c, err)
-			}
+			reload()
 		}
 	}
 }
