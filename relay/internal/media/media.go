@@ -62,6 +62,9 @@ func Open(dir string) (*Store, error) {
 	return &Store{dir: dir}, nil
 }
 
+// Dir returns the directory the files live in.
+func (m *Store) Dir() string { return m.dir }
+
 // Save writes r (at most max bytes) as a new file and returns its id. The
 // content goes to a temporary file first and is renamed into place, so a
 // failed or oversized save leaves nothing behind.
@@ -157,4 +160,39 @@ func (m *Store) Remove(id string) error {
 		return err
 	}
 	return nil
+}
+
+// PruneOlderThan removes every stored media file (and leftover temporary
+// file) last modified before cutoff and returns how many it removed. It is
+// the retention sweep: generated images, which no job row points to, and the
+// results of expired jobs go the same way. Anything that is not a regular file
+// with a media name is left alone.
+func (m *Store) PruneOlderThan(cutoff time.Time) (int, error) {
+	ents, err := os.ReadDir(m.dir)
+	if err != nil {
+		return 0, fmt.Errorf("read media dir: %w", err)
+	}
+	removed := 0
+	var firstErr error
+	for _, e := range ents {
+		name := e.Name()
+		if !strings.HasPrefix(name, ".tmp-") {
+			base := strings.TrimSuffix(name, filepath.Ext(name))
+			if !idRe.MatchString(base) {
+				continue
+			}
+		}
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(m.dir, name)); err != nil {
+			if !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		removed++
+	}
+	return removed, firstErr
 }

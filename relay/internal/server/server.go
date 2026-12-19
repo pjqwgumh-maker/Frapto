@@ -16,6 +16,7 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/catalog"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/jobs"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/media"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
@@ -52,6 +53,9 @@ type Options struct {
 	// Media stores generated images and serves /frapto/v1/files; nil makes
 	// image generation and file serving answer 503 media_not_configured.
 	Media *media.Store
+	// Jobs runs video jobs and serves /frapto/v1/videos and /frapto/v1/jobs;
+	// nil answers 503 not_available.
+	Jobs *jobs.Manager
 }
 
 // ModelSource lists synced models (catalog.Syncer implements it).
@@ -80,6 +84,9 @@ func New(o Options) http.Handler {
 		r.Post("/frapto/v1/search", s.search)
 		r.Post("/v1/images/generations", s.images)
 		r.Get("/frapto/v1/files/{id}", s.file)
+		r.Post("/frapto/v1/videos", s.videos)
+		r.Get("/frapto/v1/jobs/{id}", s.jobGet)
+		r.Post("/frapto/v1/jobs/{id}:cancel", s.jobCancel)
 		s.adminRoutes(r)
 	})
 	r.With(s.requireMessagesToken).Post("/v1/messages", s.messages)

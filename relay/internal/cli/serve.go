@@ -26,6 +26,7 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/cost"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/discovery"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/jobs"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/media"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/paths"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
@@ -118,14 +119,26 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		_ = ln.Close()
 		return err
 	}
-	rt.SetTools(builtin.NewToolRegistry(cfg.Policy), cost.NewLedger(db, nil))
+	toolReg := builtin.NewToolRegistry(cfg.Policy)
+	rt.SetTools(toolReg, cost.NewLedger(db, nil))
+	// Close order on exit (defers run last-in first): the job manager stops its
+	// pollers before the Recorder drains and the database closes, because
+	// pollers write job state. Unfinished jobs resume at the next start.
+	jobMgr := jobs.NewManager(jobs.Options{
+		Router: rt, Store: db, Media: mediaStore, Tools: toolReg, Secrets: resolver, Config: cfgStore, Log: log,
+	})
+	defer func() { _ = jobMgr.Close() }()
+	if err := jobMgr.Start(ctx); err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("start job manager: %w", err)
+	}
 	syncer := catalog.NewSyncer(db, reg, resolver, cat, log)
 	syncer.UseRecorder(recorder)
 	var curToken atomic.Pointer[string]
 	curToken.Store(&token)
 	port := ln.Addr().(*net.TCPAddr).Port
 	srv := &http.Server{
-		Handler:           server.New(server.Options{TokenSource: func() string { return *curToken.Load() }, Port: port, Store: cfgStore, Router: rt, Log: log, Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer, Media: mediaStore}),
+		Handler:           server.New(server.Options{TokenSource: func() string { return *curToken.Load() }, Port: port, Store: cfgStore, Router: rt, Log: log, Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer, Media: mediaStore, Jobs: jobMgr}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: streaming responses can be long.
 	}
