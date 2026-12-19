@@ -102,7 +102,8 @@ type envOpt struct {
 	gate      bool
 	wrapStore func(*store.Store) JobStore
 	keyOK     *atomic.Bool
-	dbPath    string // reuse a database (restart tests)
+	envFn     func(name string) string // when set, resolves env: key values
+	dbPath    string                   // reuse a database (restart tests)
 	mediaDir  string
 }
 
@@ -140,6 +141,9 @@ func newEnv(t *testing.T, o envOpt) *env {
 	res := &secrets.Resolver{Env: func(name string) string {
 		if o.keyOK != nil && !o.keyOK.Load() {
 			return ""
+		}
+		if o.envFn != nil {
+			return o.envFn(name)
 		}
 		return "value-of-" + name
 	}}

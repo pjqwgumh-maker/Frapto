@@ -56,8 +56,34 @@ func (m *Manager) poll(ctx context.Context, j store.JobRecord) {
 				ct, key, ad, haveKey = ps.ct, ps.key, a, true
 			}
 		}
-		if haveKey && m.pollOnce(ctx, &j, ct, key, ad) {
-			return
+		if haveKey {
+			done, authFail := m.pollOnce(ctx, &j, ct, key, ad)
+			if authFail != nil {
+				// Refresh the key once and poll again right away.
+				haveKey = false
+				ps := m.pollTarget(j)
+				if ps.why == reasonProviderGone {
+					m.finish(j, failure(ClassProviderGone, messageProviderGone))
+					return
+				}
+				if ps.why != "" {
+					m.finish(j, *authFail) // the key is gone: nothing left to try
+					return
+				}
+				a, ok := m.o.Tools.Video(ps.ct.Provider.Type)
+				if !ok {
+					m.finish(j, failure(ClassProviderGone, messageProviderGone))
+					return
+				}
+				ct, key, ad, haveKey = ps.ct, ps.key, a, true
+				if done, authFail = m.pollOnce(ctx, &j, ct, key, ad); authFail != nil {
+					m.finish(j, *authFail)
+					return
+				}
+			}
+			if done {
+				return
+			}
 		}
 		if ctx.Err() != nil {
 			return
@@ -76,41 +102,47 @@ func (m *Manager) poll(ctx context.Context, j store.JobRecord) {
 }
 
 // pollOnce polls the upstream once and acts on the answer. It reports whether
-// the poller is done (a final state was handled, or ctx ended).
-func (m *Manager) pollOnce(ctx context.Context, j *store.JobRecord, ct chat.Target, key secrets.Secret, ad tool.VideoAdapter) bool {
+// the poller is done (a final state was handled, or ctx ended). An auth answer
+// is not handled: it comes back as the failure to record if the key cannot be
+// refreshed, and done is false.
+func (m *Manager) pollOnce(ctx context.Context, j *store.JobRecord, ct chat.Target, key secrets.Secret, ad tool.VideoAdapter) (done bool, authFail *store.JobRecord) {
 	pctx, cancel := context.WithTimeout(ctx, pollCallTimeout)
 	st, err := ad.Poll(pctx, ct, key, j.UpstreamID)
 	cancel()
 	if ctx.Err() != nil {
-		return true
+		return true, nil
 	}
 	if err != nil {
 		var ue *chat.UpstreamError
+		if errors.As(err, &ue) && ue.Class == chat.ClassAuth {
+			f := failure(string(ue.Class), storedMessage(ue.Message, key))
+			return false, &f
+		}
 		if errors.As(err, &ue) && !transient(ue.Class) {
 			m.finish(*j, failure(string(ue.Class), storedMessage(ue.Message, key)))
-			return true
+			return true, nil
 		}
 		// Server errors, timeouts, rate limits and anything unclassified:
 		// keep polling with backoff until the limit.
 		m.o.Log.Info("job poll failed; will retry", "job", j.ID)
-		return false
+		return false, nil
 	}
 	switch st.State {
 	case tool.StateSucceeded:
 		m.complete(ctx, *j, ct, key, ad, st)
-		return true
+		return true, nil
 	case tool.StateFailed:
 		class, msg := "server", messageUpstreamError
 		if st.Err != nil {
 			class, msg = string(st.Err.Class), storedMessage(st.Err.Message, key)
 		}
 		m.finish(*j, failure(class, msg))
-		return true
+		return true, nil
 	default: // queued, running
 		if st.State == tool.StateRunning && (j.State != tool.StateRunning || st.Progress != j.Progress) {
 			*j = m.progress(*j, st.Progress)
 		}
-		return false
+		return false, nil
 	}
 }
 
