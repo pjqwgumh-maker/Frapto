@@ -339,26 +339,103 @@ func (r *Router) SubmitVideo(ctx context.Context, spec string, req tool.VideoReq
 				return err
 			}
 		},
-		price: func(reg *tool.Registry, cat *catalog.Catalog, pt plannedTarget) cost.Estimate {
-			p, ok := cat.ToolPrice(pt.provider.Type, pt.model, "video")
-			if !ok {
-				return cost.Estimate{}
-			}
-			// Price what the target's adapter will really bill: a provider
-			// that only makes 5 s or 9 s clips rounds the request.
-			sec := req.DurationSec
-			if ad, ok := reg.Video(pt.provider.Type); ok {
-				if dr, ok := ad.(tool.DurationRounder); ok {
-					sec = dr.EffectiveDuration(sec)
-				}
-			}
-			return cost.EstimateVideo(p, sec)
-		},
+		price: videoPriceFn(req),
 	})
 	if err != nil {
 		return nil, err
 	}
 	return wrap(o, id), nil
+}
+
+// videoPriceFn prices a video request per target. It prices what the target's
+// adapter will really bill: a provider that only makes 5 s or 9 s clips rounds
+// the request. SubmitVideo and EstimateVideo share it, so an estimate is
+// exactly the amount a submit would reserve.
+func videoPriceFn(req tool.VideoRequest) func(*tool.Registry, *catalog.Catalog, plannedTarget) cost.Estimate {
+	return func(reg *tool.Registry, cat *catalog.Catalog, pt plannedTarget) cost.Estimate {
+		p, ok := cat.ToolPrice(pt.provider.Type, pt.model, "video")
+		if !ok {
+			return cost.Estimate{}
+		}
+		return cost.EstimateVideo(p, effectiveVideoSeconds(reg, pt, req.DurationSec))
+	}
+}
+
+func effectiveVideoSeconds(reg *tool.Registry, pt plannedTarget, sec int) int {
+	if ad, ok := reg.Video(pt.provider.Type); ok {
+		if dr, ok := ad.(tool.DurationRounder); ok {
+			return dr.EffectiveDuration(sec)
+		}
+	}
+	return sec
+}
+
+// VideoEstimateTarget is the estimate for one target of a video request.
+type VideoEstimateTarget struct {
+	Target string
+	// USD is the estimate including cost.SafetyMargin; meaningful when Known.
+	USD   float64
+	Known bool
+	// DurationSec is the duration the target's adapter will really bill.
+	DurationSec int
+	// Excluded is why the cost policy would skip this target ("" = admitted).
+	Excluded cost.Reason
+}
+
+// VideoEstimate is the result of EstimateVideo.
+type VideoEstimate struct {
+	Route   string
+	Targets []VideoEstimateTarget
+}
+
+// EstimateVideo prices a video request on the targets of spec exactly as
+// SubmitVideo would, and applies the cost policy with Check. It reserves,
+// records and submits nothing, so it has no billing side effect. When the
+// policy excludes every target it returns a *CostRefusedError, like SubmitVideo.
+func (r *Router) EstimateVideo(ctx context.Context, spec string, req tool.VideoRequest, reqCap float64) (*VideoEstimate, error) {
+	deps := r.tools.Load()
+	if deps == nil {
+		return nil, ErrToolsNotConfigured
+	}
+	c := r.store.Current()
+	resn, err := ResolveTool(c, "video", spec)
+	if err != nil {
+		return nil, err
+	}
+	cat := r.cat.Load()
+	if cat == nil {
+		cat = catalog.Embedded()
+	}
+	price := videoPriceFn(req)
+	out := &VideoEstimate{}
+	if resn.Route != nil {
+		out.Route = resn.Route.Name
+	}
+	var attempts []Attempt
+	for _, pt := range buildPlan(c, resn.Targets, r.tr, r.br, 0) {
+		if _, ok := deps.reg.Video(pt.provider.Type); !ok {
+			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassNoAdapter})
+			continue
+		}
+		est := price(deps.reg, cat, pt)
+		why := deps.led.Check(ctx, c.Policy, pt.target, pt.provider.ID, pt.model, est, reqCap)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		et := VideoEstimateTarget{Target: pt.name, USD: est.USD, Known: est.Known,
+			DurationSec: effectiveVideoSeconds(deps.reg, pt, req.DurationSec), Excluded: why}
+		out.Targets = append(out.Targets, et)
+		if why != cost.ReasonNone {
+			attempts = append(attempts, Attempt{Target: pt.name, Class: chat.ErrClass(why)})
+		}
+	}
+	if len(out.Targets) == 0 {
+		return nil, &AllFailedError{Attempts: attempts}
+	}
+	if len(attempts) > 0 && allCostExcluded(attempts) && len(attempts) == len(out.Targets) {
+		return nil, &CostRefusedError{Reason: cost.Reason(attempts[0].Class), Attempts: attempts}
+	}
+	return out, nil
 }
 
 // parseSize reads "WxH"; anything else gives 0, 0 (unknown size).

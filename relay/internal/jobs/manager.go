@@ -81,6 +81,7 @@ var ErrStore = errors.New("job state could not be stored")
 type JobStore interface {
 	PutJob(ctx context.Context, j store.JobRecord) error
 	GetJob(ctx context.Context, id string) (store.JobRecord, bool, error)
+	ListJobs(ctx context.Context, states []string, limit int) ([]store.JobRecord, error)
 	ListUnfinishedJobs(ctx context.Context, afterID string, limit int) ([]store.JobRecord, error)
 	PruneJobs(ctx context.Context, keep time.Duration) ([]string, error)
 }
@@ -394,6 +395,12 @@ func submitClass(err error) string {
 // Get returns the job with the given id.
 func (m *Manager) Get(ctx context.Context, id string) (store.JobRecord, bool, error) {
 	return m.o.Store.GetJob(ctx, id)
+}
+
+// List returns jobs in any of states (all if empty), newest first, at most
+// limit (see store.ListJobs).
+func (m *Manager) List(ctx context.Context, states []string, limit int) ([]store.JobRecord, error) {
+	return m.o.Store.ListJobs(ctx, states, limit)
 }
 
 // Cancel stops this relay's polling and marks the job canceled. The upstream

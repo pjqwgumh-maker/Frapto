@@ -43,6 +43,10 @@ const (
 	syncInterval    = 6 * time.Hour // model sync
 )
 
+// jobSleep is the wait between video job polls; nil means real time (5 s
+// first, then doubling; spec §5.9). Tests replace it to finish jobs quickly.
+var jobSleep func(ctx context.Context, d time.Duration) error
+
 // ServeOptions configures RunServe.
 type ServeOptions struct {
 	Dirs       paths.Dirs
@@ -125,7 +129,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	// pollers before the Recorder drains and the database closes, because
 	// pollers write job state. Unfinished jobs resume at the next start.
 	jobMgr := jobs.NewManager(jobs.Options{
-		Router: rt, Store: db, Media: mediaStore, Tools: toolReg, Secrets: resolver, Config: cfgStore, Log: log,
+		Router: rt, Store: db, Media: mediaStore, Tools: toolReg, Secrets: resolver, Config: cfgStore, Log: log, Sleep: jobSleep,
 	})
 	defer func() { _ = jobMgr.Close() }()
 	if err := jobMgr.Start(ctx); err != nil {

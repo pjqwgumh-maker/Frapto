@@ -222,6 +222,8 @@ type usageJSON struct {
 	PromptTokens     int     `json:"prompt_tokens"`
 	CompletionTokens int     `json:"completion_tokens"`
 	CostUSD          float64 `json:"cost_usd"`
+	// Tool is true for search, image and video spend (no tokens).
+	Tool bool `json:"tool"`
 }
 
 func (s *server) adminUsage(w http.ResponseWriter, r *http.Request) {
@@ -243,7 +245,7 @@ func (s *server) adminUsage(w http.ResponseWriter, r *http.Request) {
 	out := make([]usageJSON, 0, len(rows))
 	for _, u := range rows {
 		out = append(out, usageJSON{Day: u.Day, Provider: u.Provider, Model: u.Model,
-			PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, CostUSD: u.CostUSD})
+			PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, CostUSD: u.CostUSD, Tool: u.Tool})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"usage": out})
 }

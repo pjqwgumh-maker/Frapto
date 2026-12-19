@@ -23,6 +23,8 @@ type usageRowJSON struct {
 	PromptTokens     int     `json:"prompt_tokens"`
 	CompletionTokens int     `json:"completion_tokens"`
 	CostUSD          float64 `json:"cost_usd"`
+	// Tool is true for search, image and video spend (no tokens).
+	Tool bool `json:"tool"`
 }
 
 // parseSince accepts "<N>d" or a Go duration (both meaning that long ago),
@@ -43,7 +45,7 @@ func newUsageCmd() *cobra.Command {
 	var since string
 	cmd := &cobra.Command{
 		Use:   "usage",
-		Short: "Show daily token usage and estimated cost",
+		Short: "Show daily token usage and estimated cost, with search/image/video spend listed separately",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			from, err := parseSince(since, time.Now().UTC())
@@ -79,20 +81,39 @@ func newUsageCmd() *cobra.Command {
 				}
 				for _, u := range us {
 					rows = append(rows, usageRowJSON{Day: u.Day, Provider: u.Provider, Model: u.Model,
-						PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, CostUSD: u.CostUSD})
+						PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, CostUSD: u.CostUSD, Tool: u.Tool})
 				}
 			}
 			if jsonOut(cmd) {
 				return printJSON(cmd, rows)
 			}
+			out := cmd.OutOrStdout()
 			var in, outTok int
-			var cost float64
+			var cost, toolCost float64
+			var tools []usageRowJSON
 			for _, u := range rows {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s  %s/%s  in %d  out %d  $%.4f\n",
+				if u.Tool {
+					tools = append(tools, u)
+					toolCost += u.CostUSD
+					continue
+				}
+				_, _ = fmt.Fprintf(out, "%s  %s/%s  in %d  out %d  $%.4f\n",
 					u.Day, u.Provider, u.Model, u.PromptTokens, u.CompletionTokens, u.CostUSD)
 				in, outTok, cost = in+u.PromptTokens, outTok+u.CompletionTokens, cost+u.CostUSD
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "total  in %d  out %d  $%.4f\n", in, outTok, cost)
+			_, _ = fmt.Fprintf(out, "total  in %d  out %d  $%.4f\n", in, outTok, cost)
+			if len(tools) == 0 {
+				return nil
+			}
+			_, _ = fmt.Fprintln(out, "\ntools")
+			for _, u := range tools {
+				name := u.Provider
+				if u.Model != "" && u.Model != u.Provider {
+					name += "/" + u.Model
+				}
+				_, _ = fmt.Fprintf(out, "%s  %s  $%.4f\n", u.Day, name, u.CostUSD)
+			}
+			_, err = fmt.Fprintf(out, "tool total  $%.4f\n", toolCost)
 			return err
 		},
 	}

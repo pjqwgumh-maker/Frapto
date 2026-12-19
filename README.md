@@ -17,7 +17,7 @@ go install github.com/pjqwgumh-maker/frapto/relay/cmd/frapto-relay@latest       
 
 Release checksums are signed with Sigstore cosign; see [verifying a release](docs/quickstart.md#verify-a-release-optional). To use Relay from Claude Code, set `ANTHROPIC_BASE_URL=http://127.0.0.1:4141` and `ANTHROPIC_API_KEY=<token from relay.json>`.
 
-Quickstart: [docs/quickstart.md](docs/quickstart.md)
+Quickstart: [docs/quickstart.md](docs/quickstart.md) · Search, image and video tools: [docs/tools.md](docs/tools.md)
 
 Design and plans: [docs/superpowers/specs](docs/superpowers/specs) / [docs/superpowers/plans](docs/superpowers/plans)
 

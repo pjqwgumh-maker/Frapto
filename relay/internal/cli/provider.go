@@ -125,17 +125,27 @@ func newProviderCmd() *cobra.Command {
 }
 
 func newProviderAddCmd() *cobra.Command {
-	var id, baseURL, key string
+	var id, baseURL, key, category string
 	cmd := &cobra.Command{
 		Use:   "add <type>",
-		Short: "Add a provider (openai-compat, anthropic, gemini)",
-		Args:  cobra.ExactArgs(1),
+		Short: "Add a provider",
+		Long: `Add a provider to the config file.
+
+Chat types:   openai-compat, anthropic, gemini
+Search types: tavily, brave, serper
+Image types:  openai-image, bfl, stability, imagen
+Video types:  luma, veo
+
+A tool type fixes its category and has a default base URL, so
+"provider add tavily --key tavily-main" is enough. --category is only for the
+fake type (category search, image or video).`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d, err := paths.Resolve()
 			if err != nil {
 				return err
 			}
-			p := config.Provider{ID: id, Type: args[0], BaseURL: baseURL}
+			p := config.Provider{ID: id, Type: args[0], BaseURL: baseURL, Category: category}
 			if p.ID == "" {
 				p.ID = p.Type
 			}
@@ -158,6 +168,7 @@ func newProviderAddCmd() *cobra.Command {
 	cmd.Flags().StringVar(&id, "id", "", "provider id (default: the type)")
 	cmd.Flags().StringVar(&baseURL, "base-url", "", "API base URL")
 	cmd.Flags().StringVar(&key, "key", "", "keychain key name (see `key add`)")
+	cmd.Flags().StringVar(&category, "category", "", "category (fake type only: chat, search, image or video; other types decide it themselves)")
 	return cmd
 }
 

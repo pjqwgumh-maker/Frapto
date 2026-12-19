@@ -1,0 +1,279 @@
+# Frapto Relay tool API: search, images and video
+
+Besides chat, Relay routes three kinds of tool requests through the same keys, routes, fallback and health tracking:
+
+| What | Endpoint | CLI |
+|---|---|---|
+| Web search | `POST /frapto/v1/search` | `frapto-relay search` |
+| Image generation | `POST /v1/images/generations` (OpenAI-compatible) | `frapto-relay image` |
+| Video generation (async job) | `POST /frapto/v1/videos`, `GET /frapto/v1/jobs`, `GET /frapto/v1/jobs/{id}`, `POST /frapto/v1/jobs/{id}:cancel` | `frapto-relay video`, `frapto-relay job` |
+| Generated files | `GET /frapto/v1/files/{id}` | (downloaded by the commands above) |
+
+Every endpoint needs the Relay token (`Authorization: Bearer <token>`). Nothing is sent anywhere but the provider you route to. Search queries, prompts and keys are never written to the log or the database, and upstream (signed) URLs never appear in a response.
+
+Supported provider types and their default `base_url`:
+
+| Category | Type | Default base_url |
+|---|---|---|
+| search | `tavily` | `https://api.tavily.com` |
+| search | `brave` | `https://api.search.brave.com` |
+| search | `serper` | `https://google.serper.dev` |
+| image | `openai-image` | `https://api.openai.com` |
+| image | `bfl` | `https://api.bfl.ai` |
+| image | `stability` | `https://api.stability.ai` |
+| image | `imagen` | `https://generativelanguage.googleapis.com` |
+| video | `luma` | `https://api.lumalabs.ai` |
+| video | `veo` | `https://generativelanguage.googleapis.com` |
+
+The category follows from the type. A route has a `category` too, and its targets must be providers of that category.
+
+> **Check provider terms.** Make sure using each provider through a local relay, and any multi-key setup, is allowed by that provider's terms of service.
+
+## 1. Configure
+
+Add providers from the command line (the category and `base_url` come from the type), or write them in `config.toml`:
+
+```sh
+frapto-relay key add tavily
+frapto-relay provider add tavily --key tavily
+frapto-relay provider add openai-image --key openai
+frapto-relay provider add luma --key luma
+```
+
+```toml
+version = 1
+
+[[providers]]
+id = "tavily"
+type = "tavily"
+keys = ["keychain:tavily"]
+
+[[providers]]
+id = "brave"
+type = "brave"
+keys = ["keychain:brave"]
+
+[[providers]]
+id = "openai-image"
+type = "openai-image"
+keys = ["keychain:openai"]
+
+[[providers]]
+id = "luma"
+type = "luma"
+keys = ["keychain:luma"]
+
+# Search routes list providers; image and video routes list provider/model.
+[[routes]]
+name = "web"
+category = "search"
+targets = [{ provider = "tavily" }, { provider = "brave" }]
+
+[[routes]]
+name = "pictures"
+category = "image"
+targets = [{ model = "openai-image/gpt-image-1", max_daily_usd = 2.0 }]
+
+[[routes]]
+name = "clips"
+category = "video"
+targets = [{ model = "luma/ray-2" }]
+
+[defaults]
+search = "web"
+image = "pictures"
+video = "clips"
+
+[policy]
+max_cost_usd_per_job = 1.0   # refuse a request whose estimate is above this (0 = no limit)
+daily_budget_usd = 5.0       # search + image + video, per UTC day (0 = no limit)
+```
+
+`frapto-relay doctor` checks that every tool provider's key resolves. It does not contact the provider (tool APIs bill per call).
+
+## 2. Try it without API keys
+
+The `fake` provider type can stand in for each category. This config is the one the test suite runs the commands below against, so they work exactly as written.
+
+<!-- e2e:config -->
+```toml
+version = 1
+
+[server]
+listen = "127.0.0.1:0"
+
+[[providers]]
+id = "web"
+type = "fake"
+category = "search"
+
+[[providers]]
+id = "art"
+type = "fake"
+category = "image"
+
+[[providers]]
+id = "film"
+type = "fake"
+category = "video"
+[providers.fake]
+poll_script = ["succeeded"]
+
+[[routes]]
+name = "search"
+category = "search"
+targets = [{ provider = "web" }]
+
+[[routes]]
+name = "images"
+category = "image"
+targets = [{ model = "art/m" }]
+
+[[routes]]
+name = "videos"
+category = "video"
+targets = [{ model = "film/m" }]
+
+[defaults]
+search = "search"
+image = "images"
+video = "videos"
+```
+
+Save it as your `config.toml` and start `frapto-relay serve`. The commands below run from the directory that holds `relay.json` (Relay's run directory; it is written by `serve` and holds `base_url`, the server root without `/v1`, and `token`).
+
+## 3. curl
+
+> Every `bash` block in this section is executed in order, in one shell, by `relay/test/e2e` (`TestE2EDocsCurlFlow`) against the fake config above. Keep them runnable.
+
+Set the base URL and token once. The token is read from `relay.json`; do not paste it into scripts or share it.
+
+```bash
+BASE=$(jq -r .base_url relay.json)
+TOKEN=$(jq -r .token relay.json)
+```
+
+### Search
+
+```bash
+curl -fsS "$BASE/frapto/v1/search" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"query": "golang generics", "max_results": 3, "recency_days": 30, "include_content": false}' | tee search.json | jq .
+jq -e '.results | length == 3' search.json
+```
+
+Request fields: `query` (required, at most 2048 bytes), `max_results` (1-20, default 5), `recency_days` (0-3650, 0 = any), `include_content` (page text where the provider offers it), `route` (a search route or provider ID; default `[defaults].search`). The response has `results[]` (`title`, `url`, `snippet`, `content`, `published_at`) and `frapto` (`target`, `attempts`, `route`, `cost_usd`). Which provider answered is also in the `X-Frapto-Target` header; when a fallback happened, `X-Frapto-Fallback-Reason` names why (for example `tavily:auth`).
+
+### Image: URL
+
+By default the response holds a Relay-local file URL, which you fetch with the same token:
+
+```bash
+curl -fsS "$BASE/v1/images/generations" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"prompt": "a red square", "n": 1, "size": "1024x1024"}' | tee image.json | jq .
+IMG_URL=$(jq -r '.data[0].url' image.json)
+curl -fsS "$BASE$IMG_URL" -H "Authorization: Bearer $TOKEN" -o image.png
+file image.png
+```
+
+### Image: base64
+
+```bash
+curl -fsS "$BASE/v1/images/generations" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"prompt": "a red square", "response_format": "b64_json"}' | jq -r '.data[0].b64_json' | base64 -d > image-b64.png
+file image-b64.png
+```
+
+Request fields: `prompt` (required, at most 32 KiB), `model` (an image route or `provider/model`; default `[defaults].image`), `n` (1-10), `size` (`WxH`), `quality`, `response_format` (`url` or `b64_json`), `max_cost_usd`. A size or count the provider does not support is rounded to the nearest supported value, and `frapto.adjusted` says what was changed. Every result is also saved under the data directory and served from `/frapto/v1/files/{id}`.
+
+### Video
+
+Video is asynchronous: submit, then poll the job. First ask what a submit would cost. The estimate bills nothing and reserves nothing:
+
+```bash
+curl -fsS "$BASE/frapto/v1/videos:estimate" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"prompt": "a paper boat drifting down a stream", "duration_sec": 5}' | jq .
+```
+
+Submit (this one is billed by the provider). The reply is `202` with the job ID:
+
+```bash
+JOB=$(curl -fsS "$BASE/frapto/v1/videos" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"prompt": "a paper boat drifting down a stream", "duration_sec": 5, "aspect_ratio": "16:9", "max_cost_usd": 1.0}' | jq -r .job_id)
+echo "$JOB"
+```
+
+Poll the job until it is no longer queued or running (Relay itself polls the provider with backoff: first after 5 s, then 10 s, doubling up to 60 s apart, for at most 30 minutes):
+
+```bash
+while STATE=$(curl -fsS "$BASE/frapto/v1/jobs/$JOB" -H "Authorization: Bearer $TOKEN" | tee job.json | jq -r .state); [ "$STATE" = queued ] || [ "$STATE" = running ]; do
+  sleep 2
+done
+jq . job.json
+jq -e '.state == "succeeded"' job.json
+```
+
+Fetch the finished video, and list recent jobs:
+
+```bash
+VIDEO_URL=$(jq -r .result.url job.json)
+curl -fsS "$BASE$VIDEO_URL" -H "Authorization: Bearer $TOKEN" -o video.mp4
+curl -fsS "$BASE/frapto/v1/jobs?state=succeeded" -H "Authorization: Bearer $TOKEN" | jq '.jobs[] | {id, state, target, est_cost_usd}'
+```
+
+A job has `id`, `kind`, `state` (`queued`, `running`, `succeeded`, `failed`, `canceled`), `progress`, `target`, `created_at`, `updated_at`, `result` (`url`, `mime`), `error` (`class`, `message`) and `est_cost_usd`. `GET /frapto/v1/jobs` returns the latest 50 newest first (`?state=a,b` filters, `?limit=N` lowers the count).
+
+Cancel stops Relay from polling a job; the provider is not asked to cancel, and may still bill for it:
+
+```bash
+JOB2=$(curl -fsS "$BASE/frapto/v1/videos" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"prompt": "a second clip", "duration_sec": 5}' | jq -r .job_id)
+curl -fsS -X POST "$BASE/frapto/v1/jobs/${JOB2}:cancel" -H "Authorization: Bearer $TOKEN" | jq -e '.state == "canceled"'
+```
+
+Submit fields: `prompt` (required), `model` or `route` (not both; default `[defaults].video`), `duration_sec` (1-300, default 5), `aspect_ratio` (default `16:9`), `resolution`, `max_cost_usd`.
+
+## 4. The same from the CLI
+
+The commands find the running relay and its token themselves and never print the token.
+
+```sh
+frapto-relay search "golang generics"                       # table of results
+frapto-relay search -n 10 --recency-days 7 --content "query"
+frapto-relay image -o ./pics "a red square"                  # saves ./pics/file_<ID>.png and prints the path
+frapto-relay image -n 2 --size 1024x1024 --model pictures "a red square"
+frapto-relay video --dry-run "a paper boat"                  # estimate only
+frapto-relay video --yes --wait -o ./clips "a paper boat"    # submit, wait, download
+frapto-relay job list --state running
+frapto-relay job get job_...
+frapto-relay job wait job_... -o ./clips
+frapto-relay job cancel job_...
+frapto-relay usage                                           # token usage, plus search/image/video spend in its own section
+```
+
+All of them take `--json`. Saved files are named after the file ID Relay returns (`file_<ULID>` plus an extension from the MIME type), created with mode 0600, never overwrite an existing file or follow a symbolic link, and `-o DIR` is created with mode 0700 when missing (a symlinked DIR is refused). Downloads go to Relay only, with the token, and redirects are not followed.
+
+`video` shows the estimate before it submits. On a terminal it then asks `[y/N]`; without a terminal it refuses unless you pass `--yes`, and in that case it sends no billing request at all.
+
+## 5. Cost limits and errors
+
+- `[policy] max_cost_usd_per_job` and the request's `max_cost_usd` (the lower wins) exclude a target whose estimate is above it. `[policy] daily_budget_usd` (all tools together) and a target's `max_daily_usd` exclude targets once today's (UTC) spend plus the estimate would exceed them. A target with no known price is excluded whenever any limit is set. If every target is excluded the answer is `402` with `error.type` `cost_cap_exceeded` or `daily_budget_exceeded`, and nothing was sent to a provider.
+- Errors have the form `{"error": {"type": "...", "message": "...", "attempts": [{"target": "...", "class": "..."}]}}`. Common types: `invalid_request` (400), `category_mismatch` (400: the route or provider belongs to another category), `model_not_found` / `not_found` (404), `cost_cap_exceeded` / `daily_budget_exceeded` (402), `all_targets_failed` (503, with `attempts`), `tools_not_configured` / `shutting_down` (503), `upstream_error` (502).
+- Jobs and generated files are kept for 7 days, then deleted. A job that is still queued or running is never deleted.
+- Relay restarts: a running job resumes polling without re-submitting. A job that was queued but never reached a provider is marked `failed` (`error.class` `interrupted`).
+
+## 6. Known limits
+
+Read these before trusting the numbers or the defaults.
+
+- **The duration may be clamped silently.** Providers only make certain clip lengths, and Relay sends the nearest one: Luma makes 5 s or 9 s clips (so at most 9 s), Veo 4, 6 or 8 s (at most 8 s). A request for 300 s becomes 9 s on Luma, 8 s on Veo. The response does not yet say so (`frapto.adjusted.duration_sec` is not disclosed for video). `videos:estimate` and `frapto-relay video` do show the duration each target will bill, and the cost estimate uses that duration.
+- **A `408` or `504` on video submit falls back, and could bill twice.** A video submit moves on to the next target only when it is certain the provider did not accept it: any HTTP error status, or a connection that was never made. A `408` or `504` is such a status, but it can come from a gateway in front of a provider that did start the job, so a clip may then be billed on two providers. A transport failure after the request was sent (a read timeout, a reset connection) is not certain, so it ends the submit with an error instead of falling back, which can also leave a job running at the provider that Relay does not know about. In both cases check the provider's dashboard after a submit that reported a timeout.
+- **Veo through a gateway cannot download.** Veo results are fetched only from the provider's own host (`generativelanguage.googleapis.com`), and your key is sent only when `base_url` is on that host too. If you set the Veo `base_url` to a gateway or proxy, jobs can be submitted and polled, but the download is refused and the job ends `failed` (the clip was still billed). Use the default `base_url` for Veo.
+- **BFL is host-restricted.** Black Forest Labs polling and result URLs are only followed on `bfl.ai` and its subdomains. If the real result host differs, BFL jobs fail until that is fixed.
+- **Cost estimates are rough.** They come from a bundled price list with one number per model (no size, resolution or duration dimension), multiplied by a 1.25 safety margin, so they err high. The list's `as_of` date is 2025-09 and the prices were written from model knowledge, not fetched from the providers: they are unverified. Models without a price (for example Stability `core` and `ultra`) cannot be used when any cost limit is set. `usage` and the `cost_usd` in responses are these estimates, not the provider's invoice.
+- **Provider request and response shapes are unverified.** The adapters were written against the providers' documentation and checked against stubs only; no live keys were used. Brave's bad-token status, Luma's moderation errors, Veo's block reasons and the exact BFL result host are examples of things to confirm. Use the [manual acceptance checklist](superpowers/plans/2026-12-19-relay-phase-1c.md#手動受け入れチェックリスト実キーが必要自動テストの対象外) with real keys before relying on a provider.

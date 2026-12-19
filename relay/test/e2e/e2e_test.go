@@ -62,6 +62,8 @@ type relay struct {
 	exited chan struct{}
 	info   discovery
 	json   string // path of relay.json
+	bin    string // path of the built binary
+	home   string // FRAPTO_HOME of the running relay
 }
 
 // startRelay builds the binary and serves cfg under a fresh FRAPTO_HOME.
@@ -77,7 +79,7 @@ func startRelay(t *testing.T, cfg string, env ...string) *relay {
 	require.NoError(t, os.MkdirAll(filepath.Join(home, "config"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config", "config.toml"), []byte(cfg), 0o600))
 
-	r := &relay{cmd: exec.Command(bin, "serve"), exited: make(chan struct{}), json: filepath.Join(home, "run", "relay.json")}
+	r := &relay{cmd: exec.Command(bin, "serve"), exited: make(chan struct{}), json: filepath.Join(home, "run", "relay.json"), bin: bin, home: home}
 	r.cmd.Env = append(append(os.Environ(), "FRAPTO_HOME="+home), env...)
 	require.NoError(t, r.cmd.Start())
 	go func() { _ = r.cmd.Wait(); close(r.exited) }()

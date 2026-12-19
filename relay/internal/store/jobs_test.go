@@ -274,3 +274,24 @@ func TestPutJobKeepsCreatedAt(t *testing.T) {
 	require.Equal(t, now, got.CreatedAt)
 	require.Equal(t, now.Add(time.Minute), got.UpdatedAt)
 }
+
+func TestUsageDailyMarksToolRows(t *testing.T) {
+	s := openTemp(t)
+	ctx := context.Background()
+	day := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, s.AddToolUsage(ctx, day, "tavily", "tavily", 0.25))
+	_, err := s.db.Exec(`INSERT INTO usage_daily (day, provider, model, prompt_tokens, completion_tokens, cost_usd)
+		VALUES ('2026-12-19','a','m',10,5,0.5)`)
+	require.NoError(t, err)
+
+	rows, err := s.UsageDaily(ctx, day.Add(-time.Hour))
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	byProvider := map[string]UsageRow{}
+	for _, r := range rows {
+		byProvider[r.Provider] = r
+	}
+	require.False(t, byProvider["a"].Tool)
+	require.True(t, byProvider["tavily"].Tool)
+	require.InDelta(t, 0.25, byProvider["tavily"].CostUSD, 1e-9)
+}

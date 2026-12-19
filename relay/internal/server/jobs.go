@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -94,6 +96,53 @@ func (s *server) jobGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.jobJSON(j))
+}
+
+const (
+	defaultJobList = 50
+	maxJobList     = 50
+)
+
+var jobStates = map[string]bool{"queued": true, "running": true, "succeeded": true, "failed": true, "canceled": true}
+
+// jobList serves GET /frapto/v1/jobs: the latest jobs, newest first, optionally
+// filtered by ?state=a,b. At most 50 are returned (?limit= only lowers that),
+// so the response and the query stay bounded however many jobs exist.
+func (s *server) jobList(w http.ResponseWriter, r *http.Request) {
+	if !s.jobsReady(w) {
+		return
+	}
+	q := r.URL.Query()
+	var states []string
+	if v := q.Get("state"); v != "" {
+		for _, st := range strings.Split(v, ",") {
+			if !jobStates[st] {
+				writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "state must be a comma-separated list of queued, running, succeeded, failed, canceled"})
+				return
+			}
+			states = append(states, st)
+		}
+	}
+	limit := defaultJobList
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > maxJobList {
+			writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "limit must be between 1 and 50"})
+			return
+		}
+		limit = n
+	}
+	recs, err := s.Jobs.List(r.Context(), states, limit)
+	if err != nil {
+		s.Log.Warn("jobs: list failed", "err", err)
+		writeError(w, http.StatusInternalServerError, apiError{Type: "job_store_error", Message: "the jobs could not be read"})
+		return
+	}
+	out := make([]jobJSON, 0, len(recs))
+	for _, j := range recs {
+		out = append(out, s.jobJSON(j))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": out})
 }
 
 // jobCancel stops the Relay's polling; the upstream job is not cancelled.

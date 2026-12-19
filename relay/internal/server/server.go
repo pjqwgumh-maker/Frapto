@@ -85,6 +85,8 @@ func New(o Options) http.Handler {
 		r.Post("/v1/images/generations", s.images)
 		r.Get("/frapto/v1/files/{id}", s.file)
 		r.Post("/frapto/v1/videos", s.videos)
+		r.Post("/frapto/v1/videos:estimate", s.videoEstimate)
+		r.Get("/frapto/v1/jobs", s.jobList)
 		r.Get("/frapto/v1/jobs/{id}", s.jobGet)
 		r.Post("/frapto/v1/jobs/{id}:cancel", s.jobCancel)
 		s.adminRoutes(r)

@@ -113,6 +113,10 @@ func checkProviderKeys(ctx context.Context, d paths.Dirs, cfg *config.Config) []
 	for i := range cfg.Providers {
 		p := &cfg.Providers[i]
 		name := "provider " + p.ID
+		if p.Category != "" && p.Category != "chat" {
+			out = append(out, checkToolProviderKeys(res, p))
+			continue
+		}
 		a, ok := reg.For(p.Type)
 		lister, canList := a.(chat.ModelLister)
 		if !ok || !canList {
@@ -154,6 +158,29 @@ func checkProviderKeys(ctx context.Context, d paths.Dirs, cfg *config.Config) []
 		out = append(out, check{name, checkOK, fmt.Sprintf("%d models", len(models))})
 	}
 	return out
+}
+
+// checkToolProviderKeys checks that a search, image or video provider's keys
+// resolve. It never contacts the upstream: tool APIs bill per call and have no
+// free "list models" probe.
+func checkToolProviderKeys(res *secrets.Resolver, p *config.Provider) check {
+	name := "provider " + p.ID
+	if len(p.Keys) == 0 {
+		if p.Type == "fake" {
+			return check{name, checkOK, "no key needed"}
+		}
+		return check{name, checkWarn, "no key configured"}
+	}
+	for _, k := range p.Keys {
+		ref, err := secrets.ParseRef(k)
+		if err != nil {
+			return check{name, checkFail, "invalid key reference"}
+		}
+		if _, err := res.Resolve(ref); err != nil {
+			return check{name, checkFail, "key " + ref.Name + " not found"}
+		}
+	}
+	return check{name, checkOK, fmt.Sprintf("%d key(s) resolve (the provider is not contacted)", len(p.Keys))}
 }
 
 // checkClock compares the relay's Date header from deep health with local time.

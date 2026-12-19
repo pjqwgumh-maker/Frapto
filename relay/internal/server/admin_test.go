@@ -241,6 +241,26 @@ func TestUsage(t *testing.T) {
 	require.Equal(t, 10, total)
 }
 
+func TestUsageFlagsToolSpend(t *testing.T) {
+	e := newAdminEnv(t, false)
+	require.NoError(t, e.db.AddToolUsage(context.Background(), time.Now().UTC(), "tavily", "tavily", 0.5))
+	resp := e.do(t, http.MethodGet, "/admin/v1/usage?since=0d", nil, nil)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var got struct {
+		Usage []struct {
+			Provider string  `json:"provider"`
+			CostUSD  float64 `json:"cost_usd"`
+			Tool     bool    `json:"tool"`
+		} `json:"usage"`
+	}
+	decodeBody(t, resp, &got)
+	require.Len(t, got.Usage, 1)
+	require.Equal(t, "tavily", got.Usage[0].Provider)
+	require.True(t, got.Usage[0].Tool)
+	require.InDelta(t, 0.5, got.Usage[0].CostUSD, 1e-9)
+}
+
 func TestModelsSync(t *testing.T) {
 	e := newAdminEnv(t, false)
 	type modelsResp struct {
