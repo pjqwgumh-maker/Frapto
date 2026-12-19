@@ -23,8 +23,9 @@ const defaultMonitorInterval = time.Second
 // tests set.
 //
 // The first Tick only records a baseline. A key or target seen for the first
-// time later (added by a config reload) is baselined silently as well, and
-// state of keys and targets that left the config is forgotten.
+// time later starts from the default (ok, closed), so a transition into
+// another state is announced; a circuit exists only once a target failed.
+// State of keys and targets that left the config is forgotten.
 type HealthMonitor struct {
 	cfg      *config.Store
 	tr       *health.Tracker
@@ -117,7 +118,10 @@ func (m *HealthMonitor) Tick() {
 			d := m.tr.Detail(id)
 			keys[id] = d.State
 			prev, seen := m.keys[id]
-			if first || !seen || prev == d.State {
+			if !seen {
+				prev = health.StateOK // a key first seen after the baseline starts from ok
+			}
+			if first || prev == d.State {
 				continue
 			}
 			name := pr.Name
@@ -139,18 +143,29 @@ func (m *HealthMonitor) Tick() {
 	names := map[string]bool{}
 	for _, rt := range c.Routes {
 		for _, t := range rt.Targets {
-			names[t.Model] = true
+			n := t.Model
+			if n == "" {
+				n = t.Provider // provider-only target of a tool route, as the router names it
+			}
+			if n != "" {
+				names[n] = true
+			}
 		}
 	}
 	for t := range m.br.Snapshot() {
-		names[t] = true
+		if t != "" {
+			names[t] = true // direct and alias requests name targets the routes do not
+		}
 	}
 	targets := make(map[string]health.BreakerState, len(names))
 	for t := range names {
 		d := m.br.Detail(t)
 		targets[t] = d.State
 		prev, seen := m.targets[t]
-		if first || !seen || prev == d.State {
+		if !seen {
+			prev = health.BreakerClosed // the Breaker has no circuit for a target until it fails
+		}
+		if first || prev == d.State {
 			continue
 		}
 		ev := breakerData{Target: t, From: string(prev), To: string(d.State)}

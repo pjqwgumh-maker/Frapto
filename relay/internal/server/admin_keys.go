@@ -641,6 +641,16 @@ func (s *server) deleteKey(w http.ResponseWriter, r *http.Request) {
 // database first, and when that fails the Tracker is left as it was, so the two
 // are never apart. Without a database or Tracker there is nothing to change.
 func (s *server) setDisabled(ctx context.Context, ref string, disabled bool) error {
+	if err := s.applyDisabled(ctx, ref, disabled); err != nil {
+		return err
+	}
+	s.Monitor.Poke() // key.state_changed without waiting for the next poll
+	return nil
+}
+
+// applyDisabled is setDisabled without the poke, for a caller that has more to
+// change first (:enable also resets the key, and one event should say it all).
+func (s *server) applyDisabled(ctx context.Context, ref string, disabled bool) error {
 	s.keyState.Lock()
 	defer s.keyState.Unlock()
 	// Once started the change is finished even if the client goes away or a 504
@@ -655,7 +665,6 @@ func (s *server) setDisabled(ctx context.Context, ref string, disabled bool) err
 	if s.Tracker != nil {
 		s.Tracker.SetDisabled(ref, disabled)
 	}
-	s.Monitor.Poke() // key.state_changed without waiting for the next poll
 	return nil
 }
 
@@ -729,7 +738,7 @@ func (s *server) enableKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.setDisabled(r.Context(), e.str, false); err != nil {
+	if err := s.applyDisabled(r.Context(), e.str, false); err != nil {
 		s.internalError(w, "enable key failed", err)
 		return
 	}

@@ -35,7 +35,7 @@ type jobEnv struct {
 // newJobEnv starts a bridge whose Run stops with the test.
 func newJobEnv(t *testing.T, started bool) *jobEnv {
 	t.Helper()
-	hub := events.NewHub(events.Options{})
+	hub := events.NewHub(events.Options{Buffer: 1024})
 	sub, err := hub.Subscribe(events.JobUpdated)
 	require.NoError(t, err)
 	b := NewEventBridge(hub, nil, nil)

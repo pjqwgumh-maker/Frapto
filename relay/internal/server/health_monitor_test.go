@@ -265,17 +265,73 @@ keys = ["env:KA1"]
 	require.Equal(t, 1, nk)
 	require.Zero(t, nt)
 
-	// Back again (still cooling in the tracker): a new key is a new baseline.
+	// Back again (still cooling in the tracker): a key first seen after the
+	// baseline starts from ok, so the state it is found in is announced.
 	c2, err := config.Parse([]byte(monTOML))
 	require.NoError(t, err)
 	e.cfg.Swap(c2)
 	e.m.Tick()
-	require.Empty(t, e.drain())
-	e.clk.t = e.clk.t.Add(time.Minute)
-	e.m.Tick()
 	evs := e.drain()
 	require.Len(t, evs, 1)
+	require.Equal(t, "ok", evs[0].Data["from"])
+	require.Equal(t, "cooling", evs[0].Data["to"])
+	e.clk.t = e.clk.t.Add(time.Minute)
+	e.m.Tick()
+	evs = e.drain()
+	require.Len(t, evs, 1)
 	require.Equal(t, "cooling", evs[0].Data["from"])
+}
+
+func TestBreakerChangedForTargetsOutsideRoutes(t *testing.T) {
+	e := newMonEnv(t, monTOML+`
+[[providers]]
+id = "s"
+type = "fake"
+category = "search"
+
+[[routes]]
+name = "srch"
+category = "search"
+targets = [{ provider = "s" }]
+`)
+	e.m.Tick()
+	// A direct provider/model request, an alias target and a provider-only tool
+	// target: none is a routes[].targets[].model, the circuit appears when it trips.
+	for _, target := range []string{"b/direct-model", "s"} {
+		e.br.Report(target, chat.ClassServer, false)
+		e.br.Report(target, chat.ClassServer, false)
+	}
+	e.m.Tick()
+	evs := e.drain()
+	require.Len(t, evs, 2)
+	got := map[string]string{}
+	for _, ev := range evs {
+		require.Equal(t, events.BreakerChanged, ev.Type)
+		require.Equal(t, "closed", ev.Data["from"])
+		got[ev.Data["target"].(string)] = ev.Data["to"].(string)
+	}
+	require.Equal(t, map[string]string{"b/direct-model": "open", "s": "open"}, got)
+}
+
+func TestMonitorProviderOnlyTargetIsMonitored(t *testing.T) {
+	e := newMonEnv(t, monTOML+`
+[[providers]]
+id = "s"
+type = "fake"
+category = "search"
+
+[[routes]]
+name = "srch"
+category = "search"
+targets = [{ provider = "s" }]
+`)
+	e.m.Tick()
+	e.m.mu.Lock()
+	_, ok := e.m.targets["s"]
+	_, empty := e.m.targets[""]
+	e.m.mu.Unlock()
+	require.True(t, ok)
+	require.False(t, empty)
 }
 
 func TestMonitorEventsHaveNoRefsOrValues(t *testing.T) {
