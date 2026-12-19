@@ -240,3 +240,29 @@ func TestNonFiniteCostRejected(t *testing.T) {
 		require.ErrorContains(t, err, "max_daily_usd", v)
 	}
 }
+
+func TestFakeScriptEntriesValidated(t *testing.T) {
+	prov := func(extra string) string {
+		return "[[providers]]\nid=\"f\"\ntype=\"fake\"\ncategory=\"video\"\n[providers.fake]\n" + extra
+	}
+	for _, ok := range []string{
+		`script=["ok","429:3","401","500","400","400:context_length","quota","content_filter","ttft:50ms","drop:2"]`,
+		`poll_script=["queued","running","running:0","running:0.5","running:1","succeeded","failed","500"]`,
+	} {
+		_, err := Parse([]byte(prov(ok)))
+		require.NoError(t, err, ok)
+	}
+	for _, tc := range []struct{ toml, want string }{
+		{`script=["ok","bogus"]`, "providers[0].fake.script[1]"},
+		{`script=["ttft:abc"]`, "ttft needs"},
+		{`script=["drop:-1"]`, "drop needs"},
+		{`poll_script=["running:NaN"]`, "providers[0].fake.poll_script[0]"},
+		{`poll_script=["running:Inf"]`, "progress must be"},
+		{`poll_script=["running:1.5"]`, "progress must be"},
+		{`poll_script=["running:-0.1"]`, "progress must be"},
+		{`poll_script=["done"]`, "unknown entry"},
+	} {
+		_, err := Parse([]byte(prov(tc.toml)))
+		require.ErrorContains(t, err, tc.want, tc.toml)
+	}
+}

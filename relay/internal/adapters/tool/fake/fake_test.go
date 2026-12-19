@@ -5,7 +5,9 @@ package fake
 import (
 	"context"
 	"io"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -88,4 +90,63 @@ func TestFakeVideoCountsSubmits(t *testing.T) {
 	b, _ := io.ReadAll(rc)
 	require.Len(t, b, 16)
 	require.Equal(t, "video/mp4", mime)
+}
+
+func TestFakeVideoConcurrentSubmitIDsUnique(t *testing.T) {
+	a := NewVideo()
+	tg := target(nil, nil)
+	const n = 64
+	ids := make(chan string, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id, err := a.Submit(context.Background(), tg, secrets.Secret{}, tool.VideoRequest{})
+			if err == nil {
+				ids <- id
+			}
+		}()
+	}
+	wg.Wait()
+	close(ids)
+	seen := map[string]bool{}
+	for id := range ids {
+		require.False(t, seen[id], id)
+		seen[id] = true
+	}
+	require.Len(t, seen, n)
+	require.Equal(t, n, a.Submits("p"))
+}
+
+func TestFakeCancelledContextIsNotACall(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	tg := target([]string{"500"}, []string{"500"})
+	s, i, v := NewSearch(), NewImage(), NewVideo()
+	_, err := s.Search(ctx, tg, secrets.Secret{}, tool.SearchRequest{})
+	require.Equal(t, context.Canceled, err)
+	_, err = i.Generate(ctx, tg, secrets.Secret{}, tool.ImageRequest{})
+	require.Equal(t, context.Canceled, err)
+	_, err = v.Submit(ctx, tg, secrets.Secret{}, tool.VideoRequest{})
+	require.Equal(t, context.Canceled, err)
+	_, err = v.Poll(ctx, tg, secrets.Secret{}, "id")
+	require.Equal(t, context.Canceled, err)
+	_, _, err = v.Download(ctx, tg, secrets.Secret{}, tool.VideoStatus{})
+	require.Equal(t, context.Canceled, err)
+	require.Equal(t, 0, s.Calls("p")+i.Calls("p")+v.Submits("p")+v.Polls("p"))
+}
+
+func TestFakeCancelDuringTTFT(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+	_, err := NewSearch().Search(ctx, target([]string{"ttft:10s"}, nil), secrets.Secret{}, tool.SearchRequest{})
+	require.Equal(t, context.Canceled, err)
+}
+
+func TestFakeBadProgressRejected(t *testing.T) {
+	for _, e := range []string{"running:NaN", "running:Inf", "running:-Inf", "running:2", "running:-1"} {
+		_, err := NewVideo().Poll(context.Background(), target(nil, []string{e}), secrets.Secret{}, "id")
+		require.Error(t, err, e)
+	}
 }

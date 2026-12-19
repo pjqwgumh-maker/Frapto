@@ -33,17 +33,25 @@ func newCounter() *counter { return &counter{n: map[string]int{}} }
 
 // next returns the entry for the next call under key and counts the call.
 func (c *counter) next(key string, script []string, def string) string {
+	e, _ := c.nextN(key, script, def)
+	return e
+}
+
+// nextN is next that also returns the 1-based index of this call, taken under
+// the same lock so that concurrent callers never get the same index.
+func (c *counter) nextN(key string, script []string, def string) (string, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	i := c.n[key]
 	c.n[key] = i + 1
+	n := i + 1
 	if len(script) == 0 {
-		return def
+		return def, n
 	}
 	if i >= len(script) {
 		i = len(script) - 1
 	}
-	return script[i]
+	return script[i], n
 }
 
 func (c *counter) count(key string) int {
@@ -62,6 +70,9 @@ func script(p *config.Provider) []string {
 // run executes one script entry: it returns the scripted error, after any
 // scripted delay, or nil for "ok".
 func run(ctx context.Context, entry string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	kind, arg, _ := strings.Cut(entry, ":")
 	switch kind {
 	case "ok":

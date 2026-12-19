@@ -30,6 +30,9 @@ var palette = [8]color.RGBA{
 
 // Generate returns N 1x1 PNGs (one request is at least one image).
 func (a *ImageAdapter) Generate(ctx context.Context, t chat.Target, _ secrets.Secret, req tool.ImageRequest) (*tool.ImageResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := run(ctx, a.c.next(t.Provider.ID, script(t.Provider), "ok")); err != nil {
 		return nil, err
 	}

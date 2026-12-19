@@ -24,12 +24,12 @@
     "gemini-2.0-flash":      {"context_window": 1048576, "input_usd_per_mtok": 0.10, "output_usd_per_mtok": 0.40,  "tools": "yes", "vision": true, "json_schema": true}
   },
   "tools": {
-    "as_of": "2025-09 (model knowledge, not fetched; verify before relying on it). USD per request, per image or per video second.",
+    "as_of": "2025-09 (model knowledge, not fetched; verify before relying on it). USD per request, per image or per video second. ROUGH: one number per model, no size/resolution/duration dimension; variants (-ultra, high quality, audio) can cost more than the base entry, so cost-cap callers must apply a margin. quality_multiplier scales per_image; an unknown quality uses the highest.",
     "fake":         {"*": {"per_request": 0.001, "per_image": 0.01, "per_video_second": 0.10}},
     "tavily":       {"*": {"per_request": 0.008}},
     "brave":        {"*": {"per_request": 0.005}},
     "serper":       {"*": {"per_request": 0.001}},
-    "openai-image": {"gpt-image-1": {"per_image": 0.042}},
+    "openai-image": {"gpt-image-1": {"per_image": 0.042, "quality_multiplier": {"low": 0.26, "medium": 1, "high": 4}}},
     "bfl":          {"flux-pro-1.1": {"per_image": 0.04}, "flux-pro": {"per_image": 0.05}, "flux-dev": {"per_image": 0.025}},
     "stability":    {"sd3.5-large": {"per_image": 0.065}, "sd3.5-medium": {"per_image": 0.035}},
     "imagen":       {"imagen-4.0-generate-001": {"per_image": 0.04}},

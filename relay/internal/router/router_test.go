@@ -105,7 +105,10 @@ func TestBadRequestDoesNotFallback(t *testing.T) {
 }
 
 func TestNonUpstreamErrorStoresFixedMessage(t *testing.T) {
-	e := newEnv(t, map[string][]string{"a": {"bogus"}, "b": {"bogus"}, "c": {"bogus"}}, nil, nil)
+	e := newEnv(t, nil, nil, nil)
+	for i := range e.cfg.Providers { // config validation rejects bad entries, so inject after load
+		e.cfg.Providers[i].Fake.Script = []string{"bogus"}
+	}
 	_, err := e.r.Do(context.Background(), req(""))
 	var af *AllFailedError
 	require.ErrorAs(t, err, &af)

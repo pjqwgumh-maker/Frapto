@@ -32,14 +32,24 @@ type ModelInfo struct {
 type Catalog struct {
 	models map[string]map[string]ModelInfo
 	tools  map[string]map[string]ToolPrice
+	// toolsAsOf says when the tool prices were compiled.
+	toolsAsOf string
 }
 
 // ToolPrice is the price of a search, image or video model in USD. Unused
 // fields are zero.
+//
+// The table is ROUGH: it has one number per model and no size, resolution or
+// duration dimension, and variants (a "-ultra" or high-quality model, larger
+// images, audio) can cost more than the base entry. Callers that enforce cost
+// caps must apply a safety margin. The only dimension modelled is image
+// quality, via QualityMultiplier.
 type ToolPrice struct {
 	PerRequest     float64 `json:"per_request"`
 	PerImage       float64 `json:"per_image"`
 	PerVideoSecond float64 `json:"per_video_second"`
+	// QualityMultiplier scales PerImage by quality (e.g. low, medium, high).
+	QualityMultiplier map[string]float64 `json:"quality_multiplier,omitempty"`
 }
 
 // FromJSON parses a catalog document. Top-level keys starting with "_" are
@@ -61,6 +71,9 @@ func FromJSON(b []byte) (*Catalog, error) {
 			}
 			for tp, tv := range ts {
 				if tp == "as_of" {
+					if err := json.Unmarshal(tv, &c.toolsAsOf); err != nil {
+						return nil, fmt.Errorf("parse catalog tools as_of: %w", err)
+					}
 					continue
 				}
 				var ps map[string]ToolPrice
@@ -120,28 +133,65 @@ func (c *Catalog) Lookup(providerType, model string) (ModelInfo, bool) {
 	return best, found
 }
 
-// ToolPrice finds the price of model for a search, image or video provider
-// type: an exact model, else the longest model ID that is a version prefix of
-// it, else the type's "*" entry. A nil Catalog knows nothing.
-func (c *Catalog) ToolPrice(providerType, model string) (ToolPrice, bool) {
+// ToolsAsOf describes when and how the tool prices were compiled (for the CLI
+// and docs to show next to any estimate). It is empty for a nil Catalog.
+func (c *Catalog) ToolsAsOf() string {
+	if c == nil {
+		return ""
+	}
+	return c.toolsAsOf
+}
+
+// ToolPrice finds the price of model for a provider type: an exact model, else
+// the longest model ID that is a version prefix of it, else the type's "*"
+// entry. category ("search", "image" or "video") selects the price field that
+// must be positive; otherwise ok is false, so a search entry looked up as an
+// image is unknown. For image prices an optional quality scales PerImage by
+// the entry's QualityMultiplier: an unknown quality gets the highest
+// multiplier (cost-safe); omitting quality leaves the base price. A nil
+// Catalog knows nothing. See ToolPrice for the limits of this table.
+func (c *Catalog) ToolPrice(providerType, model, category string, quality ...string) (ToolPrice, bool) {
 	if c == nil {
 		return ToolPrice{}, false
 	}
 	ps := c.tools[providerType]
-	if p, ok := ps[model]; ok {
-		return p, true
-	}
-	best, bestLen, found := ToolPrice{}, -1, false
-	for id, p := range ps {
-		if id != "*" && prefixMatch(model, id) && len(id) > bestLen {
-			best, bestLen, found = p, len(id), true
+	p, ok := ps[model]
+	if !ok {
+		bestLen := -1
+		for id, cand := range ps {
+			if id != "*" && prefixMatch(model, id) && len(id) > bestLen {
+				p, bestLen, ok = cand, len(id), true
+			}
 		}
 	}
-	if found {
-		return best, true
+	if !ok {
+		p, ok = ps["*"]
 	}
-	p, ok := ps["*"]
-	return p, ok
+	if !ok {
+		return ToolPrice{}, false
+	}
+	var field float64
+	switch category {
+	case "search":
+		field = p.PerRequest
+	case "image":
+		field = p.PerImage
+	case "video":
+		field = p.PerVideoSecond
+	}
+	if field <= 0 {
+		return ToolPrice{}, false
+	}
+	if category == "image" && len(quality) > 0 && len(p.QualityMultiplier) > 0 {
+		m, known := p.QualityMultiplier[quality[0]]
+		if !known {
+			for _, v := range p.QualityMultiplier {
+				m = max(m, v)
+			}
+		}
+		p.PerImage *= m
+	}
+	return p, true
 }
 
 // CostUSD is the price of in prompt and out completion tokens.

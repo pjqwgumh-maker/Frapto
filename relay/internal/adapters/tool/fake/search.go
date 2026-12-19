@@ -22,6 +22,9 @@ func (a *SearchAdapter) Calls(providerID string) int { return a.c.count(provider
 
 // Search returns three fixed results that never echo the query.
 func (a *SearchAdapter) Search(ctx context.Context, t chat.Target, _ secrets.Secret, req tool.SearchRequest) ([]tool.SearchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := run(ctx, a.c.next(t.Provider.ID, script(t.Provider), "ok")); err != nil {
 		return nil, err
 	}

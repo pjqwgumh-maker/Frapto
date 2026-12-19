@@ -7,8 +7,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"strconv"
-	"strings"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool"
@@ -33,11 +31,15 @@ func (a *VideoAdapter) Polls(providerID string) int { return a.polls.count(provi
 
 // Submit returns a new upstream job ID unless the script says otherwise.
 func (a *VideoAdapter) Submit(ctx context.Context, t chat.Target, _ secrets.Secret, _ tool.VideoRequest) (string, error) {
-	id := t.Provider.ID
-	if err := run(ctx, a.submits.next(id, script(t.Provider), "ok")); err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("fake-%s-%d", id, a.submits.count(id)), nil
+	id := t.Provider.ID
+	entry, n := a.submits.nextN(id, script(t.Provider), "ok")
+	if err := run(ctx, entry); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("fake-%s-%d", id, n), nil
 }
 
 func pollScript(p *config.Provider) []string {
@@ -53,16 +55,15 @@ func (a *VideoAdapter) Poll(ctx context.Context, t chat.Target, _ secrets.Secret
 		return tool.VideoStatus{}, err
 	}
 	entry := a.polls.next(t.Provider.ID, pollScript(t.Provider), "succeeded")
-	kind, arg, _ := strings.Cut(entry, ":")
+	kind, progress, err := config.ParseFakePollEntry(entry)
+	if err != nil {
+		return tool.VideoStatus{}, fmt.Errorf("fake: bad poll entry %q", entry)
+	}
 	switch kind {
 	case "queued":
 		return tool.VideoStatus{State: tool.StateQueued}, nil
 	case "running":
-		p, err := strconv.ParseFloat(arg, 64)
-		if arg != "" && err != nil {
-			return tool.VideoStatus{}, fmt.Errorf("fake: bad poll entry %q", entry)
-		}
-		return tool.VideoStatus{State: tool.StateRunning, Progress: p}, nil
+		return tool.VideoStatus{State: tool.StateRunning, Progress: progress}, nil
 	case "succeeded":
 		return tool.VideoStatus{State: tool.StateSucceeded, Progress: 1, DownloadURL: "https://example.invalid/video"}, nil
 	case "failed":

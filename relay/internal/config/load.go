@@ -173,6 +173,18 @@ func (c *Config) Validate() error {
 		if !categories[p.Category] {
 			add("providers[%d].category: unknown category %q", i, p.Category)
 		}
+		if p.Fake != nil {
+			for j, e := range p.Fake.Script {
+				if err := ValidateFakeScriptEntry(e); err != nil {
+					add("providers[%d].fake.script[%d]: %v", i, j, err)
+				}
+			}
+			for j, e := range p.Fake.PollScript {
+				if _, _, err := ParseFakePollEntry(e); err != nil {
+					add("providers[%d].fake.poll_script[%d]: %v", i, j, err)
+				}
+			}
+		}
 		names := make([]string, 0, len(p.Headers))
 		for h := range p.Headers {
 			names = append(names, h)
