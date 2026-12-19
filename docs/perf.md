@@ -61,3 +61,25 @@ in the streaming path); both are open.
 §12 のレイテンシ目標は「Relay が 1 リクエストごとに足す時間」と解釈し、逐次 500 回の測定（p50 約 0.29ms、p99 約 0.7ms）で判定する。
 100 本同時の一斉送信は、負荷を出す側・スタブ・Relay が同じ 4 vCPU を取り合うため、主に CPU の順番待ちを測ってしまう。この環境では p50 約 6.7ms で目標を超えるので、参考値として記録する。専用マシンで `FRAPTO_PERF_STRICT=1` を付けて実行したときだけ、合否を判定する。
 同時接続時の改善候補（リクエスト記録の一括 INSERT、ストリーム中のメモリ割り当て削減）は Phase 1b の積み残しに入れた。
+
+## Phase 1c re-run (2026-12-19)
+
+Back-to-back A/B on the same host, alternating, 3 runs each. "pre-1c" is
+`58a5ca1` (end of Phase 1b); "HEAD" is the Phase 1c branch. The host was
+noisier than on 2026-12-18 (the sequential baseline itself moved from 0.29 ms
+to about 0.41 ms), so only the A/B columns are comparable.
+
+| Metric | pre-1c (3 runs) | HEAD (3 runs) | Verdict |
+|---|---|---|---|
+| Binary | 21.48 MB | 22.58 MB | +1.1 MB (tool adapters, CLI), < 30 MB |
+| Startup (max) | 6.0 - 7.0 ms | 6.4 - 10.2 ms | far below 300 ms |
+| Idle RSS | 16.3 - 16.6 MB | 18.1 - 18.3 MB | +1.8 MB, < 40 MB |
+| 100 open streams | 31.4 - 34.0 MB | 33.3 - 35.1 MB | +1 - 2 MB, < 150 MB |
+| Sequential added p50 | 0.41 - 0.45 ms | 0.36 - 0.45 ms | no regression |
+| Sequential added p99 | 1.01 - 1.18 ms | 1.01 - 1.12 ms | no regression |
+| Concurrent added p50 | 8.7 - 12.1 ms | 9.8 - 11.0 ms | same (already failing, informational) |
+
+The chat hot path (`router.Do`, now built on the shared `try.go` loop) shows
+no measurable regression. The cost is memory and binary size from the new
+adapters, well inside the gates. The concurrent-burst row stays informational
+on shared hosts (see above).
