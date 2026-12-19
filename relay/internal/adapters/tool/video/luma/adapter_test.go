@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
@@ -528,4 +530,94 @@ func TestErrorsNeverContainKeyOrPromptOrURL(t *testing.T) {
 	for _, bad := range []string{keyValue, "SECRET PROMPT", srv.URL, "127.0.0.1"} {
 		require.NotContains(t, err.Error(), bad)
 	}
+}
+
+// The router prices a job with EffectiveDuration, so it must be exactly what
+// goes on the wire (and what the provider bills), for every requested value.
+func TestEffectiveDurationIsTheDurationOnTheWire(t *testing.T) {
+	var _ tool.DurationRounder = (*Adapter)(nil)
+	var got map[string]any
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		_, _ = w.Write(fixture(t, "submit.json"))
+	})
+	a := newTest()
+	for _, sec := range []int{-1, 0, 1, 4, 5, 6, 7, 8, 9, 10, 60, 300} {
+		_, err := a.Submit(context.Background(), target(srv.URL, ""), key, tool.VideoRequest{Prompt: "p", DurationSec: sec})
+		require.NoError(t, err)
+		require.Equal(t, fmt.Sprintf("%ds", a.EffectiveDuration(sec)), got["duration"], "sec=%d", sec)
+	}
+	require.Equal(t, 9, a.EffectiveDuration(300), "long requests clamp down to the maximum")
+	require.Equal(t, 5, a.EffectiveDuration(1), "short requests clamp up to the minimum")
+}
+
+// A quota or credits answer on a poll must not end a job the provider is
+// already running (and billing): the manager treats rate_limited as transient.
+func TestPollDowngradesQuotaToRateLimited(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		class  chat.ErrClass
+	}{
+		{"402", 402, ``, chat.ClassRateLimited},
+		{"429 credits", 429, `{"detail":"Insufficient credits"}`, chat.ClassRateLimited},
+		{"429 plain", 429, `{"detail":"slow down"}`, chat.ClassRateLimited},
+		{"401 stays auth", 401, ``, chat.ClassAuth},
+		{"403 stays auth", 403, ``, chat.ClassAuth},
+		{"404 stays bad_request", 404, ``, chat.ClassBadRequest},
+	} {
+		srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		})
+		_, err := newTest().Poll(context.Background(), target(srv.URL, ""), key, genID)
+		require.Equal(t, tc.class, upstreamErr(t, err).Class, tc.name)
+	}
+	// Submit keeps the real class: there the key really is out of credit.
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(402) })
+	_, err := newTest().Submit(context.Background(), target(srv.URL, ""), key, tool.VideoRequest{Prompt: "p", DurationSec: 5})
+	require.Equal(t, chat.ClassQuotaExhausted, upstreamErr(t, err).Class)
+}
+
+func TestPollDeadlineExceededIsNotClassified(t *testing.T) {
+	var hits atomic.Int32
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) { hits.Add(1) })
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err := newTest().Poll(ctx, target(srv.URL, ""), key, genID)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	var ue *chat.UpstreamError
+	require.False(t, errors.As(err, &ue))
+}
+
+// A 3xx answer to a submit is not followed. It surfaces as a server error that
+// carries the status: the provider answered and did not accept, so the router
+// may fall back. (A gateway that redirects submits is a misconfiguration.)
+func TestSubmitRedirectIsServerErrorWithStatus(t *testing.T) {
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://elsewhere.invalid/x", http.StatusTemporaryRedirect)
+	})
+	_, err := newTest().Submit(context.Background(), target(srv.URL, ""), key, tool.VideoRequest{Prompt: "p", DurationSec: 5})
+	ue := upstreamErr(t, err)
+	require.Equal(t, chat.ClassServer, ue.Class)
+	require.Equal(t, http.StatusTemporaryRedirect, ue.Status)
+	require.False(t, ue.NotSent)
+	require.NotContains(t, err.Error(), "elsewhere")
+}
+
+func TestDownloadExactSizeIsOK(t *testing.T) {
+	body := strings.Repeat("z", 1024)
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = io.WriteString(w, body)
+	})
+	a := newTest()
+	a.maxDownload = 1024
+	rc, _, err := a.Download(context.Background(), target("", ""), key, tool.VideoStatus{DownloadURL: srv.URL + "/v"})
+	require.NoError(t, err)
+	b, err := io.ReadAll(rc)
+	_ = rc.Close()
+	require.NoError(t, err)
+	require.Len(t, b, 1024)
 }

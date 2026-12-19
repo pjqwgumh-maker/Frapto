@@ -155,7 +155,7 @@ type toolCall struct {
 	hasAdapter      func(reg *tool.Registry, typ string) bool
 	call            func(reg *tool.Registry) func(ctx context.Context, ct chat.Target, key secrets.Secret) error
 	// price returns the cost estimate for a target given its catalog price lookup.
-	price func(cat *catalog.Catalog, pt plannedTarget) cost.Estimate
+	price func(reg *tool.Registry, cat *catalog.Catalog, pt plannedTarget) cost.Estimate
 }
 
 type toolOutcome struct {
@@ -200,7 +200,7 @@ func (r *Router) runTool(ctx context.Context, tc toolCall) (*toolOutcome, error)
 		plan:       plan,
 		hasAdapter: func(typ string) bool { return tc.hasAdapter(deps.reg, typ) },
 		admit: func(actx context.Context, pt plannedTarget) (chat.ErrClass, *cost.Reservation) {
-			res, why := deps.led.Reserve(actx, c.Policy, pt.target, pt.provider.ID, pt.model, tc.price(cat, pt), tc.reqCap)
+			res, why := deps.led.Reserve(actx, c.Policy, pt.target, pt.provider.ID, pt.model, tc.price(deps.reg, cat, pt), tc.reqCap)
 			if why != cost.ReasonNone {
 				return chat.ErrClass(why), nil
 			}
@@ -256,7 +256,7 @@ func (r *Router) Search(ctx context.Context, spec string, req tool.SearchRequest
 				return err
 			}
 		},
-		price: func(cat *catalog.Catalog, pt plannedTarget) cost.Estimate {
+		price: func(_ *tool.Registry, cat *catalog.Catalog, pt plannedTarget) cost.Estimate {
 			p, ok := cat.ToolPrice(pt.provider.Type, pt.model, "search")
 			if !ok {
 				return cost.Estimate{}
@@ -289,7 +289,7 @@ func (r *Router) Image(ctx context.Context, spec string, req tool.ImageRequest, 
 				return err
 			}
 		},
-		price: func(cat *catalog.Catalog, pt plannedTarget) cost.Estimate {
+		price: func(_ *tool.Registry, cat *catalog.Catalog, pt plannedTarget) cost.Estimate {
 			var p catalog.ToolPrice
 			var ok bool
 			if req.Quality != "" {
@@ -339,12 +339,20 @@ func (r *Router) SubmitVideo(ctx context.Context, spec string, req tool.VideoReq
 				return err
 			}
 		},
-		price: func(cat *catalog.Catalog, pt plannedTarget) cost.Estimate {
+		price: func(reg *tool.Registry, cat *catalog.Catalog, pt plannedTarget) cost.Estimate {
 			p, ok := cat.ToolPrice(pt.provider.Type, pt.model, "video")
 			if !ok {
 				return cost.Estimate{}
 			}
-			return cost.EstimateVideo(p, req.DurationSec)
+			// Price what the target's adapter will really bill: a provider
+			// that only makes 5 s or 9 s clips rounds the request.
+			sec := req.DurationSec
+			if ad, ok := reg.Video(pt.provider.Type); ok {
+				if dr, ok := ad.(tool.DurationRounder); ok {
+					sec = dr.EffectiveDuration(sec)
+				}
+			}
+			return cost.EstimateVideo(p, sec)
 		},
 	})
 	if err != nil {

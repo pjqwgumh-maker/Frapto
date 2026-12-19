@@ -43,6 +43,10 @@ var durations = []int{5, 9}
 // request of sec seconds: the nearest of 5 and 9, a tie going up.
 func RoundDuration(sec int) int { return videoutil.Nearest(sec, durations...) }
 
+// EffectiveDuration implements tool.DurationRounder: it is the duration Submit
+// puts on the wire and the provider bills.
+func (*Adapter) EffectiveDuration(sec int) int { return RoundDuration(sec) }
+
 var idRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
 // Adapter is the Luma adapter.
@@ -130,7 +134,7 @@ func (a *Adapter) Submit(ctx context.Context, t chat.Target, key secrets.Secret,
 	}
 	b, err := json.Marshal(submitRequest{
 		Prompt: req.Prompt, Model: model,
-		Duration:    fmt.Sprintf("%ds", RoundDuration(req.DurationSec)),
+		Duration:    fmt.Sprintf("%ds", a.EffectiveDuration(req.DurationSec)),
 		AspectRatio: req.AspectRatio, Resolution: req.Resolution,
 	})
 	if err != nil {
@@ -166,7 +170,7 @@ func (a *Adapter) Poll(ctx context.Context, t chat.Target, key secrets.Secret, u
 	}
 	var out pollResponse
 	if err := tool.DoJSON(ctx, a.client, hr, key, &out, classify); err != nil {
-		return tool.VideoStatus{}, afterAccept(err)
+		return tool.VideoStatus{}, videoutil.PollError(err)
 	}
 	switch strings.ToLower(strings.TrimSpace(videoutil.Str(out.State))) {
 	case "queued":
@@ -197,10 +201,6 @@ func (a *Adapter) Poll(ctx context.Context, t chat.Target, key secrets.Secret, u
 func failed(c chat.ErrClass, msg string) tool.VideoStatus {
 	return tool.VideoStatus{State: tool.StateFailed, Err: &chat.UpstreamError{Class: c, Message: msg}}
 }
-
-// afterAccept removes NotSent from poll errors: a poll is not a submit and
-// callers must not read it as "nothing happened".
-func afterAccept(err error) error { return videoutil.NotNotSent(err) }
 
 // Download implements tool.VideoAdapter. The asset URL must be https on a
 // plain host (no userinfo, IP literal or non-443 port). It is fetched with no

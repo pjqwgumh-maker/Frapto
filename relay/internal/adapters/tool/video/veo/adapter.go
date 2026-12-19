@@ -46,6 +46,10 @@ var durations = []int{4, 6, 8}
 // request of sec seconds: the nearest of 4, 6 and 8, a tie going up.
 func RoundDuration(sec int) int { return videoutil.Nearest(sec, durations...) }
 
+// EffectiveDuration implements tool.DurationRounder: it is the duration Submit
+// puts on the wire and the provider bills.
+func (*Adapter) EffectiveDuration(sec int) int { return RoundDuration(sec) }
+
 // opRe is the shape of an operation name: models/<model>/operations/<id>.
 // "." and ".." segments are rejected separately.
 var opRe = regexp.MustCompile(`^models/[A-Za-z0-9._-]+/operations/[A-Za-z0-9._-]+$`)
@@ -198,7 +202,7 @@ func (a *Adapter) Submit(ctx context.Context, t chat.Target, key secrets.Secret,
 	b, err := json.Marshal(submitRequest{
 		Instances: []instance{{Prompt: req.Prompt}},
 		Parameters: parameters{
-			AspectRatio: req.AspectRatio, DurationSeconds: RoundDuration(req.DurationSec), Resolution: req.Resolution,
+			AspectRatio: req.AspectRatio, DurationSeconds: a.EffectiveDuration(req.DurationSec), Resolution: req.Resolution,
 		},
 	})
 	if err != nil {
@@ -263,7 +267,7 @@ func (a *Adapter) Poll(ctx context.Context, t chat.Target, key secrets.Secret, u
 	}
 	var op operation
 	if err := tool.DoJSON(ctx, a.client, hr, key, &op, classify); err != nil {
-		return tool.VideoStatus{}, videoutil.NotNotSent(err)
+		return tool.VideoStatus{}, videoutil.PollError(err)
 	}
 	if videoutil.Obj(op.Error) {
 		return tool.VideoStatus{State: tool.StateFailed, Err: operationError(op.Error, key)}, nil
@@ -397,13 +401,30 @@ func (a *Adapter) checkDownloadURL(raw string) (string, error) {
 	return u.String(), nil
 }
 
+// keyHostOK reports whether the key may go to the result URI's host: only if
+// the provider's base_url is itself on that host. A key configured for a
+// gateway or proxy is never sent to Google, and the Google key is never sent
+// to a URI the gateway handed out. It uses the same host rule as the result
+// URI, so a test policy that relaxes one relaxes the other.
+func (a *Adapter) keyHostOK(t chat.Target) bool {
+	u, err := url.Parse(base(t))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	return host != "" && (a.urls.HostOK == nil || a.urls.HostOK(host))
+}
+
 // Download implements tool.VideoAdapter. The result URI must be https on
-// generativelanguage.googleapis.com. The key goes in the x-goog-api-key
-// header only. The body is capped at tool.MaxDownloadBytes.
-func (a *Adapter) Download(ctx context.Context, _ chat.Target, key secrets.Secret, st tool.VideoStatus) (io.ReadCloser, string, error) {
+// generativelanguage.googleapis.com and the provider's base_url must be on
+// that host too (see keyHostOK). The key goes in the x-goog-api-key header only. The body is capped at tool.MaxDownloadBytes.
+func (a *Adapter) Download(ctx context.Context, t chat.Target, key secrets.Secret, st tool.VideoStatus) (io.ReadCloser, string, error) {
 	u, err := a.checkDownloadURL(st.DownloadURL)
 	if err != nil {
 		return nil, "", &chat.UpstreamError{Class: chat.ClassServer, Message: "provider returned an unacceptable download location"}
+	}
+	if !a.keyHostOK(t) {
+		return nil, "", &chat.UpstreamError{Class: chat.ClassServer, Message: "download is not available through this provider base_url"}
 	}
 	var hdr map[string]string
 	if key.Value != "" {

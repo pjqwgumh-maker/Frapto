@@ -65,12 +65,13 @@ func NewDownloadClient(p config.Policy) *http.Client {
 }
 
 // URLPolicy says which provider-supplied URLs are acceptable. The zero value
-// is the strict one: https, no userinfo, no IP literal, port 443 only, any
+// is the strict one: https, no userinfo, no IP literal, port 443 only, no
+// single-label or local-only name (localhost, *.local, *.internal), any other
 // host. Adapters set HostOK to narrow the host; tests relax the rest to reach
 // httptest servers.
 type URLPolicy struct {
 	AllowHTTP bool                   // accept http as well as https
-	AllowIP   bool                   // accept IP literals and non-443 ports
+	AllowIP   bool                   // accept IP literals, non-443 ports and local names (tests)
 	HostOK    func(host string) bool // host is lower-case, without port or trailing dot; nil accepts any
 }
 
@@ -105,8 +106,26 @@ func (p URLPolicy) Check(raw string) (*url.URL, error) {
 		if port := u.Port(); port != "" && port != "443" {
 			return nil, ErrBadURL
 		}
+		if internalName(host) {
+			return nil, ErrBadURL
+		}
 	}
 	return u, nil
+}
+
+// internalName reports whether host (lower case, no trailing dot) is a name
+// that cannot be a public CDN: a single label ("intranet", "localhost") or a
+// name under a local-only suffix.
+func internalName(host string) bool {
+	if !strings.Contains(host, ".") {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".local", ".internal"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // Str reads a JSON string field leniently: anything else is empty, long values
@@ -173,6 +192,22 @@ func NotNotSent(err error) error {
 	if errors.As(err, &ue) && ue.NotSent {
 		c := *ue
 		c.NotSent = false
+		return &c
+	}
+	return err
+}
+
+// PollError post-processes an error from a poll request. A poll is not a
+// submit, so NotSent is cleared. A quota or credits answer becomes a rate
+// limit: the job is already running (and billed) upstream, and the job manager
+// ends a job on a non-transient class but keeps polling on a rate limit.
+// Authentication failures and unknown jobs still end it.
+func PollError(err error) error {
+	err = NotNotSent(err)
+	var ue *chat.UpstreamError
+	if errors.As(err, &ue) && ue.Class == chat.ClassQuotaExhausted {
+		c := *ue
+		c.Class = chat.ClassRateLimited
 		return &c
 	}
 	return err
@@ -294,6 +329,7 @@ func Classify(status int, body []byte, extra func(status int, body []byte) *chat
 // refused or expired signed URL says nothing about the key. Errors never
 // contain the URL.
 func Download(ctx context.Context, c *http.Client, rawURL string, hdr map[string]string, key secrets.Secret, limit int64, authStatus bool) (io.ReadCloser, string, error) {
+	limit = min(limit, tool.MaxDownloadBytes) // a caller can lower the cap, never raise it
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", &chat.UpstreamError{Class: chat.ClassServer, Message: "invalid download location"}

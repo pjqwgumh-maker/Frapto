@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
@@ -424,7 +425,7 @@ func TestDownloadSendsKeyInHeaderNotURL(t *testing.T) {
 		w.Header().Set("Content-Type", "video/mp4")
 		_, _ = w.Write([]byte("mp4-bytes"))
 	})
-	tg := target("http://unused.invalid", "")
+	tg := target(srv.URL, "")
 	tg.Provider.Headers = map[string]string{"X-Custom": "yes"}
 	rc, mt, err := newTest().Download(context.Background(), tg, key, tool.VideoStatus{State: tool.StateSucceeded, DownloadURL: srv.URL + "/v1beta/files/xyz789:download?alt=media"})
 	require.NoError(t, err)
@@ -476,7 +477,7 @@ func TestDownloadRejectsForeignHost(t *testing.T) {
 	require.Zero(t, hits.Load())
 
 	// The relaxed test policy still insists on the host it names.
-	_, _, err := newTest().Download(context.Background(), target("", ""), key, tool.VideoStatus{DownloadURL: "http://localhost:" + cu.Port() + "/x"})
+	_, _, err := newTest().Download(context.Background(), target(canary.URL, ""), key, tool.VideoStatus{DownloadURL: "http://localhost:" + cu.Port() + "/x"})
 	require.Error(t, err)
 	require.Zero(t, hits.Load())
 }
@@ -501,7 +502,7 @@ func TestDownloadDoesNotFollowRedirects(t *testing.T) {
 	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, canary.URL+"/x", http.StatusFound)
 	})
-	_, _, err := newTest().Download(context.Background(), target("", ""), key, tool.VideoStatus{DownloadURL: srv.URL + "/v1beta/files/x"})
+	_, _, err := newTest().Download(context.Background(), target(srv.URL, ""), key, tool.VideoStatus{DownloadURL: srv.URL + "/v1beta/files/x"})
 	ue := upstreamErr(t, err)
 	require.Equal(t, http.StatusFound, ue.Status)
 	require.Zero(t, canaryHits.Load())
@@ -525,7 +526,7 @@ func TestDownloadOversizeIsErrTooLarge(t *testing.T) {
 		})
 		a := newTest()
 		a.maxDownload = 1024
-		_, _, err := a.Download(context.Background(), target("", ""), key, tool.VideoStatus{DownloadURL: srv.URL + "/v1beta/files/x"})
+		_, _, err := a.Download(context.Background(), target(srv.URL, ""), key, tool.VideoStatus{DownloadURL: srv.URL + "/v1beta/files/x"})
 		require.ErrorIs(t, err, tool.ErrTooLarge)
 	})
 	t.Run("streamed without length", func(t *testing.T) {
@@ -537,7 +538,7 @@ func TestDownloadOversizeIsErrTooLarge(t *testing.T) {
 		})
 		a := newTest()
 		a.maxDownload = 1024
-		rc, _, err := a.Download(context.Background(), target("", ""), key, tool.VideoStatus{DownloadURL: srv.URL + "/v1beta/files/x"})
+		rc, _, err := a.Download(context.Background(), target(srv.URL, ""), key, tool.VideoStatus{DownloadURL: srv.URL + "/v1beta/files/x"})
 		require.NoError(t, err)
 		defer func() { _ = rc.Close() }()
 		_, err = io.ReadAll(rc)
@@ -565,7 +566,7 @@ func TestDownloadFailureClasses(t *testing.T) {
 			w.WriteHeader(tc.status)
 			_, _ = io.WriteString(w, "body "+keyValue)
 		})
-		_, _, err := newTest().Download(context.Background(), target("", ""), key, tool.VideoStatus{DownloadURL: srv.URL + "/v1beta/files/x"})
+		_, _, err := newTest().Download(context.Background(), target(srv.URL, ""), key, tool.VideoStatus{DownloadURL: srv.URL + "/v1beta/files/x"})
 		ue := upstreamErr(t, err)
 		require.Equal(t, tc.class, ue.Class, tc.name)
 		require.NotContains(t, err.Error(), keyValue)
@@ -583,4 +584,127 @@ func TestErrorsNeverContainKeyOrPromptOrURL(t *testing.T) {
 	for _, bad := range []string{keyValue, "SECRET PROMPT", srv.URL, "127.0.0.1"} {
 		require.NotContains(t, err.Error(), bad)
 	}
+}
+
+// The router prices a job with EffectiveDuration, so it must be exactly what
+// goes on the wire (and what the provider bills), for every requested value.
+func TestEffectiveDurationIsTheDurationOnTheWire(t *testing.T) {
+	var _ tool.DurationRounder = (*Adapter)(nil)
+	var got map[string]any
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		_, _ = w.Write(fixture(t, "submit.json"))
+	})
+	a := newTest()
+	for _, sec := range []int{-1, 0, 1, 3, 4, 5, 6, 7, 8, 9, 60, 300} {
+		_, err := a.Submit(context.Background(), target(srv.URL, ""), key, tool.VideoRequest{Prompt: "p", DurationSec: sec})
+		require.NoError(t, err)
+		require.Equal(t, float64(a.EffectiveDuration(sec)), got["parameters"].(map[string]any)["durationSeconds"], "sec=%d", sec)
+	}
+	require.Equal(t, 8, a.EffectiveDuration(300), "long requests clamp down to the maximum")
+	require.Equal(t, 4, a.EffectiveDuration(1), "short requests clamp up to the minimum")
+}
+
+func TestDownloadExactSizeIsOK(t *testing.T) {
+	body := strings.Repeat("z", 1024)
+	for _, chunked := range []bool{false, true} {
+		srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = io.WriteString(w, body)
+			if chunked {
+				w.(http.Flusher).Flush()
+			}
+		})
+		a := newTest()
+		a.maxDownload = 1024
+		rc, _, err := a.Download(context.Background(), target(srv.URL, ""), key, tool.VideoStatus{DownloadURL: srv.URL + "/v1beta/files/x"})
+		require.NoError(t, err)
+		b, err := io.ReadAll(rc)
+		_ = rc.Close()
+		require.NoError(t, err)
+		require.Len(t, b, 1024)
+	}
+}
+
+// The key is sent only to the Google host. A base_url that points elsewhere (a
+// gateway, a proxy) never receives a download, so a gateway key cannot leak to
+// Google through the result URI, and the Google key cannot be sent anywhere
+// else.
+func TestDownloadRefusedWhenBaseURLIsNotTheDownloadHost(t *testing.T) {
+	var hits atomic.Int32
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) { hits.Add(1) })
+	// Under the test policy only 127.0.0.1 is the download host; "localhost"
+	// stands in for a gateway host.
+	cu, _ := url.Parse(srv.URL)
+	gateway := "http://localhost:" + cu.Port()
+	_, _, err := newTest().Download(context.Background(), target(gateway, ""), key, tool.VideoStatus{DownloadURL: srv.URL + "/v1beta/files/x"})
+	ue := upstreamErr(t, err)
+	require.Equal(t, chat.ClassServer, ue.Class)
+	require.Equal(t, "download is not available through this provider base_url", ue.Message)
+	require.Zero(t, hits.Load())
+
+	// Strict policy: a gateway base_url refuses a perfectly good Google URI.
+	a := New(config.Policy{})
+	_, _, err = a.Download(context.Background(), target("https://gateway.example.net", ""), key,
+		tool.VideoStatus{DownloadURL: "https://generativelanguage.googleapis.com/v1beta/files/x:download?alt=media"})
+	require.Equal(t, "download is not available through this provider base_url", upstreamErr(t, err).Message)
+	require.NotContains(t, err.Error(), "gateway.example.net")
+	// The default and an explicit Google base_url are fine.
+	require.True(t, a.keyHostOK(target("", "")))
+	require.True(t, a.keyHostOK(target("https://generativelanguage.googleapis.com/", "")))
+}
+
+// A quota or credits answer on a poll must not end a job the provider is
+// already running (and billing): the manager treats rate_limited as transient.
+func TestPollDowngradesQuotaToRateLimited(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		class  chat.ErrClass
+	}{
+		{"402", 402, ``, chat.ClassRateLimited},
+		{"429 billing", 429, `{"error":{"status":"RESOURCE_EXHAUSTED","message":"Insufficient credits"}}`, chat.ClassRateLimited},
+		{"429 per-day quotaId", 429, `{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"violations":[{"quotaId":"XPerDayPerProject"}]}]}}`, chat.ClassRateLimited},
+		{"429 plain", 429, `{"error":{"status":"RESOURCE_EXHAUSTED"}}`, chat.ClassRateLimited},
+		{"401 stays auth", 401, ``, chat.ClassAuth},
+		{"403 stays auth", 403, ``, chat.ClassAuth},
+		{"404 stays bad_request", 404, ``, chat.ClassBadRequest},
+	} {
+		srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		})
+		_, err := newTest().Poll(context.Background(), target(srv.URL, ""), key, opName)
+		require.Equal(t, tc.class, upstreamErr(t, err).Class, tc.name)
+	}
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(402) })
+	_, err := newTest().Submit(context.Background(), target(srv.URL, ""), key, tool.VideoRequest{Prompt: "p", DurationSec: 5})
+	require.Equal(t, chat.ClassQuotaExhausted, upstreamErr(t, err).Class)
+}
+
+func TestPollDeadlineExceededIsNotClassified(t *testing.T) {
+	var hits atomic.Int32
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) { hits.Add(1) })
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err := newTest().Poll(ctx, target(srv.URL, ""), key, opName)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	var ue *chat.UpstreamError
+	require.False(t, errors.As(err, &ue))
+}
+
+// A 3xx answer to a submit is not followed. It surfaces as a server error that
+// carries the status: the provider answered and did not accept, so the router
+// may fall back. (A gateway that redirects submits is a misconfiguration.)
+func TestSubmitRedirectIsServerErrorWithStatus(t *testing.T) {
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://elsewhere.invalid/x", http.StatusTemporaryRedirect)
+	})
+	_, err := newTest().Submit(context.Background(), target(srv.URL, ""), key, tool.VideoRequest{Prompt: "p", DurationSec: 5})
+	ue := upstreamErr(t, err)
+	require.Equal(t, chat.ClassServer, ue.Class)
+	require.Equal(t, http.StatusTemporaryRedirect, ue.Status)
+	require.False(t, ue.NotSent)
+	require.NotContains(t, err.Error(), "elsewhere")
 }

@@ -110,6 +110,15 @@ type VideoAdapter interface {
 	Download(ctx context.Context, t chat.Target, key secrets.Secret, st VideoStatus) (io.ReadCloser, string, error)
 }
 
+// DurationRounder is implemented by video adapters that bill a different
+// duration than the one requested (a provider that only makes 5 s or 9 s
+// clips). EffectiveDuration returns the seconds Submit really asks for, and
+// must be the same function Submit uses: the router prices a job with it so
+// that the cost hold and the job's estimated cost match what is billed.
+type DurationRounder interface {
+	EffectiveDuration(sec int) int
+}
+
 // Scrub replaces every occurrence of the key value in msg with "***" and then
 // truncates it to chat.MaxMessageLen characters.
 func Scrub(msg string, key secrets.Secret) string {
@@ -134,9 +143,13 @@ func ScrubErr(e *chat.UpstreamError, key secrets.Secret) *chat.UpstreamError {
 // fails with ErrTooLarge instead of truncating silently.
 func LimitDownload(rc io.ReadCloser) io.ReadCloser { return limitDownload(rc, MaxDownloadBytes) }
 
-// LimitDownloadN is LimitDownload with a cap of n bytes. Adapters use it so
-// that tests can exercise the oversize path without a 512 MiB body.
-func LimitDownloadN(rc io.ReadCloser, n int64) io.ReadCloser { return limitDownload(rc, n) }
+// LimitDownloadN is LimitDownload with a cap of n bytes, clamped to
+// MaxDownloadBytes: it can only lower the cap. It exists so that tests can
+// exercise the oversize path without a 512 MiB body; production code uses
+// LimitDownload.
+func LimitDownloadN(rc io.ReadCloser, n int64) io.ReadCloser {
+	return limitDownload(rc, min(n, MaxDownloadBytes))
+}
 
 func limitDownload(rc io.ReadCloser, n int64) io.ReadCloser { return &capReader{rc: rc, left: n} }
 

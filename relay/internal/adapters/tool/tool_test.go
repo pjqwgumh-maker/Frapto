@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -250,4 +251,11 @@ func TestDoBytesCtxCancelIsCtxError(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
 	_, _, err := DoBytes(ctx, srv.Client(), req, secrets.Secret{}, 100, nil)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestLimitDownloadNClampsToMaxDownloadBytes(t *testing.T) {
+	rc := LimitDownloadN(io.NopCloser(strings.NewReader("x")), math.MaxInt64).(*capReader)
+	require.EqualValues(t, MaxDownloadBytes, rc.left)
+	rc = LimitDownloadN(io.NopCloser(strings.NewReader("x")), 10).(*capReader)
+	require.EqualValues(t, 10, rc.left)
 }
