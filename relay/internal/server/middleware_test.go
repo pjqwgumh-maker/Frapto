@@ -25,7 +25,7 @@ func TestCORSPreflightAllowsPutAndIfMatch(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, resp.StatusCode)
 		h := resp.Header
 		require.Equal(t, origin, h.Get("Access-Control-Allow-Origin"))
-		require.Equal(t, "Origin", h.Get("Vary"))
+		require.Contains(t, h.Values("Vary"), "Origin")
 		for _, m := range []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"} {
 			require.Contains(t, h.Get("Access-Control-Allow-Methods"), m)
 		}
@@ -82,6 +82,27 @@ func TestAllowedOriginsFromConfig(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
 	resp, _ = e.call(t, http.MethodGet, "/admin/v1/config", "", hdrs("Origin", dev))
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+}
+
+// Every answer to a request that names an Origin varies on it, the refused
+// ones too, and credentials are never allowed cross-origin.
+func TestVaryOriginOnEveryCORSAnswer(t *testing.T) {
+	e := newCfgEnv(t, baseTOML)
+	for _, origin := range []string{"tauri://localhost", "https://evil.example"} {
+		for _, path := range []string{"/admin/v1/config", "/admin/v1/health", "/v1/models"} {
+			resp, _ := e.call(t, http.MethodGet, path, "", hdrs("Origin", origin))
+			require.Contains(t, resp.Header.Values("Vary"), "Origin", "%s %s", origin, path)
+			require.Empty(t, resp.Header.Get("Access-Control-Allow-Credentials"))
+		}
+	}
+	req, err := http.NewRequest(http.MethodOptions, e.srv.URL+"/admin/v1/config", nil)
+	require.NoError(t, err)
+	req.Header.Set("Origin", "tauri://localhost")
+	resp, err := e.srv.Client().Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Contains(t, resp.Header.Values("Vary"), "Origin")
+	require.Empty(t, resp.Header.Get("Access-Control-Allow-Credentials"))
 }
 
 func TestForeignOriginStillRejectedOnPut(t *testing.T) {

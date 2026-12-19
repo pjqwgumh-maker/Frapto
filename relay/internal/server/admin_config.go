@@ -23,10 +23,21 @@ import (
 const maxConfigBody = 1 << 20
 
 func (s *server) configRoutes(r chi.Router) {
-	r.Get("/admin/v1/config", s.getConfig)
-	r.Put("/admin/v1/config", s.putConfig)
-	r.Post("/admin/v1/config:validate", s.validateConfig)
-	r.Post("/admin/v1/config:diff", s.diffConfig)
+	r.Group(func(r chi.Router) {
+		r.Use(noStore)
+		r.Get("/admin/v1/config", s.getConfig)
+		r.Put("/admin/v1/config", s.putConfig)
+		r.Post("/admin/v1/config:validate", s.validateConfig)
+		r.Post("/admin/v1/config:diff", s.diffConfig)
+	})
+}
+
+// noStore keeps the config (and what is derived from it) out of caches.
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // ---- shared helpers --------------------------------------------------------
@@ -139,6 +150,11 @@ func decodeMessage(err error) string {
 	return "the request body is not valid JSON"
 }
 
+func mustMarshal(v any) []byte {
+	b, _ := json.Marshal(v) // the config types always encode
+	return b
+}
+
 // configManager returns the Manager, or answers 503 and returns nil.
 func (s *server) configManager(w http.ResponseWriter) *config.Manager {
 	if s.Config == nil {
@@ -246,13 +262,20 @@ func acceptsTOML(r *http.Request) bool {
 
 // getConfig serves the config file. Views:
 //
-//   - default (the GUI): the exact document. The GUI saves with PUT /config,
-//     which replaces the whole document, so it needs every value as it is on
-//     disk; that includes a credential-looking header literal or a base_url
-//     with user:password@ if a hand-written file has one (they are warnings).
-//     It appears once, inside config, and in no message.
+//   - default (the GUI): the document as it is on disk, except that a key that
+//     is not a secret reference is replaced by the redaction marker (a
+//     plaintext key can never be saved, so the GUI loses nothing; PUT of the
+//     marker is a problem). The GUI saves with PUT /config, which replaces the
+//     whole document, so everything else stays exact; that includes a
+//     credential-looking header literal or a base_url with user:password@ if a
+//     hand-written file has one (they are warnings). It appears once, inside
+//     config, and in no message.
 //   - view=assistant: RedactedView of that document, no raw TOML. Everything
 //     an AI assistant is shown comes through this view.
+//   - Accept: application/toml: the raw file, byte for byte (the GUI's editor
+//     and the one way to keep comments). It can hold hand-written literals,
+//     keys included, so it is never shown to an AI assistant, and the response
+//     carries an X-Frapto-Warning header when it does hold one.
 //   - view=effective: the config in force with defaults applied, redacted the
 //     same way. It is for display only and is never PUT back, so it has no
 //     need for the literals.
@@ -278,6 +301,9 @@ func (s *server) getConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	setETag(w, d.snap.ETag)
 	if toml {
+		if d.doc != nil && !bytes.Equal(mustMarshal(d.doc), mustMarshal(config.RedactedView(d.doc))) {
+			w.Header().Set("X-Frapto-Warning", "the file holds credential literals; do not show it to an AI assistant")
+		}
 		w.Header().Set("Content-Type", "application/toml; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(d.snap.Raw)
@@ -303,7 +329,7 @@ func (s *server) getConfig(w http.ResponseWriter, r *http.Request) {
 	out.Warnings = withUnknownKeys(d, v.Warnings)
 	switch view {
 	case "":
-		out.Config = d.doc
+		out.Config = config.RedactKeys(d.doc)
 	case "assistant":
 		out.Config = config.RedactedView(d.doc)
 	case "effective":
@@ -374,6 +400,10 @@ func (s *server) putJSON(w http.ResponseWriter, r *http.Request, m *config.Manag
 	}
 	if len(d.unknown) > 0 {
 		s.writeConfigError(w, config.ErrUnknownKeys)
+		return
+	}
+	if !json.Valid(raw) {
+		badRequest(w, "the request body is not valid JSON")
 		return
 	}
 	v, err := config.Evaluate(d.doc, config.Proposal{Config: raw})
@@ -538,25 +568,29 @@ func (s *server) validateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if assistant {
 		v = v.ForAssistant()
+	} else {
+		v = v.ForGUI()
 	}
 	writeJSON(w, http.StatusOK, validateResponse{Valid: v.Valid, Problems: v.Problems, Warnings: v.Warnings, BaseETag: base})
 }
 
 // diffConfig is validateConfig plus what the proposal would change: an RFC 6902
 // patch, the same in human terms, and the resulting document. The document is
-// what the GUI PUTs; the assistant view omits it (and redacts the rest, see
-// Verdict.ForAssistant).
+// what the GUI PUTs (Verdict.ForGUI: exact, but for keys that are not
+// references); the assistant view omits it and redacts the rest
+// (Verdict.ForAssistant).
 func (s *server) diffConfig(w http.ResponseWriter, r *http.Request) {
 	v, base, assistant := s.evaluateProposal(w, r)
 	if v == nil {
 		return
 	}
-	doc := v.Doc
 	if assistant {
-		v, doc = v.ForAssistant(), nil
+		v = v.ForAssistant()
+	} else {
+		v = v.ForGUI()
 	}
 	writeJSON(w, http.StatusOK, diffResponse{
 		validateResponse: validateResponse{Valid: v.Valid, Problems: v.Problems, Warnings: v.Warnings, BaseETag: base},
-		Patch:            v.Patch, Changes: v.Changes, Config: doc,
+		Patch:            v.Patch, Changes: v.Changes, Config: v.Doc,
 	})
 }

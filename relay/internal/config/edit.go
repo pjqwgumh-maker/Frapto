@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"time"
 
@@ -91,30 +90,24 @@ func EditFile(ctx context.Context, path, ifMatch string, fn func(doc *Config) er
 			return ErrPreconditionFailed
 		}
 
-		var doc Config
-		md, err := toml.Decode(string(orig), &doc)
+		doc, unknown, err := DecodeDocument(orig)
 		if err != nil {
-			return fmt.Errorf("%w: %w", ErrUnreadableDocument, decodeError(err))
+			return err
 		}
-		if keys := md.Undecoded(); len(keys) > 0 {
-			names := make([]string, len(keys))
-			for i, k := range keys {
-				names[i] = k.String()
-			}
-			sort.Strings(names)
-			return fmt.Errorf("%w: %s", ErrUnknownKeys, strings.Join(names, ", "))
+		if len(unknown) > 0 {
+			return fmt.Errorf("%w: %s", ErrUnknownKeys, strings.Join(unknown, ", "))
 		}
 		if doc.Version == 0 {
 			doc.Version = currentVersion
 		}
-		before, err := encode(&doc)
+		before, err := encode(doc)
 		if err != nil {
 			return err
 		}
-		if err := fn(&doc); err != nil {
+		if err := fn(doc); err != nil {
 			return err
 		}
-		after, err := encode(&doc)
+		after, err := encode(doc)
 		if err != nil {
 			return err
 		}

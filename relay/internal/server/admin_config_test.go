@@ -735,11 +735,11 @@ func TestPutConfigLegacyNameIsAWarning(t *testing.T) {
 func TestPutConfigBadBodyIs400(t *testing.T) {
 	e := newCfgEnv(t, baseTOML)
 	etag := config.ETagOf([]byte(baseTOML))
-	for _, b := range []string{"null", ""} {
+	for _, b := range []string{"null", "", "{", `{"version":`} {
 		resp, raw := e.call(t, http.MethodPut, "/admin/v1/config", b, hdrs("Content-Type", "application/json", "If-Match", etag))
 		require.Equal(t, http.StatusBadRequest, resp.StatusCode, "%q: %s", b, raw)
 	}
-	for _, b := range []string{"[]", "{", `"x"`} {
+	for _, b := range []string{"[]", `"x"`} {
 		resp, raw := e.call(t, http.MethodPut, "/admin/v1/config", b, hdrs("Content-Type", "application/json", "If-Match", etag))
 		require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, "%q: %s", b, raw)
 	}
@@ -897,6 +897,10 @@ func TestConfigNeverContainsSecretValues(t *testing.T) {
 			do(http.MethodPost, "/admin/v1/"+ep+q, `{"patch":[{"op":"add","path":"/aliases","value":{"x":"fast"}}]}`, jsonCT)
 			do(http.MethodPost, "/admin/v1/"+ep+q, `{"patch":[{"op":"add","path":"/providers/0/keys/-","value":"`+typed+`"}]}`, jsonCT)
 			do(http.MethodPost, "/admin/v1/"+ep+q, `{"patch":[{"op":"add","path":"/providers/0/headers/X-Other-Token","value":"`+typed+`"}]}`, jsonCT)
+			do(http.MethodPost, "/admin/v1/"+ep+q, `{"patch":[{"op":"add","path":"/providers/0/headers/`+typed+`","value":"x"}]}`, jsonCT)
+			do(http.MethodPost, "/admin/v1/"+ep+q, `{"patch":[{"op":"add","path":"/aliases","value":{"`+typed+`":"fast","y":"`+typed+`"}}]}`, jsonCT)
+			do(http.MethodPost, "/admin/v1/"+ep+q, `{"config":{"version":1,"providers":[{"id":"a","type":"`+typed+`"}]}}`, jsonCT)
+			do(http.MethodPost, "/admin/v1/"+ep+q, `{"patch":[{"op":"add","path":"/providers/0/base_url","value":"https://h.example/v1?api_key=`+typed+`"}]}`, jsonCT)
 			do(http.MethodPost, "/admin/v1/"+ep+q, `{"config":{"version":1,"providers":[{"id":"p","type":"openai-compat","base_url":"https://u:`+typed+`@h.example/v1","keys":["`+typed+`"]}]}}`, jsonCT)
 			do(http.MethodPost, "/admin/v1/"+ep+q, `{"config":{"version":1,"`+typed+`":1}}`, jsonCT)
 			do(http.MethodPost, "/admin/v1/"+ep+q, `{"patch":[{"op":"test","path":"/version","value":"`+typed+`"}]}`, jsonCT)
@@ -906,6 +910,8 @@ func TestConfigNeverContainsSecretValues(t *testing.T) {
 		`{"version":1,"providers":[{"id":"a","type":"fake","keys":["` + typed + `"]}]}`,
 		`{"version":1,"providers":[{"id":"a","type":"fake","keys":["env:FRAPTO_T3_KEY"],"headers":{"X-Api-Token":"` + typed + `"}}]}`,
 		`{"version":1,"` + typed + `":{}}`,
+		`{"version":1,"providers":[{"id":"a","type":"fake","keys":["env:FRAPTO_T3_KEY"],"headers":{"` + typed + `":"x"}}]}`,
+		`{"version":1,"providers":[{"id":"a","type":"fake","base_url":"https://h.example/v1?token=` + typed + `"}]}`,
 		`{"version":1,"aliases":"` + typed + `"}`,
 	} {
 		do(http.MethodPut, "/admin/v1/config", body, hdrs("Content-Type", "application/json", "If-Match", etag))
@@ -943,12 +949,13 @@ func TestConfigNeverContainsSecretValues(t *testing.T) {
 func TestAssistantViewNeverContainsCredentialLiterals(t *testing.T) {
 	const header = "tok-LITERALHEADER-abc123"
 	const userinfo = "hunter2pw"
+	const query = "QUERYSECRET0123456789"
 	doc := `version = 1
 
 [[providers]]
 id = "p"
 type = "openai-compat"
-base_url = "https://bob:` + userinfo + `@api.example.com/v1"
+base_url = "https://bob:` + userinfo + `@api.example.com/v1?api_key=` + query + `"
 keys = ["env:KP"]
 headers = { X-Api-Token = "` + header + `" }
 
@@ -963,6 +970,7 @@ targets = [{ model = "p/m" }]
 	require.True(t, gui.Valid, "a literal already on disk is only a warning")
 	require.Equal(t, 1, strings.Count(raw, header), "once, in config.providers[0].headers")
 	require.Equal(t, 1, strings.Count(raw, userinfo), "once, in config.providers[0].base_url")
+	require.Equal(t, 1, strings.Count(raw, query), "once, in config.providers[0].base_url")
 	prov := gui.Config["providers"].([]any)[0].(map[string]any)
 	require.Equal(t, header, prov["headers"].(map[string]any)["X-Api-Token"])
 	for _, w := range gui.Warnings {
@@ -979,7 +987,13 @@ targets = [{ model = "p/m" }]
 	ast, araw, _ := e.getConfig(t, "?view=assistant")
 	require.NotContains(t, araw, header)
 	require.NotContains(t, araw, userinfo)
+	require.NotContains(t, araw, query)
 	require.Contains(t, araw, config.Redacted)
+	// The effective view is display only and redacted the same way.
+	_, eraw, _ := e.getConfig(t, "?view=effective")
+	for _, lit := range []string{header, userinfo, query} {
+		require.NotContains(t, eraw, lit)
+	}
 	require.Equal(t, gui.ETag, ast.ETag)
 	require.NotEmpty(t, ast.Warnings)
 	require.True(t, ast.Valid)
@@ -991,6 +1005,7 @@ targets = [{ model = "p/m" }]
 		require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
 		require.NotContains(t, string(raw), header)
 		require.NotContains(t, string(raw), userinfo)
+		require.NotContains(t, string(raw), query)
 		var m map[string]any
 		require.NoError(t, json.Unmarshal(raw, &m))
 		require.NotContains(t, m, "config", "the assistant never receives the document")
@@ -999,6 +1014,7 @@ targets = [{ model = "p/m" }]
 	resp, raw2 := e.call(t, http.MethodPost, "/admin/v1/config:diff?view=assistant", `{"patch":[{"op":"replace","path":"/providers/0/base_url","value":"https://api.example.com/v2"}]}`, jsonCT)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw2))
 	require.NotContains(t, string(raw2), userinfo)
+	require.NotContains(t, string(raw2), query)
 	require.NotContains(t, string(raw2), header)
 
 	// GUI diff: the document is returned so the GUI can PUT it; the
@@ -1016,9 +1032,93 @@ targets = [{ model = "p/m" }]
 	require.NotNil(t, gd.Config)
 	require.Equal(t, 1, strings.Count(string(graw), header), "only inside config")
 	require.Equal(t, 1, strings.Count(string(graw), userinfo))
+	require.Equal(t, 1, strings.Count(string(graw), query))
 	for _, p := range append(gd.Problems, gd.Warnings...) {
 		require.NotContains(t, p.Message, header)
 	}
 	require.NotContains(t, mustJSON(t, gd.Changes), header)
 	require.NotContains(t, mustJSON(t, gd.Patch), header)
+}
+
+// A hand-written file can hold a plaintext key (the relay would not load it,
+// but the file can be read). The GUI outputs show the marker, never the key;
+// the raw TOML form is the one exception and says so.
+func TestPlaintextKeyOnDiskNeverInGUIOutputs(t *testing.T) {
+	const plain = "sk-live-PLAINTEXTONDISK0123456789"
+	e := newCfgEnv(t, baseTOML)
+	bad := strings.Replace(baseTOML, `keys = ["env:KA1"]`, `keys = ["env:KA1", "`+plain+`"]`, 1)
+	require.NoError(t, os.WriteFile(e.path, []byte(bad), 0o600))
+
+	for _, q := range []string{"", "?view=assistant", "?view=effective"} {
+		body, raw, _ := e.getConfig(t, q)
+		require.NotContains(t, raw, plain, "GET %s", q)
+		require.NotContains(t, e.logs.String(), plain)
+		if q == "?view=effective" {
+			continue // the config in force is the old, valid one
+		}
+		require.False(t, body.Valid)
+		keys := body.Config["providers"].([]any)[0].(map[string]any)["keys"].([]any)
+		require.Equal(t, []any{"env:KA1", config.Redacted}, keys)
+		require.Equal(t, "providers[0].keys[1]", body.Problems[0].Path)
+	}
+	body, _, _ := e.getConfig(t, "")
+
+	// GUI :validate and :diff, including a change that replaces the key.
+	change := `{"patch":[{"op":"replace","path":"/providers/0/keys/1","value":"env:KA2"}]}`
+	for _, ep := range []string{"config:validate", "config:diff"} {
+		for _, b := range []string{change, `{"patch":[{"op":"add","path":"/aliases","value":{"x":"fast"}}]}`, `{"patch":[{"op":"remove","path":"/providers/0/keys/1"}]}`} {
+			resp, raw := e.call(t, http.MethodPost, "/admin/v1/"+ep, b, jsonCT)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+			require.NotContains(t, string(raw), plain, "%s %s", ep, b)
+			resp, raw = e.call(t, http.MethodPost, "/admin/v1/"+ep+"?view=assistant", b, jsonCT)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+			require.NotContains(t, string(raw), plain)
+		}
+	}
+	// The diff of the replacement still says what changes, without the value.
+	resp, raw := e.call(t, http.MethodPost, "/admin/v1/config:diff", change, jsonCT)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, string(raw), "env:KA2")
+	require.Contains(t, string(raw), config.Redacted)
+
+	// Putting the GUI document back is refused: the marker cannot be saved.
+	resp, raw = e.call(t, http.MethodPut, "/admin/v1/config", mustJSON(t, body.Config), hdrs("Content-Type", "application/json", "If-Match", body.ETag))
+	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, string(raw))
+	require.NotContains(t, string(raw), plain)
+	require.Equal(t, bad, string(e.disk(t)))
+
+	// The raw file is the exception: it is the file. It carries a warning.
+	resp, raw = e.call(t, http.MethodGet, "/admin/v1/config", "", hdrs("Accept", "application/toml"))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Contains(t, string(raw), plain)
+	require.NotEmpty(t, resp.Header.Get("X-Frapto-Warning"))
+	resp, _ = e.call(t, http.MethodGet, "/admin/v1/config", "", hdrs("Accept", "application/toml"))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NoError(t, os.WriteFile(e.path, []byte(baseTOML), 0o600))
+	resp, _ = e.call(t, http.MethodGet, "/admin/v1/config", "", hdrs("Accept", "application/toml"))
+	require.Empty(t, resp.Header.Get("X-Frapto-Warning"), "a clean file carries no warning")
+}
+
+func TestPutConfigWithoutVersionKeepsVersion(t *testing.T) {
+	e := newCfgEnv(t, baseTOML)
+	doc, etag := editedDoc(t, e)
+	delete(doc, "version")
+	resp, raw := e.call(t, http.MethodPut, "/admin/v1/config", mustJSON(t, doc), hdrs("Content-Type", "application/json", "If-Match", etag))
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	require.Contains(t, string(e.disk(t)), "version = 1")
+}
+
+func TestConfigResponsesAreNotCacheable(t *testing.T) {
+	e := newCfgEnv(t, baseTOML)
+	etag := config.ETagOf([]byte(baseTOML))
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodGet, "/admin/v1/config", ""},
+		{http.MethodPost, "/admin/v1/config:validate", `{"patch":[]}`},
+		{http.MethodPost, "/admin/v1/config:diff", `{"patch":[]}`},
+		{http.MethodPut, "/admin/v1/config", `{"version":1}`},
+		{http.MethodPut, "/admin/v1/config", ""},
+	} {
+		resp, _ := e.call(t, c.method, c.path, c.body, hdrs("Content-Type", "application/json", "If-Match", etag))
+		require.Equal(t, "no-store", resp.Header.Get("Cache-Control"), "%s %s", c.method, c.path)
+	}
 }

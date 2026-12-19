@@ -194,8 +194,10 @@ func credentialProblems(chk, base *Config) []Problem {
 		switch {
 		case p.BaseURL == Redacted:
 			add(where+".base_url", markerMsg)
-		case hasUserinfo(p.BaseURL) && (old == nil || old.BaseURL != p.BaseURL):
+		case (old == nil || old.BaseURL != p.BaseURL) && hasUserinfo(p.BaseURL):
 			add(where+".base_url", "must not contain credentials (user:password@); put the secret in a header as a keychain:, env: or file: reference")
+		case (old == nil || old.BaseURL != p.BaseURL) && credentialQuery(p.BaseURL):
+			add(where+".base_url", "must not carry a credential in a query parameter; put the secret in a header as a keychain:, env: or file: reference")
 		}
 		for j, k := range p.Keys {
 			if k == Redacted {
@@ -219,6 +221,61 @@ func credentialProblems(chk, base *Config) []Problem {
 				add(where+".headers."+h, "looks like a credential but is a literal; it must be a keychain:, env: or file: reference")
 			}
 		}
+	}
+	return append(out, nameProblems(chk, base)...)
+}
+
+// nameProblems refuses new names and identifiers (header names, provider ids,
+// route names, aliases, models) that look like credentials, and new header
+// names that are not HTTP header names. Such a string would otherwise travel
+// through paths, diffs and messages as if it were harmless. Messages and paths
+// never repeat the string.
+func nameProblems(chk, base *Config) []Problem {
+	var out []Problem
+	known := baseStrings(base)
+	const msg = "looks like a credential; a name or identifier must not be a secret"
+	check := func(path, s string) {
+		if s != "" && !known[s] && secretShaped(s) {
+			out = append(out, Problem{Path: path, Message: msg})
+		}
+	}
+	for i, p := range chk.Providers {
+		where := fmt.Sprintf("providers[%d]", i)
+		check(where+".id", p.ID)
+		names := make([]string, 0, len(p.Headers))
+		for h := range p.Headers {
+			names = append(names, h)
+		}
+		sort.Strings(names)
+		for _, h := range names {
+			if known[h] {
+				continue
+			}
+			if !validHeaderName(h) {
+				out = append(out, Problem{Path: where + ".headers", Message: "a header name is not a valid HTTP header name (letters, digits and !#$%&'*+-.^_`|~)"})
+			} else if secretShaped(h) {
+				out = append(out, Problem{Path: where + ".headers", Message: msg})
+			}
+		}
+	}
+	for i, r := range chk.Routes {
+		check(fmt.Sprintf("routes[%d].name", i), r.Name)
+		for j, t := range r.Targets {
+			check(fmt.Sprintf("routes[%d].targets[%d].model", i, j), t.Model)
+			check(fmt.Sprintf("routes[%d].targets[%d].provider", i, j), t.Provider)
+		}
+	}
+	aliases := make([]string, 0, len(chk.Aliases))
+	for a := range chk.Aliases {
+		aliases = append(aliases, a)
+	}
+	sort.Strings(aliases)
+	for _, a := range aliases {
+		if !known[a] && secretShaped(a) {
+			out = append(out, Problem{Path: "aliases", Message: msg})
+			continue
+		}
+		check("aliases."+a, chk.Aliases[a])
 	}
 	return out
 }
@@ -313,6 +370,14 @@ func canonicalize(v reflect.Value) {
 
 // normalize makes the empty lists non-nil so they encode as [].
 func (v *Verdict) normalize() {
+	// Validate's messages quote some fields (a type, an id); nothing shaped
+	// like a credential is passed on.
+	for i := range v.Problems {
+		v.Problems[i] = scrubProblem(v.Problems[i])
+	}
+	for i := range v.Warnings {
+		v.Warnings[i] = scrubProblem(v.Warnings[i])
+	}
 	if v.Problems == nil {
 		v.Problems = []Problem{}
 	}

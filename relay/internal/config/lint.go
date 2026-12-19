@@ -75,6 +75,59 @@ func credentialLooking(name, value string) bool {
 	return credentialHeaders[strings.ToLower(name)] || credentialish.MatchString(name) || credentialValue.MatchString(value)
 }
 
+// credentialBaseURL reports whether a base_url carries a credential: user:password@
+// or a credential-looking query parameter.
+func credentialBaseURL(u string) bool { return hasUserinfo(u) || credentialQuery(u) }
+
+var headerToken = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
+
+// validHeaderName reports whether s is an HTTP header field name (an RFC 7230 token).
+func validHeaderName(s string) bool { return headerToken.MatchString(s) }
+
+// longMixedToken reports whether s looks like a random token: at least 32
+// characters of letters, digits, '_' and '-', with upper case, lower case and a
+// digit all present.
+func longMixedToken(s string) bool {
+	if len(s) < 32 {
+		return false
+	}
+	var upper, lower, digit bool
+	for _, r := range s {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			upper = true
+		case r >= 'a' && r <= 'z':
+			lower = true
+		case r >= '0' && r <= '9':
+			digit = true
+		case r == '_' || r == '-':
+		default:
+			return false
+		}
+	}
+	return upper && lower && digit
+}
+
+// secretShaped reports whether a name or identifier (a header name, provider
+// id, route name, alias or model) looks like a credential: it has the shape of
+// an API key or an Authorization value, or one of its parts (split at anything
+// but letters, digits, '_' and '-') is a long random token. Names are not
+// secret places, so a new one that looks like a secret is refused.
+func secretShaped(s string) bool {
+	if credentialValue.MatchString(s) {
+		return true
+	}
+	parts := strings.FieldsFunc(s, func(r rune) bool {
+		return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' && r != '-'
+	})
+	for _, p := range parts {
+		if credentialValue.MatchString(p) || longMixedToken(p) {
+			return true
+		}
+	}
+	return false
+}
+
 // hasUserinfo reports whether a URL carries user[:password]@ credentials.
 func hasUserinfo(u string) bool { return userinfoURL.MatchString(u) }
 

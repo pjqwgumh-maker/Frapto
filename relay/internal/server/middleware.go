@@ -75,13 +75,14 @@ func (s *server) checkOrigin(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// The answer depends on Origin, allowed or not: caches must key on it.
+		w.Header().Add("Vary", "Origin")
 		if !s.originAllowed(origin) {
 			writeError(w, http.StatusForbidden, apiError{Type: "forbidden_origin"})
 			return
 		}
 		h := w.Header()
 		h.Set("Access-Control-Allow-Origin", origin)
-		h.Set("Vary", "Origin")
 		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, X-Api-Key, Anthropic-Version")
 		h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		h.Set("Access-Control-Expose-Headers", "ETag, Location, X-Frapto-Request-Id, X-Frapto-Route, X-Frapto-Target, X-Frapto-Attempts, X-Frapto-Fallback-Reason")
