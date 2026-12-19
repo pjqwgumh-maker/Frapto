@@ -163,24 +163,12 @@ func checkProviderKeys(ctx context.Context, d paths.Dirs, cfg *config.Config) []
 
 // checkChatDailyCaps warns for each chat route target that sets max_daily_usd:
 // only search, image and video requests are held to it. It reads the config
-// only and never contacts a provider.
+// only and never contacts a provider. The wording is shared with the Admin
+// API's lint warnings (config.ChatDailyCapWarning).
 func checkChatDailyCaps(cfg *config.Config) []check {
 	var out []check
-	for _, r := range cfg.Routes {
-		if r.Category != "" && r.Category != "chat" {
-			continue
-		}
-		for _, t := range r.Targets {
-			if t.MaxDailyUSD <= 0 {
-				continue
-			}
-			name := t.Model
-			if name == "" {
-				name = t.Provider
-			}
-			out = append(out, check{"route " + r.Name + " target " + name, checkWarn,
-				"max_daily_usd is not enforced for chat routes (only search, image and video); it has no effect here"})
-		}
+	for _, c := range config.ChatDailyCaps(cfg) {
+		out = append(out, check{"route " + c.Route + " target " + c.Target, checkWarn, config.ChatDailyCapWarning})
 	}
 	return out
 }

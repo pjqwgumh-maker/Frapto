@@ -53,6 +53,8 @@ func TestDoctorWarnsMaxDailyUSDOnChatRoute(t *testing.T) {
 	require.Equal(t, checkWarn, warns[0].Status)
 	require.Contains(t, warns[0].Detail, "max_daily_usd")
 	require.Contains(t, warns[0].Detail, "not enforced for chat")
+	// doctor and the Admin API's lint warnings say exactly the same thing
+	require.Equal(t, config.ChatDailyCapWarning, warns[0].Detail)
 
 	// no cap on a chat target, or a cap on a tool route: no warning
 	require.NoError(t, os.WriteFile(d.ConfigFile(), []byte(fakeConfig), 0o600))

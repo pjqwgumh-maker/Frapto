@@ -97,12 +97,16 @@ type Policy struct {
 // Duration is a time.Duration written as a string such as "30s" in TOML.
 type Duration struct{ time.Duration }
 
+// ErrInvalidDuration is what Duration.UnmarshalText returns. It never repeats
+// the input.
+var ErrInvalidDuration = errors.New("invalid duration: use a Go duration such as 30s or 10m")
+
 // UnmarshalText parses a Go duration string.
 func (d *Duration) UnmarshalText(b []byte) error {
 	v, err := time.ParseDuration(string(b))
 	if err != nil {
 		// Neither the input nor time's own message (which quotes it) is repeated.
-		return errors.New("invalid duration: use a Go duration such as 30s or 10m")
+		return ErrInvalidDuration
 	}
 	d.Duration = v
 	return nil

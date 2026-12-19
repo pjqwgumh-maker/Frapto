@@ -349,6 +349,32 @@ func (c *Config) validateTarget(where, category string, t Target, add func(strin
 	checkCategory(pid)
 }
 
+// strictName is the form of provider ids and route names the API accepts.
+var strictName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidateStrict adds the checks that only apply to configs written through
+// the Admin API: provider ids and route names must be letters, digits, '.',
+// '_' and '-', start with a letter or digit and be at most 64 characters, so
+// they are safe in URLs, in "provider/model" strings and in "route:" names.
+// Hand-written configs are held to Validate only. An empty name is left to
+// Validate. The errors give positions, never the offending text.
+func ValidateStrict(c *Config) error {
+	var errs []error
+	for i, p := range c.Providers {
+		if p.ID != "" && !strictName.MatchString(p.ID) {
+			errs = append(errs, fmt.Errorf("providers[%d].id: %s", i, strictNameRule))
+		}
+	}
+	for i, r := range c.Routes {
+		if r.Name != "" && !strictName.MatchString(r.Name) {
+			errs = append(errs, fmt.Errorf("routes[%d].name: %s", i, strictNameRule))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+const strictNameRule = "must be 1 to 64 characters: letters, digits, '.', '_' or '-', starting with a letter or digit"
+
 // validOrigin reports whether o is an exact browser origin: scheme://host[:port]
 // with an http, https or tauri scheme and nothing else (no wildcard, path,
 // query, fragment or credentials; the round trip rejects a trailing slash and
