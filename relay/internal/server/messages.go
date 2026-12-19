@@ -45,7 +45,7 @@ func (s *server) requireMessagesToken(next http.Handler) http.Handler {
 		if !ok || got == "" {
 			got = r.Header.Get("X-Api-Key")
 		}
-		if !s.tokenValid(got) {
+		if _, ok := s.authenticate(got); !ok {
 			writeAnthropicError(w, http.StatusUnauthorized, errAuthentication, "missing or invalid token")
 			return
 		}

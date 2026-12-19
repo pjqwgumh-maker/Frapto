@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -56,6 +57,17 @@ type Options struct {
 	// Jobs runs video jobs and serves /frapto/v1/videos and /frapto/v1/jobs;
 	// nil answers 503 not_available.
 	Jobs *jobs.Manager
+	// Config is the one writer of the config file; it serves /admin/v1/config
+	// (nil answers 503 not_available).
+	Config *config.Manager
+	// Authenticate maps a bearer token to the principal it stands for. Nil
+	// means the Relay's own token (Token / TokenSource), which holds every
+	// scope (spec §4.4: client keys, with narrower scopes, come later).
+	Authenticate func(token string) (Principal, bool)
+	// StartedAt and Mode ("daemon", "embedded") describe this Relay process
+	// for the status the admin API reports.
+	StartedAt time.Time
+	Mode      string
 }
 
 // ModelSource lists synced models (catalog.Syncer implements it).
@@ -89,8 +101,11 @@ func New(o Options) http.Handler {
 		r.Get("/frapto/v1/jobs", s.jobList)
 		r.Get("/frapto/v1/jobs/{id}", s.jobGet)
 		r.Post("/frapto/v1/jobs/{id}:cancel", s.jobCancel)
-		s.adminRoutes(r)
 	})
+	// Every /admin/v1 route except the shallow health check lives in this
+	// group: token, then the admin scope. TestAdminRoutesRequireAdminScope
+	// walks the router and fails for a route registered outside it.
+	s.adminGroup(r, s.adminRoutes)
 	r.With(s.requireMessagesToken).Post("/v1/messages", s.messages)
 	return r
 }
@@ -102,9 +117,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 type apiError struct {
-	Type     string        `json:"type"`
-	Message  string        `json:"message,omitempty"`
-	Attempts []attemptInfo `json:"attempts,omitempty"`
+	Type     string           `json:"type"`
+	Message  string           `json:"message,omitempty"`
+	Attempts []attemptInfo    `json:"attempts,omitempty"`
+	Problems []config.Problem `json:"problems,omitempty"`
 }
 
 type attemptInfo struct {

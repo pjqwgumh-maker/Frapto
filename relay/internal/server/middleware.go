@@ -2,13 +2,37 @@
 package server
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/go-chi/chi/v5"
 )
 
+// allowedOrigins are the browser origins that may always call the API: the
+// Tauri WebView on its two platforms. [server] allowed_origins adds more
+// (originAllowed).
 var allowedOrigins = map[string]bool{"tauri://localhost": true, "http://tauri.localhost": true}
+
+// originAllowed reports whether a browser may call the API from origin: one of
+// the Tauri origins, or an exact entry of [server] allowed_origins in the
+// config now in force (a reload takes effect at once).
+func (s *server) originAllowed(origin string) bool {
+	if allowedOrigins[origin] {
+		return true
+	}
+	if s.Store == nil {
+		return false
+	}
+	for _, o := range s.Store.Current().Server.AllowedOrigins {
+		if o == origin {
+			return true
+		}
+	}
+	return false
+}
 
 func (s *server) hostAllowed(host string) bool {
 	p := strconv.Itoa(s.Port)
@@ -51,17 +75,19 @@ func (s *server) checkOrigin(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !allowedOrigins[origin] {
+		if !s.originAllowed(origin) {
 			writeError(w, http.StatusForbidden, apiError{Type: "forbidden_origin"})
 			return
 		}
 		h := w.Header()
 		h.Set("Access-Control-Allow-Origin", origin)
 		h.Set("Vary", "Origin")
-		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Api-Key, Anthropic-Version")
-		h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		h.Set("Access-Control-Expose-Headers", "X-Frapto-Request-Id, X-Frapto-Route, X-Frapto-Target, X-Frapto-Attempts, X-Frapto-Fallback-Reason")
+		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, X-Api-Key, Anthropic-Version")
+		h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		h.Set("Access-Control-Expose-Headers", "ETag, Location, X-Frapto-Request-Id, X-Frapto-Route, X-Frapto-Target, X-Frapto-Attempts, X-Frapto-Fallback-Reason")
 		if r.Method == http.MethodOptions {
+			// A preflight carries no token; the real request is checked in full.
+			h.Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -76,13 +102,87 @@ func (s *server) limitBody(next http.Handler) http.Handler {
 	})
 }
 
+// Scope is what a principal may do (spec §4.4).
+type Scope string
+
+const (
+	// ScopeAdmin covers /admin/v1.
+	ScopeAdmin Scope = "admin"
+	// ScopeChat covers the chat and messages endpoints.
+	ScopeChat Scope = "chat"
+	// ScopeTools covers search, image and video.
+	ScopeTools Scope = "tools"
+)
+
+// Principal is who a token stands for.
+type Principal struct{ Scopes map[Scope]bool }
+
+// Has reports whether the principal holds sc.
+func (p Principal) Has(sc Scope) bool { return p.Scopes[sc] }
+
+// authenticate resolves a bearer token. With no Authenticate hook the Relay's
+// own token stands for a principal with every scope.
+func (s *server) authenticate(token string) (Principal, bool) {
+	if token == "" {
+		return Principal{}, false
+	}
+	if s.Authenticate != nil {
+		return s.Authenticate(token)
+	}
+	if s.tokenValid(token) {
+		return Principal{Scopes: map[Scope]bool{ScopeAdmin: true, ScopeChat: true, ScopeTools: true}}, true
+	}
+	return Principal{}, false
+}
+
+type principalKey struct{}
+
+// principalOf returns the principal requireToken stored in the request.
+func principalOf(r *http.Request) (Principal, bool) {
+	p, ok := r.Context().Value(principalKey{}).(Principal)
+	return p, ok
+}
+
 func (s *server) requireToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.bearerValid(r) {
-			writeError(w, http.StatusUnauthorized, apiError{Type: "unauthorized", Message: "missing or invalid token"})
-			return
+		tok, ok := bearerToken(r)
+		if ok {
+			var p Principal
+			if p, ok = s.authenticate(tok); ok {
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+				return
+			}
 		}
-		next.ServeHTTP(w, r)
+		writeError(w, http.StatusUnauthorized, apiError{Type: "unauthorized", Message: "missing or invalid token"})
+	})
+}
+
+// requireScope answers 403 insufficient_scope unless the principal that
+// requireToken authenticated holds sc. It must run after requireToken.
+func (s *server) requireScope(sc Scope) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, ok := principalOf(r)
+			if !ok {
+				writeError(w, http.StatusUnauthorized, apiError{Type: "unauthorized", Message: "missing or invalid token"})
+				return
+			}
+			if !p.Has(sc) {
+				writeError(w, http.StatusForbidden, apiError{Type: "insufficient_scope", Message: "the token lacks the " + string(sc) + " scope"})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// adminGroup registers fn's routes behind the token and the admin scope. Every
+// /admin/v1 route (the shallow health check aside) must be registered through
+// it.
+func (s *server) adminGroup(r chi.Router, fn func(chi.Router)) {
+	r.Group(func(r chi.Router) {
+		r.Use(s.requireToken, s.requireScope(ScopeAdmin))
+		fn(r)
 	})
 }
 
@@ -94,10 +194,4 @@ func bearerToken(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return tok, true
-}
-
-// bearerValid reports whether r carries the Relay token as a Bearer token.
-func (s *server) bearerValid(r *http.Request) bool {
-	tok, ok := bearerToken(r)
-	return ok && s.tokenValid(tok)
 }

@@ -25,8 +25,10 @@ const (
 	defaultUsageDays = 7 * 24 * time.Hour
 )
 
-// adminRoutes mounts the authenticated, read-mostly admin API.
+// adminRoutes mounts the admin API. It is called inside adminGroup: the token
+// and the admin scope are already checked.
 func (s *server) adminRoutes(r chi.Router) {
+	s.configRoutes(r)
 	r.Get("/admin/v1/logs", s.adminLogs)
 	r.Get("/admin/v1/logs/{id}", s.adminLog)
 	r.Get("/admin/v1/usage", s.adminUsage)

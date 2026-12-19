@@ -9,7 +9,8 @@ import (
 )
 
 // health is unauthenticated and reveals only status and version, unless
-// deep=true is asked for: that form needs the Bearer token (see deepHealth).
+// deep=true is asked for: that form needs the Bearer token with the admin
+// scope (see deepHealth).
 func (s *server) health(w http.ResponseWriter, r *http.Request) {
 	if q := r.URL.Query().Get("deep"); q != "" {
 		deep, err := strconv.ParseBool(q)
@@ -18,8 +19,14 @@ func (s *server) health(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if deep {
-			if !s.bearerValid(r) {
+			tok, _ := bearerToken(r)
+			p, ok := s.authenticate(tok)
+			if !ok {
 				writeError(w, http.StatusUnauthorized, apiError{Type: "unauthorized", Message: "missing or invalid token"})
+				return
+			}
+			if !p.Has(ScopeAdmin) {
+				writeError(w, http.StatusForbidden, apiError{Type: "insufficient_scope", Message: "the token lacks the admin scope"})
 				return
 			}
 			s.deepHealth(w, r)

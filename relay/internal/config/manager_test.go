@@ -407,3 +407,21 @@ func TestManagerUnchangedUpdateDoesNotApply(t *testing.T) {
 	require.False(t, res.Changed)
 	require.Same(t, before, f.store.Current())
 }
+
+func TestDecodeDocument(t *testing.T) {
+	doc, unknown, err := DecodeDocument([]byte("version = 1\n[[providers]]\nid = \"a\"\ntype = \"fake\"\n"))
+	require.NoError(t, err)
+	require.Empty(t, unknown)
+	require.Equal(t, "a", doc.Providers[0].ID)
+	require.Empty(t, doc.Providers[0].Category, "no defaults applied")
+
+	doc, unknown, err = DecodeDocument([]byte("version = 1\nzeta = 1\n[alpha]\nx = 1\n"))
+	require.NoError(t, err)
+	require.NotNil(t, doc)
+	require.Equal(t, []string{"alpha", "alpha.x", "zeta"}, unknown)
+
+	doc, _, err = DecodeDocument([]byte("version = 1\nkey = \"sk-live-ABCDEFGHIJKLMNOP\n"))
+	require.ErrorIs(t, err, ErrUnreadableDocument)
+	require.Nil(t, doc)
+	require.NotContains(t, err.Error(), "ABCDEFGHIJKLMNOP")
+}

@@ -150,8 +150,13 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	var curToken atomic.Pointer[string]
 	curToken.Store(&token)
 	port := ln.Addr().(*net.TCPAddr).Port
+	startedAt := time.Now().UTC()
 	srv := &http.Server{
-		Handler:           server.New(server.Options{TokenSource: func() string { return *curToken.Load() }, Port: port, Store: cfgStore, Router: rt, Log: log, Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer, Media: mediaStore, Jobs: jobMgr}),
+		Handler: server.New(server.Options{
+			TokenSource: func() string { return *curToken.Load() }, Port: port, Store: cfgStore, Router: rt, Log: log,
+			Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer,
+			Media: mediaStore, Jobs: jobMgr, Config: cfgMgr, StartedAt: startedAt, Mode: "daemon",
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: streaming responses can be long.
 	}
@@ -163,7 +168,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		Token:        token,
 		RelayVersion: version.Version,
 		Mode:         "daemon",
-		StartedAt:    time.Now().UTC(),
+		StartedAt:    startedAt,
 	}
 	// A stale relay.json from a crashed relay is simply overwritten.
 	if err := discovery.Write(o.Dirs.DiscoveryFile(), info); err != nil {

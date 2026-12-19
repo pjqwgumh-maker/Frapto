@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -96,6 +97,24 @@ func (m *Manager) Read() (Snapshot, error) {
 	}
 	snap.Doc = &doc
 	return snap, nil
+}
+
+// DecodeDocument decodes raw as a config file into its document: no defaults
+// and no validation, so that it can be compared with another document or
+// proposed as a change. unknown lists, sorted, the keys this version does not
+// know (the document holds everything else). A file that is not decodable TOML
+// returns an ErrUnreadableDocument whose text never repeats document text.
+func DecodeDocument(raw []byte) (doc *Config, unknown []string, err error) {
+	var c Config
+	md, err := toml.Decode(string(raw), &c)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrUnreadableDocument, decodeError(err))
+	}
+	for _, k := range md.Undecoded() {
+		unknown = append(unknown, k.String())
+	}
+	sort.Strings(unknown)
+	return &c, unknown, nil
 }
 
 // lock takes the apply lock, giving up when ctx is done.
