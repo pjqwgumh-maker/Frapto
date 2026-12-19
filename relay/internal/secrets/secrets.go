@@ -221,3 +221,29 @@ func (r *Resolver) resolveKeychain(ref Ref) (Secret, error) {
 	}
 	return Secret{}, fmt.Errorf("secret %q not found in keychain or secrets file", ref.Name)
 }
+
+// Has reports whether ref looks usable without asking the OS keychain: a
+// keychain name is in the name index (every name Store records is there), an
+// environment variable is set and not empty, a file can be read and is not
+// empty. It is for warnings such as "this reference does not resolve yet"; it
+// never returns a value, and Resolve remains the authority.
+func (r *Resolver) Has(ref Ref) bool {
+	switch ref.Scheme {
+	case "env":
+		return r.getenv(ref.Name) != ""
+	case "file":
+		b, err := os.ReadFile(ref.Name)
+		return err == nil && strings.TrimSpace(string(b)) != ""
+	case "keychain":
+		names, err := r.List()
+		if err != nil {
+			return false
+		}
+		for _, n := range names {
+			if n == ref.Name {
+				return true
+			}
+		}
+	}
+	return false
+}

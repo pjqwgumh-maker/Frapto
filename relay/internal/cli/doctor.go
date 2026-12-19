@@ -17,10 +17,10 @@ import (
 	"github.com/zalando/go-keyring"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/builtin"
-	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/discovery"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/paths"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/probe"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
 )
 
@@ -29,9 +29,8 @@ const (
 	checkWarn = "warn"
 	checkFail = "fail"
 
-	doctorKeyTimeout = 10 * time.Second
-	maxClockSkew     = 30 * time.Second
-	defaultPort      = "127.0.0.1:4141"
+	maxClockSkew = 30 * time.Second
+	defaultPort  = "127.0.0.1:4141"
 )
 
 type check struct {
@@ -107,58 +106,63 @@ func runDoctor(ctx context.Context, d paths.Dirs) []check {
 	return out
 }
 
+// checkProviderKeys checks every provider through the shared probe
+// (internal/probe), the same one the Admin API's :test endpoints use. A chat
+// provider is asked for its models with each of its keys; a search, image or
+// video provider only has its keys resolved, because tool APIs bill per call
+// and have no free "list models" probe.
 func checkProviderKeys(ctx context.Context, d paths.Dirs, cfg *config.Config) []check {
-	reg := builtin.NewRegistry(cfg.Policy)
 	res := &secrets.Resolver{SecretsFile: d.SecretsFile()}
+	pr := probe.NewProber(builtin.NewRegistry(cfg.Policy), res)
 	var out []check
 	for i := range cfg.Providers {
-		p := &cfg.Providers[i]
-		name := "provider " + p.ID
-		if p.Category != "" && p.Category != "chat" {
-			out = append(out, checkToolProviderKeys(res, p))
-			continue
-		}
-		a, ok := reg.For(p.Type)
-		lister, canList := a.(chat.ModelLister)
-		if !ok || !canList {
-			out = append(out, check{name, checkWarn, "cannot check (adapter does not list models)"})
-			continue
-		}
-		var key secrets.Secret
-		if len(p.Keys) > 0 {
-			ref, err := secrets.ParseRef(p.Keys[0])
-			if err != nil {
-				out = append(out, check{name, checkFail, "invalid key reference"})
-				continue
-			}
-			if key, err = res.Resolve(ref); err != nil {
-				out = append(out, check{name, checkFail, "key " + ref.Name + " not found"})
-				continue
-			}
-		}
-		rp, err := chat.ResolveHeaders(res, p)
-		if err != nil {
-			out = append(out, check{name, checkFail, "a header secret could not be resolved"})
-			continue
-		}
-		cctx, cancel := context.WithTimeout(ctx, doctorKeyTimeout)
-		models, err := lister.ListModels(cctx, rp, key)
-		cancel()
-		if err != nil {
-			detail := "unreachable"
-			var ue *chat.UpstreamError
-			if errors.As(err, &ue) {
-				detail = string(ue.Class)
-				if ue.Status != 0 {
-					detail += fmt.Sprintf(" (HTTP %d)", ue.Status)
-				}
-			}
-			out = append(out, check{name, checkFail, detail})
-			continue
-		}
-		out = append(out, check{name, checkOK, fmt.Sprintf("%d models", len(models))})
+		out = append(out, checkProvider(ctx, pr, &cfg.Providers[i]))
 	}
 	return out
+}
+
+// checkProvider turns one provider's probe into a doctor check. Details name a
+// class and a status, never a message, URL or value.
+func checkProvider(ctx context.Context, pr *probe.Prober, p *config.Provider) check {
+	name := "provider " + p.ID
+	tool := p.Category != "" && p.Category != "chat"
+	if tool && len(p.Keys) == 0 {
+		if p.Type == "fake" {
+			return check{name, checkOK, "no key needed"}
+		}
+		return check{name, checkWarn, "no key configured"}
+	}
+	r, err := pr.Provider(ctx, p)
+	if err != nil {
+		return check{name, checkFail, "unreachable"}
+	}
+	if !tool && r.Kind == probe.KindResolveOnly {
+		return check{name, checkWarn, "cannot check (adapter does not list models)"}
+	}
+	for _, k := range r.Keys {
+		switch k.Class {
+		case probe.ClassKeyInvalid:
+			return check{name, checkFail, "invalid key reference"}
+		case probe.ClassKeyUnavailable:
+			return check{name, checkFail, "key " + k.Name + " not found"}
+		}
+	}
+	if r.Class == probe.ClassHeaderUnavailable {
+		return check{name, checkFail, "a header secret could not be resolved"}
+	}
+	for _, k := range r.Keys {
+		if !k.OK {
+			detail := k.Class
+			if k.Status != 0 {
+				detail += fmt.Sprintf(" (HTTP %d)", k.Status)
+			}
+			return check{name, checkFail, detail}
+		}
+	}
+	if tool {
+		return check{name, checkOK, fmt.Sprintf("%d key(s) resolve (the provider is not contacted)", len(p.Keys))}
+	}
+	return check{name, checkOK, fmt.Sprintf("%d models", r.Models)}
 }
 
 // checkChatDailyCaps warns for each chat route target that sets max_daily_usd:
@@ -171,29 +175,6 @@ func checkChatDailyCaps(cfg *config.Config) []check {
 		out = append(out, check{"route " + c.Route + " target " + c.Target, checkWarn, config.ChatDailyCapWarning})
 	}
 	return out
-}
-
-// checkToolProviderKeys checks that a search, image or video provider's keys
-// resolve. It never contacts the upstream: tool APIs bill per call and have no
-// free "list models" probe.
-func checkToolProviderKeys(res *secrets.Resolver, p *config.Provider) check {
-	name := "provider " + p.ID
-	if len(p.Keys) == 0 {
-		if p.Type == "fake" {
-			return check{name, checkOK, "no key needed"}
-		}
-		return check{name, checkWarn, "no key configured"}
-	}
-	for _, k := range p.Keys {
-		ref, err := secrets.ParseRef(k)
-		if err != nil {
-			return check{name, checkFail, "invalid key reference"}
-		}
-		if _, err := res.Resolve(ref); err != nil {
-			return check{name, checkFail, "key " + ref.Name + " not found"}
-		}
-	}
-	return check{name, checkOK, fmt.Sprintf("%d key(s) resolve (the provider is not contacted)", len(p.Keys))}
 }
 
 // checkClock compares the relay's Date header from deep health with local time.

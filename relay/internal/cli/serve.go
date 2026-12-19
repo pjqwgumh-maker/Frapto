@@ -29,6 +29,7 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/jobs"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/media"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/paths"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/probe"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/server"
@@ -155,7 +156,8 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		Handler: server.New(server.Options{
 			TokenSource: func() string { return *curToken.Load() }, Port: port, Store: cfgStore, Router: rt, Log: log,
 			Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer,
-			Media: mediaStore, Jobs: jobMgr, Config: cfgMgr, StartedAt: startedAt, Mode: "daemon",
+			Media: mediaStore, Jobs: jobMgr, Config: cfgMgr, Probe: probe.NewProber(reg, resolver), Secrets: resolver,
+			StartedAt: startedAt, Mode: "daemon",
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: streaming responses can be long.

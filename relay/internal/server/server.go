@@ -19,7 +19,9 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/jobs"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/media"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/probe"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
 )
 
@@ -64,6 +66,11 @@ type Options struct {
 	// means the Relay's own token (Token / TokenSource), which holds every
 	// scope (spec §4.4: client keys, with narrower scopes, come later).
 	Authenticate func(token string) (Principal, bool)
+	// Probe runs the connectivity checks behind the :test endpoints (nil
+	// answers 503 not_available). Secrets resolves key references to warn
+	// about ones that do not resolve yet (nil: no such warning).
+	Probe   *probe.Prober
+	Secrets *secrets.Resolver
 	// StartedAt and Mode ("daemon", "embedded") describe this Relay process
 	// for the status the admin API reports.
 	StartedAt time.Time

@@ -185,3 +185,29 @@ func TestSecretMarshalAndSlogMasked(t *testing.T) {
 	require.NotContains(t, buf.String(), val)
 	require.Contains(t, buf.String(), "gsk-…cdef")
 }
+
+func TestHasDoesNotResolveKeychainValues(t *testing.T) {
+	keyring.MockInit()
+	dir := t.TempDir()
+	r := &Resolver{SecretsFile: filepath.Join(dir, "secrets.toml"), Env: func(k string) string {
+		if k == "SET" {
+			return "v"
+		}
+		return ""
+	}}
+	require.True(t, r.Has(Ref{"env", "SET"}))
+	require.False(t, r.Has(Ref{"env", "UNSET"}))
+
+	require.False(t, r.Has(Ref{"keychain", "groq"}))
+	_, err := r.Store("groq", "gsk-value")
+	require.NoError(t, err)
+	require.True(t, r.Has(Ref{"keychain", "groq"}), "a name in the index counts")
+	require.False(t, r.Has(Ref{"keychain", "other"}))
+
+	f := filepath.Join(dir, "key.txt")
+	require.False(t, r.Has(Ref{"file", f}))
+	require.NoError(t, os.WriteFile(f, []byte("  \n"), 0o600))
+	require.False(t, r.Has(Ref{"file", f}), "an empty file does not resolve")
+	require.NoError(t, os.WriteFile(f, []byte("value\n"), 0o600))
+	require.True(t, r.Has(Ref{"file", f}))
+}

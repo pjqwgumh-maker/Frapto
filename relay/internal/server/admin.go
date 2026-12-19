@@ -29,6 +29,7 @@ const (
 // and the admin scope are already checked.
 func (s *server) adminRoutes(r chi.Router) {
 	s.configRoutes(r)
+	s.providerRoutes(r)
 	r.Get("/admin/v1/logs", s.adminLogs)
 	r.Get("/admin/v1/logs/{id}", s.adminLog)
 	r.Get("/admin/v1/usage", s.adminUsage)
