@@ -43,6 +43,8 @@ type Provider struct {
 type FakeSpec struct {
 	Script []string `toml:"script,omitempty"`
 	Models []string `toml:"models,omitempty"`
+	// PollScript scripts video polls: queued, running:<0..1>, succeeded, failed, 500.
+	PollScript []string `toml:"poll_script,omitempty"`
 }
 
 // Route is an ordered fallback chain.

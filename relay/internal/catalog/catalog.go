@@ -31,6 +31,15 @@ type ModelInfo struct {
 // Catalog maps provider type → model ID (or ID prefix) → ModelInfo.
 type Catalog struct {
 	models map[string]map[string]ModelInfo
+	tools  map[string]map[string]ToolPrice
+}
+
+// ToolPrice is the price of a search, image or video model in USD. Unused
+// fields are zero.
+type ToolPrice struct {
+	PerRequest     float64 `json:"per_request"`
+	PerImage       float64 `json:"per_image"`
+	PerVideoSecond float64 `json:"per_video_second"`
 }
 
 // FromJSON parses a catalog document. Top-level keys starting with "_" are
@@ -40,9 +49,26 @@ func FromJSON(b []byte) (*Catalog, error) {
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return nil, fmt.Errorf("parse catalog: %w", err)
 	}
-	c := &Catalog{models: map[string]map[string]ModelInfo{}}
+	c := &Catalog{models: map[string]map[string]ModelInfo{}, tools: map[string]map[string]ToolPrice{}}
 	for pt, v := range raw {
 		if strings.HasPrefix(pt, "_") {
+			continue
+		}
+		if pt == "tools" {
+			var ts map[string]json.RawMessage
+			if err := json.Unmarshal(v, &ts); err != nil {
+				return nil, fmt.Errorf("parse catalog tools: %w", err)
+			}
+			for tp, tv := range ts {
+				if tp == "as_of" {
+					continue
+				}
+				var ps map[string]ToolPrice
+				if err := json.Unmarshal(tv, &ps); err != nil {
+					return nil, fmt.Errorf("parse catalog tools %q: %w", tp, err)
+				}
+				c.tools[tp] = ps
+			}
 			continue
 		}
 		var ms map[string]ModelInfo
@@ -92,6 +118,30 @@ func (c *Catalog) Lookup(providerType, model string) (ModelInfo, bool) {
 		}
 	}
 	return best, found
+}
+
+// ToolPrice finds the price of model for a search, image or video provider
+// type: an exact model, else the longest model ID that is a version prefix of
+// it, else the type's "*" entry. A nil Catalog knows nothing.
+func (c *Catalog) ToolPrice(providerType, model string) (ToolPrice, bool) {
+	if c == nil {
+		return ToolPrice{}, false
+	}
+	ps := c.tools[providerType]
+	if p, ok := ps[model]; ok {
+		return p, true
+	}
+	best, bestLen, found := ToolPrice{}, -1, false
+	for id, p := range ps {
+		if id != "*" && prefixMatch(model, id) && len(id) > bestLen {
+			best, bestLen, found = p, len(id), true
+		}
+	}
+	if found {
+		return best, true
+	}
+	p, ok := ps["*"]
+	return p, ok
 }
 
 // CostUSD is the price of in prompt and out completion tokens.

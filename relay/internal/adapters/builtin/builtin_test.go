@@ -28,3 +28,13 @@ func TestRegistryHasBuiltins(t *testing.T) {
 	require.True(t, ok)
 	require.IsType(t, &fake.Adapter{}, f)
 }
+
+func TestNewToolRegistryHasFakes(t *testing.T) {
+	r := NewToolRegistry(config.Policy{})
+	_, ok := r.Search("fake")
+	require.True(t, ok)
+	_, ok = r.Image("fake")
+	require.True(t, ok)
+	_, ok = r.Video("fake")
+	require.True(t, ok)
+}

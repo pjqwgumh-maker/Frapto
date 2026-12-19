@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/ir"
 )
 
@@ -87,4 +88,40 @@ func TestLookupPrefixNeedsSeparator(t *testing.T) {
 	m, ok = c.Lookup("openai-compat", "gpt-4@latest")
 	require.True(t, ok)
 	require.Equal(t, "gpt-4", m.ID)
+}
+
+func TestToolPriceLookup(t *testing.T) {
+	c := Embedded()
+	p, ok := c.ToolPrice("fake", "anything")
+	require.True(t, ok)
+	require.InDelta(t, 0.001, p.PerRequest, 1e-9)
+	require.InDelta(t, 0.01, p.PerImage, 1e-9)
+	require.InDelta(t, 0.10, p.PerVideoSecond, 1e-9)
+	_, ok = c.ToolPrice("openai-image", "no-such-model")
+	require.False(t, ok)
+	_, ok = c.ToolPrice("nope", "x")
+	require.False(t, ok)
+	p, ok = c.ToolPrice("openai-image", "gpt-image-1")
+	require.True(t, ok)
+	require.Positive(t, p.PerImage)
+	var nilCat *Catalog
+	_, ok = nilCat.ToolPrice("fake", "x")
+	require.False(t, ok)
+}
+
+func TestCatalogHasToolPricesForEveryToolType(t *testing.T) {
+	c := Embedded()
+	field := map[string]func(ToolPrice) float64{
+		"search": func(p ToolPrice) float64 { return p.PerRequest },
+		"image":  func(p ToolPrice) float64 { return p.PerImage },
+		"video":  func(p ToolPrice) float64 { return p.PerVideoSecond },
+	}
+	for _, typ := range []string{"tavily", "brave", "serper", "openai-image", "bfl", "stability", "imagen", "luma", "veo"} {
+		cat, ok := config.CategoryOf(typ)
+		require.True(t, ok, typ)
+		require.NotEmpty(t, c.tools[typ], typ)
+		for id, p := range c.tools[typ] {
+			require.Positive(t, field[cat](p), typ+"/"+id)
+		}
+	}
 }

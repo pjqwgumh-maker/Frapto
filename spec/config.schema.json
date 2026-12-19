@@ -76,6 +76,12 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "poll_script": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "additionalProperties": false,

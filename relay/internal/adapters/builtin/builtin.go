@@ -9,6 +9,8 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/fake"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/gemini"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/openaicompat"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool"
+	toolfake "github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/fake"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 )
 
@@ -19,5 +21,15 @@ func NewRegistry(p config.Policy) *chat.Registry {
 	r.Register(anthropic.ProviderType, anthropic.New(p))
 	r.Register(gemini.ProviderType, gemini.New(p))
 	r.Register(fake.ProviderType, fake.New(p))
+	return r
+}
+
+// NewToolRegistry returns a registry holding every builtin search, image and
+// video adapter. The policy is reserved for adapters that need it.
+func NewToolRegistry(_ config.Policy) *tool.Registry {
+	r := tool.NewRegistry()
+	r.RegisterSearch(toolfake.ProviderType, toolfake.NewSearch())
+	r.RegisterImage(toolfake.ProviderType, toolfake.NewImage())
+	r.RegisterVideo(toolfake.ProviderType, toolfake.NewVideo())
 	return r
 }
