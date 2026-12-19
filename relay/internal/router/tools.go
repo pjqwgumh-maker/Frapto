@@ -114,7 +114,7 @@ func ResolveTool(c *config.Config, category, spec string) (Resolution, error) {
 		if p.Category != category {
 			return Resolution{}, ErrCategoryMismatch
 		}
-		return Resolution{Targets: []config.Target{{Provider: spec}}}, nil
+		return Resolution{Targets: []config.Target{withRouteDailyCap(c, category, config.Target{Provider: spec})}}, nil
 	}
 	if pid == "" || m == "" {
 		return Resolution{}, ErrUnknownModel
@@ -126,7 +126,25 @@ func ResolveTool(c *config.Config, category, spec string) (Resolution, error) {
 	if p.Category != category {
 		return Resolution{}, ErrCategoryMismatch
 	}
-	return Resolution{Targets: []config.Target{{Model: spec}}}, nil
+	return Resolution{Targets: []config.Target{withRouteDailyCap(c, category, config.Target{Model: spec})}}, nil
+}
+
+// withRouteDailyCap gives a direct (route-less) target the smallest positive
+// max_daily_usd of any route target of the same category with the same
+// provider and model, so a direct request cannot bypass a route's daily cap.
+func withRouteDailyCap(c *config.Config, category string, t config.Target) config.Target {
+	for _, rt := range c.Routes {
+		if rt.Category != category {
+			continue
+		}
+		for _, rtt := range rt.Targets {
+			if rtt.Provider == t.Provider && rtt.Model == t.Model && rtt.MaxDailyUSD > 0 &&
+				(t.MaxDailyUSD == 0 || rtt.MaxDailyUSD < t.MaxDailyUSD) {
+				t.MaxDailyUSD = rtt.MaxDailyUSD
+			}
+		}
+	}
+	return t
 }
 
 type toolDeps struct {

@@ -415,3 +415,44 @@ type imageFunc func(context.Context, chat.Target, secrets.Secret, tool.ImageRequ
 func (f imageFunc) Generate(ctx context.Context, t chat.Target, k secrets.Secret, r tool.ImageRequest) (*tool.ImageResponse, error) {
 	return f(ctx, t, k, r)
 }
+
+// A direct provider/model spec binds the smallest positive max_daily_usd of
+// any route target for the same provider and model (same category).
+func TestResolveToolDirectSpecInheritsRouteDailyCap(t *testing.T) {
+	e := newToolEnv(t, nil, func(c *config.Config) {
+		c.Routes[2].Targets[0].MaxDailyUSD = 5 // img: i1/m
+		c.Routes = append(c.Routes,
+			config.Route{Name: "img2", Category: "image", Targets: []config.Target{{Model: "i1/m", MaxDailyUSD: 2}, {Model: "i2/m"}}},
+			config.Route{Name: "img3", Category: "image", Targets: []config.Target{{Model: "i1/m"}}}, // no cap: ignored
+		)
+	})
+	c := e.r.store.Current()
+	res, err := ResolveTool(c, "image", "i1/m")
+	require.NoError(t, err)
+	require.Equal(t, []config.Target{{Model: "i1/m", MaxDailyUSD: 2}}, res.Targets)
+	res, err = ResolveTool(c, "image", "i2/m")
+	require.NoError(t, err)
+	require.Equal(t, []config.Target{{Model: "i2/m"}}, res.Targets, "no capped route target for i2/m")
+	// a bare provider spec binds the cap of provider-only route targets
+	c2 := &config.Config{Routes: []config.Route{{Name: "r", Category: "search", Targets: []config.Target{{Provider: "s1", MaxDailyUSD: 3}, {Provider: "s1", MaxDailyUSD: 1}}}},
+		Providers: []config.Provider{{ID: "s1", Type: "fake", Category: "search"}}}
+	res, err = ResolveTool(c2, "search", "s1")
+	require.NoError(t, err)
+	require.Equal(t, []config.Target{{Provider: "s1", MaxDailyUSD: 1}}, res.Targets)
+}
+
+func TestDirectSpecRespectsRouteDailyCap(t *testing.T) {
+	e := newToolEnv(t, nil, func(c *config.Config) {
+		c.Routes[2].Targets[0].MaxDailyUSD = 0.0000001 // img route: i1/m can never afford an image
+	})
+	_, err := e.r.Image(context.Background(), "i1/m", tool.ImageRequest{Prompt: "p", N: 1, Size: "1024x1024"}, 0)
+	var cr *CostRefusedError
+	require.ErrorAs(t, err, &cr)
+	require.Equal(t, cost.DailyBudgetExceeded, cr.Reason)
+	require.Equal(t, 0, e.image.Calls("i1"))
+	// a direct spec with no capped route target is not capped
+	res, err := e.r.Image(context.Background(), "i2/m", tool.ImageRequest{Prompt: "p", N: 1, Size: "1024x1024"}, 0)
+	require.NoError(t, err)
+	require.Equal(t, "i2/m", res.Target)
+	res.Reservation.Release()
+}

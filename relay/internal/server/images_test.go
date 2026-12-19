@@ -231,3 +231,16 @@ func TestImagesZeroImagesIsUpstreamError(t *testing.T) {
 	require.Zero(t, spent)
 	require.Zero(t, e.mediaFiles())
 }
+
+func TestImageDirectSpecRespectsRouteDailyCap402(t *testing.T) {
+	e := newToolsEnv(t, nil, func(c *config.Config) {
+		for i := range c.Routes {
+			if c.Routes[i].Name == "img" {
+				c.Routes[i].Targets[0].MaxDailyUSD = 0.0000001
+			}
+		}
+	})
+	resp := postJSON(t, e.env, "/v1/images/generations", `{"model":"i1/m","prompt":"p"}`)
+	require.Equal(t, 402, resp.StatusCode)
+	require.Equal(t, "daily_budget_exceeded", errType(t, resp))
+}
