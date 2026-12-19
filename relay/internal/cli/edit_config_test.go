@@ -6,22 +6,37 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/require"
+
+	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 )
 
-func TestEditConfigRejectedChangeMessageAndBackup(t *testing.T) {
+func TestEditConfigRejectedChangeLeavesConfigAndBackupAlone(t *testing.T) {
 	d := home(t)
 	before, err := os.ReadFile(d.ConfigFile())
 	require.NoError(t, err)
 	out, err := run(t, "", "provider", "add", "fake", "--id", "a") // duplicate id
 	require.ErrorContains(t, err, "change rejected, config left unchanged:")
 	require.ErrorContains(t, err, "duplicate provider id")
-	require.Contains(t, out, "comments in config.toml are not preserved")
+	require.NotContains(t, out, "comments in config.toml are not preserved", "nothing was rewritten")
 	after, err := os.ReadFile(d.ConfigFile())
 	require.NoError(t, err)
 	require.Equal(t, string(before), string(after))
+	require.NoFileExists(t, d.ConfigFile()+".bak")
+
+	// With a backup already in place, a rejected edit leaves it as it was.
+	_, err = run(t, "", "provider", "add", "fake", "--id", "zz1")
+	require.NoError(t, err)
+	bak, err := os.ReadFile(d.ConfigFile() + ".bak")
+	require.NoError(t, err)
+	_, err = run(t, "", "provider", "add", "fake", "--id", "a")
+	require.ErrorContains(t, err, "change rejected")
+	bak2, err := os.ReadFile(d.ConfigFile() + ".bak")
+	require.NoError(t, err)
+	require.Equal(t, string(bak), string(bak2))
 }
 
 func TestEditConfigLockedMessage(t *testing.T) {
@@ -31,6 +46,9 @@ func TestEditConfigLockedMessage(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	defer func() { _ = fl.Unlock() }()
+	old := config.LockWait
+	config.LockWait = 150 * time.Millisecond
+	t.Cleanup(func() { config.LockWait = old })
 	before, err := os.ReadFile(d.ConfigFile())
 	require.NoError(t, err)
 	_, err = run(t, "", "provider", "add", "fake", "--id", "zz")

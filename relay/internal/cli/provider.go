@@ -19,25 +19,19 @@ import (
 
 // editConfig applies fn to the config file with config.EditFile: under
 // config.lock, validated before anything is written, replaced atomically. A
-// rejected change leaves the config unchanged. A running relay picks the change
-// up through hot reload. Re-encoding drops comments and reorders keys, so the
-// original is kept as config.toml.bak (0600) and a notice is printed to notice.
+// rejected change leaves the config and its backup unchanged. A running relay
+// picks the change up through hot reload. Re-encoding drops comments and
+// reorders keys, so the original is kept as config.toml.bak (0600) and a notice
+// is printed to notice.
 func editConfig(ctx context.Context, d paths.Dirs, notice io.Writer, fn func(c *config.Config) error) error {
 	if err := d.Ensure(); err != nil {
 		return err
 	}
 	path := d.ConfigFile()
-	res, err := config.EditFile(ctx, path, "", fn)
+	res, err := config.EditFile(ctx, path, config.NoPrecondition, fn)
 	var verr *config.ValidationError
 	switch {
 	case errors.As(err, &verr):
-		// The CLI has always left the rejected edit's original in config.toml.bak.
-		if res.Before != nil {
-			if berr := writeFileAtomic(path+".bak", res.Before); berr != nil {
-				return fmt.Errorf("back up config: %w", berr)
-			}
-			noteBackup(notice, path)
-		}
 		return fmt.Errorf("change rejected, config left unchanged:\n%w", err)
 	case errors.Is(err, config.ErrLocked):
 		return fmt.Errorf("lock config: %w", err)
@@ -45,13 +39,9 @@ func editConfig(ctx context.Context, d paths.Dirs, notice io.Writer, fn func(c *
 		return err
 	}
 	if res.Changed && res.Before != nil {
-		noteBackup(notice, path)
+		_, _ = fmt.Fprintf(notice, "note: comments in config.toml are not preserved; the previous file is saved as %s.bak\n", path)
 	}
 	return nil
-}
-
-func noteBackup(w io.Writer, path string) {
-	_, _ = fmt.Fprintf(w, "note: comments in config.toml are not preserved; the previous file is saved as %s.bak\n", path)
 }
 
 // writeFileAtomic writes data to path (mode 0600) via a temp file and rename.

@@ -37,6 +37,10 @@ func walkFields(t *testing.T, ty reflect.Type, path string, seen map[reflect.Typ
 		tn, jn := tagName(f.Tag, "toml"), tagName(f.Tag, "json")
 		require.NotEmpty(t, tn, "%s: toml tag missing", where)
 		require.Equal(t, tn, jn, "%s: json tag must equal toml tag", where)
+		if f.Type.Kind() == reflect.Struct {
+			_, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+			require.Contains(t, strings.Split(opts, ","), "omitzero", "%s: struct-typed fields need omitzero", where)
+		}
 		walkFields(t, f.Type, where, seen)
 	}
 }
@@ -139,7 +143,7 @@ func TestSchemaUnchangedByJSONTags(t *testing.T) {
 func TestAllowedOriginsValidation(t *testing.T) {
 	good := []string{
 		`["http://localhost:1420"]`, `["tauri://localhost"]`, `["http://tauri.localhost"]`,
-		`["https://app.example.com", "http://127.0.0.1:5173"]`,
+		`["https://app.example.com", "http://127.0.0.1:5173"]`, `["http://a:65535"]`, `["http://a:1"]`,
 	}
 	for _, v := range good {
 		_, err := Parse([]byte("[server]\nallowed_origins = " + v + "\n"))
@@ -148,7 +152,7 @@ func TestAllowedOriginsValidation(t *testing.T) {
 	bad := []string{
 		`["*"]`, `["http://a/b"]`, `["ftp://x"]`, `["http://localhost:1420/"]`, `["http://*.example.com"]`,
 		`["localhost:1420"]`, `["http://"]`, `["http://a?x=1"]`, `["http://a#f"]`, `["http://u@a"]`, `[""]`,
-		`["HTTP://a"]`, `["http://a:b"]`,
+		`["HTTP://a"]`, `["http://a:b"]`, `["http://a:0"]`, `["http://a:70000"]`, `["http://a:"]`, `["http://A.example"]`,
 	}
 	for _, v := range bad {
 		_, err := Parse([]byte("[server]\nallowed_origins = " + v + "\n"))

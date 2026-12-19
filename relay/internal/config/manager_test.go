@@ -322,3 +322,88 @@ func TestManagerConcurrentUpdatesAndReloads(t *testing.T) {
 	}
 	require.Equal(t, ETagOf([]byte(readFile(t, f.path))), f.mgr.ActiveETag())
 }
+
+func TestManagerHookMayReadAndQueryETag(t *testing.T) {
+	f := newManagerFixture(t, baseConfig)
+	var gotETag string
+	var gotSnap Snapshot
+	var readErr error
+	f.mgr.OnReload(func(ev ReloadEvent) {
+		gotETag = f.mgr.ActiveETag()
+		gotSnap, readErr = f.mgr.Read()
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := f.mgr.Update(context.Background(), "", addFake("extra"))
+		require.NoError(t, err)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a hook calling Read / ActiveETag deadlocked the Manager")
+	}
+	require.NoError(t, readErr)
+	require.Equal(t, gotSnap.ETag, gotETag)
+	require.Equal(t, f.mgr.ActiveETag(), gotETag)
+}
+
+func TestManagerWriterWaitingOnTheApplyLockHonoursCancel(t *testing.T) {
+	f := newManagerFixture(t, baseConfig)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.mgr.OnReload(func(ReloadEvent) {
+		once.Do(func() { close(entered) })
+		<-release
+	})
+	first := make(chan error, 1)
+	go func() {
+		_, err := f.mgr.Update(context.Background(), "", addFake("one"))
+		first <- err
+	}()
+	<-entered // the first writer is inside its hook, holding the apply lock
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := f.mgr.Update(ctx, "", addFake("two"))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 2*time.Second)
+	_, err = f.mgr.ReplaceRaw(ctx, "", []byte(newRouteConfig))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	close(release)
+	require.NoError(t, <-first)
+	cur, err := Load(f.path)
+	require.NoError(t, err)
+	_, ok := cur.Provider("two")
+	require.False(t, ok, "the cancelled writer must not have written")
+}
+
+func TestManagerRunAppliesAnEditMadeBeforeTheWatcherStarted(t *testing.T) {
+	f := newManagerFixture(t, baseConfig)
+	require.NoError(t, os.WriteFile(f.path, []byte(newRouteConfig), 0o600))
+	f.run(t) // run returns the control once the watcher is ready and the catch-up reload has run
+	_, ok := f.store.Current().Route("new")
+	require.True(t, ok)
+	require.Equal(t, 1, f.log.count())
+	require.Equal(t, "file", f.log.all()[0].Source)
+}
+
+func TestManagerUnchangedUpdateDoesNotApply(t *testing.T) {
+	f := newManagerFixture(t, baseConfig)
+	before := f.store.Current()
+	require.NoError(t, os.WriteFile(f.path, []byte(newRouteConfig), 0o600)) // pending hand edit
+	snap, err := f.mgr.Read()
+	require.NoError(t, err)
+	res, err := f.mgr.Update(context.Background(), snap.ETag, func(*Config) error { return nil })
+	require.NoError(t, err)
+	require.False(t, res.Changed)
+	require.Same(t, before, f.store.Current(), "a no-op Update leaves applying to the watcher")
+	require.Zero(t, f.log.count())
+
+	res, err = f.mgr.ReplaceRaw(context.Background(), snap.ETag, snap.Raw)
+	require.NoError(t, err)
+	require.False(t, res.Changed)
+	require.Same(t, before, f.store.Current())
+}

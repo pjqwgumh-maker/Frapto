@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,9 +21,15 @@ import (
 	"github.com/gofrs/flock"
 )
 
-// lockWait is how long a writer waits for config.lock before giving up. It is
-// a variable only so that tests need not wait the full five seconds.
-var lockWait = 5 * time.Second
+// LockWait is how long a writer waits for config.lock before giving up with
+// ErrLocked. It is a variable only so that tests can shorten it; production
+// code must not change it.
+var LockWait = 5 * time.Second
+
+// NoPrecondition is the ifMatch value that skips the If-Match check. The CLI
+// uses it. The HTTP layer must never pass it on a client's behalf: it has to
+// reject an empty or absent If-Match (428) before calling the Manager.
+const NoPrecondition = ""
 
 var (
 	// ErrPreconditionFailed means the file no longer has the content the caller
@@ -32,7 +39,11 @@ var (
 	ErrLocked = errors.New("another process holds config.lock")
 	// ErrUnknownKeys means the file has keys this version does not know, so a
 	// decode and re-encode would silently delete them.
-	ErrUnknownKeys = errors.New("config has keys this version does not know; a rewrite would drop them")
+	ErrUnknownKeys = errors.New("config has keys this version does not know; a rewrite would drop them (remove or fix them in config.toml, then retry)")
+	// ErrUnreadableDocument means the file on disk cannot be decoded (TOML
+	// syntax error or a value of the wrong type), so it cannot be edited as a
+	// document. It is distinct from ErrUnknownKeys.
+	ErrUnreadableDocument = errors.New("config file cannot be decoded")
 )
 
 // ValidationError wraps the joined validation problems of a rejected change.
@@ -51,8 +62,7 @@ func ETagOf(raw []byte) string {
 
 // EditResult describes an edit. Before is the file as it was (nil if it did not
 // exist) and After is the file as it is now; they are the same bytes when
-// Changed is false. ETag is the tag of After. On a ValidationError only Before
-// is set, so a caller can keep the rejected edit's original.
+// Changed is false. ETag is the tag of After. It is the zero value on error.
 type EditResult struct {
 	Before, After []byte
 	ETag          string
@@ -62,11 +72,12 @@ type EditResult struct {
 // EditFile applies fn to the config file at path.
 //
 // It takes config.lock (shared with the CLI), reads the file, checks ifMatch
-// (empty means unconditional), decodes without defaults and runs fn. If fn
+// (NoPrecondition skips the check), decodes without defaults and runs fn. If fn
 // changed nothing the file is left alone. Otherwise the result is re-encoded,
 // validated, and only then written: the previous file is kept as
 // path+".bak" and the new one is written via a temp file and rename. An
-// invalid change, a failed fn or a stale ifMatch leaves every file untouched.
+// invalid change, a failed fn or a stale ifMatch leaves every file untouched
+// (the backup included).
 // Re-encoding drops comments and reorders keys.
 func EditFile(ctx context.Context, path, ifMatch string, fn func(doc *Config) error) (EditResult, error) {
 	var res EditResult
@@ -83,7 +94,7 @@ func EditFile(ctx context.Context, path, ifMatch string, fn func(doc *Config) er
 		var doc Config
 		md, err := toml.Decode(string(orig), &doc)
 		if err != nil {
-			return decodeError(err)
+			return fmt.Errorf("%w: %w", ErrUnreadableDocument, decodeError(err))
 		}
 		if keys := md.Undecoded(); len(keys) > 0 {
 			names := make([]string, len(keys))
@@ -120,10 +131,6 @@ func EditFile(ctx context.Context, path, ifMatch string, fn func(doc *Config) er
 		return nil
 	})
 	if err != nil {
-		var verr *ValidationError
-		if errors.As(err, &verr) {
-			return EditResult{Before: res.Before}, err
-		}
 		return EditResult{}, err
 	}
 	return res, nil
@@ -156,10 +163,6 @@ func WriteRawFile(ctx context.Context, path, ifMatch string, raw []byte) (EditRe
 		return nil
 	})
 	if err != nil {
-		var verr *ValidationError
-		if errors.As(err, &verr) {
-			return EditResult{Before: res.Before}, err
-		}
 		return EditResult{}, err
 	}
 	return res, nil
@@ -186,15 +189,15 @@ func withLock(ctx context.Context, path string, body func() error) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create config directory: %w", err)
 	}
-	lockCtx, cancel := context.WithTimeout(ctx, lockWait)
+	lockCtx, cancel := context.WithTimeout(ctx, LockWait)
 	defer cancel()
 	fl := flock.New(filepath.Join(dir, "config.lock"))
 	ok, err := fl.TryLockContext(lockCtx, 50*time.Millisecond)
-	if err != nil || !ok {
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
-		return ErrLocked
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), err == nil && !ok:
+		return ErrLocked // the wait ran out
+	case err != nil:
+		return fmt.Errorf("lock config: %w", err) // cancelled, or the lock file is unusable
 	}
 	defer func() { _ = fl.Unlock() }()
 	return body()
@@ -220,27 +223,43 @@ func encode(c *Config) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// commit keeps orig (if any) as path+".bak" and then replaces path with data.
+// commit replaces path with data and keeps orig (if any) as path+".bak". The
+// new file is staged first and the backup written before the rename, so a
+// failure at any step leaves the old config and the old backup in place.
 func commit(path string, orig, data []byte) error {
+	staged, err := stageFile(filepath.Dir(path), data)
+	if err != nil {
+		return err
+	}
 	if orig != nil {
 		if err := atomicWrite(path+".bak", orig); err != nil {
+			_ = os.Remove(staged)
 			return fmt.Errorf("back up config: %w", err)
 		}
 	}
-	return atomicWrite(path, data)
+	return replaceFile(staged, path)
 }
 
 // atomicWrite replaces path with data: a 0600 temp file in the same directory
 // is written and synced, renamed over path, and the directory is synced (not
 // on Windows, which cannot sync a directory) so the rename survives a crash.
 func atomicWrite(path string, data []byte) error {
-	dir := filepath.Dir(path)
+	staged, err := stageFile(filepath.Dir(path), data)
+	if err != nil {
+		return err
+	}
+	return replaceFile(staged, path)
+}
+
+// stageFile writes data to a new 0600 temp file in dir, synced, and returns its
+// name. On error nothing is left behind.
+func stageFile(dir string, data []byte) (string, error) {
 	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
 	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
+		return "", fmt.Errorf("create temp file: %w", err)
 	}
 	name := tmp.Name()
-	fail := func(e error) error { _ = tmp.Close(); _ = os.Remove(name); return e }
+	fail := func(e error) (string, error) { _ = tmp.Close(); _ = os.Remove(name); return "", e }
 	if err := tmp.Chmod(0o600); err != nil {
 		return fail(fmt.Errorf("chmod temp file: %w", err))
 	}
@@ -252,20 +271,26 @@ func atomicWrite(path string, data []byte) error {
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(name)
-		return fmt.Errorf("close temp file: %w", err)
+		return "", fmt.Errorf("close temp file: %w", err)
 	}
-	if err := os.Rename(name, path); err != nil {
-		_ = os.Remove(name)
+	return name, nil
+}
+
+// replaceFile renames the staged file over path and then syncs the directory.
+// The rename is the commit point, so a directory sync failure afterwards is not
+// reported as a failed write. (A rename can fail on Windows while another
+// process has the target open; that is not retried here and is untested.)
+func replaceFile(staged, path string) error {
+	if err := os.Rename(staged, path); err != nil {
+		_ = os.Remove(staged)
 		return fmt.Errorf("replace %s: %w", filepath.Base(path), err)
 	}
 	if runtime.GOOS != "windows" {
-		d, err := os.Open(dir)
-		if err != nil {
-			return fmt.Errorf("open config directory: %w", err)
-		}
-		defer func() { _ = d.Close() }()
-		if err := d.Sync(); err != nil {
-			return fmt.Errorf("sync config directory: %w", err)
+		if d, err := os.Open(filepath.Dir(path)); err == nil {
+			if err := d.Sync(); err != nil {
+				slog.Debug("sync config directory", "error", err)
+			}
+			_ = d.Close()
 		}
 	}
 	return nil

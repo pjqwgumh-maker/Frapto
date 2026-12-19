@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,19 +43,38 @@ func Parse(data []byte) (*Config, error) {
 	return &c, nil
 }
 
-// quotedFragment matches the quoted fragments that the TOML parser copies out
-// of the document into its messages ("expected value but found \"sk\"").
-var quotedFragment = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'[^']*'`)
+var (
+	// quotedFragment matches the quoted fragments that the TOML parser copies
+	// out of the document into its messages ("expected value but found \"sk\"").
+	quotedFragment = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'[^']*'`)
+	// numberRun matches numbers the parser repeats ("99999999999 is out of range").
+	numberRun = regexp.MustCompile(`\b\d[\d_.]*\b`)
+	// typeMismatch matches the plain errors BurntSushi/toml returns for a value
+	// of the wrong type; they are not toml.ParseError values.
+	typeMismatch = regexp.MustCompile(`^toml: line (\d+)(?: \(last key "([^"]*)"\))?: (.*)$`)
+)
 
 // decodeError turns a TOML decode failure into an error that never repeats
 // document text: the parser quotes the offending token, which may be the start
-// of a plaintext key, so only the line number and the redacted message remain.
+// of a plaintext key, and echoes numbers. Only the line number, the last key
+// name and the message with quoted fragments and numbers redacted remain.
 func decodeError(err error) error {
+	var line int
+	var key, msg string
 	var pe toml.ParseError
 	if errors.As(err, &pe) {
-		return fmt.Errorf("parse config: line %d (last key %q): %s", pe.Position.Line, pe.LastKey, quotedFragment.ReplaceAllString(pe.Message, "…"))
+		line, key, msg = pe.Position.Line, pe.LastKey, pe.Message
+	} else if m := typeMismatch.FindStringSubmatch(err.Error()); m != nil {
+		line, _ = strconv.Atoi(m[1])
+		key, msg = m[2], m[3]
+	} else {
+		return errors.New("parse config: invalid TOML")
 	}
-	return errors.New("parse config: invalid TOML")
+	msg = numberRun.ReplaceAllString(quotedFragment.ReplaceAllString(msg, "…"), "…")
+	if key == "" {
+		return fmt.Errorf("parse config: line %d: %s", line, msg)
+	}
+	return fmt.Errorf("parse config: line %d (last key %q): %s", line, key, msg)
 }
 
 // Load reads and parses the file at path.
@@ -332,7 +352,8 @@ func (c *Config) validateTarget(where, category string, t Target, add func(strin
 // validOrigin reports whether o is an exact browser origin: scheme://host[:port]
 // with an http, https or tauri scheme and nothing else (no wildcard, path,
 // query, fragment or credentials; the round trip rejects a trailing slash and
-// upper-case schemes, which a browser would never send).
+// upper-case schemes or hosts, which a browser would never send; a port, when
+// present, is 1..65535).
 func validOrigin(o string) bool {
 	if strings.ContainsAny(o, "*?#@ ") {
 		return false
@@ -346,7 +367,14 @@ func validOrigin(o string) bool {
 	default:
 		return false
 	}
-	return o == u.Scheme+"://"+u.Host
+	if o != u.Scheme+"://"+u.Host || u.Host != strings.ToLower(u.Host) || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		return err == nil && n >= 1 && n <= 65535
+	}
+	return true
 }
 
 // validCost reports whether a USD amount is finite and not negative.

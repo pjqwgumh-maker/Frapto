@@ -49,10 +49,12 @@ type Manager struct {
 	store *Store
 	log   *slog.Logger
 
-	applyMu     sync.Mutex // serialises apply (and the writes that feed it); guards the two hashes
+	// applyLock (a one-slot channel, so waiting can honour a context)
+	// serialises apply and the writes that feed it, and guards the two hashes.
+	applyLock   chan struct{}
 	lastApplied string
 	lastBadHash string
-	active      atomic.Value // string: lastApplied, readable without applyMu
+	active      atomic.Value // string: lastApplied, readable without the apply lock
 
 	hooksMu sync.RWMutex
 	hooks   []func(ReloadEvent)
@@ -67,7 +69,7 @@ func NewManager(path string, s *Store, etag string, log *slog.Logger) *Manager {
 	if log == nil {
 		log = slog.Default()
 	}
-	m := &Manager{path: path, store: s, log: log, lastApplied: etag}
+	m := &Manager{path: path, store: s, log: log, lastApplied: etag, applyLock: make(chan struct{}, 1)}
 	m.active.Store(etag)
 	return m
 }
@@ -96,11 +98,27 @@ func (m *Manager) Read() (Snapshot, error) {
 	return snap, nil
 }
 
+// lock takes the apply lock, giving up when ctx is done.
+func (m *Manager) lock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case m.applyLock <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) unlock() { <-m.applyLock }
+
 // OnReload registers fn to be called, in registration order, whenever a reload
 // has something to report: a new config was applied or a changed file failed to
 // load. A no-op edit, an unchanged hash and a repeated bad file are not
-// reported. fn runs while the Manager is applying, so it must be quick, must
-// not block, and must not call Update, ReplaceRaw or Reload.
+// reported. fn runs while the Manager holds its apply lock, so it must be
+// quick, must not block, and must not call Update, ReplaceRaw or Reload (Read,
+// ActiveETag and Path are fine).
 func (m *Manager) OnReload(fn func(ReloadEvent)) {
 	m.hooksMu.Lock()
 	defer m.hooksMu.Unlock()
@@ -108,28 +126,37 @@ func (m *Manager) OnReload(fn func(ReloadEvent)) {
 }
 
 // Update edits the file with EditFile and then applies the written bytes (see
-// EditFile for ifMatch and the error values). A no-op edit writes and reports
-// nothing.
+// EditFile for ifMatch and the error values). A no-op edit writes, applies and
+// reports nothing. A caller waiting behind another writer stops waiting when
+// ctx is done.
 func (m *Manager) Update(ctx context.Context, ifMatch string, fn func(doc *Config) error) (EditResult, error) {
-	m.applyMu.Lock()
-	defer m.applyMu.Unlock()
+	if err := m.lock(ctx); err != nil {
+		return EditResult{}, err
+	}
+	defer m.unlock()
 	res, err := EditFile(ctx, m.path, ifMatch, fn)
 	if err != nil {
 		return res, err
 	}
-	_, _, _ = m.applyLocked(res.After, "api")
+	if res.Changed {
+		_, _, _ = m.applyLocked(res.After, "api")
+	}
 	return res, nil
 }
 
 // ReplaceRaw stores raw byte for byte with WriteRawFile and applies it.
 func (m *Manager) ReplaceRaw(ctx context.Context, ifMatch string, raw []byte) (EditResult, error) {
-	m.applyMu.Lock()
-	defer m.applyMu.Unlock()
+	if err := m.lock(ctx); err != nil {
+		return EditResult{}, err
+	}
+	defer m.unlock()
 	res, err := WriteRawFile(ctx, m.path, ifMatch, raw)
 	if err != nil {
 		return res, err
 	}
-	_, _, _ = m.applyLocked(res.After, "api")
+	if res.Changed {
+		_, _, _ = m.applyLocked(res.After, "api")
+	}
 	return res, nil
 }
 
@@ -138,8 +165,8 @@ func (m *Manager) ReplaceRaw(ctx context.Context, ifMatch string, raw []byte) (E
 // whether something new was applied or reported. A file that fails to load
 // returns (nil, true, err) once and keeps the previous config in force.
 func (m *Manager) Reload() (c *Config, changed bool, err error) {
-	m.applyMu.Lock()
-	defer m.applyMu.Unlock()
+	_ = m.lock(context.Background()) // cannot fail: the context never ends
+	defer m.unlock()
 	raw, err := os.ReadFile(m.path)
 	if err != nil {
 		m.log.Warn("config reload failed; keeping previous config", "error", err)
@@ -154,10 +181,17 @@ func (m *Manager) Reload() (c *Config, changed bool, err error) {
 func (m *Manager) Run(ctx context.Context) error { return m.run(ctx, nil) }
 
 func (m *Manager) run(ctx context.Context, ready func()) error {
-	return watchFile(ctx, m.path, m.log, func() { _, _, _ = m.Reload() }, ready)
+	return watchFile(ctx, m.path, m.log, func() { _, _, _ = m.Reload() }, func() {
+		// An edit made before the watcher was registered would otherwise wait
+		// for the next change; the hash check makes this free when nothing differs.
+		_, _, _ = m.Reload()
+		if ready != nil {
+			ready()
+		}
+	})
 }
 
-// applyLocked makes raw the config in force. The caller holds applyMu.
+// applyLocked makes raw the config in force. The caller holds the apply lock.
 func (m *Manager) applyLocked(raw []byte, source string) (*Config, bool, error) {
 	h := ETagOf(raw)
 	if h == m.lastApplied {

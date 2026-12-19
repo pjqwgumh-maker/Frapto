@@ -120,12 +120,11 @@ func TestEditFileIfMatchMismatch(t *testing.T) {
 
 func TestEditFileValidatesBeforeWrite(t *testing.T) {
 	path := writeConfig(t, commentedConfig)
-	res, err := EditFile(context.Background(), path, "", addFake("mock")) // duplicate id
+	res, err := EditFile(context.Background(), path, NoPrecondition, addFake("mock")) // duplicate id
 	var verr *ValidationError
 	require.ErrorAs(t, err, &verr)
 	require.ErrorContains(t, err, "duplicate provider id")
 	require.False(t, res.Changed)
-	require.Equal(t, commentedConfig, string(res.Before), "Before is reported so callers can back it up")
 	require.Equal(t, commentedConfig, readFile(t, path), "an invalid change must not touch the file")
 	require.NoFileExists(t, path+".bak", "an invalid change must not replace the backup")
 }
@@ -171,7 +170,9 @@ func TestEditFileRefusesToDropUnknownKeys(t *testing.T) {
 	called := false
 	_, err := EditFile(context.Background(), path, "", func(*Config) error { called = true; return nil })
 	require.ErrorIs(t, err, ErrUnknownKeys)
+	require.NotErrorIs(t, err, ErrUnreadableDocument)
 	require.ErrorContains(t, err, "server.future_setting")
+	require.ErrorContains(t, err, "remove or fix them in config.toml, then retry")
 	require.False(t, called)
 	require.Equal(t, src, readFile(t, path))
 	require.NoFileExists(t, path+".bak")
@@ -236,9 +237,9 @@ func TestEditFileOnlyOneWriterWinsWithTheSameETag(t *testing.T) {
 
 func TestEditFileLockTimeout(t *testing.T) {
 	path := writeConfig(t, baseConfig)
-	old := lockWait
-	lockWait = 150 * time.Millisecond
-	t.Cleanup(func() { lockWait = old })
+	old := LockWait
+	LockWait = 150 * time.Millisecond
+	t.Cleanup(func() { LockWait = old })
 
 	fl := flock.New(filepath.Join(filepath.Dir(path), "config.lock"))
 	ok, err := fl.TryLock()
@@ -365,4 +366,78 @@ func TestAtomicWriteReplacesWholeFile(t *testing.T) {
 	fi, err := os.Stat(path)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+}
+
+func TestEditFileBrokenFileIsUnreadableDocument(t *testing.T) {
+	for name, src := range map[string]string{
+		"syntax": "version = ",
+		"types":  "[server]\nlisten = 5\n",
+	} {
+		path := writeConfig(t, src)
+		called := false
+		_, err := EditFile(context.Background(), path, "", func(*Config) error { called = true; return nil })
+		require.ErrorIs(t, err, ErrUnreadableDocument, name)
+		require.NotErrorIs(t, err, ErrUnknownKeys, name)
+		require.False(t, called, name)
+		require.Equal(t, src, readFile(t, path))
+	}
+}
+
+func TestEditFileLockWaitCancelIsNotErrLocked(t *testing.T) {
+	path := writeConfig(t, baseConfig)
+	fl := flock.New(filepath.Join(filepath.Dir(path), "config.lock"))
+	ok, err := fl.TryLock()
+	require.NoError(t, err)
+	require.True(t, ok)
+	defer func() { _ = fl.Unlock() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	cctx, ccancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(50 * time.Millisecond); ccancel() }()
+	_, err = EditFile(cctx, path, "", addFake("x"))
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, ErrLocked)
+
+	// A caller deadline that expires first is the same as the lock wait running out.
+	_, err = EditFile(ctx, path, "", addFake("x"))
+	require.ErrorIs(t, err, ErrLocked)
+}
+
+func TestEditFileFailedBackupKeepsOldBackupAndConfig(t *testing.T) {
+	path := writeConfig(t, baseConfig)
+	// The backup cannot be replaced (it is a non-empty directory), so the edit fails.
+	require.NoError(t, os.MkdirAll(filepath.Join(path+".bak", "x"), 0o700))
+	_, err := EditFile(context.Background(), path, "", addFake("extra"))
+	require.Error(t, err)
+	require.Equal(t, baseConfig, readFile(t, path))
+	left, gerr := filepath.Glob(filepath.Join(filepath.Dir(path), ".config-*.tmp"))
+	require.NoError(t, gerr)
+	require.Empty(t, left, "the staged file must be removed")
+}
+
+func TestNoPreconditionMeansUnconditional(t *testing.T) {
+	require.Equal(t, "", NoPrecondition)
+}
+
+func TestDecodeErrorsKeepLocationNeverValues(t *testing.T) {
+	cases := []struct{ name, src, wantKey string }{
+		{"int into string", "[server]\nlisten = 5\n", "server.listen"},
+		{"string into int", "version = \"x\"\n", "version"},
+		{"string into slice", "[[providers]]\nid = \"a\"\ntype = \"fake\"\nkeys = \"" + plaintextKey + "\"\n", "providers.keys"},
+		{"out of range", "version = 99999999999999999999999\n", "version"},
+		{"out of range 2", "[policy]\nbreaker_failures = 98765432109876543210\n", "policy.breaker_failures"},
+		{"float into int", "[policy]\nbreaker_failures = 1.5\n", "policy.breaker_failures"},
+	}
+	for _, tc := range cases {
+		_, err := Parse([]byte(tc.src))
+		require.Error(t, err, tc.name)
+		msg := err.Error()
+		require.Contains(t, msg, "line ", tc.name)
+		require.Contains(t, msg, tc.wantKey, tc.name)
+		require.NotContains(t, msg, "PLAINTEXT", tc.name)
+		require.NotRegexp(t, `\d{5,}`, msg, tc.name)
+		require.NotContains(t, msg, "1.5", tc.name)
+		require.NotContains(t, msg, "last key \"\"", tc.name)
+	}
 }

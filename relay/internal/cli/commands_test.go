@@ -44,14 +44,17 @@ func TestProviderAddWritesConfig(t *testing.T) {
 	// Validation failure (duplicate id) restores the file.
 	before, err := os.ReadFile(d.ConfigFile())
 	require.NoError(t, err)
+	bakBefore, err := os.ReadFile(d.ConfigFile() + ".bak")
+	require.NoError(t, err)
 	_, err = run(t, "", "provider", "add", "fake", "--id", "a")
 	require.Error(t, err)
 	after, err := os.ReadFile(d.ConfigFile())
 	require.NoError(t, err)
 	require.Equal(t, string(before), string(after))
+	// A rejected edit must not touch the backup either.
 	bak, err := os.ReadFile(d.ConfigFile() + ".bak")
 	require.NoError(t, err)
-	require.Equal(t, string(before), string(bak))
+	require.Equal(t, string(bakBefore), string(bak))
 	fi, err = os.Stat(d.ConfigFile() + ".bak")
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
