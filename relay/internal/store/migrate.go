@@ -49,6 +49,27 @@ var migrations = []string{
 		synced_at     INTEGER NOT NULL, -- unix milliseconds
 		PRIMARY KEY (provider, model)
 	);`,
+	`CREATE TABLE jobs (
+		id          TEXT PRIMARY KEY,
+		kind        TEXT NOT NULL,
+		state       TEXT NOT NULL,
+		route       TEXT NOT NULL,
+		target      TEXT NOT NULL,
+		provider_id TEXT NOT NULL,
+		key_name    TEXT NOT NULL,
+		upstream_id TEXT NOT NULL,
+		progress    REAL NOT NULL,
+		est_cost_usd REAL NOT NULL,
+		file_id     TEXT NOT NULL,
+		err_class   TEXT NOT NULL,
+		err_message TEXT NOT NULL,
+		created_at  INTEGER NOT NULL, -- unix milliseconds
+		updated_at  INTEGER NOT NULL,
+		finished_at INTEGER           -- NULL while the job is unfinished
+	);
+	CREATE INDEX jobs_state ON jobs(state);
+	CREATE INDEX jobs_created_at ON jobs(created_at);
+	ALTER TABLE usage_daily ADD COLUMN tool INTEGER NOT NULL DEFAULT 0;`,
 }
 
 func migrate(db *sql.DB) error {
