@@ -294,7 +294,10 @@ func TestSubmitFallbackOnSubmitFailure(t *testing.T) {
 	require.NoError(t, e.m.Start(context.Background()))
 	r := submit(t, e)
 	require.Equal(t, "v2/m", r.Job.Target)
-	require.Equal(t, 2, r.Attempts)
+	require.Len(t, r.Attempts, 2)
+	require.Equal(t, chat.ClassServer, r.Attempts[0].Class)
+	require.Equal(t, "v1/m", r.Attempts[0].Target)
+	require.Empty(t, r.Attempts[1].Class)
 	require.Equal(t, 1, e.fake.Submits("v2"))
 	e.waitState(t, r.Job.ID, tool.StateSucceeded)
 }

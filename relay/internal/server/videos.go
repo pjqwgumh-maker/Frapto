@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
-	"strconv"
 	"time"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool"
@@ -179,15 +178,14 @@ func (s *server) videos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j := res.Job
-	rec.Route, rec.Target, rec.CostUSD = res.Route, j.Target, j.EstCostUSD
-	setToolHeaders(w, res.Route, j.Target, nil)
-	w.Header().Set("X-Frapto-Attempts", strconv.Itoa(res.Attempts))
+	rec.Route, rec.Target, rec.Attempts, rec.CostUSD = res.Route, j.Target, attemptRecords(res.Attempts), j.EstCostUSD
+	setToolHeaders(w, res.Route, j.Target, res.Attempts)
 	w.Header().Set("Location", "/frapto/v1/jobs/"+j.ID)
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"job_id": j.ID,
 		"state":  j.State,
-		"frapto": map[string]any{"target": j.Target, "attempts": res.Attempts, "route": res.Route, "est_cost_usd": j.EstCostUSD},
+		"frapto": map[string]any{"target": j.Target, "attempts": len(res.Attempts), "route": res.Route, "est_cost_usd": j.EstCostUSD},
 	})
-	rs.log.Info("videos", "job", j.ID, "route", res.Route, "target", j.Target, "attempts", res.Attempts, "status", http.StatusAccepted, "duration", time.Since(rs.start))
+	rs.log.Info("videos", "job", j.ID, "route", res.Route, "target", j.Target, "attempts", len(res.Attempts), "status", http.StatusAccepted, "duration", time.Since(rs.start))
 	finishTool(s, rs, rec, http.StatusAccepted, "")
 }

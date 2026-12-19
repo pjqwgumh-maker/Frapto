@@ -194,6 +194,30 @@ func TestVideosFallbackOnSubmit(t *testing.T) {
 	require.EqualValues(t, 2, fr["attempts"])
 }
 
+func TestVideosFallbackShowsAttemptsAndHeader(t *testing.T) {
+	ve := newVideoEnv(t, map[string][]string{"v1": {"500"}}, nil, nil)
+	resp := ve.do(t, "POST", "/frapto/v1/videos", strings.NewReader(`{"prompt":"p"}`), nil)
+	require.Equal(t, 202, resp.StatusCode)
+	require.Equal(t, "v2/m", resp.Header.Get("X-Frapto-Target"))
+	require.Equal(t, "2", resp.Header.Get("X-Frapto-Attempts"))
+	require.Equal(t, "v1:server", resp.Header.Get("X-Frapto-Fallback-Reason"))
+	require.NoError(t, ve.rec.Close())
+	got, err := ve.st.ListRequests(context.Background(), store.RequestFilter{})
+	require.NoError(t, err)
+	var found bool
+	for _, r := range got {
+		if r.Route == "vid" {
+			found = true
+			require.Len(t, r.Attempts, 2)
+			require.Equal(t, "v1/m", r.Attempts[0].Target)
+			require.Equal(t, "server", r.Attempts[0].Class)
+			require.Equal(t, "v2/m", r.Attempts[1].Target)
+			require.Empty(t, r.Attempts[1].Class)
+		}
+	}
+	require.True(t, found, "the submit was recorded with its attempts: %+v", got)
+}
+
 func TestVideosUnknownRouteAndCategory(t *testing.T) {
 	ve := newVideoEnv(t, nil, nil, nil)
 	code, _ := ve.post(t, `{"prompt":"p","model":"nope/x"}`)

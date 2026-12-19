@@ -289,7 +289,7 @@ func (m *Manager) Close() error {
 type SubmitResult struct {
 	Job      store.JobRecord
 	Route    string
-	Attempts int
+	Attempts []router.Attempt // submit attempts in order, the accepted one last
 }
 
 func newJobID() string {
@@ -364,7 +364,7 @@ func (m *Manager) Submit(ctx context.Context, spec string, req tool.VideoRequest
 	if err := m.put(j); err != nil {
 		return SubmitResult{}, err
 	}
-	out := SubmitResult{Job: j, Route: res.Route, Attempts: len(res.Attempts)}
+	out := SubmitResult{Job: j, Route: res.Route, Attempts: res.Attempts}
 	if m.pollTarget(j).why == reasonProviderGone {
 		// The config changed under the request. The job is paid for but can no
 		// longer be polled.
