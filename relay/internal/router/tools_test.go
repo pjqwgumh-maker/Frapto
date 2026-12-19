@@ -204,8 +204,8 @@ func TestCategoryMismatchIsReturned(t *testing.T) {
 	require.ErrorIs(t, err, ErrCategoryMismatch)
 }
 
-// With a per-job cap that only the cheaper... the fake catalog price is the
-// same for every target, so exclusion is driven by a per-target daily cap.
+// The fake catalog price is the same for every target, so exclusion is driven
+// by a per-target daily cap: i1 can never afford an image and i2 is used.
 func TestCostExcludedTargetSkipped(t *testing.T) {
 	e := newToolEnv(t, nil, func(c *config.Config) {
 		c.Routes[2].Targets[0].MaxDailyUSD = 0.0000001 // i1 can never afford an image
@@ -307,4 +307,111 @@ func TestToolsNotConfigured(t *testing.T) {
 	e.r.SetTools(nil, nil)
 	_, err := e.r.Search(context.Background(), "", tool.SearchRequest{Query: "q"})
 	require.Error(t, err)
+}
+
+func TestToolAuthMarksKeyInvalidAndRotates(t *testing.T) {
+	e := newToolEnv(t, map[string][]string{"s1": {"401", "ok"}}, nil)
+	res, err := e.r.Search(context.Background(), "", tool.SearchRequest{Query: "q"})
+	require.NoError(t, err)
+	require.Equal(t, "s1", res.Target, "the second key of the same target serves it")
+	require.Equal(t, []chat.ErrClass{chat.ClassAuth, ""}, classes(res.Attempts))
+	res.Reservation.Release()
+	invalid := 0
+	for _, ref := range []string{"env:K1", "env:K2"} {
+		if st, _ := e.r.tr.State(keyID("s1", ref)); st == health.StateInvalid {
+			invalid++
+		}
+	}
+	require.Equal(t, 1, invalid)
+	require.Equal(t, health.BreakerClosed, e.br.State("s1"))
+}
+
+func TestToolQuotaCoolsKeyUntilReset(t *testing.T) {
+	e := newToolEnv(t, map[string][]string{"s1": {"quota", "ok"}}, nil)
+	res, err := e.r.Search(context.Background(), "", tool.SearchRequest{Query: "q"})
+	require.NoError(t, err)
+	require.Equal(t, "s1", res.Target)
+	require.Equal(t, []chat.ErrClass{chat.ClassQuotaExhausted, ""}, classes(res.Attempts))
+	res.Reservation.Release()
+	cooling := 0
+	for _, ref := range []string{"env:K1", "env:K2"} {
+		if st, until := e.r.tr.State(keyID("s1", ref)); st == health.StateCooling {
+			cooling++
+			require.True(t, until.After(time.Now()))
+		}
+	}
+	require.Equal(t, 1, cooling)
+	require.Equal(t, health.BreakerClosed, e.br.State("s1"))
+}
+
+func TestToolReservationReleasedOnClientCancel(t *testing.T) {
+	e := newToolEnv(t, map[string][]string{"i1": {"ttft:5s"}}, func(c *config.Config) { c.Policy.DailyBudgetUSD = 0.02 })
+	// one image holds 0.0125 of the 0.02 budget: a leaked hold would refuse the next
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := e.r.Image(ctx, "i1/m", tool.ImageRequest{Prompt: "p", N: 1, Size: "1024x1024"}, 0)
+	require.True(t, errors.Is(err, context.DeadlineExceeded))
+	res, err := e.r.Image(context.Background(), "i2/m", tool.ImageRequest{Prompt: "p", N: 1, Size: "1024x1024"}, 0)
+	require.NoError(t, err, "a client cancel must not leak its reservation")
+	res.Reservation.Release()
+}
+
+func TestToolCancelledContextIsNotCostRefusal(t *testing.T) {
+	e := newToolEnv(t, nil, func(c *config.Config) { c.Policy.DailyBudgetUSD = 1000 })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := e.r.Image(ctx, "", tool.ImageRequest{Prompt: "p", N: 1}, 0)
+	require.ErrorIs(t, err, context.Canceled)
+	var cr *CostRefusedError
+	require.False(t, errors.As(err, &cr))
+	require.Equal(t, 0, e.image.Calls("i1")+e.image.Calls("i2"))
+}
+
+func TestToolHalfOpenProbeOnToolPath(t *testing.T) {
+	e := newToolEnv(t, map[string][]string{"s1": {"500", "500", "500", "500", "500", "ok"}}, nil)
+	now := time.Now()
+	clock := func() time.Time { return now }
+	pol := e.r.store.Current().Policy
+	e.br = health.NewBreaker(pol, clock)
+	e.r.br = e.br
+	for i := 0; i < pol.BreakerFailures; i++ {
+		res, err := e.r.Search(context.Background(), "", tool.SearchRequest{Query: "q"})
+		require.NoError(t, err)
+		res.Reservation.Release()
+	}
+	require.Equal(t, health.BreakerOpen, e.br.State("s1"))
+	now = now.Add(pol.BreakerOpen.Duration + time.Second)
+	require.Equal(t, health.BreakerHalfOpen, e.br.State("s1"))
+	// the probe on s1 succeeds ("ok") and closes the circuit
+	res, err := e.r.Search(context.Background(), "", tool.SearchRequest{Query: "q"})
+	require.NoError(t, err)
+	require.Equal(t, "s1", res.Target)
+	res.Reservation.Release()
+	require.Equal(t, health.BreakerClosed, e.br.State("s1"))
+}
+
+func TestToolPanicReleasesReservationAndProbe(t *testing.T) {
+	e := newToolEnv(t, nil, func(c *config.Config) { c.Policy.DailyBudgetUSD = 0.02 })
+	treg := tool.NewRegistry()
+	panicking := true
+	treg.RegisterImage("fake", imageFunc(func(context.Context, chat.Target, secrets.Secret, tool.ImageRequest) (*tool.ImageResponse, error) {
+		if panicking {
+			panic("adapter bug")
+		}
+		return &tool.ImageResponse{}, nil
+	}))
+	e.r.SetTools(treg, e.led)
+	require.Panics(t, func() {
+		_, _ = e.r.Image(context.Background(), "i1/m", tool.ImageRequest{Prompt: "p", N: 1, Size: "1024x1024"}, 0)
+	})
+	panicking = false
+	res, err := e.r.Image(context.Background(), "i1/m", tool.ImageRequest{Prompt: "p", N: 1, Size: "1024x1024"}, 0)
+	require.NoError(t, err, "the panic must not leak the 0.0125 hold of the 0.02 budget")
+	res.Reservation.Release()
+}
+
+type imageFunc func(context.Context, chat.Target, secrets.Secret, tool.ImageRequest) (*tool.ImageResponse, error)
+
+func (f imageFunc) Generate(ctx context.Context, t chat.Target, k secrets.Secret, r tool.ImageRequest) (*tool.ImageResponse, error) {
+	return f(ctx, t, k, r)
 }

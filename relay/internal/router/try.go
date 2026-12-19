@@ -57,6 +57,11 @@ func (r *Router) tryLoop(ctx, dctx context.Context, spec loopSpec) (*loopOutcome
 
 targetLoop:
 	for i := 0; i < len(plan); i++ { // plan can grow: see "probe in flight" below
+		// A client that went away must not be reported as a cost refusal or
+		// any other per-target outcome by the checks below.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		pt := plan[i]
 		if !spec.hasAdapter(pt.provider.Type) {
 			r.log.Warn("no adapter for provider type", "target", pt.name, "type", pt.provider.Type)
@@ -116,7 +121,7 @@ targetLoop:
 				continue
 			}
 			start := time.Now()
-			err = spec.call(dctx, ct, key)
+			err = guardedCall(dctx, spec.call, ct, key, releaseProbe)
 			a := Attempt{Target: pt.name, KeyName: keyName, Duration: time.Since(start)}
 			kid := keyID(pt.provider.ID, ref)
 			if err == nil {
@@ -180,4 +185,18 @@ targetLoop:
 		releaseProbe() // no key produced a report (e.g. unresolvable keys)
 	}
 	return nil, failed()
+}
+
+// guardedCall runs call and, if it panics, releases the half-open probe and the
+// cost reservation (via release) before the panic continues to propagate.
+func guardedCall(ctx context.Context, call func(context.Context, chat.Target, secrets.Secret) error, ct chat.Target, key secrets.Secret, release func()) error {
+	ok := false
+	defer func() {
+		if !ok {
+			release()
+		}
+	}()
+	err := call(ctx, ct, key)
+	ok = true
+	return err
 }
