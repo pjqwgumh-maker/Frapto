@@ -265,7 +265,7 @@
         },
         "max_daily_usd": {
           "type": "number",
-          "description": "Daily spend cap for this target in USD (UTC day); 0 means unlimited"
+          "description": "Daily spend cap for this target in USD (UTC day); 0 means unlimited. Enforced for search/image/video routes only (also binds direct requests for the same provider/model); chat does not enforce it yet"
         }
       },
       "additionalProperties": false,

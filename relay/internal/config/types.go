@@ -57,9 +57,12 @@ type Route struct {
 
 // Target is one hop in a route. Exactly one of Model or Provider is set.
 type Target struct {
-	Model       string  `toml:"model,omitempty" jsonschema:"description=provider/model"`
-	Provider    string  `toml:"provider,omitempty"`
-	MaxDailyUSD float64 `toml:"max_daily_usd,omitempty" jsonschema:"description=Daily spend cap for this target in USD (UTC day); 0 means unlimited"`
+	Model    string `toml:"model,omitempty" jsonschema:"description=provider/model"`
+	Provider string `toml:"provider,omitempty"`
+	// MaxDailyUSD is enforced for search, image and video routes only (it also
+	// binds direct requests for the same provider and model); chat does not
+	// enforce it yet and `doctor` warns when a chat target sets it.
+	MaxDailyUSD float64 `toml:"max_daily_usd,omitempty" jsonschema:"description=Daily spend cap for this target in USD (UTC day); 0 means unlimited. Enforced for search/image/video routes only (also binds direct requests for the same provider/model); chat does not enforce it yet"`
 }
 
 // Defaults names the route used per category for the "frapto/auto" model.
