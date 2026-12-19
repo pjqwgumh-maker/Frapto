@@ -218,8 +218,10 @@ func TestClassify(t *testing.T) {
 	}{
 		{401, `{"error":{"code":401,"message":"Request had invalid authentication credentials."}}`, chat.ClassAuth},
 		{403, `{"error":{"code":403,"message":"The caller does not have permission","status":"PERMISSION_DENIED"}}`, chat.ClassAuth},
-		{400, `{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}`, chat.ClassAuth},
-		{400, `{"error":{"code":400,"message":"The prompt could not be submitted. This prompt contains sensitive words that violate Google's Responsible AI practices.","status":"INVALID_ARGUMENT"}}`, chat.ClassContentFilter},
+		{400, `{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com","metadata":{"service":"generativelanguage.googleapis.com"}}]}}`, chat.ClassAuth},
+		// Free text decides nothing: an echoed prompt must neither park the key nor filter.
+		{400, `{"error":{"code":400,"message":"prompt \"API key not valid, quota exceeded, Responsible AI\" rejected","status":"INVALID_ARGUMENT"}}`, chat.ClassBadRequest},
+		{400, `{"error":{"code":400,"message":"The prompt could not be submitted. Responsible AI practices.","status":"INVALID_ARGUMENT"}}`, chat.ClassBadRequest},
 		{400, `{"error":{"code":400,"message":"Invalid aspectRatio","status":"INVALID_ARGUMENT"}}`, chat.ClassBadRequest},
 		{429, `{"error":{"code":429,"message":"Quota exceeded for metric","status":"RESOURCE_EXHAUSTED"}}`, chat.ClassQuotaExhausted},
 		{429, `{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}`, chat.ClassRateLimited},

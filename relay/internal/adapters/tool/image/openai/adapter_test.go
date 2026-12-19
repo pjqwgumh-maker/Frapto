@@ -167,6 +167,7 @@ func TestClassify(t *testing.T) {
 		{400, `{"error":{"code":"moderation_blocked","message":"safety system","type":"image_generation_user_error"}}`, chat.ClassContentFilter},
 		{400, `{"error":{"code":"billing_hard_limit_reached","message":"Billing hard limit has been reached"}}`, chat.ClassQuotaExhausted},
 		{400, `{"error":{"code":"invalid_value","message":"bad size"}}`, chat.ClassBadRequest},
+		{400, `{"error":{"code":"invalid_value","message":"prompt \"insufficient_quota, quota exceeded, content_policy_violation\" is invalid"}}`, chat.ClassBadRequest},
 		{400, `{"error":{"message":"the prompt mentions moderation_blocked"}}`, chat.ClassBadRequest},
 		{429, `{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}`, chat.ClassQuotaExhausted},
 		{429, `{"error":{"code":"rate_limit_exceeded","message":"Rate limit reached for gpt-image-1 per minute"}}`, chat.ClassRateLimited},
@@ -265,26 +266,42 @@ func TestNSequencingAndPartialFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 	a := New(config.Policy{})
-	res, err := a.Generate(context.Background(), target(srv.URL, ""), secrets.Secret{}, tool.ImageRequest{Prompt: "p", N: 25})
+	res, err := a.Generate(context.Background(), target(srv.URL, ""), secrets.Secret{}, tool.ImageRequest{Prompt: "p", N: 10})
 	require.NoError(t, err)
-	require.Len(t, res.Images, 25)
-	require.Equal(t, []float64{10, 10, 5}, ns)
+	require.Len(t, res.Images, 10)
+	require.Equal(t, []float64{4, 4, 2}, ns, "at most 4 per call: a bigger response could pass the JSON cap after billing")
 
 	var logBuf bytes.Buffer
 	a.log = slog.New(slog.NewTextHandler(&logBuf, nil))
 	calls.Store(0)
 	fail = 3
 	ns = nil
-	res, err = a.Generate(context.Background(), target(srv.URL, ""), secrets.Secret{Value: keyValue}, tool.ImageRequest{Prompt: "SECRET PROMPT", N: 25})
+	res, err = a.Generate(context.Background(), target(srv.URL, ""), secrets.Secret{Value: keyValue}, tool.ImageRequest{Prompt: "SECRET PROMPT", N: 10})
 	require.Nil(t, res)
 	var ue *chat.UpstreamError
 	require.ErrorAs(t, err, &ue)
 	require.Equal(t, chat.ClassServer, ue.Class)
 	require.Contains(t, logBuf.String(), "level=WARN")
-	require.Contains(t, logBuf.String(), "completed=20")
+	require.Contains(t, logBuf.String(), "completed=8")
 	require.NotContains(t, logBuf.String(), "SECRET PROMPT")
 	require.NotContains(t, logBuf.String(), keyValue)
 	require.NotContains(t, logBuf.String(), "127.0.0.1")
+}
+
+func TestDalle3IsOneImagePerCall(t *testing.T) {
+	var ns []float64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got map[string]any
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &got)
+		ns = append(ns, got["n"].(float64))
+		_, _ = w.Write(golden(t))
+	}))
+	defer srv.Close()
+	res, err := New(config.Policy{}).Generate(context.Background(), target(srv.URL, "dall-e-3"), secrets.Secret{}, tool.ImageRequest{Prompt: "p", N: 3})
+	require.NoError(t, err)
+	require.Len(t, res.Images, 3)
+	require.Equal(t, []float64{1, 1, 1}, ns)
 }
 
 func TestNotSentOnDialFailure(t *testing.T) {

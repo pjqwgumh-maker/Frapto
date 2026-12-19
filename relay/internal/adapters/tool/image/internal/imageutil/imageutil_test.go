@@ -79,6 +79,10 @@ func TestClassify(t *testing.T) {
 		{400, `MODERATED`, chat.ClassContentFilter},
 		{400, `{"error":"x"}`, chat.ClassBadRequest},
 		{400, `{"error":{"code":"billing_hard_limit_reached"}}`, chat.ClassQuotaExhausted},
+		{400, `{"error":{"code":"insufficient_quota"}}`, chat.ClassQuotaExhausted},
+		// A prompt echoed into a message must not park the key.
+		{400, `{"error":{"code":"invalid_value","message":"prompt \"insufficient_quota, quota exceeded, not enough credits\" is bad"}}`, chat.ClassBadRequest},
+		{400, `{"message":"Not enough credits"}`, chat.ClassBadRequest},
 		{402, ``, chat.ClassQuotaExhausted},
 		{429, `{"error":{"code":"insufficient_quota"}}`, chat.ClassQuotaExhausted},
 		{429, `{"error":{"message":"Rate limit reached: insufficient_quota"}}`, chat.ClassRateLimited},

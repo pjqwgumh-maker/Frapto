@@ -162,7 +162,9 @@ func serverErr(msg string) *chat.UpstreamError {
 }
 
 // Generate implements tool.ImageAdapter. The API makes one image per task, so
-// N images are N sequential tasks. The size is rounded to the nearest
+// N images are N sequential tasks under the one request context (image_wait):
+// a large N can hit that deadline after earlier tasks were billed; their
+// images are discarded and a warning is logged. The size is rounded to the nearest
 // supported width x height.
 func (a *Adapter) Generate(ctx context.Context, t chat.Target, key secrets.Secret, req tool.ImageRequest) (*tool.ImageResponse, error) {
 	model := t.Model

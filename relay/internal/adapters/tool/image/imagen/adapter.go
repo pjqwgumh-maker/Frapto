@@ -74,20 +74,18 @@ type prediction struct {
 	Filtered json.RawMessage `json:"raiFilteredReason"`
 }
 
-var (
-	messageKeys = map[string]bool{"message": true, "status": true}
-	authPhrases = []string{"api key not valid", "api_key_invalid"}
-	raiPhrases  = []string{"responsible ai"}
-)
+// reasonKeys holds the structured field that carries Google's error reason
+// (error.details[].reason).
+var reasonKeys = map[string]bool{"reason": true}
 
 func classify(r *http.Response, body []byte) *chat.UpstreamError {
-	if r.StatusCode == http.StatusBadRequest && imageutil.FieldContains(body, messageKeys, authPhrases...) {
+	if r.StatusCode == http.StatusBadRequest && imageutil.FieldEquals(body, reasonKeys, "API_KEY_INVALID") {
 		// Google reports a bad key as 400, not 401.
 		return &chat.UpstreamError{Class: chat.ClassAuth, Status: r.StatusCode, Message: "image provider rejected the credentials"}
 	}
-	return imageutil.Classify(r.StatusCode, body, func(b []byte) bool {
-		return imageutil.FieldContains(b, messageKeys, raiPhrases...)
-	})
+	// Prompt blocks arrive as a 200 without images (handled in call); the
+	// 4xx messages are free text and are not used to decide anything.
+	return imageutil.Classify(r.StatusCode, body, nil)
 }
 
 // Generate implements tool.ImageAdapter. The size is rounded to the nearest

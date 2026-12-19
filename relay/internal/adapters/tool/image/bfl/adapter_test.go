@@ -328,14 +328,25 @@ func TestBFLTaskNotFoundIsTolerantThenFails(t *testing.T) {
 
 func TestBFLUnknownStatusKeepsPollingUntilCtxEnds(t *testing.T) {
 	f := newFake(t)
-	f.poll = func(w http.ResponseWriter, n int) { f.status(w, "SomethingNew") }
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	// The fake ends the context after a number of polls, so the test does not
+	// depend on wall-clock timing; the timeout is only a backstop.
+	const stopAfter = 6
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, err := newTest(2*time.Millisecond).Generate(ctx, target(f.api.URL, ""), secrets.Secret{Value: keyValue}, tool.ImageRequest{Prompt: "p"})
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	f.poll = func(w http.ResponseWriter, n int) {
+		if n == stopAfter {
+			cancel()
+		}
+		f.status(w, "SomethingNew")
+	}
+	_, err := newTest(time.Millisecond).Generate(ctx, target(f.api.URL, ""), secrets.Secret{Value: keyValue}, tool.ImageRequest{Prompt: "p"})
+	require.ErrorIs(t, err, context.Canceled)
 	var ue *chat.UpstreamError
-	require.False(t, errors.As(err, &ue), "a deadline is not a provider failure")
-	require.Greater(t, f.polls, 3)
+	require.False(t, errors.As(err, &ue), "ending the context is not a provider failure")
+	f.mu.Lock() // the handler that cancelled may still be finishing
+	defer f.mu.Unlock()
+	require.GreaterOrEqual(t, f.polls, stopAfter, "an unknown status never ends the task by itself")
+	require.Zero(t, len(f.cdnHdr))
 }
 
 func TestBFLCtxCancelDuringPollingIsCtxError(t *testing.T) {

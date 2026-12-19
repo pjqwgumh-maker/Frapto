@@ -116,13 +116,17 @@ func Classify(status int, body []byte, moderated func([]byte) bool) *chat.Upstre
 	case status >= 500:
 		return mk(chat.ClassServer, "image provider error")
 	case status >= 400:
-		if status == http.StatusBadRequest && errbody.IsQuotaBody(body) {
+		// A 400 is quota only when its code field says so: its message can
+		// echo the prompt, and a wrong verdict would park the key.
+		if status == http.StatusBadRequest && FieldEquals(body, quotaCodeKeys, "billing_hard_limit_reached", "insufficient_quota") {
 			return mk(chat.ClassQuotaExhausted, "image provider quota exhausted")
 		}
 		return mk(chat.ClassBadRequest, "image provider rejected the request")
 	}
 	return mk(chat.ClassServer, "unexpected image provider status")
 }
+
+var quotaCodeKeys = map[string]bool{"code": true}
 
 // FieldEquals reports whether any string under one of keys in the JSON body
 // equals (case-insensitively) one of values. Free text is never searched, so a
@@ -132,20 +136,6 @@ func FieldEquals(body []byte, keys map[string]bool, values ...string) bool {
 		s = strings.TrimSpace(s)
 		for _, v := range values {
 			if strings.EqualFold(s, v) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// FieldContains is FieldEquals with a substring match on the (lower-cased)
-// field values, for providers that signal moderation in a message.
-func FieldContains(body []byte, keys map[string]bool, phrases ...string) bool {
-	for _, s := range errbody.Fields(body, keys) {
-		s = strings.ToLower(s)
-		for _, p := range phrases {
-			if strings.Contains(s, p) {
 				return true
 			}
 		}

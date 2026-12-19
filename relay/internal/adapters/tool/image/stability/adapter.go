@@ -78,7 +78,9 @@ func endpoint(model string) (suffix, field string, ok bool) {
 }
 
 // Generate implements tool.ImageAdapter. The API returns one image per call,
-// so N images are N sequential calls. The size is rounded to the nearest
+// so N images are N sequential calls under the one request context
+// (image_wait): a large N can hit that deadline after earlier calls were
+// billed; their images are discarded and a warning is logged. The size is rounded to the nearest
 // supported aspect ratio (reported as its pixel size in Adjusted["size"]).
 func (a *Adapter) Generate(ctx context.Context, t chat.Target, key secrets.Secret, req tool.ImageRequest) (*tool.ImageResponse, error) {
 	model := t.Model

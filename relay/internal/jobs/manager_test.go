@@ -232,6 +232,12 @@ func TestVideoLifecycle(t *testing.T) {
 	require.NotNil(t, j.FinishedAt)
 	require.Equal(t, "fake-mp4-body-16", readFile(t, e.ms, j.FileID))
 
+	// waitState reads the database; OnUpdate for the final state fires after
+	// the write, so wait for it instead of assuming it already has.
+	require.Eventually(t, func() bool {
+		us := e.updates()
+		return len(us) > 0 && us[len(us)-1].State == tool.StateSucceeded
+	}, 10*time.Second, 5*time.Millisecond, "the succeeded job.updated event arrives")
 	var sawRunning bool
 	var states []string
 	for _, u := range e.updates() {
@@ -241,7 +247,10 @@ func TestVideoLifecycle(t *testing.T) {
 	require.True(t, sawRunning, "job.updated reports the running progress: %v", states)
 	require.Equal(t, tool.StateSucceeded, states[len(states)-1])
 	// Backoff: 5s, then doubling.
-	require.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}, e.clk.sleeps)
+	e.clk.mu.Lock()
+	sleeps := append([]time.Duration(nil), e.clk.sleeps...)
+	e.clk.mu.Unlock()
+	require.Equal(t, []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}, sleeps)
 	// The cost was committed at submit.
 	spent, err := e.st.SpentToday(context.Background(), e.clk.Now(), "", "")
 	require.NoError(t, err)
