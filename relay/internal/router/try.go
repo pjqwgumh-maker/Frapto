@@ -83,6 +83,14 @@ targetLoop:
 			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassNoAdapter})
 			continue
 		}
+		if pt.reason == ReasonKeysDisabled {
+			// Every key of the target is disabled by the operator. Nothing is
+			// called, resolved or reserved, and neither the tracker nor the
+			// breaker hears about it.
+			last = &chat.UpstreamError{Class: ClassKeyDisabled, Message: "every key of the target is disabled"}
+			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassKeyDisabled})
+			continue
+		}
 		var hold *cost.Reservation
 		if spec.admit != nil {
 			skip, h := spec.admit(dctx, pt)

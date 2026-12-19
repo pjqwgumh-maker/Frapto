@@ -180,3 +180,35 @@ func (b *Breaker) Snapshot() map[string]BreakerState {
 	}
 	return out
 }
+
+// BreakerDetail is one target's circuit for the Admin API.
+type BreakerDetail struct {
+	State     BreakerState
+	Failures  int       // failures inside the sliding window while closed
+	OpenUntil time.Time // zero unless the circuit is tripped
+}
+
+// Detail returns the target's state, the failures still inside the window and
+// when an open circuit may be probed. A nil Breaker reports closed.
+func (b *Breaker) Detail(target string) BreakerDetail {
+	if b == nil {
+		return BreakerDetail{State: BreakerClosed}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := b.c[target]
+	d := BreakerDetail{State: b.state(c)}
+	if c == nil {
+		return d
+	}
+	cutoff := b.now().Add(-b.policy.BreakerWindow.Duration)
+	for _, f := range c.failures {
+		if f.After(cutoff) {
+			d.Failures++
+		}
+	}
+	if c.tripped() {
+		d.OpenUntil = c.openUntil
+	}
+	return d
+}

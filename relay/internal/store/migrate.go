@@ -70,6 +70,11 @@ var migrations = []string{
 	CREATE INDEX jobs_state ON jobs(state);
 	CREATE INDEX jobs_created_at ON jobs(created_at);
 	ALTER TABLE usage_daily ADD COLUMN tool INTEGER NOT NULL DEFAULT 0;`,
+	`CREATE TABLE key_state (
+		key_ref    TEXT PRIMARY KEY, -- secret reference such as keychain:groq, never a value
+		disabled   INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL  -- unix milliseconds
+	);`,
 }
 
 func migrate(db *sql.DB) error {

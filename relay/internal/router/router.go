@@ -51,6 +51,7 @@ func (e *AllFailedError) Error() string {
 const (
 	ClassKeyUnavailable chat.ErrClass = "key_unavailable" // the key reference could not be resolved
 	ClassNoAdapter      chat.ErrClass = "no_adapter"      // no adapter for the provider type
+	ClassKeyDisabled    chat.ErrClass = "key_disabled"    // every key of the target is disabled by the operator
 )
 
 // Router runs requests against the configured routes.

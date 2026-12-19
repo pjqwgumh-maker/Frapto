@@ -10,6 +10,7 @@ import (
 const (
 	ReasonCircuitOpen    = "circuit_open"
 	ReasonNoAvailableKey = "no_available_key"
+	ReasonKeysDisabled   = "all_keys_disabled"
 )
 
 // PlannedAttempt is one (target, key) pair in the order Do would try it now.
@@ -35,6 +36,10 @@ func (r *Router) Simulate(c *config.Config, model string) ([]PlannedAttempt, err
 	var out []PlannedAttempt
 	for _, pt := range buildPlan(c, targets, r.tr, r.br, r.rr.Load()) {
 		if _, ok := r.reg.For(pt.provider.Type); !ok {
+			continue
+		}
+		if pt.reason == ReasonKeysDisabled {
+			out = append(out, PlannedAttempt{Target: pt.name, Reason: pt.reason})
 			continue
 		}
 		for _, ref := range pt.keys {

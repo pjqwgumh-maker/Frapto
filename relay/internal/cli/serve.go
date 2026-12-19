@@ -59,6 +59,19 @@ type ServeOptions struct {
 	Reload <-chan struct{}
 }
 
+// forceFileBackend interprets FRAPTO_SECRETS_BACKEND: "file" keeps secrets in
+// secrets.toml and never uses the OS keychain (tests, headless hosts); unset,
+// "auto" and "keychain" behave as always (keychain first, file as fallback).
+func forceFileBackend(v string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "auto", "keychain":
+		return false, nil
+	case "file":
+		return true, nil
+	}
+	return false, errors.New("FRAPTO_SECRETS_BACKEND must be auto, keychain or file")
+}
+
 // RunServe runs the relay until ctx is done, then shuts down gracefully,
 // removes relay.json and releases the instance lock.
 func RunServe(ctx context.Context, o ServeOptions) error {
@@ -74,6 +87,11 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		return err
 	}
 	cfg, cfgETag, err := config.LoadWithETag(cfgPath)
+	if err != nil {
+		return err
+	}
+
+	forceFile, err := forceFileBackend(os.Getenv("FRAPTO_SECRETS_BACKEND"))
 	if err != nil {
 		return err
 	}
@@ -123,7 +141,13 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		breaker.SetPolicy(ev.Config.Policy)
 		tracker.ResetInvalid()
 	})
-	resolver := &secrets.Resolver{SecretsFile: o.Dirs.SecretsFile()}
+	resolver := &secrets.Resolver{SecretsFile: o.Dirs.SecretsFile(), ForceFile: forceFile}
+	disabledRefs, err := db.ListDisabledKeys(ctx)
+	if err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("load disabled keys: %w", err)
+	}
+	tracker.SetDisabledAll(disabledRefs)
 	reg := builtin.NewRegistry(cfg.Policy)
 	cat := catalog.Embedded()
 	rt := router.New(cfgStore, reg, resolver, tracker, log, breaker)

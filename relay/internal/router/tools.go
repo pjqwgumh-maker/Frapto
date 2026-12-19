@@ -436,6 +436,10 @@ func (r *Router) EstimateVideo(ctx context.Context, spec string, req tool.VideoR
 			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassNoAdapter})
 			continue
 		}
+		if pt.reason == ReasonKeysDisabled { // SubmitVideo would skip it too
+			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassKeyDisabled})
+			continue
+		}
 		est := price(deps.reg, cat, pt)
 		why := deps.led.Check(ctx, c.Policy, pt.target, pt.provider.ID, pt.model, est, reqCap)
 		if err := ctx.Err(); err != nil {

@@ -20,7 +20,10 @@ type plannedTarget struct {
 	// forced marks a target placed last because its circuit is open or it has
 	// no available key; it is tried without asking the breaker.
 	forced bool
-	reason string // why forced: ReasonCircuitOpen or ReasonNoAvailableKey
+	// reason says why forced: ReasonCircuitOpen, ReasonNoAvailableKey or
+	// ReasonKeysDisabled. In the last case keys is empty: the target is never
+	// called, only recorded as skipped.
+	reason string
 }
 
 func keyID(providerID, ref string) health.KeyID {
@@ -31,8 +34,13 @@ func keyID(providerID, ref string) health.KeyID {
 // round-robin, starting one further along per target. Targets with no
 // available key go last and then try their cooling keys too. Targets whose
 // circuit is open also go last (spec §5.5); they are never dropped.
+//
+// A key the operator disabled is removed first, before availability is
+// judged, so no path (rotation, the forced round of cooling keys, fallback)
+// can reach it. A provider whose keys are all disabled becomes a forced target
+// with no keys at the very end, which the loop records without calling it.
 func buildPlan(c *config.Config, targets []config.Target, tr *health.Tracker, br *health.Breaker, rr uint64) []plannedTarget {
-	var ready, deferred []plannedTarget
+	var ready, deferred, disabled []plannedTarget
 	for i, t := range targets {
 		name := t.Model
 		pid, model, ok := strings.Cut(t.Model, "/")
@@ -52,15 +60,26 @@ func buildPlan(c *config.Config, targets []config.Target, tr *health.Tracker, br
 		}
 		start := int((rr + uint64(i)) % uint64(len(keys)))
 		rotated := append(append([]string(nil), keys[start:]...), keys[:start]...)
-		var avail []string
+		var usable, avail []string // usable: not disabled; avail: usable and not cooling or invalid
 		for _, k := range rotated {
-			if tr.Available(keyID(p.ID, k)) {
+			switch st, _ := tr.State(keyID(p.ID, k)); st {
+			case health.StateDisabled:
+			case health.StateOK:
+				usable = append(usable, k)
 				avail = append(avail, k)
+			default:
+				usable = append(usable, k)
 			}
 		}
 		pt := plannedTarget{name: name, target: t, provider: p, model: model}
+		if len(usable) == 0 { // every configured key is disabled (keyless providers have [""])
+			pt.forced = true
+			pt.reason = ReasonKeysDisabled
+			disabled = append(disabled, pt)
+			continue
+		}
 		if len(avail) == 0 {
-			pt.keys = rotated
+			pt.keys = usable
 			pt.forced = true
 			pt.reason = ReasonNoAvailableKey
 			deferred = append(deferred, pt)
@@ -75,7 +94,7 @@ func buildPlan(c *config.Config, targets []config.Target, tr *health.Tracker, br
 		}
 		ready = append(ready, pt)
 	}
-	return append(ready, deferred...)
+	return append(append(ready, deferred...), disabled...)
 }
 
 // filterTargets drops targets the catalog says cannot serve req (spec §5.5):

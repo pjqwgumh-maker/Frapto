@@ -58,6 +58,18 @@ func (s Secret) Masked() string {
 	return string(r[:4]) + "…" + string(r[len(r)-4:])
 }
 
+// APIMask is the form the Admin API shows: "…" and the last 4 characters when
+// the value has at least 12 characters, "****" otherwise. It never reveals a
+// prefix, and nothing at all for a short value (Masked would show 8 of the 9
+// characters of a 9-character value).
+func (s Secret) APIMask() string {
+	r := []rune(s.Value)
+	if len(r) < 12 {
+		return "****"
+	}
+	return "…" + string(r[len(r)-4:])
+}
+
 // String is the same as Masked so that accidental logging cannot leak.
 func (s Secret) String() string { return s.Masked() }
 
@@ -97,6 +109,10 @@ func unavailableReason(err error) string {
 type Resolver struct {
 	Env         func(string) string // defaults to os.Getenv
 	SecretsFile string              // path of secrets.toml (fallback store and name index)
+	// ForceFile keeps keychain: secrets in secrets.toml (0600) and never calls
+	// the OS keychain, for tests and headless hosts (serve enables it with
+	// FRAPTO_SECRETS_BACKEND=file). It requires SecretsFile.
+	ForceFile bool
 
 	warnOnce sync.Once
 	mu       sync.Mutex
@@ -148,21 +164,28 @@ func (r *Resolver) Store(name, value string) (Ref, error) {
 	if err != nil {
 		return Ref{}, err
 	}
-	err = keychainSet(name, value)
-	switch {
-	case err == nil:
-		delete(f.Secrets, name)
-	case keychainUnavailable(err):
+	if r.ForceFile {
 		if r.SecretsFile == "" {
-			return Ref{}, errors.New("OS keychain unavailable and no secrets file configured")
+			return Ref{}, errors.New("secrets file backend selected but no secrets file configured")
 		}
-		r.warnOnce.Do(func() {
-			slog.Warn("OS keychain unavailable; storing secrets in plaintext file",
-				"reason", unavailableReason(err), "file", r.SecretsFile)
-		})
 		f.Secrets[name] = value
-	default:
-		return Ref{}, fmt.Errorf("store secret %q in keychain: %w", name, err)
+	} else {
+		err = keychainSet(name, value)
+		switch {
+		case err == nil:
+			delete(f.Secrets, name)
+		case keychainUnavailable(err):
+			if r.SecretsFile == "" {
+				return Ref{}, errors.New("OS keychain unavailable and no secrets file configured")
+			}
+			r.warnOnce.Do(func() {
+				slog.Warn("OS keychain unavailable; storing secrets in plaintext file",
+					"reason", unavailableReason(err), "file", r.SecretsFile)
+			})
+			f.Secrets[name] = value
+		default:
+			return Ref{}, fmt.Errorf("store secret %q in keychain: %w", name, err)
+		}
 	}
 	f.Index[name] = true
 	if r.SecretsFile == "" {
@@ -183,9 +206,11 @@ func (r *Resolver) Delete(name string) error {
 		return err
 	}
 	// Not-found and keychain-unavailable are not fatal for deletion.
-	if err := keychainDelete(name); err != nil &&
-		!errors.Is(err, keyring.ErrNotFound) && !keychainUnavailable(err) {
-		return fmt.Errorf("delete secret %q from keychain: %w", name, err)
+	if !r.ForceFile {
+		if err := keychainDelete(name); err != nil &&
+			!errors.Is(err, keyring.ErrNotFound) && !keychainUnavailable(err) {
+			return fmt.Errorf("delete secret %q from keychain: %w", name, err)
+		}
 	}
 	delete(f.Secrets, name)
 	delete(f.Index, name)
@@ -207,8 +232,10 @@ func (r *Resolver) List() ([]string, error) {
 }
 
 func (r *Resolver) resolveKeychain(ref Ref) (Secret, error) {
-	if v, err := keychainGet(ref.Name); err == nil && v != "" {
-		return Secret{Ref: ref, Value: v}, nil
+	if !r.ForceFile {
+		if v, err := keychainGet(ref.Name); err == nil && v != "" {
+			return Secret{Ref: ref, Value: v}, nil
+		}
 	}
 	r.mu.Lock()
 	f, err := r.readFile()
@@ -220,6 +247,35 @@ func (r *Resolver) resolveKeychain(ref Ref) (Secret, error) {
 		return Secret{Ref: ref, Value: v}, nil
 	}
 	return Secret{}, fmt.Errorf("secret %q not found in keychain or secrets file", ref.Name)
+}
+
+// Backend says where the secret called name is stored.
+type Backend string
+
+// Where a secret is stored.
+const (
+	BackendKeychain Backend = "keychain"
+	BackendFile     Backend = "file"
+	BackendNone     Backend = "none"
+)
+
+// Backend reports where the keychain secret called name lives: the OS keychain
+// (asked once; the value is read to test for presence and dropped at once),
+// secrets.toml, or nowhere. It returns and logs no value. With ForceFile the
+// keychain is not asked.
+func (r *Resolver) Backend(name string) Backend {
+	if !r.ForceFile {
+		if v, err := keychainGet(name); err == nil && v != "" {
+			return BackendKeychain
+		}
+	}
+	r.mu.Lock()
+	f, err := r.readFile()
+	r.mu.Unlock()
+	if err == nil && f.Secrets[name] != "" {
+		return BackendFile
+	}
+	return BackendNone
 }
 
 // Has reports whether ref looks usable without asking the OS keychain: a
