@@ -4,8 +4,6 @@ package server
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/json"
-	"errors"
 	"net/http"
 	"time"
 
@@ -31,13 +29,7 @@ func (s *server) images(w http.ResponseWriter, r *http.Request) {
 	rs := s.begin(w)
 	rec := toolRecord(r, rs)
 	var req imageRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			writeError(w, http.StatusRequestEntityTooLarge, apiError{Type: "request_too_large", Message: "request body exceeds 32 MiB"})
-			return
-		}
-		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "request body is not valid JSON"})
+	if !decodeToolBody(w, r, &req) {
 		return
 	}
 	n := 1

@@ -2,6 +2,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
@@ -114,6 +115,27 @@ func commitCost(rs requestStart, res *cost.Reservation) float64 {
 func finishTool(s *server, rs requestStart, rec store.RequestRecord, status int, class string) {
 	rec.Status, rec.Class, rec.Latency = status, class, time.Since(rs.start)
 	s.record(rec)
+}
+
+// maxToolBodyBytes is the largest request body of the search, image and video
+// endpoints (their requests are small JSON documents).
+const maxToolBodyBytes = 256 << 10
+
+// decodeToolBody reads a tool request's JSON body, at most maxToolBodyBytes. On
+// failure it has written the error response (413 request_too_large, or 400)
+// and returns false.
+func decodeToolBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxToolBodyBytes)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeError(w, http.StatusRequestEntityTooLarge, apiError{Type: "request_too_large", Message: "request body exceeds 256 KiB"})
+			return false
+		}
+		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "request body is not valid JSON"})
+		return false
+	}
+	return true
 }
 
 // Request limits shared by the tool endpoints.

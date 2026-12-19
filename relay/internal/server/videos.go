@@ -2,7 +2,6 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -43,13 +42,7 @@ type parsedVideo struct {
 // written the error response and returns false.
 func parseVideoRequest(w http.ResponseWriter, r *http.Request) (parsedVideo, bool) {
 	var req videoRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			writeError(w, http.StatusRequestEntityTooLarge, apiError{Type: "request_too_large", Message: "request body exceeds 32 MiB"})
-			return parsedVideo{}, false
-		}
-		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "request body is not valid JSON"})
+	if !decodeToolBody(w, r, &req) {
 		return parsedVideo{}, false
 	}
 	dur := defaultVideoSeconds

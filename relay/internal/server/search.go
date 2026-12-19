@@ -2,8 +2,6 @@
 package server
 
 import (
-	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -36,13 +34,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	rs := s.begin(w)
 	rec := toolRecord(r, rs)
 	var req searchRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		var mbe *http.MaxBytesError
-		if errors.As(err, &mbe) {
-			writeError(w, http.StatusRequestEntityTooLarge, apiError{Type: "request_too_large", Message: "request body exceeds 32 MiB"})
-			return
-		}
-		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "request body is not valid JSON"})
+	if !decodeToolBody(w, r, &req) {
 		return
 	}
 	n := defaultMaxResults
