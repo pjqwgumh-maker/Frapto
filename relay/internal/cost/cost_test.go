@@ -5,6 +5,7 @@ package cost
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -366,4 +367,95 @@ func TestNilReservationIsSafe(t *testing.T) {
 	var r *Reservation
 	r.Release()
 	require.NoError(t, r.Commit(1))
+}
+
+func TestRequestCapNaNInfNegative(t *testing.T) {
+	now := fixedNow
+	l := ledger(newSpend(), &now)
+	ctx := context.Background()
+	nan, inf := math.NaN(), math.Inf(1)
+	big := est(5.0)
+
+	// with a policy cap of 1.0: NaN is ignored, so the policy cap still bites
+	pol := config.Policy{MaxCostUSDPerJob: 1.0}
+	for _, c := range []float64{nan, inf, math.Inf(-1), 0, -1} {
+		require.Equal(t, CostCapExceeded, l.Check(ctx, pol, config.Target{}, "p", "m", big, c), "cap %v", c)
+		require.Equal(t, ReasonNone, l.Check(ctx, pol, config.Target{}, "p", "m", est(0.5), c), "cap %v", c)
+	}
+	// without a policy cap: NaN fails closed; Inf imposes nothing; <=0 means no request cap
+	require.Equal(t, CostCapExceeded, l.Check(ctx, config.Policy{}, config.Target{}, "p", "m", est(0.01), nan))
+	require.Equal(t, ReasonNone, l.Check(ctx, config.Policy{}, config.Target{}, "p", "m", big, inf))
+	for _, c := range []float64{math.Inf(-1), 0, -1} {
+		require.Equal(t, ReasonNone, l.Check(ctx, config.Policy{}, config.Target{}, "p", "m", big, c), "cap %v", c)
+	}
+	// a NaN policy cap fails closed too
+	require.Equal(t, CostCapExceeded, l.Check(ctx, config.Policy{MaxCostUSDPerJob: nan}, config.Target{}, "p", "m", est(0.01), 0))
+}
+
+func TestNonFiniteEstimatesAreUnknown(t *testing.T) {
+	p := fakePrice(t, "image")
+	require.False(t, EstimateImage(catalog.ToolPrice{PerImage: math.MaxFloat64}, 4).Known)
+	require.False(t, EstimateImageSized(catalog.ToolPrice{PerImage: math.MaxFloat64}, 1, math.MaxInt, math.MaxInt).Known)
+	require.False(t, EstimateImage(p, math.MaxInt).Known && !isFinite(EstimateImage(p, math.MaxInt).USD))
+	require.False(t, EstimateVideo(catalog.ToolPrice{PerVideoSecond: math.MaxFloat64}, math.MaxInt32).Known)
+	require.False(t, EstimateSearch(catalog.ToolPrice{PerRequest: math.Inf(1)}).Known)
+	require.False(t, EstimateSearch(catalog.ToolPrice{PerRequest: math.NaN()}).Known)
+	// a huge size is finite but flagged unknown only if it overflows; it must never be Inf
+	e := EstimateImageSized(p, math.MaxInt, math.MaxInt, math.MaxInt)
+	require.True(t, !e.Known || isFinite(e.USD))
+}
+
+func isFinite(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
+
+func TestNonFiniteEstimateNeverReserved(t *testing.T) {
+	now := fixedNow
+	l := ledger(newSpend(), &now)
+	for _, u := range []float64{math.Inf(1), math.NaN(), -1} {
+		r, reason := l.Reserve(context.Background(), config.Policy{DailyBudgetUSD: 1}, config.Target{}, "a", "m", Estimate{USD: u, Known: true}, 0)
+		require.Nil(t, r)
+		require.Equal(t, PriceUnknown, reason, "usd %v", u)
+	}
+	// even with no limits a bad estimate must not poison the totals
+	r, reason := l.Reserve(context.Background(), config.Policy{}, config.Target{}, "a", "m", Estimate{USD: math.Inf(1), Known: true}, 0)
+	require.Equal(t, ReasonNone, reason)
+	r.Release()
+	l.mu.Lock()
+	require.True(t, isFinite(l.total))
+	require.Zero(t, l.total)
+	l.mu.Unlock()
+}
+
+func TestCommitNonFiniteIgnored(t *testing.T) {
+	now := fixedNow
+	s := newSpend()
+	l := ledger(s, &now)
+	pol := config.Policy{DailyBudgetUSD: 1}
+	for _, v := range []float64{math.Inf(1), math.NaN(), math.Inf(-1), -3} {
+		r, reason := l.Reserve(context.Background(), pol, config.Target{}, "a", "m", est(0.5), 0)
+		require.Equal(t, ReasonNone, reason)
+		require.Error(t, r.Commit(v), "value %v", v)
+		l.mu.Lock()
+		require.Zero(t, l.total, "value %v", v)
+		require.Empty(t, l.byTarget)
+		l.mu.Unlock()
+		spent, _ := s.SpentToday(context.Background(), now, "", "")
+		require.Zero(t, spent)
+	}
+	// ledger still works afterwards
+	_, reason := l.Reserve(context.Background(), pol, config.Target{}, "a", "m", est(0.9), 0)
+	require.Equal(t, ReasonNone, reason)
+}
+
+func TestReserveRefusesOverflowingTotal(t *testing.T) {
+	now := fixedNow
+	l := ledger(newSpend(), &now)
+	e := est(math.MaxFloat64)
+	r, reason := l.Reserve(context.Background(), config.Policy{}, config.Target{}, "a", "m", e, 0)
+	require.Equal(t, ReasonNone, reason)
+	_, reason = l.Reserve(context.Background(), config.Policy{}, config.Target{}, "a", "m", e, 0)
+	require.NotEqual(t, ReasonNone, reason)
+	r.Release()
+	l.mu.Lock()
+	require.Zero(t, l.total)
+	l.mu.Unlock()
 }

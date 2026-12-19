@@ -8,6 +8,7 @@ package cost
 
 import (
 	"context"
+	"errors"
 	"math"
 	"sync"
 	"time"
@@ -86,7 +87,11 @@ func priced(unit, units float64) Estimate {
 	if !(unit > 0) {
 		return Estimate{}
 	}
-	return Estimate{USD: unit * units * SafetyMargin, Known: true}
+	usd := unit * units * SafetyMargin
+	if !finite(usd) {
+		return Estimate{}
+	}
+	return Estimate{USD: usd, Known: true}
 }
 
 // Spend is the persistent side of the ledger; *store.Store implements it.
@@ -104,6 +109,8 @@ const (
 	DailyBudgetExceeded Reason = "daily_budget_exceeded"
 	PriceUnknown        Reason = "price_unknown"
 )
+
+var errBadAmount = errors.New("cost: committed amount is not a finite non-negative number")
 
 // commitTimeout bounds the detached write of a settled cost.
 const commitTimeout = 10 * time.Second
@@ -130,18 +137,33 @@ func NewLedger(s Spend, now func() time.Time) *Ledger {
 
 func targetKey(provider, model string) string { return provider + "\x00" + model }
 
+func finite(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
+
 // limit returns the effective per-job cap (0 = none): the smaller positive of
-// the policy cap and the request cap.
-func limit(pol config.Policy, reqCap float64) float64 {
+// the policy cap and the request cap. A non-positive cap means "not set". A NaN
+// cap is invalid: it is ignored, but when no valid cap remains the request
+// fails closed (bad is true), so a garbage value can never switch the cap off.
+// +Inf is a valid cap that imposes nothing.
+func limit(pol config.Policy, reqCap float64) (capUSD float64, bad bool) {
 	a, b := pol.MaxCostUSDPerJob, reqCap
-	switch {
-	case a <= 0:
-		return math.Max(b, 0)
-	case b <= 0:
-		return a
-	default:
-		return math.Min(a, b)
+	aNaN, bNaN := math.IsNaN(a), math.IsNaN(b)
+	if aNaN {
+		a = 0
 	}
+	if bNaN {
+		b = 0
+	}
+	switch {
+	case a <= 0 && b <= 0:
+		capUSD = 0
+	case a <= 0:
+		capUSD = b
+	case b <= 0:
+		capUSD = a
+	default:
+		capUSD = math.Min(a, b)
+	}
+	return capUSD, aNaN || (bNaN && capUSD <= 0)
 }
 
 // Check reports whether a request of estimate e fits under the caps and
@@ -149,16 +171,20 @@ func limit(pol config.Policy, reqCap float64) float64 {
 func (l *Ledger) Check(ctx context.Context, pol config.Policy, t config.Target, provider, model string, e Estimate, reqCap float64) Reason {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.checkLocked(ctx, pol, t, provider, model, e, reqCap, l.now())
+	return l.checkLocked(ctx, pol, t, provider, model, sane(e), reqCap, l.now())
 }
 
 // Reserve is Check that, when the request fits, also holds e.USD against the
 // budgets until the Reservation is committed or released. The check and the
-// hold happen under one lock.
+// hold happen under one lock. Callers must `defer res.Release()` right after a
+// successful Reserve (it is a no-op once Commit has run), so no path leaks a
+// hold. Never call the ledger while holding a store transaction or open rows:
+// it takes its own lock and queries the store.
 func (l *Ledger) Reserve(ctx context.Context, pol config.Policy, t config.Target, provider, model string, e Estimate, reqCap float64) (*Reservation, Reason) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
+	e = sane(e)
 	if r := l.checkLocked(ctx, pol, t, provider, model, e, reqCap, now); r != ReasonNone {
 		return nil, r
 	}
@@ -166,16 +192,31 @@ func (l *Ledger) Reserve(ctx context.Context, pol config.Policy, t config.Target
 	if e.Known {
 		held = e.USD
 	}
+	if !finite(l.total+held) || !finite(l.byTarget[targetKey(provider, model)]+held) {
+		return nil, CostCapExceeded // the sum would overflow: refuse rather than corrupt the totals
+	}
 	k := targetKey(provider, model)
 	l.byTarget[k] += held
 	l.total += held
 	return &Reservation{l: l, key: k, provider: provider, model: model, held: held, day: now.UTC()}, ReasonNone
 }
 
+// sane turns a malformed estimate (NaN, infinite or negative USD) into an
+// unknown one, so it can never enter the held totals.
+func sane(e Estimate) Estimate {
+	if e.Known && (!finite(e.USD) || e.USD < 0) {
+		return Estimate{}
+	}
+	return e
+}
+
 // checkLocked applies the three rules in order. A failing spend lookup fails
 // closed as a daily-budget exclusion.
 func (l *Ledger) checkLocked(ctx context.Context, pol config.Policy, t config.Target, provider, model string, e Estimate, reqCap float64, now time.Time) Reason {
-	capUSD := limit(pol, reqCap)
+	capUSD, bad := limit(pol, reqCap)
+	if bad {
+		return CostCapExceeded
+	}
 	daily := t.MaxDailyUSD > 0 || pol.DailyBudgetUSD > 0
 	if (capUSD > 0 || daily) && !e.Known {
 		return PriceUnknown
@@ -236,7 +277,10 @@ func (r *Reservation) unhold() {
 // drops the hold. The write uses a context detached from any request so a
 // cancelled client cannot lose a charge. The hold is dropped only after the
 // write, so the amount is never uncounted in between. If the write fails the
-// hold is dropped anyway and the error returned.
+// hold is dropped anyway and the error returned: Commit can therefore fail
+// after the hold is gone, and callers must log that error (never with secrets,
+// prompts or URLs) so the lost charge is visible. A NaN, infinite or negative
+// amount is rejected with an error and records nothing.
 func (r *Reservation) Commit(actualUSD float64) error {
 	if r == nil {
 		return nil
@@ -248,7 +292,10 @@ func (r *Reservation) Commit(actualUSD float64) error {
 		return nil
 	}
 	defer r.unhold()
-	if !(actualUSD > 0) {
+	if !finite(actualUSD) || actualUSD < 0 {
+		return errBadAmount
+	}
+	if actualUSD == 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), commitTimeout)
