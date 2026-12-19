@@ -31,7 +31,10 @@ type RequestRecord struct {
 	CompletionTokens int
 	UsageEstimated   bool
 	CostUSD          float64
-	Attempts         []AttemptRecord
+	// Tool marks a search/image/video request. Its cost is written to
+	// usage_daily only by AddToolUsage, never by insert.
+	Tool     bool
+	Attempts []AttemptRecord
 }
 
 // AttemptRecord is one upstream call made for a request.
@@ -111,7 +114,7 @@ func (s *Store) insert(r RequestRecord) error {
 			return err
 		}
 	}
-	if provider, model, ok := strings.Cut(r.Target, "/"); ok && r.Status >= 200 && r.Status < 300 {
+	if provider, model, ok := strings.Cut(r.Target, "/"); ok && !r.Tool && r.Status >= 200 && r.Status < 300 {
 		if _, err := tx.Exec(`INSERT INTO usage_daily (day, provider, model, prompt_tokens, completion_tokens, cost_usd)
 			VALUES (?,?,?,?,?,?)
 			ON CONFLICT (day, provider, model) DO UPDATE SET

@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"mime"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -48,16 +51,29 @@ func Open(dir string) (*Store, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("secure media dir: %w", err)
 	}
+	// Sweep temporary files left behind by a crash during Save.
+	if ents, err := os.ReadDir(dir); err == nil {
+		for _, e := range ents {
+			if strings.HasPrefix(e.Name(), ".tmp-") {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
 	return &Store{dir: dir}, nil
 }
 
 // Save writes r (at most max bytes) as a new file and returns its id. The
 // content goes to a temporary file first and is renamed into place, so a
 // failed or oversized save leaves nothing behind.
-func (m *Store) Save(r io.Reader, mime string, max int64) (string, error) {
-	ext, ok := extByMime[mime]
-	if !ok {
-		ext = ".bin"
+func (m *Store) Save(r io.Reader, mimeType string, max int64) (string, error) {
+	if max <= 0 || max == math.MaxInt64 {
+		return "", errors.New("media: invalid max size")
+	}
+	ext := ".bin"
+	if mt, _, err := mime.ParseMediaType(mimeType); err == nil {
+		if e, ok := extByMime[mt]; ok {
+			ext = e
+		}
 	}
 	id := "file_" + ulid.MustNew(ulid.Timestamp(time.Now()), rand.Reader).String()
 	tmp, err := os.CreateTemp(m.dir, ".tmp-*") // 0600
@@ -78,6 +94,10 @@ func (m *Store) Save(r io.Reader, mime string, max int64) (string, error) {
 		_ = tmp.Close()
 		return "", err
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
@@ -95,7 +115,7 @@ func (m *Store) find(id string) (path, mime string, err error) {
 	}
 	for ext, mt := range mimeByExt {
 		p := filepath.Join(m.dir, id+ext)
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+		if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() {
 			return p, mt, nil
 		}
 	}
@@ -114,6 +134,11 @@ func (m *Store) Open(id string) (io.ReadSeekCloser, string, error) {
 	}
 	if err != nil {
 		return nil, "", err
+	}
+	// Re-check on the open descriptor so a swap after Lstat is not followed.
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, "", ErrNotFound
 	}
 	return f, mt, nil
 }

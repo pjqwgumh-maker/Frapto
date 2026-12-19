@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -102,4 +103,57 @@ func TestMediaMaxSize(t *testing.T) {
 	require.Empty(t, ents)
 	_, err = m.Save(bytes.NewReader(make([]byte, 10)), "image/png", 10)
 	require.NoError(t, err)
+}
+
+func TestMediaRejectsSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	dir := filepath.Join(t.TempDir(), "media")
+	m, err := Open(dir)
+	require.NoError(t, err)
+	secret := filepath.Join(t.TempDir(), "secret")
+	require.NoError(t, os.WriteFile(secret, []byte("s"), 0o600))
+	id := "file_" + strings.Repeat("0", 26)
+	require.NoError(t, os.Symlink(secret, filepath.Join(dir, id+".png")))
+	_, _, err = m.Open(id)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestMediaWeirdIDs(t *testing.T) {
+	m, err := Open(filepath.Join(t.TempDir(), "media"))
+	require.NoError(t, err)
+	for _, id := range []string{"file_" + strings.Repeat("0", 25) + "\x00", strings.Repeat("file_0", 5000), "file_" + strings.Repeat("0", 26) + "\n"} {
+		_, _, err := m.Open(id)
+		require.ErrorIs(t, err, ErrNotFound)
+	}
+}
+
+func TestMediaSaveMaxGuards(t *testing.T) {
+	m, err := Open(filepath.Join(t.TempDir(), "media"))
+	require.NoError(t, err)
+	for _, max := range []int64{0, -1, math.MaxInt64} {
+		_, err := m.Save(strings.NewReader("x"), "image/png", max)
+		require.Error(t, err, max)
+	}
+}
+
+func TestMediaMimeNormalized(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "media")
+	m, err := Open(dir)
+	require.NoError(t, err)
+	id, err := m.Save(strings.NewReader("x"), "Image/PNG; charset=binary", 10)
+	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(dir, id+".png"))
+	require.NoError(t, err)
+}
+
+func TestMediaOpenSweepsTempFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "media")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".tmp-123"), []byte("x"), 0o600))
+	_, err := Open(dir)
+	require.NoError(t, err)
+	ents, _ := os.ReadDir(dir)
+	require.Empty(t, ents)
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"time"
+	"unicode/utf8"
 )
 
 // JobRecord is one async tool job (a video generation). It never holds the
@@ -20,12 +21,30 @@ type JobRecord struct {
 const jobCols = `id, kind, state, route, target, provider_id, key_name, upstream_id,
 	progress, est_cost_usd, file_id, err_class, err_message, created_at, updated_at, finished_at`
 
-// PutJob inserts or replaces the job row. Unlike request records it is
+// maxErrMessage caps err_message as defence in depth.
+const maxErrMessage = 200
+
+func truncateBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// PutJob inserts or updates the job row. Callers must pass ErrMessage through
+// tool.Scrub (the store only truncates it to 200 bytes) and must never put a
+// URL in UpstreamID. created_at is never rewritten, and a job already in a
+// terminal state (succeeded, failed, canceled) is never moved back to a
+// non-terminal state. Unlike request records it is
 // written synchronously, because a lost job state change would lose track of
 // money already spent upstream. This is safe with the single connection
 // (SetMaxOpenConns(1)): the call just queues behind the Recorder's writer on
 // that connection, so SQLite still sees one writer at a time.
 func (s *Store) PutJob(ctx context.Context, j JobRecord) error {
+	j.ErrMessage = truncateBytes(j.ErrMessage, maxErrMessage)
 	var fin any
 	if j.FinishedAt != nil {
 		fin = j.FinishedAt.UnixMilli()
@@ -36,7 +55,9 @@ func (s *Store) PutJob(ctx context.Context, j JobRecord) error {
 			provider_id=excluded.provider_id, key_name=excluded.key_name, upstream_id=excluded.upstream_id,
 			progress=excluded.progress, est_cost_usd=excluded.est_cost_usd, file_id=excluded.file_id,
 			err_class=excluded.err_class, err_message=excluded.err_message,
-			created_at=excluded.created_at, updated_at=excluded.updated_at, finished_at=excluded.finished_at`,
+			updated_at=excluded.updated_at, finished_at=excluded.finished_at
+		WHERE jobs.state NOT IN ('succeeded','failed','canceled')
+		   OR excluded.state IN ('succeeded','failed','canceled')`,
 		j.ID, j.Kind, j.State, j.Route, j.Target, j.ProviderID, j.KeyName, j.UpstreamID,
 		j.Progress, j.EstCostUSD, j.FileID, j.ErrClass, j.ErrMessage,
 		j.CreatedAt.UnixMilli(), j.UpdatedAt.UnixMilli(), fin)
@@ -161,14 +182,11 @@ func (s *Store) AddToolUsage(ctx context.Context, day time.Time, provider, model
 }
 
 // SpentToday returns the cost recorded for the UTC day of day. With a
-// provider (and model) it sums that provider's rows; with both empty it
-// sums every tool row (chat usage is excluded).
+// provider (and model) it sums that provider's tool rows; with both empty it
+// sums every tool row. Chat usage is always excluded.
 func (s *Store) SpentToday(ctx context.Context, day time.Time, provider, model string) (float64, error) {
-	q := `SELECT COALESCE(SUM(cost_usd), 0) FROM usage_daily WHERE day = ?`
+	q := `SELECT COALESCE(SUM(cost_usd), 0) FROM usage_daily WHERE day = ? AND tool = 1`
 	args := []any{day.UTC().Format("2006-01-02")}
-	if provider == "" && model == "" {
-		q += ` AND tool = 1`
-	}
 	if provider != "" {
 		q += ` AND provider = ?`
 		args = append(args, provider)

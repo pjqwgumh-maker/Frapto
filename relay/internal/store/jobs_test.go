@@ -4,9 +4,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
@@ -40,11 +43,24 @@ func TestMigrateAddsJobsTable(t *testing.T) {
 
 	s, err := Open(path)
 	require.NoError(t, err)
-	defer func() { _ = s.Close() }()
 	require.NoError(t, s.PutJob(context.Background(), job("job_1", "queued", time.Now())))
 	rows, err := s.UsageDaily(context.Background(), time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
+	var tool int
+	require.NoError(t, s.db.QueryRow(`SELECT tool FROM usage_daily WHERE provider='p'`).Scan(&tool))
+	require.Equal(t, 0, tool)
+	require.NoError(t, s.Close())
+
+	s, err = Open(path) // second open: migrations are idempotent
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+	var n int
+	require.NoError(t, s.db.QueryRow(`SELECT COUNT(*) FROM schema_version`).Scan(&n))
+	require.Equal(t, len(migrations), n)
+	_, ok, err := s.GetJob(context.Background(), "job_1")
+	require.NoError(t, err)
+	require.True(t, ok)
 }
 
 func TestPutGetJobRoundTrip(t *testing.T) {
@@ -145,17 +161,116 @@ func TestPutJobConcurrentWithRecorder(t *testing.T) {
 	r := NewRecorder(s, nil)
 	ctx := context.Background()
 	now := time.Now()
-	done := make(chan error, 1)
-	go func() {
-		var err error
-		for i := 0; i < 50 && err == nil; i++ {
-			err = s.PutJob(ctx, job("job_c", "running", now))
-		}
-		done <- err
-	}()
-	for i := 0; i < 50; i++ {
-		r.Record(rec("req_"+string(rune('a'+i%26))+string(rune('A'+i/26)), now, "b/m", 200))
+	done := make(chan error, 4)
+	for w := 0; w < 4; w++ {
+		go func(w int) {
+			var err error
+			for i := 0; i < 50 && err == nil; i++ {
+				err = s.PutJob(ctx, job(fmt.Sprintf("job_%d", w), "running", now))
+			}
+			done <- err
+		}(w)
 	}
-	require.NoError(t, <-done)
+	for i := 0; i < 50; i++ {
+		r.Record(rec(fmt.Sprintf("req_%03d", i), now, "b/m", 200))
+	}
+	for w := 0; w < 4; w++ {
+		require.NoError(t, <-done)
+	}
 	require.NoError(t, r.Close())
+	reqs, err := s.ListRequests(ctx, RequestFilter{Limit: 100})
+	require.NoError(t, err)
+	require.Len(t, reqs, 50)
+	jobs, err := s.ListJobs(ctx, nil, 100)
+	require.NoError(t, err)
+	require.Len(t, jobs, 4)
+}
+
+func TestPutJobCancelledContext(t *testing.T) {
+	s := openTemp(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.Error(t, s.PutJob(ctx, job("job_x", "queued", time.Now())))
+	_, ok, err := s.GetJob(context.Background(), "job_x")
+	require.NoError(t, err)
+	require.False(t, ok)
+}
+
+func TestToolCostCountedOnceWithRecorder(t *testing.T) {
+	s := openTemp(t)
+	ctx := context.Background()
+	day := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	r := NewRecorder(s, nil)
+	tr := rec("req_tool", day, "luma/ray-2", 200)
+	tr.Tool, tr.CostUSD = true, 1.5
+	r.Record(tr)
+	// a chat request on the same provider id, other model
+	cr := rec("req_chat", day, "luma/chatmodel", 200)
+	cr.CostUSD = 9
+	r.Record(cr)
+	require.NoError(t, r.Close())
+	require.NoError(t, s.AddToolUsage(ctx, day, "luma", "ray-2", 1.5))
+
+	got, err := s.SpentToday(ctx, day, "luma", "")
+	require.NoError(t, err)
+	require.InDelta(t, 1.5, got, 1e-9)
+	got, err = s.SpentToday(ctx, day, "", "")
+	require.NoError(t, err)
+	require.InDelta(t, 1.5, got, 1e-9)
+	got, err = s.SpentToday(ctx, day, "luma", "chatmodel")
+	require.NoError(t, err)
+	require.Zero(t, got)
+}
+
+func TestPutJobTruncatesErrMessage(t *testing.T) {
+	s := openTemp(t)
+	ctx := context.Background()
+	j := job("job_1", "failed", time.Now())
+	j.ErrMessage = strings.Repeat("é", 300) // 2 bytes each
+	require.NoError(t, s.PutJob(ctx, j))
+	got, _, err := s.GetJob(ctx, "job_1")
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(got.ErrMessage), 200)
+	require.True(t, utf8.ValidString(got.ErrMessage))
+	require.NotEmpty(t, got.ErrMessage)
+}
+
+func TestPutJobTerminalStateSticks(t *testing.T) {
+	s := openTemp(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	for _, term := range []string{"succeeded", "failed", "canceled"} {
+		id := "job_" + term
+		j := job(id, term, now)
+		require.NoError(t, s.PutJob(ctx, j))
+		late := j
+		late.State, late.Progress = "running", 0.1
+		require.NoError(t, s.PutJob(ctx, late))
+		got, _, err := s.GetJob(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, term, got.State)
+		require.Equal(t, 0.5, got.Progress)
+	}
+	// terminal -> other terminal is allowed (e.g. canceled -> failed is a caller decision)
+	j := job("job_t2", "failed", now)
+	require.NoError(t, s.PutJob(ctx, j))
+	j.State = "canceled"
+	require.NoError(t, s.PutJob(ctx, j))
+	got, _, _ := s.GetJob(ctx, "job_t2")
+	require.Equal(t, "canceled", got.State)
+}
+
+func TestPutJobKeepsCreatedAt(t *testing.T) {
+	s := openTemp(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	j := job("job_1", "queued", now)
+	require.NoError(t, s.PutJob(ctx, j))
+	j.State, j.CreatedAt, j.UpdatedAt = "running", now.Add(time.Hour), now.Add(time.Minute)
+	require.NoError(t, s.PutJob(ctx, j))
+	got, _, err := s.GetJob(ctx, "job_1")
+	require.NoError(t, err)
+	require.Equal(t, "running", got.State)
+	require.Equal(t, now, got.CreatedAt)
+	require.Equal(t, now.Add(time.Minute), got.UpdatedAt)
 }
