@@ -13,7 +13,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
-	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/version"
@@ -31,12 +30,12 @@ func (s *server) adminRoutes(r chi.Router) {
 	s.configRoutes(r)
 	s.providerRoutes(r)
 	s.keyRoutes(r)
+	s.routeRoutes(r)
 	r.Get("/admin/v1/logs", s.adminLogs)
 	r.Get("/admin/v1/logs/{id}", s.adminLog)
 	r.Get("/admin/v1/usage", s.adminUsage)
 	r.Get("/admin/v1/models", s.adminModels)
 	r.Post("/admin/v1/models:sync", s.adminModelsSync)
-	r.Post("/admin/v1/routes/{name}:simulate", s.adminSimulate)
 }
 
 func notAvailable(w http.ResponseWriter, what string) {
@@ -302,28 +301,6 @@ func (s *server) adminModelsSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeAdminModels(w, r)
-}
-
-func (s *server) adminSimulate(w http.ResponseWriter, r *http.Request) {
-	if s.Router == nil {
-		notAvailable(w, "the router")
-		return
-	}
-	name := chi.URLParam(r, "name")
-	attempts, err := s.Router.Simulate(s.Store.Current(), name)
-	if errors.Is(err, router.ErrUnknownModel) {
-		writeError(w, http.StatusNotFound, apiError{Type: "not_found", Message: "unknown model or route"})
-		return
-	}
-	if err != nil {
-		s.Log.Debug("simulate: cannot resolve route", "route", name, "err", err)
-		badQuery(w, "cannot resolve route")
-		return
-	}
-	if attempts == nil {
-		attempts = []router.PlannedAttempt{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"route": name, "attempts": attempts})
 }
 
 // syncErrorMessage is the client message for a failed model sync. SyncAll
