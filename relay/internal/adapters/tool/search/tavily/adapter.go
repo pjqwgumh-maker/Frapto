@@ -21,6 +21,10 @@ import (
 const ProviderType = "tavily"
 
 // Adapter is the Tavily search adapter.
+//
+// A request with RecencyDays > 0 is sent with topic "news" and days set,
+// because Tavily only honours "days" for the news topic. Such searches
+// therefore return news-index results rather than general web results.
 type Adapter struct{ client *http.Client }
 
 // New returns an adapter whose dial timeout is p.ConnectTimeout.
@@ -35,13 +39,17 @@ type request struct {
 }
 
 type response struct {
-	Results []struct {
-		Title         string  `json:"title"`
-		URL           string  `json:"url"`
-		Content       string  `json:"content"`
-		RawContent    *string `json:"raw_content"`
-		PublishedDate string  `json:"published_date"`
-	} `json:"results"`
+	Results []json.RawMessage `json:"results"`
+}
+
+// item is one result. Fields use searchutil.Str so an odd type in any of them
+// cannot fail the whole response.
+type item struct {
+	Title         searchutil.Str `json:"title"`
+	URL           searchutil.Str `json:"url"`
+	Content       searchutil.Str `json:"content"`
+	RawContent    searchutil.Str `json:"raw_content"`
+	PublishedDate searchutil.Str `json:"published_date"`
 }
 
 // Search implements tool.SearchAdapter. The key travels in the Authorization
@@ -74,14 +82,16 @@ func (a *Adapter) Search(ctx context.Context, t chat.Target, key secrets.Secret,
 	if err != nil {
 		return nil, err
 	}
-	res := make([]tool.SearchResult, 0, len(out.Results))
-	for _, r := range out.Results {
+	items := searchutil.DecodeItems[item](out.Results)
+	res := make([]tool.SearchResult, 0, len(items))
+	for _, r := range items {
 		if req.MaxResults > 0 && len(res) >= req.MaxResults {
 			break
 		}
-		sr := tool.SearchResult{Title: r.Title, URL: r.URL, Snippet: r.Content, PublishedAt: r.PublishedDate}
-		if req.IncludeContent && r.RawContent != nil {
-			sr.Content = r.RawContent
+		sr := tool.SearchResult{Title: string(r.Title), URL: string(r.URL), Snippet: string(r.Content), PublishedAt: string(r.PublishedDate)}
+		if req.IncludeContent && r.RawContent != "" {
+			c := string(r.RawContent)
+			sr.Content = &c
 		}
 		res = append(res, sr)
 	}

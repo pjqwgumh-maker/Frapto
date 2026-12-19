@@ -6,14 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/goleak"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/stretchr/testify/require"
+	"go.uber.org/goleak"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool"
@@ -72,7 +75,8 @@ func TestClassify(t *testing.T) {
 		{401, `{}`, chat.ClassAuth},
 		{403, `{}`, chat.ClassAuth},
 		{429, `{"error":"rate limited"}`, chat.ClassRateLimited},
-		{429, `{"error":"quota exceeded"}`, chat.ClassQuotaExhausted},
+		{429, `{"error":"usage limit"}`, chat.ClassRateLimited},
+		{429, `{"message":"Rate limit exceeded: quota per minute"}`, chat.ClassRateLimited},
 		{400, `{"message":"Not enough credits"}`, chat.ClassQuotaExhausted},
 		{400, `{"message":"bad"}`, chat.ClassBadRequest},
 		{422, `{}`, chat.ClassBadRequest},
@@ -184,4 +188,27 @@ func TestIncludeContentUnsupported(t *testing.T) {
 	for _, r := range res {
 		require.Nil(t, r.Content)
 	}
+}
+
+func TestTolerantParsing(t *testing.T) {
+	res, err := search(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"organic":["junk",null,{"title":"T","link":"https://a.example","snippet":["x"],"date":{"x":1}},{"title":7,"link":"https://b.example","snippet":null,"date":20261201}]}`))
+	}, tool.SearchRequest{Query: "q"})
+	require.NoError(t, err)
+	require.Len(t, res, 2)
+	require.Equal(t, "T", res[0].Title)
+	require.Empty(t, res[0].Snippet)
+	require.Empty(t, res[0].PublishedAt)
+	require.Equal(t, "7", res[1].Title)
+	require.Equal(t, "20261201", res[1].PublishedAt)
+}
+
+func TestFieldsCapped(t *testing.T) {
+	big := strings.Repeat("あ", 40000)
+	b, _ := json.Marshal(map[string]any{"organic": []map[string]string{{"title": "T", "link": "u", "snippet": big}}})
+	res, err := search(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(b) }, tool.SearchRequest{Query: "q"})
+	require.NoError(t, err)
+	require.Len(t, res, 1)
+	require.LessOrEqual(t, len(res[0].Snippet), 64<<10)
+	require.True(t, utf8.ValidString(res[0].Snippet))
 }

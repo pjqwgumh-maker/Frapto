@@ -5,6 +5,7 @@ package brave
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -31,13 +32,16 @@ func New(p config.Policy) *Adapter { return &Adapter{client: searchutil.NewClien
 
 type response struct {
 	Web struct {
-		Results []struct {
-			Title       string `json:"title"`
-			URL         string `json:"url"`
-			Description string `json:"description"`
-			PageAge     string `json:"page_age"`
-		} `json:"results"`
+		Results []json.RawMessage `json:"results"`
 	} `json:"web"`
+}
+
+// item is one result; searchutil.Str tolerates odd field types.
+type item struct {
+	Title       searchutil.Str `json:"title"`
+	URL         searchutil.Str `json:"url"`
+	Description searchutil.Str `json:"description"`
+	PageAge     searchutil.Str `json:"page_age"`
 }
 
 // Search implements tool.SearchAdapter. Brave's API is GET-only, so the query
@@ -81,12 +85,13 @@ func (a *Adapter) Search(ctx context.Context, t chat.Target, key secrets.Secret,
 	if err != nil {
 		return nil, err
 	}
-	res := make([]tool.SearchResult, 0, len(out.Web.Results))
-	for _, r := range out.Web.Results {
+	items := searchutil.DecodeItems[item](out.Web.Results)
+	res := make([]tool.SearchResult, 0, len(items))
+	for _, r := range items {
 		if req.MaxResults > 0 && len(res) >= req.MaxResults {
 			break
 		}
-		res = append(res, tool.SearchResult{Title: r.Title, URL: r.URL, Snippet: r.Description, PublishedAt: r.PageAge})
+		res = append(res, tool.SearchResult{Title: string(r.Title), URL: string(r.URL), Snippet: string(r.Description), PublishedAt: string(r.PageAge)})
 	}
 	return res, nil
 }

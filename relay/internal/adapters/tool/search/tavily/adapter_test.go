@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
@@ -121,6 +123,8 @@ func TestClassify(t *testing.T) {
 		{403, ``, chat.ClassAuth},
 		{429, `{"detail":{"error":"Too many requests"}}`, chat.ClassRateLimited},
 		{429, `{"detail":{"error":"quota exceeded"}}`, chat.ClassQuotaExhausted},
+		{429, `{"detail":{"error":"Rate limit exceeded: quota per minute"}}`, chat.ClassRateLimited},
+		{429, `{"detail":{"error":"You have exceeded your usage limit per second"}}`, chat.ClassRateLimited},
 		{432, `{"detail":{"error":"plan limit"}}`, chat.ClassQuotaExhausted},
 		{433, `{"detail":{"error":"pay-as-you-go limit"}}`, chat.ClassQuotaExhausted},
 		{400, `{"detail":{"error":"bad"}}`, chat.ClassBadRequest},
@@ -180,4 +184,36 @@ func TestCancelIsContextError(t *testing.T) {
 	defer srv.Close()
 	_, err := New(config.Policy{}).Search(ctx, target(srv.URL), secrets.Secret{Value: keyValue}, tool.SearchRequest{Query: "q"})
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestTolerantParsing(t *testing.T) {
+	res, err := search(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"results":["junk",null,{"title":"T","url":"https://a.example","content":["x"],"raw_content":{"o":1},"published_date":{"x":1}},{"title":7,"url":"https://b.example","content":null,"raw_content":5,"published_date":20261201}]}`))
+	}, tool.SearchRequest{Query: "q", IncludeContent: true})
+	require.NoError(t, err)
+	require.Len(t, res, 2)
+	require.Equal(t, "T", res[0].Title)
+	require.Empty(t, res[0].Snippet)
+	require.Empty(t, res[0].PublishedAt)
+	require.Equal(t, "7", res[1].Title)
+	require.Equal(t, "20261201", res[1].PublishedAt)
+}
+
+func TestFieldsCapped(t *testing.T) {
+	big := strings.Repeat("あ", 40000) // 120000 bytes
+	b, _ := json.Marshal(map[string]any{"results": []map[string]string{{"title": "T", "url": "u", "content": big, "raw_content": big}}})
+	res, err := search(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(b) }, tool.SearchRequest{Query: "q", IncludeContent: true})
+	require.NoError(t, err)
+	require.Len(t, res, 1)
+	require.LessOrEqual(t, len(res[0].Snippet), 64<<10)
+	require.True(t, utf8.ValidString(res[0].Snippet))
+	require.NotNil(t, res[0].Content)
+	require.LessOrEqual(t, len(*res[0].Content), 64<<10)
+	require.True(t, utf8.ValidString(*res[0].Content))
+}
+
+func search(t *testing.T, h http.HandlerFunc, req tool.SearchRequest) ([]tool.SearchResult, error) {
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	return New(config.Policy{}).Search(context.Background(), target(srv.URL), secrets.Secret{Value: keyValue}, req)
 }

@@ -33,12 +33,15 @@ type request struct {
 }
 
 type response struct {
-	Organic []struct {
-		Title   string `json:"title"`
-		Link    string `json:"link"`
-		Snippet string `json:"snippet"`
-		Date    string `json:"date"`
-	} `json:"organic"`
+	Organic []json.RawMessage `json:"organic"`
+}
+
+// item is one result; searchutil.Str tolerates odd field types.
+type item struct {
+	Title   searchutil.Str `json:"title"`
+	Link    searchutil.Str `json:"link"`
+	Snippet searchutil.Str `json:"snippet"`
+	Date    searchutil.Str `json:"date"`
 }
 
 // Search implements tool.SearchAdapter. The key travels in the X-API-KEY
@@ -78,12 +81,13 @@ func (a *Adapter) Search(ctx context.Context, t chat.Target, key secrets.Secret,
 	if err != nil {
 		return nil, err
 	}
-	res := make([]tool.SearchResult, 0, len(out.Organic))
-	for _, r := range out.Organic {
+	items := searchutil.DecodeItems[item](out.Organic)
+	res := make([]tool.SearchResult, 0, len(items))
+	for _, r := range items {
 		if req.MaxResults > 0 && len(res) >= req.MaxResults {
 			break
 		}
-		res = append(res, tool.SearchResult{Title: r.Title, URL: r.Link, Snippet: r.Snippet, PublishedAt: r.Date})
+		res = append(res, tool.SearchResult{Title: string(r.Title), URL: string(r.Link), Snippet: string(r.Snippet), PublishedAt: string(r.Date)})
 	}
 	return res, nil
 }
