@@ -412,6 +412,7 @@ func (r *Router) EstimateVideo(ctx context.Context, spec string, req tool.VideoR
 		out.Route = resn.Route.Name
 	}
 	var attempts []Attempt
+	excluded := 0
 	for _, pt := range buildPlan(c, resn.Targets, r.tr, r.br, 0) {
 		if _, ok := deps.reg.Video(pt.provider.Type); !ok {
 			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassNoAdapter})
@@ -426,14 +427,22 @@ func (r *Router) EstimateVideo(ctx context.Context, spec string, req tool.VideoR
 			DurationSec: effectiveVideoSeconds(deps.reg, pt, req.DurationSec), Excluded: why}
 		out.Targets = append(out.Targets, et)
 		if why != cost.ReasonNone {
+			excluded++
 			attempts = append(attempts, Attempt{Target: pt.name, Class: chat.ErrClass(why)})
 		}
 	}
 	if len(out.Targets) == 0 {
 		return nil, &AllFailedError{Attempts: attempts}
 	}
-	if len(attempts) > 0 && allCostExcluded(attempts) && len(attempts) == len(out.Targets) {
-		return nil, &CostRefusedError{Reason: cost.Reason(attempts[0].Class), Attempts: attempts}
+	if excluded == len(out.Targets) {
+		// Every target that could run the job is excluded by the cost policy:
+		// refuse, whether or not other targets had no adapter. The reason is
+		// that of the first excluded target, as for a submit.
+		for _, a := range attempts {
+			if a.Class != ClassNoAdapter {
+				return nil, &CostRefusedError{Reason: cost.Reason(a.Class), Attempts: attempts}
+			}
+		}
 	}
 	return out, nil
 }

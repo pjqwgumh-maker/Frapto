@@ -82,6 +82,19 @@ func TestJobsListHasNoUpstreamDetail(t *testing.T) {
 	}
 }
 
+func TestJobsListDedupesStates(t *testing.T) {
+	ve := newVideoEnv(t, nil, nil, nil)
+	ve.seedJob(t, 1, "running")
+	ve.seedJob(t, 2, "failed")
+	// A long, repetitive state list is reduced to its distinct states.
+	code, jobs, _ := ve.listJobs(t, "?state="+strings.Repeat("running,", 500)+"failed")
+	require.Equal(t, 200, code)
+	require.Len(t, jobs, 2)
+	// More than the five known states can never be distinct: 400.
+	code, _, _ = ve.listJobs(t, "?state=queued,running,succeeded,failed,canceled,extra")
+	require.Equal(t, 400, code)
+}
+
 func TestJobsListRejectsBadQuery(t *testing.T) {
 	ve := newVideoEnv(t, nil, nil, nil)
 	for _, q := range []string{"?state=bogus", "?state=running,bogus", "?limit=0", "?limit=51", "?limit=x"} {

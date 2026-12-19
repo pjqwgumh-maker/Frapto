@@ -170,9 +170,9 @@ func toolHTTPError(resp *http.Response) error {
 	return errors.New(msg)
 }
 
-// cleanText makes s safe to print to a terminal: control characters are
-// dropped (so an escape sequence in a web page title cannot drive the
-// terminal), line breaks and tabs become one space, and the text is cut to max
+// cleanText makes s safe to print to a terminal: control and format
+// characters (bidi overrides, zero-width characters) are dropped, so an escape
+// sequence or a reordering trick in a web page title cannot drive the terminal, line breaks and tabs become one space, and the text is cut to max
 // characters.
 func cleanText(s string, max int) string {
 	var b strings.Builder
@@ -181,7 +181,7 @@ func cleanText(s string, max int) string {
 		switch {
 		case r == '\n' || r == '\r' || r == '\t':
 			r = ' '
-		case unicode.IsControl(r) || r == '\u2028' || r == '\u2029':
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029':
 			continue
 		}
 		if n >= max {

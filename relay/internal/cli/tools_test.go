@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -738,4 +739,69 @@ base_url = "` + upstream.URL + `"
 		require.NotContains(t, c.Detail, upstream.URL, "no upstream URL")
 	}
 	require.Zero(t, hits.Load())
+}
+
+func TestCleanTextDropsFormatCharacters(t *testing.T) {
+	// U+202E (right-to-left override), U+200B (zero-width space), U+FEFF.
+	got := cleanText("ab\u202ecd\u200bef\ufeffgh", 100)
+	require.Equal(t, "abcdefgh", got)
+}
+
+// stubRelay serves a relay that answers /frapto/v1/videos:estimate with est and
+// records whether a submit arrived.
+func stubRelay(t *testing.T, est string, submits *atomic.Int32) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/admin/v1/health":
+			_, _ = w.Write([]byte(`{}`))
+		case "/frapto/v1/videos:estimate":
+			_, _ = w.Write([]byte(est))
+		case "/frapto/v1/videos":
+			submits.Add(1)
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"job_id":"job_00000000000000000000000001","state":"queued","frapto":{"target":"x/m"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	home(t)
+	t.Setenv("FRAPTO_RELAY_URL", srv.URL)
+	t.Setenv("FRAPTO_RELAY_TOKEN", "frl_stub")
+}
+
+func TestVideoAllExcludedEstimateIsARefusal(t *testing.T) {
+	var submits atomic.Int32
+	stubRelay(t, `{"est_cost_usd":0,"known":true,"safety_margin":1.25,"targets":[{"target":"a/m","est_cost_usd":0.6,"known":true,"duration_sec":5,"excluded":"daily_budget_exceeded"}]}`, &submits)
+	for _, args := range [][]string{{"video", "--yes", "p"}, {"video", "--dry-run", "p"}} {
+		out, err := run(t, "", args...)
+		require.Error(t, err, out)
+		require.Contains(t, err.Error(), "daily_budget_exceeded")
+		require.NotContains(t, out, "$0.0000")
+	}
+	stubRelay(t, `{"est_cost_usd":0,"known":true,"targets":[]}`, &submits)
+	out, err := run(t, "", "video", "--yes", "p")
+	require.Error(t, err, out)
+	require.NotContains(t, out, "$0.0000")
+	require.Zero(t, submits.Load(), "nothing was submitted")
+}
+
+func TestVideoWaitReportsJobIDOnStderrBeforeWaiting(t *testing.T) {
+	var submits atomic.Int32
+	// The stub never answers job polls with a final state: the wait is cut short.
+	stubRelay(t, `{"est_cost_usd":0.6,"known":true,"safety_margin":1.25,"targets":[{"target":"x/m","est_cost_usd":0.6,"known":true,"duration_sec":5}]}`, &submits)
+	for _, args := range [][]string{{"video", "--yes", "--wait", "p"}, {"--json", "video", "--yes", "--wait", "p"}} {
+		var out, errOut bytes.Buffer
+		cmd := NewRootCmd()
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		cmd.SetIn(strings.NewReader(""))
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		cmd.SetArgs(args)
+		_ = cmd.ExecuteContext(ctx) // job polls 404 until the context ends
+		cancel()
+		require.Contains(t, errOut.String(), "submitted job_00000000000000000000000001", args)
+		require.NotContains(t, out.String(), "submitted", "stdout stays clean for --json")
+	}
 }

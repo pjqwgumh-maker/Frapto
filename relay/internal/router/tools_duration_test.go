@@ -165,3 +165,19 @@ func TestEstimateVideoUnknownRouteAndNotConfigured(t *testing.T) {
 	_, err = e.r.EstimateVideo(context.Background(), "", tool.VideoRequest{Prompt: "p", DurationSec: 5}, 0)
 	require.ErrorIs(t, err, ErrToolsNotConfigured)
 }
+
+func TestEstimateVideoAllExcludedWithNoAdapterTargetIsRefused(t *testing.T) {
+	e := newToolEnv(t, nil, func(c *config.Config) {
+		c.Policy.DailyBudgetUSD = 0.2
+		c.Providers = append(c.Providers, config.Provider{ID: "lu", Type: "luma", Keys: []string{"env:K1"}})
+		for i := range c.Routes {
+			if c.Routes[i].Name == "vid" {
+				c.Routes[i].Targets = append(c.Routes[i].Targets, config.Target{Model: "lu/ray-2"})
+			}
+		}
+	})
+	_, err := e.r.EstimateVideo(context.Background(), "", tool.VideoRequest{Prompt: "p", DurationSec: 5}, 0)
+	var cr *CostRefusedError
+	require.ErrorAs(t, err, &cr, "the fake targets are cost-excluded; the luma target has no adapter in this registry")
+	require.Equal(t, cost.DailyBudgetExceeded, cr.Reason)
+}

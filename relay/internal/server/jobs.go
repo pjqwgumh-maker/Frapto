@@ -115,8 +115,13 @@ func (s *server) jobList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var states []string
 	if v := q.Get("state"); v != "" {
+		seen := map[string]bool{}
 		for _, st := range strings.Split(v, ",") {
-			if !jobStates[st] {
+			if seen[st] {
+				continue
+			}
+			seen[st] = true
+			if !jobStates[st] || len(seen) > len(jobStates) {
 				writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "state must be a comma-separated list of queued, running, succeeded, failed, canceled"})
 				return
 			}

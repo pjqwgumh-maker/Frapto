@@ -6,6 +6,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -240,19 +241,19 @@ func TestE2EDocsCurlFlow(t *testing.T) {
 
 	r := startRelay(t, string(m[1]))
 	runDir := filepath.Dir(r.json) // the examples read ./relay.json
-	cmd := exec.Command("bash", "-c", script.String())
+	// A hard deadline: WaitDelay makes Wait return (and close the output pipes)
+	// even if an orphaned curl or sleep still holds them after bash is killed.
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", script.String())
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = runDir
-	cmd.Env = append(os.Environ(), "FRAPTO_HOME="+r.home)
-	done := make(chan struct{})
-	var out []byte
-	go func() { out, err = cmd.CombinedOutput(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(90 * time.Second):
-		_ = cmd.Process.Kill()
-		<-done
-		t.Fatalf("the documented flow did not finish in 90s\n%s", out)
-	}
+	// The relay listens on 127.0.0.1: keep a proxy from the environment out of it.
+	cmd.Env = append(os.Environ(), "FRAPTO_HOME="+r.home,
+		"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost",
+		"http_proxy=", "HTTP_PROXY=", "https_proxy=", "HTTPS_PROXY=", "all_proxy=", "ALL_PROXY=")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, ctx.Err(), "the documented flow did not finish in 90s\n%s", out)
 	require.NoError(t, err, "the documented curl flow failed:\n%s", out)
 	require.NotContains(t, string(out), r.info.Token, "the token must not be echoed by the examples")
 

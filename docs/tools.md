@@ -6,6 +6,7 @@ Besides chat, Relay routes three kinds of tool requests through the same keys, r
 |---|---|---|
 | Web search | `POST /frapto/v1/search` | `frapto-relay search` |
 | Image generation | `POST /v1/images/generations` (OpenAI-compatible) | `frapto-relay image` |
+| Video cost estimate (bills nothing) | `POST /frapto/v1/videos:estimate` | `frapto-relay video --dry-run` |
 | Video generation (async job) | `POST /frapto/v1/videos`, `GET /frapto/v1/jobs`, `GET /frapto/v1/jobs/{id}`, `POST /frapto/v1/jobs/{id}:cancel` | `frapto-relay video`, `frapto-relay job` |
 | Generated files | `GET /frapto/v1/files/{id}` | (downloaded by the commands above) |
 
@@ -256,14 +257,14 @@ frapto-relay job cancel job_...
 frapto-relay usage                                           # token usage, plus search/image/video spend in its own section
 ```
 
-All of them take `--json`. Saved files are named after the file ID Relay returns (`file_<ULID>` plus an extension from the MIME type), created with mode 0600, never overwrite an existing file or follow a symbolic link, and `-o DIR` is created with mode 0700 when missing (a symlinked DIR is refused). Downloads go to Relay only, with the token, and redirects are not followed.
+All of them take `--json`. Saved files are named after the file ID Relay returns (`file_<ULID>` plus an extension from the MIME type), created with mode 0600, never overwrite an existing file or follow a symbolic link, and `-o DIR` is created with mode 0700 when missing (a symlinked DIR is refused). Downloads go to Relay only, with the token, and redirects are not followed. Running `job wait <id> -o DIR` a second time for the same job fails with "already exists" instead of overwriting the first download.
 
 `video` shows the estimate before it submits. On a terminal it then asks `[y/N]`; without a terminal it refuses unless you pass `--yes`, and in that case it sends no billing request at all.
 
 ## 5. Cost limits and errors
 
 - `[policy] max_cost_usd_per_job` and the request's `max_cost_usd` (the lower wins) exclude a target whose estimate is above it. `[policy] daily_budget_usd` (all tools together) and a target's `max_daily_usd` exclude targets once today's (UTC) spend plus the estimate would exceed them. A target with no known price is excluded whenever any limit is set. If every target is excluded the answer is `402` with `error.type` `cost_cap_exceeded` or `daily_budget_exceeded`, and nothing was sent to a provider.
-- Errors have the form `{"error": {"type": "...", "message": "...", "attempts": [{"target": "...", "class": "..."}]}}`. Common types: `invalid_request` (400), `category_mismatch` (400: the route or provider belongs to another category), `model_not_found` / `not_found` (404), `cost_cap_exceeded` / `daily_budget_exceeded` (402), `all_targets_failed` (503, with `attempts`), `tools_not_configured` / `shutting_down` (503), `upstream_error` (502).
+- Errors have the form `{"error": {"type": "...", "message": "...", "attempts": [{"target": "...", "class": "..."}]}}`. Common types: `invalid_request` (400), `bad_request` (400: the provider rejected the request itself), `request_too_large` (413), `category_mismatch` (400: the route or provider belongs to another category), `model_not_found` / `not_found` (404), `cost_cap_exceeded` / `daily_budget_exceeded` (402), `all_targets_failed` (503, with `attempts`), `tools_not_configured` / `shutting_down` / `media_not_configured` (503), `job_store_error` (500: a job could not be stored or read), `upstream_error` (502).
 - Jobs and generated files are kept for 7 days, then deleted. A job that is still queued or running is never deleted.
 - Relay restarts: a running job resumes polling without re-submitting. A job that was queued but never reached a provider is marked `failed` (`error.class` `interrupted`).
 

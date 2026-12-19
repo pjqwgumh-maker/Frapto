@@ -54,6 +54,25 @@ func printEstimate(w io.Writer, e videoEstimate, requestedSec int) {
 	}
 }
 
+// refusedEstimate turns an estimate in which no target is admitted (or there
+// is none) into an error, so a total of $0.0000 is never shown for a job the
+// relay would refuse.
+func refusedEstimate(e videoEstimate) error {
+	var reason string
+	for _, t := range e.Targets {
+		if t.Excluded == "" {
+			return nil
+		}
+		if reason == "" {
+			reason = t.Excluded
+		}
+	}
+	if reason == "" {
+		return errors.New("the relay has no video target that can run this job")
+	}
+	return fmt.Errorf("every video target is excluded by the cost policy (%s); nothing was submitted", cleanText(reason, 32))
+}
+
 func newVideoCmd() *cobra.Command {
 	var model, aspect, outDir string
 	var duration int
@@ -119,6 +138,9 @@ most 8 s); the estimate shows the duration each target will bill.`,
 			}
 			var estAny any
 			_ = json.Unmarshal(estRaw, &estAny)
+			if err := refusedEstimate(est); err != nil {
+				return err
+			}
 			if dryRun {
 				if jsonOut(cmd) {
 					return printJSON(cmd, map[string]any{"estimate": estAny})
@@ -156,9 +178,8 @@ most 8 s); the estimate shows the duration each target will bill.`,
 			}
 			if wait {
 				extra := map[string]any{"job_id": sub.JobID, "estimate": estAny}
-				if !jsonOut(cmd) {
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "submitted %s to %s\n", sub.JobID, cleanText(sub.Frapto.Target, 64))
-				}
+				// On stderr in both modes, before waiting: Ctrl-C must not lose the id.
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "submitted %s to %s\n", sub.JobID, cleanText(sub.Frapto.Target, 64))
 				return waitAndSave(cmd, c, sub.JobID, dir, extra)
 			}
 			if jsonOut(cmd) {
