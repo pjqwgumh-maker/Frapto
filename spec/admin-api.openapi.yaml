@@ -1,0 +1,2621 @@
+openapi: 3.1.0
+info:
+  title: Frapto Relay Admin API
+  version: "1.0.0"
+  summary: The API Relay Desktop and scripts use to configure and watch a Relay.
+  description: |
+    Everything under `/admin/v1` needs a Bearer token with the `admin` scope
+    (spec section 4.4), except the shallow `GET /admin/v1/health`. Today there is
+    one token kind, the Relay's own token, which holds every scope.
+
+    This document is hand-written and is held to the server by contract tests
+    (`relay/internal/server/contract_test.go`): the set of paths and methods must
+    equal the router's, the scope of every operation is checked against a real
+    403, every error type and status the handlers can write must be in
+    `ErrorType`, and every example must decode into the Go struct the handler
+    writes. The config document itself is `./config.schema.json`.
+
+    Rules that hold for the whole API:
+
+    * **Errors** are `{"error": {"type", "message", ...}}` (`Error`). `problems`
+      lists what is wrong with a config (`Problem`); it holds paths and
+      messages, never a secret value.
+    * **ETag and If-Match.** The ETag is the first 32 hex digits of the SHA-256
+      of the config file's bytes, in double quotes (a strong ETag). `PUT
+      /config` requires `If-Match` with it: absent, `*`, a weak ETag (`W/`) or a
+      list answer 428; a stale one answers 412 and writes nothing. The
+      `/providers` and `/routes` write endpoints take `If-Match` optionally (the
+      server serialises them under the config lock); when given it follows the
+      same rules.
+    * **Secrets.** A key value is accepted once, by `POST /keys`, and is never
+      returned, logged or sent in an event. `masked` shows at most the last four
+      characters. The config holds secret *references* only (`keychain:`, `env:`,
+      `file:`).
+    * **Writes through JSON lose TOML comments.** Send `application/toml` to `PUT
+      /config` to keep them (the bytes are stored as sent once they validate).
+    * **Caching.** Config-derived responses carry `Cache-Control: no-store`.
+      Every response to a request with an `Origin` header carries `Vary: Origin`.
+    * **CORS.** Allowed origins are `tauri://localhost`, `http://tauri.localhost`
+      and `[server] allowed_origins` of the config (exact match). Allowed methods
+      are GET, POST, PUT, DELETE and OPTIONS; the preflight answers 204; `ETag`
+      and `Location` are exposed. Any other Origin gets 403 `forbidden_origin`,
+      and a Host that is not loopback or listed in `[server] allowed_hosts` gets
+      403 `forbidden_host`, before anything else is looked at.
+    * **Request bodies** are limited: `/config*` 1 MiB, `/keys` 4 KiB,
+      `/providers` and `/routes` 64 KiB (413 `request_too_large`).
+      JSON bodies must be `application/json` (415 otherwise) and may not hold a
+      member the schema does not have (400).
+    * **Known differences** between answers, kept as they are: the 409 `in_use` of
+      `DELETE /routes/{name}` holds `error.references {defaults, aliases}`; the
+      one of `DELETE /providers/{id}` holds top-level `error.routes` and
+      `error.aliases`; the one of `DELETE /keys/{id}` holds `error.providers`.
+      Replacing a key (`POST /keys` with `replace`) answers 200, creating one
+      201. A `file:` key shows its base name only in `ref` and `name`; its `id`
+      is the unique handle. Write responses of `/providers` and `/routes` carry
+      the warnings of the whole config, not only of the item written.
+
+    The Relay's data plane (`/v1/chat/completions`, `/v1/messages`, `/v1/models`,
+    the search, image, video and file endpoints) is described elsewhere. Of the
+    `/frapto/v1` endpoints only the job ones are here, because the desktop app
+    lists and cancels jobs with them.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: http://127.0.0.1:4141
+    description: The default listen address of a local Relay (the discovery file names the real port).
+tags:
+  - name: health
+  - name: config
+  - name: providers
+  - name: keys
+  - name: routes
+  - name: logs
+  - name: models
+  - name: jobs
+  - name: events
+security:
+  - bearer: [admin]
+
+paths:
+  /admin/v1/health:
+    get:
+      operationId: getHealth
+      tags: [health]
+      summary: Relay status; with deep=true the state of every provider, key and target.
+      description: |
+        The shallow form needs no token and reveals only the status and the
+        version. `deep=true` needs the admin scope (`x-deep-security`) and adds
+        the config sync state, every provider with its keys (state `ok`,
+        `cooling`, `invalid` or `disabled`), every route target with its circuit
+        breaker, the unfinished video jobs and the number of event subscribers.
+        Keys are named and identified (`key_...`, the id `/keys` uses); values,
+        references, upstream URLs and error text are never included. The legacy
+        `targets` and `keys` maps are kept for old clients (`keys` is keyed by
+        `<provider>/<key name>`; a `file:` key by its base name).
+
+        In the deep form the attempt class of a request that skipped a target
+        because every key of it is disabled is `key_disabled` (see
+        `AttemptClass`).
+      security: []
+      x-deep-security:
+        - bearer: [admin]
+      parameters:
+        - name: deep
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: The status.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/HealthShallow"
+                  - $ref: "#/components/schemas/HealthDeep"
+              examples:
+                shallow:
+                  value:
+                    status: ok
+                    version: 0.2.0
+                deep:
+                  value:
+                    status: ok
+                    version: 0.2.0
+                    targets: { "groq/llama-3.3-70b": closed, "openai/gpt-4o-mini": open }
+                    keys:
+                      groq/groq: { state: ok }
+                      openai/openai: { state: cooling, until: "2026-12-19T10:05:00Z" }
+                    started_at: "2026-12-19T09:00:00Z"
+                    uptime_seconds: 3600
+                    mode: daemon
+                    config:
+                      etag: '"0f3a9c1d5b7e2a4c6d8e0f1a2b3c4d5e"'
+                      active_etag: '"0f3a9c1d5b7e2a4c6d8e0f1a2b3c4d5e"'
+                      in_sync: true
+                    providers:
+                      - id: groq
+                        type: openai-compat
+                        category: chat
+                        status: ok
+                        keys:
+                          - id: key_3f9a1c2b4d5e6f70
+                            name: groq
+                            scheme: keychain
+                            state: ok
+                            failures: 0
+                            disabled: false
+                      - id: openai
+                        type: openai-compat
+                        category: chat
+                        status: down
+                        keys:
+                          - id: key_a1b2c3d4e5f60718
+                            name: openai
+                            scheme: keychain
+                            state: cooling
+                            until: "2026-12-19T10:05:00Z"
+                            failures: 2
+                            last_error_class: rate_limited
+                            last_error_at: "2026-12-19T10:00:00Z"
+                            disabled: false
+                    routes:
+                      - name: fast
+                        category: chat
+                        targets:
+                          - target: groq/llama-3.3-70b
+                            breaker: closed
+                            breaker_failures: 0
+                            keys_available: 1
+                            keys_total: 1
+                          - target: openai/gpt-4o-mini
+                            breaker: open
+                            breaker_failures: 5
+                            open_until: "2026-12-19T10:03:00Z"
+                            keys_available: 0
+                            keys_total: 1
+                    jobs: { unfinished: 0 }
+                    events: { subscribers: 1 }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/config:
+    get:
+      operationId: getConfig
+      security:
+        - bearer: [admin]
+      tags: [config]
+      summary: Read the config with its ETag.
+      description: |
+        Views: the default is the document as it is on disk (what `PUT /config`
+        takes back), except that a key that is not a secret reference, which only
+        a hand-written file can hold, is replaced by the redaction marker. With
+        `view=assistant` it is the document an AI assistant may be shown
+        (`RedactedView`): nothing else may ever be given to one. With
+        `view=effective` it is the config in force with its defaults applied
+        (display only). With `Accept: application/toml` the file itself is
+        returned, byte for byte; that form can hold hand-written literals, so it
+        carries `X-Frapto-Warning` when it does and is never for an assistant.
+
+        `etag` is the file's; `active_etag` is the config in force. They differ
+        while a hand edit that failed validation sits on disk (`/health?deep=true`
+        shows the same as `config.in_sync`).
+      parameters:
+        - name: view
+          in: query
+          required: false
+          schema: { type: string, enum: [assistant, effective] }
+      responses:
+        "200":
+          description: The config.
+          headers:
+            ETag: { $ref: "#/components/headers/ETagRequired" }
+            X-Frapto-Warning:
+              description: Only on the TOML form, when the file holds credential literals.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConfigResponse" }
+              example:
+                etag: '"0f3a9c1d5b7e2a4c6d8e0f1a2b3c4d5e"'
+                active_etag: '"0f3a9c1d5b7e2a4c6d8e0f1a2b3c4d5e"'
+                config:
+                  version: 1
+                  providers:
+                    - id: groq
+                      type: openai-compat
+                      base_url: https://api.groq.com/openai/v1
+                      keys: ["keychain:groq"]
+                  routes:
+                    - name: fast
+                      targets:
+                        - model: groq/llama-3.3-70b
+                  defaults: { chat: fast }
+                valid: true
+                problems: []
+                warnings: []
+            application/toml:
+              schema: { type: string }
+              example: |
+                version = 1
+
+                [[providers]]
+                id = "groq"
+                type = "openai-compat"
+                base_url = "https://api.groq.com/openai/v1"
+                keys = ["keychain:groq"]
+
+                [[routes]]
+                name = "fast"
+                targets = [{ model = "groq/llama-3.3-70b" }]
+
+                [defaults]
+                chat = "fast"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+    put:
+      operationId: putConfig
+      security:
+        - bearer: [admin]
+      tags: [config]
+      summary: Replace the config (If-Match required).
+      description: |
+        The body is the whole config document (`application/json`) or the raw
+        file (`application/toml`, which keeps comments). The document goes
+        through the same checks as an AI proposal: names that are new must match
+        `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, credentials must be references, a
+        credential-looking literal that is new is refused, and a redaction marker
+        is refused. Nothing is written unless all of it passes. A body that
+        changes nothing writes nothing (`changed: false`, the same ETag). The
+        previous version is kept as `config.toml.bak` (one generation).
+
+        A JSON write is refused with 409 `config_has_unknown_keys` while the file
+        has keys this version does not know, because it would drop them; send
+        `application/toml` to replace the file.
+      parameters:
+        - $ref: "#/components/parameters/IfMatchRequired"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Config" }
+            example:
+              version: 1
+              providers:
+                - id: groq
+                  type: openai-compat
+                  base_url: https://api.groq.com/openai/v1
+                  keys: ["keychain:groq"]
+              routes:
+                - name: fast
+                  targets:
+                    - model: groq/llama-3.3-70b
+              defaults: { chat: fast }
+          application/toml:
+            schema: { type: string }
+            example: |
+              # kept as written
+              version = 1
+
+              [[providers]]
+              id = "groq"
+              type = "openai-compat"
+              keys = ["keychain:groq"]
+      responses:
+        "200":
+          description: Written (or nothing to write).
+          headers:
+            ETag: { $ref: "#/components/headers/ETagRequired" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PutConfigResponse" }
+              example:
+                etag: '"7c1e5a9b3d2f4e6a8b0c1d2e3f4a5b6c"'
+                changed: true
+                warnings: []
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/ConfigConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "428": { $ref: "#/components/responses/PreconditionRequired" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/config:validate:
+    post:
+      operationId: validateConfig
+      security:
+        - bearer: [admin]
+      tags: [config]
+      summary: Say whether a proposal would be accepted; saves nothing.
+      description: |
+        The body is a `Proposal`: a whole config or an RFC 6902 patch against the
+        current document (exactly one). An invalid proposal is a 200 with
+        `valid: false` and `problems`. With `view=assistant` the answer is the
+        copy an AI assistant may see.
+      parameters:
+        - name: view
+          in: query
+          required: false
+          schema: { type: string, enum: [assistant] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Proposal" }
+            example:
+              patch:
+                - { op: add, path: /aliases, value: { smart: fast } }
+      responses:
+        "200":
+          description: The verdict.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ValidateResponse" }
+              example:
+                valid: true
+                problems: []
+                warnings: []
+                base_etag: '"0f3a9c1d5b7e2a4c6d8e0f1a2b3c4d5e"'
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/config:diff:
+    post:
+      operationId: diffConfig
+      security:
+        - bearer: [admin]
+      tags: [config]
+      summary: Say what a proposal would change; saves nothing.
+      description: |
+        `validate` plus the change as an RFC 6902 patch, the same in human terms
+        (`changes`) and, for the GUI, the resulting document (`config`, exact but
+        for keys that are not references). With `view=assistant` the document is
+        omitted and everything is redacted.
+      parameters:
+        - name: view
+          in: query
+          required: false
+          schema: { type: string, enum: [assistant] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Proposal" }
+            example:
+              config:
+                version: 1
+                providers:
+                  - id: groq
+                    type: openai-compat
+                    keys: ["keychain:groq"]
+                routes:
+                  - name: fast
+                    targets:
+                      - model: groq/llama-3.3-70b
+                defaults: { chat: fast }
+                aliases: { smart: fast }
+      responses:
+        "200":
+          description: The verdict and the difference.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiffResponse" }
+              example:
+                valid: true
+                problems: []
+                warnings: []
+                base_etag: '"0f3a9c1d5b7e2a4c6d8e0f1a2b3c4d5e"'
+                patch:
+                  - { op: add, path: /aliases, value: { smart: fast } }
+                changes:
+                  - { path: aliases.smart, op: add, after: fast }
+                config:
+                  version: 1
+                  providers:
+                    - id: groq
+                      type: openai-compat
+                      keys: ["keychain:groq"]
+                  routes:
+                    - name: fast
+                      targets:
+                        - model: groq/llama-3.3-70b
+                  defaults: { chat: fast }
+                  aliases: { smart: fast }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/providers:
+    get:
+      operationId: listProviders
+      security:
+        - bearer: [admin]
+      tags: [providers]
+      summary: List the providers.
+      responses:
+        "200":
+          description: The providers, each with what its defaults come to.
+          headers:
+            ETag: { $ref: "#/components/headers/ETagRequired" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProviderList" }
+              example:
+                providers:
+                  - id: groq
+                    type: openai-compat
+                    base_url: https://api.groq.com/openai/v1
+                    keys: ["keychain:groq"]
+                    effective: { category: chat, base_url: "https://api.groq.com/openai/v1" }
+                etag: '"0f3a9c1d5b7e2a4c6d8e0f1a2b3c4d5e"'
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+    post:
+      operationId: createProvider
+      security:
+        - bearer: [admin]
+      tags: [providers]
+      summary: Add a provider.
+      description: |
+        The id must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. Keys and secret
+        headers are references. The answer carries warnings for references that
+        do not resolve yet and the lint warnings of the whole config.
+      parameters:
+        - $ref: "#/components/parameters/IfMatchOptional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProviderRequest" }
+            example:
+              id: groq
+              type: openai-compat
+              base_url: https://api.groq.com/openai/v1
+              keys: ["keychain:groq"]
+      responses:
+        "201":
+          description: Created.
+          headers:
+            ETag: { $ref: "#/components/headers/ETagRequired" }
+            Location: { $ref: "#/components/headers/LocationRequired" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProviderResponse" }
+              example:
+                provider:
+                  id: groq
+                  type: openai-compat
+                  base_url: https://api.groq.com/openai/v1
+                  keys: ["keychain:groq"]
+                  effective: { category: chat, base_url: "https://api.groq.com/openai/v1" }
+                etag: '"7c1e5a9b3d2f4e6a8b0c1d2e3f4a5b6c"'
+                warnings:
+                  - path: keys[0]
+                    message: "the secret reference does not resolve yet: nothing is stored under that name, the variable is empty or the file cannot be read"
+                    severity: warning
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/WriteConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "428": { $ref: "#/components/responses/PreconditionRequired" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/providers/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    get:
+      operationId: getProvider
+      security:
+        - bearer: [admin]
+      tags: [providers]
+      summary: Read a provider.
+      responses:
+        "200":
+          description: The provider.
+          headers:
+            ETag: { $ref: "#/components/headers/ETagRequired" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProviderResponse" }
+              example:
+                provider:
+                  id: groq
+                  type: openai-compat
+                  base_url: https://api.groq.com/openai/v1
+                  keys: ["keychain:groq"]
+                  effective: { category: chat, base_url: "https://api.groq.com/openai/v1" }
+                etag: '"0f3a9c1d5b7e2a4c6d8e0f1a2b3c4d5e"'
+                warnings: []
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+    put:
+      operationId: updateProvider
+      security:
+        - bearer: [admin]
+      tags: [providers]
+      summary: Replace a provider.
+      description: The id cannot change (400); `effective` in the body is accepted and ignored.
+      parameters:
+        - $ref: "#/components/parameters/IfMatchOptional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProviderRequest" }
+            example:
+              id: groq
+              type: openai-compat
+              base_url: https://api.groq.com/openai/v1
+              keys: ["keychain:groq", "keychain:groq-spare"]
+      responses:
+        "200":
+          description: Updated.
+          headers:
+            ETag: { $ref: "#/components/headers/ETagRequired" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProviderResponse" }
+              example:
+                provider:
+                  id: groq
+                  type: openai-compat
+                  base_url: https://api.groq.com/openai/v1
+                  keys: ["keychain:groq", "keychain:groq-spare"]
+                  effective: { category: chat, base_url: "https://api.groq.com/openai/v1" }
+                etag: '"7c1e5a9b3d2f4e6a8b0c1d2e3f4a5b6c"'
+                warnings: []
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WriteConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "428": { $ref: "#/components/responses/PreconditionRequired" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+    delete:
+      operationId: deleteProvider
+      security:
+        - bearer: [admin]
+      tags: [providers]
+      summary: Delete a provider that no route or alias uses.
+      parameters:
+        - $ref: "#/components/parameters/IfMatchOptional"
+      responses:
+        "204":
+          description: Deleted.
+          headers:
+            ETag: { $ref: "#/components/headers/ETagRequired" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: |
+            Still in use (`in_use`, with the routes and aliases that point at it
+            as top-level members), or the config is locked or has unknown keys.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/ProviderInUse"
+                  - $ref: "#/components/schemas/Error"
+              examples:
+                in_use:
+                  value:
+                    error:
+                      type: in_use
+                      message: the provider is used by routes or aliases; change them first
+                      routes: [fast]
+                      aliases: [smart]
+                config_locked:
+                  value:
+                    error:
+                      type: config_locked
+                      message: another process is writing the config; retry shortly
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "428": { $ref: "#/components/responses/PreconditionRequired" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/providers/{id}:test:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    post:
+      operationId: testProvider
+      security:
+        - bearer: [admin]
+      tags: [providers]
+      summary: Check a provider's keys against it.
+      description: |
+        Chat providers are asked to list their models with each enabled key;
+        search, image and video providers bill per call, so for them only the key
+        references are resolved. A disabled key is skipped (reported with
+        `disabled: true`). A failure is a class and a status, never what the
+        upstream said. It is not a request: it touches no health state, no log
+        and no usage. At most four checks run at once, and callers asking for the
+        same provider share one.
+      responses:
+        "200":
+          description: What was found.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProbeResult" }
+              example:
+                ok: true
+                kind: list_models
+                models: 24
+                latency_ms: 310
+                keys:
+                  - { ref: "keychain:groq", name: groq, ok: true }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "429": { $ref: "#/components/responses/Busy" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+        "504": { $ref: "#/components/responses/KeychainTimeout" }
+
+  /admin/v1/keys:
+    get:
+      operationId: listKeys
+      security:
+        - bearer: [admin]
+      tags: [keys]
+      summary: List the keys (masked).
+      description: |
+        Every key Relay stored in the keychain, every reference a provider uses
+        (in `keys` and as a header secret) and every reference that still has a
+        disabled flag. `masked` is the last four characters after an ellipsis for
+        a value of at least 12 characters and `****` for a shorter one; it is
+        absent when the reference does not resolve. A GUI must not give `masked`
+        to an AI assistant: only the key's `name` and `state` may go.
+      responses:
+        "200":
+          description: The keys.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KeyList" }
+              example:
+                keys:
+                  - id: key_3f9a1c2b4d5e6f70
+                    ref: "keychain:groq"
+                    name: groq
+                    scheme: keychain
+                    backend: keychain
+                    masked: "…wxyz"
+                    available: true
+                    disabled: false
+                    orphan: false
+                    providers:
+                      - { provider: groq, state: ok }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+        "504": { $ref: "#/components/responses/KeychainTimeout" }
+    post:
+      operationId: createKey
+      security:
+        - bearer: [admin]
+      tags: [keys]
+      summary: Store a key value in the keychain.
+      description: |
+        The value is stored in the OS keychain (or, when there is none, in
+        `secrets.toml`, mode 0600; `backend: file` says so). The body is cut off
+        at 4 KiB, the value is 1 to 2048 characters without control characters,
+        and no error message repeats any of it. A name that already exists is a
+        409 unless `replace` is true (then 200, and the failure state of the old
+        value is cleared; the disabled flag stays). A request that answers 504
+        may still complete in the background.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/KeyCreate" }
+            example:
+              name: groq
+              value: paste-the-key-here
+      responses:
+        "201":
+          description: Stored.
+          headers:
+            Location: { $ref: "#/components/headers/LocationRequired" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Key" }
+              example:
+                id: key_3f9a1c2b4d5e6f70
+                ref: "keychain:groq"
+                name: groq
+                scheme: keychain
+                backend: keychain
+                masked: "…wxyz"
+                available: true
+                disabled: false
+                orphan: true
+                providers: []
+        "200":
+          description: "An existing key was replaced (`replace: true`)."
+          headers:
+            Location: { $ref: "#/components/headers/LocationRequired" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Key" }
+              example:
+                id: key_3f9a1c2b4d5e6f70
+                ref: "keychain:groq"
+                name: groq
+                scheme: keychain
+                backend: keychain
+                masked: "…abcd"
+                available: true
+                disabled: false
+                orphan: false
+                providers:
+                  - { provider: groq, state: ok }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: A key with that name is already stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                error:
+                  type: already_exists
+                  message: a key with that name is already stored; send replace:true to overwrite it
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+        "504": { $ref: "#/components/responses/KeychainTimeout" }
+
+  /admin/v1/keys/{id}:
+    parameters:
+      - $ref: "#/components/parameters/KeyId"
+    delete:
+      operationId: deleteKey
+      security:
+        - bearer: [admin]
+      tags: [keys]
+      summary: Delete a key Relay stored, that no provider uses.
+      description: |
+        Only a keychain-scheme key can be deleted (`env:` and `file:` keys are the
+        operator's own: 409 `not_stored_by_relay`). Its disabled flag is deleted
+        with it. A key a provider still uses is a 409 `in_use` with the provider
+        ids in `error.providers`.
+      responses:
+        "204": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Not a key Relay stored (`not_stored_by_relay`), or still used by providers (`in_use`).
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/KeyInUse"
+                  - $ref: "#/components/schemas/Error"
+              examples:
+                in_use:
+                  value:
+                    error:
+                      type: in_use
+                      message: providers use this key; change them first
+                      providers: [groq]
+                not_stored_by_relay:
+                  value:
+                    error:
+                      type: not_stored_by_relay
+                      message: "only a key that Relay stored in the keychain can be deleted here; an env: or file: key is the operator's own"
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+        "504": { $ref: "#/components/responses/KeychainTimeout" }
+
+  /admin/v1/keys/{id}:test:
+    parameters:
+      - $ref: "#/components/parameters/KeyId"
+    post:
+      operationId: testKey
+      security:
+        - bearer: [admin]
+      tags: [keys]
+      summary: Check one key against every provider that uses it.
+      description: "Testing a disabled key on purpose is allowed; the answer then has `disabled: true`."
+      responses:
+        "200":
+          description: What was found.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProbeResult" }
+              example:
+                ok: false
+                kind: list_models
+                models: 0
+                latency_ms: 120
+                class: auth
+                keys:
+                  - { provider: groq, ref: "keychain:groq", name: groq, ok: false, class: auth, status: 401 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "429": { $ref: "#/components/responses/Busy" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+        "504": { $ref: "#/components/responses/KeychainTimeout" }
+
+  /admin/v1/keys/{id}:disable:
+    parameters:
+      - $ref: "#/components/parameters/KeyId"
+    post:
+      operationId: disableKey
+      security:
+        - bearer: [admin]
+      tags: [keys]
+      summary: Stop using a key.
+      description: |
+        The flag is kept in the database and survives a restart. It is per key
+        reference, across providers. A disabled key is never used, not even when
+        every other key is cooling or invalid; a target whose keys are all
+        disabled is skipped as `key_disabled`. Running video jobs keep polling
+        with it.
+      responses:
+        "200":
+          description: The key, now disabled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Key" }
+              example:
+                id: key_3f9a1c2b4d5e6f70
+                ref: "keychain:groq"
+                name: groq
+                scheme: keychain
+                backend: keychain
+                masked: "…wxyz"
+                available: true
+                disabled: true
+                orphan: false
+                providers:
+                  - { provider: groq, state: disabled }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+        "504": { $ref: "#/components/responses/KeychainTimeout" }
+
+  /admin/v1/keys/{id}:enable:
+    parameters:
+      - $ref: "#/components/parameters/KeyId"
+    post:
+      operationId: enableKey
+      security:
+        - bearer: [admin]
+      tags: [keys]
+      summary: Use a key again.
+      description: Also clears the key's invalid mark and cooldown at every provider, so it is tried at once.
+      responses:
+        "200":
+          description: The key, now enabled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Key" }
+              example:
+                id: key_3f9a1c2b4d5e6f70
+                ref: "keychain:groq"
+                name: groq
+                scheme: keychain
+                backend: keychain
+                masked: "…wxyz"
+                available: true
+                disabled: false
+                orphan: false
+                providers:
+                  - { provider: groq, state: ok }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+        "504": { $ref: "#/components/responses/KeychainTimeout" }
+
+  /admin/v1/routes:
+    get:
+      operationId: listRoutes
+      security:
+        - bearer: [admin]
+      tags: [routes]
+      summary: List the routes.
+      responses:
+        "200":
+          description: The routes.
+          headers:
+            ETag: { $ref: "#/components/headers/ETagRequired" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RouteList" }
+              example:
+                routes:
+                  - name: fast
+                    targets:
+                      - model: groq/llama-3.3-70b
+                      - model: openai/gpt-4o-mini
+                etag: '"0f3a9c1d5b7e2a4c6d8e0f1a2b3c4d5e"'
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+    post:
+      operationId: createRoute
+      security:
+        - bearer: [admin]
+      tags: [routes]
+      summary: Add a route.
+      description: |
+        The name must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. The warnings in
+        the answer are those of the whole config (for example a chat target with
+        `max_daily_usd`, which chat routes do not enforce yet), not only of this
+        route.
+      parameters:
+        - $ref: "#/components/parameters/IfMatchOptional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RouteRequest" }
+            example:
+              name: fast
+              targets:
+                - model: groq/llama-3.3-70b
+                - model: openai/gpt-4o-mini
+      responses:
+        "201":
+          description: Created.
+          headers:
+            ETag: { $ref: "#/components/headers/ETagRequired" }
+            Location: { $ref: "#/components/headers/LocationRequired" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RouteResponse" }
+              example:
+                route:
+                  name: fast
+                  targets:
+                    - model: groq/llama-3.3-70b
+                    - model: openai/gpt-4o-mini
+                etag: '"7c1e5a9b3d2f4e6a8b0c1d2e3f4a5b6c"'
+                warnings: []
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/WriteConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "428": { $ref: "#/components/responses/PreconditionRequired" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/routes/{name}:
+    parameters:
+      - $ref: "#/components/parameters/RouteName"
+    get:
+      operationId: getRoute
+      security:
+        - bearer: [admin]
+      tags: [routes]
+      summary: Read a route.
+      responses:
+        "200":
+          description: The route.
+          headers:
+            ETag: { $ref: "#/components/headers/ETagRequired" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RouteResponse" }
+              example:
+                route:
+                  name: fast
+                  targets:
+                    - model: groq/llama-3.3-70b
+                etag: '"0f3a9c1d5b7e2a4c6d8e0f1a2b3c4d5e"'
+                warnings: []
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+    put:
+      operationId: updateRoute
+      security:
+        - bearer: [admin]
+      tags: [routes]
+      summary: Replace a route.
+      description: The name cannot change (400).
+      parameters:
+        - $ref: "#/components/parameters/IfMatchOptional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RouteRequest" }
+            example:
+              name: fast
+              targets:
+                - model: groq/llama-3.3-70b
+      responses:
+        "200":
+          description: Updated.
+          headers:
+            ETag: { $ref: "#/components/headers/ETagRequired" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RouteResponse" }
+              example:
+                route:
+                  name: fast
+                  targets:
+                    - model: groq/llama-3.3-70b
+                etag: '"7c1e5a9b3d2f4e6a8b0c1d2e3f4a5b6c"'
+                warnings: []
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WriteConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "413": { $ref: "#/components/responses/RequestTooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "428": { $ref: "#/components/responses/PreconditionRequired" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+    delete:
+      operationId: deleteRoute
+      security:
+        - bearer: [admin]
+      tags: [routes]
+      summary: Delete a route that no default or alias points at.
+      parameters:
+        - $ref: "#/components/parameters/IfMatchOptional"
+      responses:
+        "204":
+          description: Deleted.
+          headers:
+            ETag: { $ref: "#/components/headers/ETagRequired" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: |
+            Still referenced (`in_use`, with `error.references {defaults,
+            aliases}`: the `defaults` keys that name it and the aliases that point
+            at it), or the config is locked or has unknown keys.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/RouteInUse"
+                  - $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  type: in_use
+                  message: the route is still referenced by defaults or aliases; change them first
+                  references:
+                    defaults: [chat]
+                    aliases: [smart]
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+        "422": { $ref: "#/components/responses/InvalidConfig" }
+        "428": { $ref: "#/components/responses/PreconditionRequired" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/routes/{name}:simulate:
+    parameters:
+      - $ref: "#/components/parameters/RouteName"
+    post:
+      operationId: simulateRoute
+      security:
+        - bearer: [admin]
+      tags: [routes]
+      summary: In what order would a request be tried right now?
+      description: |
+        Makes no upstream call and changes no state. `name` is a route name or
+        any model the router resolves. A target all of whose keys are disabled is
+        listed with the reason `all_keys_disabled` and no key.
+      responses:
+        "200":
+          description: The attempts in the order they would be made.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SimulateResponse" }
+              example:
+                route: fast
+                attempts:
+                  - { target: groq/llama-3.3-70b, key_name: groq }
+                  - { target: openai/gpt-4o-mini, key_name: openai, reason: circuit_open }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/logs:
+    get:
+      operationId: listLogs
+      security:
+        - bearer: [admin]
+      tags: [logs]
+      summary: Recent requests, newest first.
+      description: Only metadata is logged, never prompts or bodies. Administration calls are not logged.
+      parameters:
+        - { name: route, in: query, schema: { type: string } }
+        - name: since
+          in: query
+          description: "`7d`, a Go duration such as `1h30m` (both meaning that long ago), or an RFC 3339 time."
+          schema: { type: string }
+        - { name: errors, in: query, description: Only failed requests., schema: { type: boolean } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
+      responses:
+        "200":
+          description: The requests.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LogList" }
+              example:
+                requests:
+                  - id: req_01JZ8X3K4M5N6P7Q8R9S0T1V2W
+                    received_at: "2026-12-19T10:00:00Z"
+                    client: cline
+                    route: fast
+                    target: groq/llama-3.3-70b
+                    status: 200
+                    latency_ms: 840
+                    ttft_ms: 210
+                    prompt_tokens: 120
+                    completion_tokens: 56
+                    usage_estimated: false
+                    cost_usd: 0.0002
+                    attempts:
+                      - { seq: 1, target: openai/gpt-4o-mini, key_name: openai, class: rate_limited, duration_ms: 90 }
+                      - { seq: 2, target: groq/llama-3.3-70b, key_name: groq, duration_ms: 840 }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/logs/{id}:
+    get:
+      operationId: getLog
+      security:
+        - bearer: [admin]
+      tags: [logs]
+      summary: One request with its attempts.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RequestLog" }
+              example:
+                id: req_01JZ8X3K4M5N6P7Q8R9S0T1V2W
+                received_at: "2026-12-19T10:00:00Z"
+                client: cline
+                route: fast
+                target: groq/llama-3.3-70b
+                status: 200
+                latency_ms: 840
+                ttft_ms: 210
+                prompt_tokens: 120
+                completion_tokens: 56
+                usage_estimated: false
+                cost_usd: 0.0002
+                attempts:
+                  - { seq: 1, target: groq/llama-3.3-70b, key_name: groq, duration_ms: 840 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/usage:
+    get:
+      operationId: getUsage
+      security:
+        - bearer: [admin]
+      tags: [logs]
+      summary: Daily usage by provider and model.
+      parameters:
+        - name: since
+          in: query
+          description: "`7d`, a Go duration or an RFC 3339 time; default 7 days."
+          schema: { type: string }
+      responses:
+        "200":
+          description: The usage rows.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UsageList" }
+              example:
+                usage:
+                  - { day: "2026-12-19", provider: groq, model: llama-3.3-70b, prompt_tokens: 12000, completion_tokens: 3400, cost_usd: 0.012, tool: false }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/models:
+    get:
+      operationId: listModels
+      security:
+        - bearer: [admin]
+      tags: [models]
+      summary: The models synced from the providers.
+      responses:
+        "200":
+          description: The models.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ModelList" }
+              example:
+                models:
+                  - { provider: groq, model: llama-3.3-70b, synced_at: "2026-12-19T09:00:00Z", known: true, context_window: 131072, tools: "yes", vision: false }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /admin/v1/models:sync:
+    post:
+      operationId: syncModels
+      security:
+        - bearer: [admin]
+      tags: [models]
+      summary: Sync every provider's model list now.
+      description: Concurrent calls share one sync. A provider that fails is skipped (and logged); the answer is the stored list.
+      responses:
+        "200":
+          description: The models after the sync.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ModelList" }
+              example:
+                models:
+                  - { provider: groq, model: llama-3.3-70b, synced_at: "2026-12-19T10:00:00Z", known: true }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/InternalError" }
+        "503":
+          description: Model sync is not available, or it was interrupted or failed (`sync_failed`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                not_available:
+                  value:
+                    error: { type: not_available, message: model sync is not available }
+                sync_failed:
+                  value:
+                    error: { type: sync_failed, message: model sync was interrupted }
+
+  /admin/v1/events:
+    get:
+      operationId: subscribeEvents
+      security:
+        - bearer: [admin]
+      tags: [events]
+      summary: WebSocket stream of what the Relay does.
+      description: |
+        Upgrade this request to a WebSocket. Browsers cannot set `Authorization`
+        on a WebSocket, so the token may be sent as the subprotocol
+        `frapto.token.<token>` next to `frapto.v1` (the `Authorization` header
+        works too). The token is **never** accepted in the URL. The server selects
+        `frapto.v1` and never echoes the token.
+
+        The first frame is `hello`; then one JSON text frame per event (the
+        `Event*` schemas). Nothing is replayed: a client that reconnects reads the
+        current state over REST. The client sends nothing (a data frame closes the
+        connection with 1008). `types` limits the stream to some event types.
+        At most 16 clients can be connected (503 `too_many_subscribers`).
+        Token rotation and shutdown close every connection.
+      x-websocket:
+        subprotocols: ["frapto.v1", "frapto.token.<token>"]
+        selected_subprotocol: frapto.v1
+        token_in_query: false
+        close_codes:
+          "1013": A slow consumer was dropped (reason "slow consumer"); reconnect and read the state over REST.
+          "1008": Policy violation - the client sent a message, or the token was rotated (the reason says so).
+          "1001": The Relay is shutting down.
+        messages:
+          hello: { $ref: "#/components/schemas/EventHello" }
+          request.completed: { $ref: "#/components/schemas/EventRequestCompleted" }
+          key.state_changed: { $ref: "#/components/schemas/EventKeyStateChanged" }
+          breaker.changed: { $ref: "#/components/schemas/EventBreakerChanged" }
+          config.reloaded: { $ref: "#/components/schemas/EventConfigReloaded" }
+          job.updated: { $ref: "#/components/schemas/EventJobUpdated" }
+      parameters:
+        - name: types
+          in: query
+          description: Comma-separated event types to receive; default all.
+          schema: { type: string, examples: ["request.completed,config.reloaded"] }
+      responses:
+        "101":
+          description: Switching protocols; frames follow.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503":
+          description: The stream is not available, or 16 clients are already connected.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                not_available:
+                  value:
+                    error: { type: not_available, message: the event stream is not available }
+                too_many_subscribers:
+                  value:
+                    error: { type: too_many_subscribers, message: too many event subscribers }
+
+  /frapto/v1/jobs:
+    get:
+      operationId: listJobs
+      tags: [jobs]
+      summary: The latest video jobs, newest first.
+      description: Any valid token will do (the admin scope is not required). At most 50 jobs.
+      security:
+        - bearer: []
+      parameters:
+        - name: state
+          in: query
+          description: Comma-separated job states.
+          schema: { type: string, examples: ["queued,running"] }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 50 } }
+      responses:
+        "200":
+          description: The jobs.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobList" }
+              example:
+                jobs:
+                  - id: job_01JZ8X3K4M5N6P7Q8R9S0T1V2W
+                    kind: video
+                    state: running
+                    progress: 0.4
+                    target: luma/ray-2
+                    created_at: "2026-12-19T10:00:00Z"
+                    updated_at: "2026-12-19T10:01:00Z"
+                    result: null
+                    error: null
+                    est_cost_usd: 0.5
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500":
+          description: The job store could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                error: { type: job_store_error, message: the jobs could not be read }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /frapto/v1/jobs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    get:
+      operationId: getJob
+      tags: [jobs]
+      summary: One video job.
+      description: Never carries an upstream URL or an upstream job id.
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: The job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+              example:
+                id: job_01JZ8X3K4M5N6P7Q8R9S0T1V2W
+                kind: video
+                state: succeeded
+                progress: 1
+                target: luma/ray-2
+                created_at: "2026-12-19T10:00:00Z"
+                updated_at: "2026-12-19T10:05:00Z"
+                result: { url: /frapto/v1/files/file_01JZ8X3K4M5N6P7Q8R9S0T1V2W, mime: video/mp4 }
+                error: null
+                est_cost_usd: 0.5
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500":
+          description: The job store could not be read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                error: { type: job_store_error, message: the job could not be read }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+  /frapto/v1/jobs/{id}:cancel:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+    post:
+      operationId: cancelJob
+      tags: [jobs]
+      summary: Stop the Relay polling a job.
+      description: The upstream job is not cancelled (and may still be billed).
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: The job, now canceled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+              example:
+                id: job_01JZ8X3K4M5N6P7Q8R9S0T1V2W
+                kind: video
+                state: canceled
+                progress: 0.4
+                target: luma/ray-2
+                created_at: "2026-12-19T10:00:00Z"
+                updated_at: "2026-12-19T10:02:00Z"
+                result: null
+                error: null
+                est_cost_usd: 0.5
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500":
+          description: The job could not be canceled.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                error: { type: job_store_error, message: the job could not be canceled }
+        "503": { $ref: "#/components/responses/NotAvailable" }
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: |
+        The Relay's token (printed by `frapto-relay token show`, found in the
+        discovery file). Scopes: `admin` (all of `/admin/v1`), `chat`, `tools`.
+        Client keys with narrower scopes come later; a token without `admin` gets
+        403 `insufficient_scope` on every admin route.
+
+  headers:
+    ETagRequired:
+      description: The config's ETag after the call (a strong ETag; use it as `If-Match`).
+      required: true
+      schema: { type: string }
+    LocationRequired:
+      description: Where the created item can be read.
+      required: true
+      schema: { type: string }
+
+  parameters:
+    IfMatchRequired:
+      name: If-Match
+      in: header
+      required: true
+      description: The ETag of the config you read. `*`, weak ETags and lists are refused (428); a stale one is a 412 and nothing is written.
+      schema: { type: string }
+    IfMatchOptional:
+      name: If-Match
+      in: header
+      required: false
+      description: When given, the ETag of the config you read (same rules as for `PUT /config`). Without it the change is applied to the file as it is, under the config lock.
+      schema: { type: string }
+    ProviderId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" }
+    RouteName:
+      name: name
+      in: path
+      required: true
+      schema: { type: string }
+    KeyId:
+      name: id
+      in: path
+      required: true
+      description: "`key_` and 16 hex digits (from `GET /keys`)."
+      schema: { type: string, pattern: "^key_[0-9a-f]{16}$" }
+    JobId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, pattern: "^job_[0-9A-HJKMNP-TV-Z]{26}$" }
+
+  responses:
+    BadRequest:
+      description: The request is malformed (`invalid_request`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { type: invalid_request, message: the request body is not valid JSON }
+    Unauthorized:
+      description: The token is missing or not valid.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { type: unauthorized, message: missing or invalid token }
+    Forbidden:
+      description: |
+        The token lacks the `admin` scope (`insufficient_scope`), or the Origin
+        or Host is not allowed (`forbidden_origin`, `forbidden_host`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          examples:
+            insufficient_scope:
+              value:
+                error: { type: insufficient_scope, message: the token lacks the admin scope }
+            forbidden_origin:
+              value:
+                error: { type: forbidden_origin }
+            forbidden_host:
+              value:
+                error: { type: forbidden_host }
+    NotFound:
+      description: There is no such item (`not_found`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { type: not_found, message: no such provider }
+    ConfigConflict:
+      description: Another process holds the config lock, or the file has keys this version does not know.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          examples:
+            config_locked:
+              value:
+                error: { type: config_locked, message: another process is writing the config; retry shortly }
+            config_has_unknown_keys:
+              value:
+                error:
+                  type: config_has_unknown_keys
+                  message: the config file has keys this version does not know, so a JSON write would drop them; remove them from config.toml or replace the file with application/toml
+    WriteConflict:
+      description: |
+        The name already exists (`already_exists`), or another process holds the
+        config lock (`config_locked`), or the file has unknown keys
+        (`config_has_unknown_keys`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          examples:
+            already_exists:
+              value:
+                error: { type: already_exists, message: a provider with that name already exists }
+            config_locked:
+              value:
+                error: { type: config_locked, message: another process is writing the config; retry shortly }
+    PreconditionFailed:
+      description: The config changed since you read it; nothing was written (`precondition_failed`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { type: precondition_failed, message: the config changed since you read it; read it again (GET /admin/v1/config) and retry }
+    RequestTooLarge:
+      description: The body is over the limit of the endpoint (`request_too_large`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { type: request_too_large, message: the request body exceeds 1048576 bytes }
+    UnsupportedMediaType:
+      description: The Content-Type is not one the endpoint takes (`unsupported_media_type`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { type: unsupported_media_type, message: Content-Type must be application/json }
+    InvalidConfig:
+      description: The config (or the change) is not valid; `problems` says where. Nothing was written (`invalid_config`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error:
+              type: invalid_config
+              message: the request has problems; see problems
+              problems:
+                - { path: "providers[0].type", message: unknown provider type }
+    PreconditionRequired:
+      description: "`If-Match` is missing, or is `*`, a weak ETag or a list (`precondition_required`)."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { type: precondition_required, message: "PUT /config needs If-Match with the ETag of the config you read (not * and not a weak ETag)" }
+    Busy:
+      description: Too many connectivity checks are running (`busy`); retry shortly.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { type: busy, message: too many connectivity checks are running; retry shortly }
+    InternalError:
+      description: Something failed inside the Relay (`internal_error`); the log has the reason, the response none.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { type: internal_error }
+    NotAvailable:
+      description: The part of the Relay behind this endpoint is not running (`not_available`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { type: not_available, message: the config manager is not available }
+    KeychainTimeout:
+      description: The OS keychain (or a key file) did not answer in 15 seconds (`keychain_timeout`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error: { type: keychain_timeout, message: "the keychain did not answer in time (is the OS keychain locked?)" }
+
+  schemas:
+    # ---- errors ----------------------------------------------------------
+    ErrorType:
+      type: string
+      description: |
+        Every error type the admin handlers can write, with the HTTP statuses it
+        comes with. A contract test parses the handlers' source and fails when
+        this list and the code differ.
+      enum:
+        - invalid_request
+        - unauthorized
+        - insufficient_scope
+        - forbidden_origin
+        - forbidden_host
+        - not_found
+        - already_exists
+        - in_use
+        - config_locked
+        - config_has_unknown_keys
+        - not_stored_by_relay
+        - precondition_failed
+        - request_too_large
+        - unsupported_media_type
+        - invalid_config
+        - precondition_required
+        - busy
+        - internal_error
+        - not_available
+        - sync_failed
+        - too_many_subscribers
+        - job_store_error
+        - keychain_timeout
+      x-statuses:
+        invalid_request: [400]
+        unauthorized: [401]
+        insufficient_scope: [403]
+        forbidden_origin: [403]
+        forbidden_host: [403]
+        not_found: [404]
+        already_exists: [409]
+        in_use: [409]
+        config_locked: [409]
+        config_has_unknown_keys: [409]
+        not_stored_by_relay: [409]
+        precondition_failed: [412]
+        request_too_large: [413]
+        unsupported_media_type: [415]
+        invalid_config: [422]
+        precondition_required: [428]
+        busy: [429]
+        internal_error: [500]
+        job_store_error: [500]
+        not_available: [503]
+        sync_failed: [503]
+        too_many_subscribers: [503]
+        keychain_timeout: [504]
+    ProblemSeverity:
+      type: string
+      enum: [warning, info]
+      description: Absent on a problem that is an error.
+    Problem:
+      type: object
+      required: [message]
+      additionalProperties: false
+      properties:
+        path:
+          type: string
+          description: Where, in the positions of the document (`providers[0].keys[1]`; `patch[2]` for the third operation of a patch).
+        message: { type: string }
+        severity: { $ref: "#/components/schemas/ProblemSeverity" }
+    Error:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: object
+          required: [type]
+          additionalProperties: false
+          properties:
+            type: { $ref: "#/components/schemas/ErrorType" }
+            message: { type: string }
+            problems:
+              type: array
+              items: { $ref: "#/components/schemas/Problem" }
+    ProviderInUse:
+      type: object
+      description: The `in_use` answer of `DELETE /providers/{id}`; the routes and aliases are top-level members of `error`.
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: object
+          required: [type, message, routes, aliases]
+          additionalProperties: false
+          properties:
+            type: { const: in_use }
+            message: { type: string }
+            routes: { type: array, items: { type: string } }
+            aliases: { type: array, items: { type: string } }
+    RouteInUse:
+      type: object
+      description: The `in_use` answer of `DELETE /routes/{name}`; the references are nested in `error.references`.
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: object
+          required: [type, message, references]
+          additionalProperties: false
+          properties:
+            type: { const: in_use }
+            message: { type: string }
+            references:
+              type: object
+              required: [defaults, aliases]
+              additionalProperties: false
+              properties:
+                defaults:
+                  type: array
+                  description: Keys of `[defaults]` that name the route (`chat`, `search`, `image`, `video`).
+                  items: { type: string }
+                aliases: { type: array, items: { type: string } }
+    KeyInUse:
+      type: object
+      description: The `in_use` answer of `DELETE /keys/{id}`.
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: object
+          required: [type, message, providers]
+          additionalProperties: false
+          properties:
+            type: { const: in_use }
+            message: { type: string }
+            providers: { type: array, items: { type: string } }
+
+    # ---- the config ------------------------------------------------------
+    Config:
+      $ref: "./config.schema.json"
+    ConfigResponse:
+      type: object
+      required: [etag, active_etag, config, valid, problems, warnings]
+      additionalProperties: false
+      properties:
+        etag: { type: string, description: The ETag of the file on disk. }
+        active_etag: { type: string, description: The ETag of the config in force. }
+        config:
+          description: The document (see `GET /config` for the views); null when the file cannot be decoded.
+          oneOf:
+            - $ref: "#/components/schemas/Config"
+            - { type: "null" }
+        valid: { type: boolean }
+        problems:
+          type: array
+          items: { $ref: "#/components/schemas/Problem" }
+        warnings:
+          type: array
+          items: { $ref: "#/components/schemas/Problem" }
+    PutConfigResponse:
+      type: object
+      required: [etag, changed, warnings]
+      additionalProperties: false
+      properties:
+        etag: { type: string }
+        changed: { type: boolean, description: False when the body changed nothing and nothing was written. }
+        warnings:
+          type: array
+          items: { $ref: "#/components/schemas/Problem" }
+    PatchOp:
+      type: object
+      description: One operation of an RFC 6902 patch.
+      required: [op, path]
+      additionalProperties: false
+      properties:
+        op: { type: string, enum: [add, remove, replace, move, copy, test] }
+        path: { type: string }
+        from: { type: string }
+        value: {}
+    Proposal:
+      type: object
+      description: Exactly one of `config` (a whole replacement) and `patch` (RFC 6902).
+      additionalProperties: false
+      properties:
+        config: { $ref: "#/components/schemas/Config" }
+        patch:
+          type: array
+          items: { $ref: "#/components/schemas/PatchOp" }
+    Change:
+      type: object
+      description: One difference in human terms.
+      required: [path, op]
+      additionalProperties: false
+      properties:
+        path: { type: string }
+        op: { type: string }
+        before: {}
+        after: {}
+    ValidateResponse:
+      type: object
+      required: [valid, problems, warnings, base_etag]
+      additionalProperties: false
+      properties:
+        valid: { type: boolean }
+        problems:
+          type: array
+          items: { $ref: "#/components/schemas/Problem" }
+        warnings:
+          type: array
+          items: { $ref: "#/components/schemas/Problem" }
+        base_etag: { type: string, description: The ETag of the file the proposal was checked against. }
+    DiffResponse:
+      type: object
+      required: [valid, problems, warnings, base_etag, patch, changes]
+      additionalProperties: false
+      properties:
+        valid: { type: boolean }
+        problems:
+          type: array
+          items: { $ref: "#/components/schemas/Problem" }
+        warnings:
+          type: array
+          items: { $ref: "#/components/schemas/Problem" }
+        base_etag: { type: string }
+        patch:
+          type: array
+          items: { $ref: "#/components/schemas/PatchOp" }
+        changes:
+          type: array
+          items: { $ref: "#/components/schemas/Change" }
+        config:
+          description: The resulting document; absent from the assistant view.
+          $ref: "#/components/schemas/Config"
+
+    # ---- providers -------------------------------------------------------
+    ProviderEffective:
+      type: object
+      description: What the provider's defaults come to.
+      required: [category, base_url]
+      additionalProperties: false
+      properties:
+        category: { type: string }
+        base_url: { type: string }
+    ProviderView:
+      type: object
+      description: A provider as the GUI sees it (the config's own members plus `effective`).
+      required: [id, type, effective]
+      additionalProperties: false
+      properties:
+        id: { $ref: "./config.schema.json#/$defs/Provider/properties/id" }
+        type: { $ref: "./config.schema.json#/$defs/Provider/properties/type" }
+        base_url: { $ref: "./config.schema.json#/$defs/Provider/properties/base_url" }
+        category: { $ref: "./config.schema.json#/$defs/Provider/properties/category" }
+        keys: { $ref: "./config.schema.json#/$defs/Provider/properties/keys" }
+        headers: { $ref: "./config.schema.json#/$defs/Provider/properties/headers" }
+        fake: { $ref: "./config.schema.json#/$defs/Provider/properties/fake" }
+        effective: { $ref: "#/components/schemas/ProviderEffective" }
+    ProviderRequest:
+      type: object
+      description: A provider in a request. `effective` is accepted (a GUI may send back what it got) and ignored.
+      required: [type]
+      additionalProperties: false
+      properties:
+        id: { $ref: "./config.schema.json#/$defs/Provider/properties/id" }
+        type: { $ref: "./config.schema.json#/$defs/Provider/properties/type" }
+        base_url: { $ref: "./config.schema.json#/$defs/Provider/properties/base_url" }
+        category: { $ref: "./config.schema.json#/$defs/Provider/properties/category" }
+        keys: { $ref: "./config.schema.json#/$defs/Provider/properties/keys" }
+        headers: { $ref: "./config.schema.json#/$defs/Provider/properties/headers" }
+        fake: { $ref: "./config.schema.json#/$defs/Provider/properties/fake" }
+        effective: { $ref: "#/components/schemas/ProviderEffective" }
+    ProviderList:
+      type: object
+      required: [providers, etag]
+      additionalProperties: false
+      properties:
+        providers:
+          type: array
+          items: { $ref: "#/components/schemas/ProviderView" }
+        etag: { type: string }
+    ProviderResponse:
+      type: object
+      required: [provider, etag, warnings]
+      additionalProperties: false
+      properties:
+        provider: { $ref: "#/components/schemas/ProviderView" }
+        etag: { type: string }
+        warnings:
+          type: array
+          description: Key references that do not resolve yet, then the lint warnings of the whole config.
+          items: { $ref: "#/components/schemas/Problem" }
+
+    # ---- keys ------------------------------------------------------------
+    KeyState:
+      type: string
+      enum: [ok, cooling, invalid, disabled]
+    KeyScheme:
+      type: string
+      enum: [keychain, env, file]
+    KeyBackend:
+      type: string
+      description: Where a keychain-scheme key is stored; `file` means a plaintext `secrets.toml` (the OS keychain was not available).
+      enum: [keychain, file]
+    KeyCreate:
+      type: object
+      required: [name, value]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          description: The keychain name; the reference is `keychain:<name>`. It is shown and logged, so it must not look like a credential.
+        value:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          writeOnly: true
+          description: The key. Stored, never returned.
+        replace: { type: boolean, default: false }
+    KeyUse:
+      type: object
+      description: A key as one provider sees it.
+      required: [provider, state]
+      additionalProperties: false
+      properties:
+        provider: { type: string }
+        state: { $ref: "#/components/schemas/KeyState" }
+        until: { type: string, format: date-time, description: When a cooldown ends. }
+        last_error_class: { type: string, description: The class of the last failure; never an upstream message. }
+    Key:
+      type: object
+      required: [id, ref, name, scheme, available, disabled, orphan, providers]
+      additionalProperties: false
+      properties:
+        id: { type: string, pattern: "^key_[0-9a-f]{16}$", description: "`key_` and the first 16 hex digits of the SHA-256 of the reference as written in the config." }
+        ref:
+          type: string
+          description: The reference. For a `file:` key only the base name (`file:api-key.txt`), never the directory.
+        name: { type: string }
+        scheme: { $ref: "#/components/schemas/KeyScheme" }
+        backend: { $ref: "#/components/schemas/KeyBackend" }
+        masked:
+          type: string
+          description: Absent when the key does not resolve. Never give it to an AI assistant.
+        available: { type: boolean, description: Whether the reference resolves. }
+        disabled: { type: boolean }
+        orphan: { type: boolean, description: No provider references the key. }
+        providers:
+          type: array
+          items: { $ref: "#/components/schemas/KeyUse" }
+    KeyList:
+      type: object
+      required: [keys]
+      additionalProperties: false
+      properties:
+        keys:
+          type: array
+          items: { $ref: "#/components/schemas/Key" }
+    ProbeClass:
+      type: string
+      description: A class of failure (never an upstream message). An open set; these are the ones in use.
+      x-known-values:
+        - rate_limited
+        - auth
+        - server
+        - timeout
+        - context_length
+        - bad_request
+        - quota_exhausted
+        - content_filter
+        - key_unavailable
+        - key_invalid
+        - header_unavailable
+        - unreachable
+        - skipped
+        - internal_error
+        - key_disabled
+    ProbeKind:
+      type: string
+      description: "`list_models` asked the upstream to list its models; `resolve_only` only resolved the key references (search, image and video providers bill per call)."
+      enum: [list_models, resolve_only]
+    ProbeKeyResult:
+      type: object
+      required: [ok]
+      additionalProperties: false
+      properties:
+        provider: { type: string }
+        ref: { type: string, description: A `file:` key by its base name only. }
+        name: { type: string }
+        ok: { type: boolean }
+        class: { $ref: "#/components/schemas/ProbeClass" }
+        status: { type: integer, description: The upstream's HTTP status, when there was one. }
+        disabled: { type: boolean, description: The key is disabled and was skipped. }
+    ProbeResult:
+      type: object
+      required: [ok, kind, models, latency_ms, keys]
+      additionalProperties: false
+      properties:
+        ok: { type: boolean }
+        kind: { $ref: "#/components/schemas/ProbeKind" }
+        models: { type: integer }
+        latency_ms: { type: integer }
+        class: { $ref: "#/components/schemas/ProbeClass" }
+        keys:
+          type: array
+          items: { $ref: "#/components/schemas/ProbeKeyResult" }
+        disabled: { type: boolean, description: Set when one disabled key was tested on purpose (`:test`). }
+
+    # ---- routes ----------------------------------------------------------
+    RouteRequest:
+      $ref: "./config.schema.json#/$defs/Route"
+    RouteList:
+      type: object
+      required: [routes, etag]
+      additionalProperties: false
+      properties:
+        routes:
+          type: array
+          items: { $ref: "./config.schema.json#/$defs/Route" }
+        etag: { type: string }
+    RouteResponse:
+      type: object
+      required: [route, etag, warnings]
+      additionalProperties: false
+      properties:
+        route: { $ref: "./config.schema.json#/$defs/Route" }
+        etag: { type: string }
+        warnings:
+          type: array
+          description: The lint warnings of the whole config, not only of this route.
+          items: { $ref: "#/components/schemas/Problem" }
+    PlannedReason:
+      type: string
+      description: Why an attempt was moved last. An open set.
+      x-known-values: [circuit_open, no_available_key, all_keys_disabled]
+    PlannedAttempt:
+      type: object
+      required: [target, key_name]
+      additionalProperties: false
+      properties:
+        target: { type: string }
+        key_name: { type: string, description: The key's name; empty for a target all of whose keys are disabled. }
+        reason: { $ref: "#/components/schemas/PlannedReason" }
+    SimulateResponse:
+      type: object
+      required: [route, attempts]
+      additionalProperties: false
+      properties:
+        route: { type: string }
+        attempts:
+          type: array
+          items: { $ref: "#/components/schemas/PlannedAttempt" }
+
+    # ---- health ----------------------------------------------------------
+    HealthShallow:
+      type: object
+      required: [status, version]
+      additionalProperties: false
+      properties:
+        status: { const: ok }
+        version: { type: string }
+    BreakerState:
+      type: string
+      enum: [closed, open, half_open]
+    ProviderStatus:
+      type: string
+      enum: [ok, degraded, down]
+    KeyHealth:
+      type: object
+      required: [id, name, scheme, state, failures, disabled]
+      additionalProperties: false
+      properties:
+        id: { type: string, description: The same id as in `/keys`. }
+        name: { type: string }
+        scheme: { $ref: "#/components/schemas/KeyScheme" }
+        state: { $ref: "#/components/schemas/KeyState" }
+        until: { type: string, format: date-time }
+        failures: { type: integer }
+        last_error_class: { type: string }
+        last_error_at: { type: string, format: date-time }
+        disabled: { type: boolean }
+    ProviderHealth:
+      type: object
+      required: [id, type, category, status, keys]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        type: { type: string }
+        category: { type: string }
+        status: { $ref: "#/components/schemas/ProviderStatus" }
+        keys:
+          type: array
+          items: { $ref: "#/components/schemas/KeyHealth" }
+    TargetHealth:
+      type: object
+      required: [target, breaker, breaker_failures, keys_available, keys_total]
+      additionalProperties: false
+      properties:
+        target: { type: string }
+        breaker: { $ref: "#/components/schemas/BreakerState" }
+        breaker_failures: { type: integer }
+        open_until: { type: string, format: date-time }
+        keys_available: { type: integer }
+        keys_total: { type: integer }
+    RouteHealth:
+      type: object
+      required: [name, category, targets]
+      additionalProperties: false
+      properties:
+        name: { type: string }
+        category: { type: string }
+        targets:
+          type: array
+          items: { $ref: "#/components/schemas/TargetHealth" }
+    HealthDeep:
+      type: object
+      required: [status, version, targets, keys, started_at, uptime_seconds, mode, config, providers, routes, jobs, events]
+      additionalProperties: false
+      properties:
+        status: { const: ok }
+        version: { type: string }
+        targets:
+          type: object
+          description: Legacy. The circuit state of every target.
+          additionalProperties: { $ref: "#/components/schemas/BreakerState" }
+        keys:
+          type: object
+          description: Legacy. Keyed by `<provider>/<key name>`; `until` only while cooling.
+          additionalProperties:
+            type: object
+            required: [state]
+            additionalProperties: false
+            properties:
+              state: { $ref: "#/components/schemas/KeyState" }
+              until: { type: string, format: date-time }
+        started_at: { type: string, format: date-time }
+        uptime_seconds: { type: integer }
+        mode: { type: string, description: "`daemon` or `embedded`." }
+        config:
+          type: object
+          description: The file on disk against the config in force. They differ while a hand edit that failed validation sits on disk (or briefly between a write and its reload).
+          required: [etag, active_etag, in_sync]
+          additionalProperties: false
+          properties:
+            etag: { type: string, description: Empty when the file cannot be read. }
+            active_etag: { type: string }
+            in_sync: { type: boolean }
+        providers:
+          type: array
+          items: { $ref: "#/components/schemas/ProviderHealth" }
+        routes:
+          type: array
+          items: { $ref: "#/components/schemas/RouteHealth" }
+        jobs:
+          type: object
+          required: [unfinished]
+          additionalProperties: false
+          properties:
+            unfinished: { type: integer, description: Video jobs not finished; 0 when the database cannot be read. }
+        events:
+          type: object
+          required: [subscribers]
+          additionalProperties: false
+          properties:
+            subscribers: { type: integer }
+
+    # ---- logs, usage, models ---------------------------------------------
+    AttemptClass:
+      type: string
+      description: |
+        How an attempt ended; empty (absent) when it succeeded. An open set (an
+        adapter may add a class); these are the ones in use. `key_disabled` is a
+        target skipped because every key of it is disabled by the operator.
+      x-known-values:
+        - rate_limited
+        - auth
+        - server
+        - timeout
+        - context_length
+        - bad_request
+        - quota_exhausted
+        - content_filter
+        - key_unavailable
+        - no_adapter
+        - key_disabled
+    Attempt:
+      type: object
+      required: [seq, target, key_name, duration_ms]
+      additionalProperties: false
+      properties:
+        seq: { type: integer }
+        target: { type: string }
+        key_name: { type: string, description: The key's name (a `file:` key by its base name), never its value. }
+        class: { $ref: "#/components/schemas/AttemptClass" }
+        duration_ms: { type: integer }
+    RequestLog:
+      type: object
+      required: [id, received_at, client, route, target, status, latency_ms, ttft_ms, prompt_tokens, completion_tokens, usage_estimated, cost_usd, attempts]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        received_at: { type: string, format: date-time }
+        client: { type: string }
+        route: { type: string }
+        target: { type: string }
+        status: { type: integer }
+        class:
+          type: string
+          description: How the request ended when it did not succeed (an attempt class, or `model_not_found`, `all_targets_failed`, `client_canceled`, `upstream_error`).
+        latency_ms: { type: integer }
+        ttft_ms: { type: integer }
+        prompt_tokens: { type: integer }
+        completion_tokens: { type: integer }
+        usage_estimated: { type: boolean }
+        cost_usd: { type: number }
+        attempts:
+          type: array
+          items: { $ref: "#/components/schemas/Attempt" }
+    LogList:
+      type: object
+      required: [requests]
+      additionalProperties: false
+      properties:
+        requests:
+          type: array
+          items: { $ref: "#/components/schemas/RequestLog" }
+    Usage:
+      type: object
+      required: [day, provider, model, prompt_tokens, completion_tokens, cost_usd, tool]
+      additionalProperties: false
+      properties:
+        day: { type: string, description: The UTC day. }
+        provider: { type: string }
+        model: { type: string }
+        prompt_tokens: { type: integer }
+        completion_tokens: { type: integer }
+        cost_usd: { type: number }
+        tool: { type: boolean, description: Search, image and video spend (no tokens). }
+    UsageList:
+      type: object
+      required: [usage]
+      additionalProperties: false
+      properties:
+        usage:
+          type: array
+          items: { $ref: "#/components/schemas/Usage" }
+    Model:
+      type: object
+      required: [provider, model, synced_at, known]
+      additionalProperties: false
+      properties:
+        provider: { type: string }
+        model: { type: string }
+        synced_at: { type: string, format: date-time }
+        known: { type: boolean, description: The model is in the built-in catalog. }
+        context_window: { type: integer }
+        tools: { type: string, enum: ["yes", partial, "no"] }
+        vision: { type: boolean }
+    ModelList:
+      type: object
+      required: [models]
+      additionalProperties: false
+      properties:
+        models:
+          type: array
+          items: { $ref: "#/components/schemas/Model" }
+
+    # ---- jobs ------------------------------------------------------------
+    JobState:
+      type: string
+      enum: [queued, running, succeeded, failed, canceled]
+    Job:
+      type: object
+      description: A video job. Never carries an upstream URL or job id. The same object is the data of `job.updated`.
+      required: [id, kind, state, progress, target, created_at, updated_at, result, error, est_cost_usd]
+      additionalProperties: false
+      properties:
+        id: { type: string, pattern: "^job_[0-9A-HJKMNP-TV-Z]{26}$" }
+        kind: { type: string, examples: [video] }
+        state: { $ref: "#/components/schemas/JobState" }
+        progress: { type: number, minimum: 0, maximum: 1 }
+        target: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        result:
+          description: Set once the job succeeded.
+          oneOf:
+            - type: object
+              required: [url, mime]
+              additionalProperties: false
+              properties:
+                url: { type: string, description: A path on this Relay (`/frapto/v1/files/<id>`). }
+                mime: { type: string }
+            - { type: "null" }
+        error:
+          description: Set when the job failed.
+          oneOf:
+            - type: object
+              required: [class, message]
+              additionalProperties: false
+              properties:
+                class: { type: string }
+                message: { type: string }
+            - { type: "null" }
+        est_cost_usd: { type: number }
+    JobList:
+      type: object
+      required: [jobs]
+      additionalProperties: false
+      properties:
+        jobs:
+          type: array
+          items: { $ref: "#/components/schemas/Job" }
+
+    # ---- events (WebSocket) ----------------------------------------------
+    EventType:
+      type: string
+      enum: [request.completed, key.state_changed, breaker.changed, config.reloaded, job.updated]
+    EventEnvelope:
+      type: object
+      description: Every frame is a JSON text message of this shape; `type` says what `data` is.
+      required: [seq, type, ts, data]
+      properties:
+        seq: { type: integer, description: Increases by one per event published; a gap means events were not sent to this client (a type filter, or the client missed them). }
+        type: { type: string }
+        ts: { type: string, format: date-time }
+        data: {}
+    EventHello:
+      type: object
+      description: The first frame. `seq` is the sequence number of the last event published before the connection; every later frame is newer.
+      required: [seq, type, ts, data]
+      additionalProperties: false
+      properties:
+        seq: { type: integer }
+        type: { const: hello }
+        ts: { type: string, format: date-time }
+        data:
+          type: object
+          required: [relay_version, server_time]
+          additionalProperties: false
+          properties:
+            relay_version: { type: string }
+            server_time: { type: string, format: date-time }
+      example:
+        seq: 41
+        type: hello
+        ts: "2026-12-19T10:00:00Z"
+        data: { relay_version: 0.2.0, server_time: "2026-12-19T10:00:00Z" }
+    EventRequestCompleted:
+      type: object
+      description: A request finished and its row is stored. `data` is the same object as `GET /logs/{id}`.
+      required: [seq, type, ts, data]
+      additionalProperties: false
+      properties:
+        seq: { type: integer }
+        type: { const: request.completed }
+        ts: { type: string, format: date-time }
+        data: { $ref: "#/components/schemas/RequestLog" }
+      example:
+        seq: 42
+        type: request.completed
+        ts: "2026-12-19T10:00:01Z"
+        data:
+          id: req_01JZ8X3K4M5N6P7Q8R9S0T1V2W
+          received_at: "2026-12-19T10:00:00Z"
+          client: cline
+          route: fast
+          target: groq/llama-3.3-70b
+          status: 200
+          latency_ms: 840
+          ttft_ms: 210
+          prompt_tokens: 120
+          completion_tokens: 56
+          usage_estimated: false
+          cost_usd: 0.0002
+          attempts:
+            - { seq: 1, target: groq/llama-3.3-70b, key_name: groq, duration_ms: 840 }
+    EventKeyStateChanged:
+      type: object
+      description: A key's state at one provider changed. A key two providers use gives two events (same `key_id`, different `provider_id`).
+      required: [seq, type, ts, data]
+      additionalProperties: false
+      properties:
+        seq: { type: integer }
+        type: { const: key.state_changed }
+        ts: { type: string, format: date-time }
+        data:
+          type: object
+          required: [key_id, provider_id, name, from, to]
+          additionalProperties: false
+          properties:
+            key_id: { type: string, description: The id `/keys` uses. }
+            provider_id: { type: string }
+            name: { type: string }
+            from: { $ref: "#/components/schemas/KeyState" }
+            to: { $ref: "#/components/schemas/KeyState" }
+            until: { type: string, format: date-time, description: When the cooldown ends (to `cooling`). }
+            last_error_class: { type: string }
+      example:
+        seq: 43
+        type: key.state_changed
+        ts: "2026-12-19T10:00:02Z"
+        data:
+          key_id: key_3f9a1c2b4d5e6f70
+          provider_id: groq
+          name: groq
+          from: ok
+          to: cooling
+          until: "2026-12-19T10:05:00Z"
+          last_error_class: rate_limited
+    EventBreakerChanged:
+      type: object
+      description: A target's circuit breaker changed state.
+      required: [seq, type, ts, data]
+      additionalProperties: false
+      properties:
+        seq: { type: integer }
+        type: { const: breaker.changed }
+        ts: { type: string, format: date-time }
+        data:
+          type: object
+          required: [target, from, to]
+          additionalProperties: false
+          properties:
+            target: { type: string }
+            from: { $ref: "#/components/schemas/BreakerState" }
+            to: { $ref: "#/components/schemas/BreakerState" }
+            open_until: { type: string, format: date-time }
+      example:
+        seq: 44
+        type: breaker.changed
+        ts: "2026-12-19T10:00:03Z"
+        data:
+          target: openai/gpt-4o-mini
+          from: closed
+          to: open
+          open_until: "2026-12-19T10:03:00Z"
+    EventConfigReloaded:
+      type: object
+      description: The config was reloaded (or a reload was refused and the old config kept).
+      required: [seq, type, ts, data]
+      additionalProperties: false
+      properties:
+        seq: { type: integer }
+        type: { const: config.reloaded }
+        ts: { type: string, format: date-time }
+        data:
+          type: object
+          required: [ok, source, etag]
+          additionalProperties: false
+          properties:
+            ok: { type: boolean }
+            source: { type: string, enum: [file, api], description: "`api` for a write through this API, `file` for an edit seen on disk." }
+            etag: { type: string, description: Of the file; for a failed reload, of the bad file. }
+            problems:
+              type: array
+              description: Why the reload failed (paths and messages, no values).
+              items: { $ref: "#/components/schemas/Problem" }
+      example:
+        seq: 45
+        type: config.reloaded
+        ts: "2026-12-19T10:00:04Z"
+        data:
+          ok: false
+          source: file
+          etag: '"7c1e5a9b3d2f4e6a8b0c1d2e3f4a5b6c"'
+          problems:
+            - { path: "providers[0].type", message: unknown provider type }
+    EventJobUpdated:
+      type: object
+      description: A video job changed. `data` is the same object as `GET /frapto/v1/jobs/{id}`.
+      required: [seq, type, ts, data]
+      additionalProperties: false
+      properties:
+        seq: { type: integer }
+        type: { const: job.updated }
+        ts: { type: string, format: date-time }
+        data: { $ref: "#/components/schemas/Job" }
+      example:
+        seq: 46
+        type: job.updated
+        ts: "2026-12-19T10:01:00Z"
+        data:
+          id: job_01JZ8X3K4M5N6P7Q8R9S0T1V2W
+          kind: video
+          state: running
+          progress: 0.4
+          target: luma/ray-2
+          created_at: "2026-12-19T10:00:00Z"
+          updated_at: "2026-12-19T10:01:00Z"
+          result: null
+          error: null
+          est_cost_usd: 0.5
