@@ -139,12 +139,20 @@ func checkProvider(ctx context.Context, pr *probe.Prober, p *config.Provider) ch
 	if !tool && r.Kind == probe.KindResolveOnly {
 		return check{name, checkWarn, "cannot check (adapter does not list models)"}
 	}
-	for _, k := range r.Keys {
+	for i, k := range r.Keys {
 		switch k.Class {
 		case probe.ClassKeyInvalid:
 			return check{name, checkFail, "invalid key reference"}
 		case probe.ClassKeyUnavailable:
-			return check{name, checkFail, "key " + k.Name + " not found"}
+			// The probe names a file reference by its file name only; doctor runs
+			// on the user's own machine and has always shown the whole name.
+			kn := k.Name
+			if len(r.Keys) == len(p.Keys) {
+				if ref, err := secrets.ParseRef(p.Keys[i]); err == nil {
+					kn = ref.Name
+				}
+			}
+			return check{name, checkFail, "key " + kn + " not found"}
 		}
 	}
 	if r.Class == probe.ClassHeaderUnavailable {

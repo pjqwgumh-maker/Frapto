@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,8 +33,12 @@ import (
 )
 
 const (
-	// Timeout is how long one probe may take, all of its keys together.
-	Timeout = 10 * time.Second
+	// KeyTimeout is how long one upstream call (one key) may take.
+	KeyTimeout = 10 * time.Second
+	// TotalTimeout caps a whole probe, every key and every key reference
+	// resolved. It is what frees a caller when something that cannot be
+	// interrupted (a locked OS keychain, a FIFO behind a file: reference) hangs.
+	TotalTimeout = 30 * time.Second
 	// MaxConcurrent is how many probes may run at once.
 	MaxConcurrent = 4
 )
@@ -58,8 +63,10 @@ const (
 	// ClassUnreachable: the upstream could not be reached or answered in a way
 	// that has no class.
 	ClassUnreachable = "unreachable"
-	// ClassTimeout: the probe ran out of time.
+	// ClassTimeout: the call, or the whole probe, ran out of time.
 	ClassTimeout = string(chat.ClassTimeout)
+	// ClassSkipped: the key was not tried, because the probe ended first.
+	ClassSkipped = "skipped"
 	// ClassInternal: the adapter panicked; the probe went on.
 	ClassInternal = "internal_error"
 )
@@ -92,13 +99,17 @@ type Result struct {
 }
 
 // Prober runs probes. At most MaxConcurrent run at once (more get ErrBusy),
-// callers asking for the same provider at the same time share one probe, and
-// each probe has Timeout. A Prober is safe for concurrent use.
+// callers asking for the same provider at the same time share one probe, each
+// upstream call has KeyTimeout and the probe as a whole TotalTimeout. A probe
+// that is stuck in something that cannot be interrupted is answered with what
+// it had when TotalTimeout ran out, and keeps its slot until it really
+// returns, so such probes can never pile up beyond MaxConcurrent. A Prober is
+// safe for concurrent use.
 type Prober struct {
 	reg *chat.Registry
 	res *secrets.Resolver
 
-	timeout time.Duration
+	keyTimeout, totalTimeout time.Duration
 	// timer returns a channel that fires after d and a function that stops it;
 	// tests replace it so that no test waits for real time.
 	timer func(d time.Duration) (<-chan time.Time, func())
@@ -121,7 +132,7 @@ type flight struct {
 // NewProber returns a Prober that uses reg's adapters and res to resolve keys.
 func NewProber(reg *chat.Registry, res *secrets.Resolver) *Prober {
 	return &Prober{
-		reg: reg, res: res, timeout: Timeout,
+		reg: reg, res: res, keyTimeout: KeyTimeout, totalTimeout: TotalTimeout,
 		timer: func(d time.Duration) (<-chan time.Time, func()) {
 			t := time.NewTimer(d)
 			return t.C, func() { t.Stop() }
@@ -145,8 +156,8 @@ func (p *Prober) Provider(ctx context.Context, prov *config.Provider) (Result, e
 		return Result{}, errors.New("probe: provider cannot be encoded")
 	}
 	h := sha256.Sum256(sum)
-	return p.do(ctx, "provider:"+hex.EncodeToString(h[:8]), func(ctx context.Context, st *state) Result {
-		return p.probeProvider(ctx, st, prov, "")
+	return p.do(ctx, "provider:"+hex.EncodeToString(h[:8]), func(ctx context.Context, st *state) {
+		p.probeProvider(ctx, st, prov, "", "")
 	})
 }
 
@@ -154,43 +165,84 @@ func (p *Prober) Provider(ctx context.Context, prov *config.Provider) (Result, e
 // each of the providers that use it. uses lists those providers; with none the
 // key is only resolved. The Result has one KeyResult per provider.
 func (p *Prober) Key(ctx context.Context, ref string, uses []*config.Provider) (Result, error) {
-	return p.do(ctx, "key:"+ref, func(ctx context.Context, st *state) Result {
-		start := p.now()
-		out := Result{Kind: KindResolveOnly}
+	return p.do(ctx, "key:"+ref, func(ctx context.Context, st *state) {
 		if len(uses) == 0 {
 			s := p.resolveKey(ref)
 			s.kr.OK = s.ok
-			out.Keys = []KeyResult{s.kr}
+			st.append("", []KeyResult{s.kr})
 		}
 		for _, prov := range uses {
-			r := p.probeProvider(ctx, st, prov, ref)
-			if r.Kind == KindListModels {
-				out.Kind = KindListModels
-			}
-			if r.Models > out.Models {
-				out.Models = r.Models
-			}
-			for _, k := range r.Keys {
-				k.Provider = prov.ID
-				out.Keys = append(out.Keys, k)
-			}
-			if r.Class != "" && out.Class == "" {
-				out.Class = r.Class
-			}
+			p.probeProvider(ctx, st, prov, ref, prov.ID)
 		}
-		finish(&out, p.now().Sub(start))
-		return out
 	})
 }
 
-// state is what one running probe shares with its adapter calls.
-type state struct{ timedOut atomic.Bool }
+// state is the Result of a running probe, which its caller can read at any
+// moment (to answer when the probe runs out of time), and whether the whole
+// probe has run out of time.
+type state struct {
+	overall atomic.Bool
+	mu      sync.Mutex
+	res     Result
+}
+
+func (s *state) setKind(kind string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if kind == KindListModels || s.res.Kind == "" {
+		s.res.Kind = kind
+	}
+}
+
+// append adds results (stamped with provider) and returns the index of the first.
+func (s *state) append(provider string, krs []KeyResult) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at := len(s.res.Keys)
+	for _, k := range krs {
+		k.Provider = provider
+		s.res.Keys = append(s.res.Keys, k)
+	}
+	return at
+}
+
+func (s *state) set(i int, k KeyResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k.Provider = s.res.Keys[i].Provider
+	s.res.Keys[i] = k
+}
+
+func (s *state) setClass(class string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.res.Class == "" {
+		s.res.Class = class
+	}
+}
+
+func (s *state) addModels(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n > s.res.Models {
+		s.res.Models = n
+	}
+}
+
+// snapshot copies the result so far.
+func (s *state) snapshot() Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.res
+	r.Keys = append([]KeyResult(nil), s.res.Keys...)
+	return r
+}
 
 // do runs fn as the probe named key: it joins a probe already running under
 // that name, or starts one if a slot is free (else ErrBusy). The probe runs on
 // its own context so one waiter leaving does not stop it for the others; when
 // the last waiter has left it is cancelled.
-func (p *Prober) do(ctx context.Context, key string, fn func(ctx context.Context, st *state) Result) (Result, error) {
+func (p *Prober) do(ctx context.Context, key string, fn func(ctx context.Context, st *state)) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -231,34 +283,74 @@ func (p *Prober) do(ctx context.Context, key string, fn func(ctx context.Context
 	}
 }
 
-// run runs fn under the probe timeout, publishes its Result and frees the slot.
-func (p *Prober) run(ctx context.Context, key string, f *flight, fn func(ctx context.Context, st *state) Result) {
+// run runs fn in its own goroutine and publishes its Result, or, when the whole
+// probe runs out of time first, what it has so far with class timeout. The slot
+// is freed when fn has really returned, not when the answer is published: a
+// probe stuck in something uninterruptible keeps its slot (and so the number of
+// such stuck probes stays bounded by MaxConcurrent).
+func (p *Prober) run(ctx context.Context, key string, f *flight, fn func(ctx context.Context, st *state)) {
 	defer f.cancel()
+	start := p.now()
 	st := &state{}
+	st.res.Kind = KindResolveOnly
 	tctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	expired, stop := p.timer(p.timeout)
-	fin := make(chan struct{})
+	expired, stop := p.timer(p.totalTimeout)
+	defer stop()
+
+	finished := make(chan struct{})
 	go func() {
-		select {
-		case <-expired:
-			st.timedOut.Store(true)
-			cancel()
-		case <-fin:
-		}
+		defer func() { <-p.slots }()
+		defer close(finished)
+		defer func() {
+			// Anything that panics outside an adapter call (a key resolver, say)
+			// must not take the server down. The value is dropped.
+			if recover() != nil {
+				slog.Error("probe: panic while probing")
+				st.setClass(ClassInternal)
+			}
+		}()
+		fn(tctx, st)
 	}()
-	res := fn(tctx, st)
-	close(fin)
-	stop()
+
+	var res Result
+	select {
+	case <-finished:
+		res = st.snapshot()
+	case <-expired:
+		st.overall.Store(true)
+		cancel()
+		res = st.snapshot()
+		res.Class = ClassTimeout
+	}
+	finish(&res, p.now().Sub(start))
 
 	p.mu.Lock()
 	if p.flights[key] == f {
 		delete(p.flights, key)
 	}
 	p.mu.Unlock()
-	<-p.slots
 	f.res = res
 	close(f.done)
+}
+
+// callContext derives a context that ends after d, by the Prober's timer;
+// expired reports whether it was the timer that ended it. Call done when the
+// work is over.
+func (p *Prober) callContext(ctx context.Context, d time.Duration) (c context.Context, expired *atomic.Bool, done func()) {
+	c, cancel := context.WithCancel(ctx)
+	fire, stop := p.timer(d)
+	expired = &atomic.Bool{}
+	fin := make(chan struct{})
+	go func() {
+		select {
+		case <-fire:
+			expired.Store(true)
+			cancel()
+		case <-fin:
+		}
+	}()
+	return c, expired, func() { close(fin); stop(); cancel() }
 }
 
 // slotKey is one key to probe: how it resolved, and the secret if it did.
@@ -276,6 +368,11 @@ func (p *Prober) resolveKey(ref string) slotKey {
 		return slotKey{kr: KeyResult{Class: ClassKeyInvalid}}
 	}
 	kr := KeyResult{Ref: pr.String(), Name: pr.Name}
+	if pr.Scheme == "file" {
+		// The path of a key file is not for an API response: its file name will do.
+		kr.Name = filepath.Base(pr.Name)
+		kr.Ref = "file:" + kr.Name
+	}
 	s, err := p.res.Resolve(pr)
 	if err != nil {
 		kr.Class = ClassKeyUnavailable
@@ -296,11 +393,17 @@ func categoryOf(prov *config.Provider) string {
 }
 
 // probeProvider probes prov's keys (only the one equal to onlyRef when that is
-// set). It does the work of Provider and Key inside a running probe.
-func (p *Prober) probeProvider(ctx context.Context, st *state, prov *config.Provider, onlyRef string) (out Result) {
-	start := p.now()
-	out = Result{Kind: KindResolveOnly}
-	defer func() { finish(&out, p.now().Sub(start)) }()
+// set) into st. label is the Provider each KeyResult is stamped with.
+func (p *Prober) probeProvider(ctx context.Context, st *state, prov *config.Provider, onlyRef, label string) {
+	var lister chat.ModelLister
+	if categoryOf(prov) == "chat" {
+		if a, ok := p.reg.For(prov.Type); ok {
+			lister, _ = a.(chat.ModelLister)
+		}
+	}
+	if lister != nil {
+		st.setKind(KindListModels)
+	}
 
 	var slots []slotKey
 	switch {
@@ -313,39 +416,30 @@ func (p *Prober) probeProvider(ctx context.Context, st *state, prov *config.Prov
 			slots = append(slots, p.resolveKey(ref))
 		}
 	}
-	collect := func() {
-		for _, s := range slots {
-			out.Keys = append(out.Keys, s.kr)
-		}
-	}
 
-	var lister chat.ModelLister
-	if categoryOf(prov) == "chat" {
-		if a, ok := p.reg.For(prov.Type); ok {
-			lister, _ = a.(chat.ModelLister)
+	krs := make([]KeyResult, len(slots))
+	for i, s := range slots {
+		krs[i] = s.kr
+		krs[i].OK = lister == nil && s.ok // a tool provider, or an adapter that cannot list: resolving is all there is
+		if lister != nil && s.ok {
+			krs[i].Class = ClassSkipped // until it has been tried
 		}
 	}
+	base := st.append(label, krs)
 	if lister == nil {
-		// A tool provider (billed per call), or a chat adapter that cannot list
-		// models: resolving the keys is all that can be checked.
-		for i := range slots {
-			slots[i].kr.OK = slots[i].ok
-		}
-		collect()
-		return out
+		return
 	}
 
-	out.Kind = KindListModels
 	rp, err := chat.ResolveHeaders(p.res, prov)
 	if err != nil {
-		out.Class = ClassHeaderUnavailable
-		for i := range slots {
-			if slots[i].ok {
-				slots[i].kr.Class = ClassHeaderUnavailable
+		st.setClass(ClassHeaderUnavailable)
+		for i, s := range slots {
+			if s.ok {
+				krs[i].Class = ClassHeaderUnavailable
+				st.set(base+i, krs[i])
 			}
 		}
-		collect()
-		return out
+		return
 	}
 	for i := range slots {
 		s := &slots[i]
@@ -353,24 +447,24 @@ func (p *Prober) probeProvider(ctx context.Context, st *state, prov *config.Prov
 			continue
 		}
 		if ctx.Err() != nil {
-			if st.timedOut.Load() {
-				s.kr.Class = ClassTimeout
-				continue
-			}
-			break // cancelled: nobody is waiting for the answer
+			return // out of time or cancelled: the rest stay skipped
 		}
-		models, err := listModels(ctx, lister, rp, s.secret)
+		kr := krs[i]
+		kr.Class = ClassTimeout // what it is if the probe ends while this call runs
+		st.set(base+i, kr)
+		kctx, hit, done := p.callContext(ctx, p.keyTimeout)
+		models, err := listModels(kctx, lister, rp, s.secret)
+		timedOut := hit.Load() || st.overall.Load()
+		done()
+		kr.Class = ""
 		if err != nil {
-			s.kr.Class, s.kr.Status = classify(err, st.timedOut.Load())
-			continue
+			kr.Class, kr.Status = classify(err, timedOut)
+		} else {
+			kr.OK = true
+			st.addModels(len(models))
 		}
-		s.kr.OK = true
-		if len(models) > out.Models {
-			out.Models = len(models)
-		}
+		st.set(base+i, kr)
 	}
-	collect()
-	return out
 }
 
 // finish sets the totals of a Result from its KeyResults.

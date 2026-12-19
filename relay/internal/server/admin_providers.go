@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -132,7 +134,7 @@ func (s *server) getProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setETag(w, d.snap.ETag)
-	writeJSON(w, http.StatusOK, providerResponse{Provider: providerViews([]config.Provider{*p})[0], ETag: d.snap.ETag})
+	writeJSON(w, http.StatusOK, providerResponse{Provider: providerViews([]config.Provider{*p})[0], ETag: d.snap.ETag, Warnings: []config.Problem{}})
 }
 
 // ---- writes ----------------------------------------------------------------
@@ -147,9 +149,16 @@ type problemsError struct{ problems []config.Problem }
 
 func (e *problemsError) Error() string { return "the change has problems" }
 
-type inUseError struct{ routes []string }
+type inUseError struct{ routes, aliases []string }
 
 func (e *inUseError) Error() string { return "in use" }
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
 
 // cloneConfig returns a deep copy of c.
 func cloneConfig(c *config.Config) (*config.Config, error) {
@@ -226,7 +235,8 @@ func (s *server) writeChangeError(w http.ResponseWriter, what string, err error)
 		writeProblems(w, http.StatusUnprocessableEntity, "invalid_config", pe.problems)
 	case errors.As(err, &iu):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{
-			"type": "in_use", "message": "the " + what + " is used by routes; change them first", "routes": iu.routes}})
+			"type": "in_use", "message": "the " + what + " is used by routes or aliases; change them first",
+			"routes": nonNil(iu.routes), "aliases": nonNil(iu.aliases)}})
 	case errors.Is(err, errChangeNotFound):
 		notFound(w, what)
 	case errors.Is(err, errChangeExists):
@@ -238,10 +248,41 @@ func (s *server) writeChangeError(w http.ResponseWriter, what string, err error)
 
 // providerWarnings lists the references of p that do not resolve yet. It asks
 // Resolver.Has, which never reads a secret value or the OS keychain itself.
-func (s *server) providerWarnings(p *config.Provider) []config.Problem {
+func (s *server) providerWarnings(ctx context.Context, p *config.Provider) []config.Problem {
 	if s.Secrets == nil {
 		return nil
 	}
+	// Has can block (an environment hook, a keychain write holding the secrets
+	// lock); a warning is not worth a hung response, so it is dropped when it
+	// takes longer than warnTimeout. At most warnSlots such checks run at once.
+	select {
+	case warnSlots <- struct{}{}:
+	default:
+		return nil
+	}
+	out := make(chan []config.Problem, 1)
+	go func() {
+		defer func() { <-warnSlots }()
+		out <- s.unresolvedRefs(p)
+	}()
+	t := time.NewTimer(warnTimeout)
+	defer t.Stop()
+	select {
+	case w := <-out:
+		return w
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+// warnTimeout bounds providerWarnings; a variable so that a test can shorten it.
+var warnTimeout = 2 * time.Second
+
+// warnSlots bounds the checks that may be stuck at once.
+var warnSlots = make(chan struct{}, 4)
+
+func (s *server) unresolvedRefs(p *config.Provider) []config.Problem {
 	const msg = "the secret reference does not resolve yet: nothing is stored under that name, the variable is empty or the file cannot be read"
 	var out []config.Problem
 	unresolved := func(ref string) bool {
@@ -273,11 +314,11 @@ func decodeProvider(w http.ResponseWriter, r *http.Request) (config.Provider, bo
 }
 
 // providerWritten answers a successful create or update.
-func (s *server) providerWritten(w http.ResponseWriter, status int, id string, res config.EditResult, v *config.Verdict) {
+func (s *server) providerWritten(ctx context.Context, w http.ResponseWriter, status int, id string, res config.EditResult, v *config.Verdict) {
 	out := providerResponse{ETag: res.ETag, Warnings: []config.Problem{}}
 	if p, ok := v.Doc.Provider(id); ok {
 		out.Provider = providerViews([]config.Provider{*p})[0]
-		out.Warnings = append(out.Warnings, s.providerWarnings(p)...)
+		out.Warnings = append(out.Warnings, s.providerWarnings(ctx, p)...)
 	}
 	out.Warnings = append(out.Warnings, v.Warnings...)
 	setETag(w, res.ETag)
@@ -311,7 +352,7 @@ func (s *server) createProvider(w http.ResponseWriter, r *http.Request) {
 		s.writeChangeError(w, "provider", err)
 		return
 	}
-	s.providerWritten(w, http.StatusCreated, prov.ID, res, v)
+	s.providerWritten(r.Context(), w, http.StatusCreated, prov.ID, res, v)
 }
 
 func (s *server) updateProvider(w http.ResponseWriter, r *http.Request) {
@@ -348,7 +389,7 @@ func (s *server) updateProvider(w http.ResponseWriter, r *http.Request) {
 		s.writeChangeError(w, "provider", err)
 		return
 	}
-	s.providerWritten(w, http.StatusOK, id, res, v)
+	s.providerWritten(r.Context(), w, http.StatusOK, id, res, v)
 }
 
 // targetProvider is the provider id a route target points at.
@@ -358,6 +399,26 @@ func targetProvider(t config.Target) string {
 	}
 	id, _, _ := strings.Cut(t.Model, "/")
 	return id
+}
+
+// aliasTargetsProvider reports whether an alias points at provider id the way
+// the router resolves one: as "id/model" (frapto/auto and route: names, and a
+// bare route name, are not providers).
+func aliasTargetsProvider(to, id string) bool {
+	if to == "frapto/auto" || strings.HasPrefix(to, "route:") {
+		return false
+	}
+	pid, m, ok := strings.Cut(to, "/")
+	return ok && m != "" && pid == id
+}
+
+func sortedKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (s *server) deleteProvider(w http.ResponseWriter, r *http.Request) {
@@ -389,8 +450,14 @@ func (s *server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if len(used) > 0 {
-			return &inUseError{routes: used}
+		var aliases []string
+		for _, a := range sortedKeys(doc.Aliases) {
+			if aliasTargetsProvider(doc.Aliases[a], id) {
+				aliases = append(aliases, a)
+			}
+		}
+		if len(used) > 0 || len(aliases) > 0 {
+			return &inUseError{routes: used, aliases: aliases}
 		}
 		doc.Providers = append(doc.Providers[:at], doc.Providers[at+1:]...)
 		return nil
@@ -404,6 +471,10 @@ func (s *server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---- :test -----------------------------------------------------------------
+
+// keychainTimeout bounds what a handler waits for the keychain or a key file; a
+// variable so that a test can shorten it.
+var keychainTimeout = 15 * time.Second
 
 // testProvider checks a provider's keys against it (see package probe). A
 // failure comes back as a class and a status; nothing an upstream said, no URL
@@ -423,8 +494,13 @@ func (s *server) testProvider(w http.ResponseWriter, r *http.Request) {
 		notAvailable(w, "the connectivity probe")
 		return
 	}
-	res, err := s.Probe.Provider(r.Context(), p)
+	ctx, cancel := context.WithTimeout(r.Context(), keychainTimeout)
+	defer cancel()
+	res, err := s.Probe.Provider(ctx, p)
 	switch {
+	case errors.Is(err, context.DeadlineExceeded) && r.Context().Err() == nil:
+		// Resolving a key touches the OS keychain or a file, which can hang.
+		writeError(w, http.StatusGatewayTimeout, apiError{Type: "keychain_timeout", Message: "a key could not be read in time (is the OS keychain locked?)"})
 	case errors.Is(err, probe.ErrBusy):
 		writeError(w, http.StatusTooManyRequests, apiError{Type: "busy", Message: "too many connectivity checks are running; retry shortly"})
 	case err != nil:

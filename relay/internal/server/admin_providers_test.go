@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/builtin"
@@ -353,7 +355,7 @@ func TestProviderCreateConcurrentAllLand(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			body := `{"id":"p` + strconv.Itoa(i) + `","type":"fake"}`
-			resp, _ := e.call(t, http.MethodPost, "/admin/v1/providers", body, jsonCT)
+			resp, _ := e.callQuiet(t, http.MethodPost, "/admin/v1/providers", body, jsonCT)
 			codes[i] = resp.StatusCode
 		}()
 	}
@@ -544,8 +546,8 @@ func TestProviderTestBusyIs429(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			resp, raw := e.call(t, http.MethodPost, "/admin/v1/providers/p"+strconv.Itoa(i)+":test", "", nil)
-			require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+			resp, raw := e.callQuiet(t, http.MethodPost, "/admin/v1/providers/p"+strconv.Itoa(i)+":test", "", nil)
+			assert.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
 		}()
 	}
 	for i := 0; i < probe.MaxConcurrent; i++ {
@@ -562,5 +564,134 @@ func TestProviderTestBusyIs429(t *testing.T) {
 	close(b.release)
 	wg.Wait()
 	resp, raw = e.call(t, http.MethodPost, "/admin/v1/providers/p5:test", "", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+}
+
+// callQuiet is call for goroutines other than the test's: it fails with assert
+// (which may be called there), and returns a zero response on error.
+func (e *cfgEnv) callQuiet(t *testing.T, method, path, body string, hdr map[string]string) (*http.Response, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(method, e.srv.URL+path, strings.NewReader(body))
+	if !assert.NoError(t, err) {
+		return &http.Response{}, nil
+	}
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := e.srv.Client().Do(req)
+	if !assert.NoError(t, err) {
+		return &http.Response{}, nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, b
+}
+
+func TestDeleteProviderInUseByAlias(t *testing.T) {
+	doc := baseTOML + `
+[[providers]]
+id = "b"
+type = "fake"
+
+[aliases]
+gpt = "b/m"
+fast2 = "fast"
+auto = "frapto/auto"
+viaroute = "route:fast"
+other = "bb/m"
+`
+	e := newCfgEnv(t, doc)
+	resp, raw := e.call(t, http.MethodDelete, "/admin/v1/providers/b", "", nil)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(raw))
+	var body struct {
+		Error struct {
+			Type    string   `json:"type"`
+			Routes  []string `json:"routes"`
+			Aliases []string `json:"aliases"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	require.Equal(t, "in_use", body.Error.Type)
+	require.Equal(t, []string{}, body.Error.Routes, "routes is always a list")
+	require.Equal(t, []string{"gpt"}, body.Error.Aliases, "only an alias that names the provider: not a route, route: or frapto/auto, not bb/")
+	require.Equal(t, doc, string(e.disk(t)))
+}
+
+func TestDeleteProviderInUseListsEveryRoute(t *testing.T) {
+	doc := baseTOML + `
+[[providers]]
+id = "b"
+type = "fake"
+
+[[routes]]
+name = "r1"
+targets = [{ model = "a/m" }, { model = "b/m" }]
+
+[[routes]]
+name = "r2"
+targets = [{ model = "a/m" }]
+
+[[routes]]
+name = "r3"
+targets = [{ model = "b/m" }]
+`
+	e := newCfgEnv(t, doc)
+	resp, raw := e.call(t, http.MethodDelete, "/admin/v1/providers/b", "", nil)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(raw))
+	var body struct {
+		Error struct {
+			Routes  []string `json:"routes"`
+			Aliases []string `json:"aliases"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &body))
+	require.Equal(t, []string{"r1", "r3"}, body.Error.Routes)
+	require.Equal(t, []string{}, body.Error.Aliases)
+	require.Equal(t, doc, string(e.disk(t)))
+}
+
+func TestGetProviderWarningsIsAList(t *testing.T) {
+	e := newCfgEnv(t, baseTOML)
+	_, raw := e.call(t, http.MethodGet, "/admin/v1/providers/a", "", nil)
+	require.Contains(t, string(raw), `"warnings":[]`)
+}
+
+// A reference check that hangs (here: the environment hook) must not hang the
+// response: the warning is dropped.
+func TestProviderWarningsAreBoundedInTime(t *testing.T) {
+	old := warnTimeout
+	warnTimeout = 30 * time.Millisecond
+	t.Cleanup(func() { warnTimeout = old })
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	res := &secrets.Resolver{Env: func(string) string { <-block; return "" }}
+	e := newCfgEnv(t, baseTOML, withProbe(res))
+	resp, raw := e.call(t, http.MethodPost, "/admin/v1/providers", `{"id":"b","type":"fake","keys":["env:HANGS"]}`, jsonCT)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(raw))
+	require.Empty(t, decodeProviderResp(t, raw).Warnings)
+}
+
+// A key reference that never resolves (a locked keychain, a FIFO behind file:)
+// is a 504 keychain_timeout after the handler's time, and the Relay goes on.
+func TestProviderTestKeychainTimeout504(t *testing.T) {
+	old := keychainTimeout
+	keychainTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { keychainTimeout = old })
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	res := &secrets.Resolver{Env: func(k string) string {
+		if k == "HANGS" {
+			<-block
+		}
+		return "v"
+	}}
+	e := newCfgEnv(t, baseTOML+"\n[[providers]]\nid = \"h\"\ntype = \"fake\"\nkeys = [\"env:HANGS\"]\n", withProbe(res))
+	resp, raw := e.call(t, http.MethodPost, "/admin/v1/providers/h:test", "", nil)
+	require.Equal(t, http.StatusGatewayTimeout, resp.StatusCode, string(raw))
+	typ, _ := errBody(t, raw)
+	require.Equal(t, "keychain_timeout", typ)
+	// other providers are still testable
+	resp, raw = e.call(t, http.MethodPost, "/admin/v1/providers/a:test", "", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
 }
