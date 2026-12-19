@@ -31,7 +31,7 @@ type Server struct {
 // Provider is an upstream service with its credential references.
 type Provider struct {
 	ID       string            `toml:"id"`
-	Type     string            `toml:"type" jsonschema:"enum=openai-compat,enum=anthropic,enum=gemini,enum=fake"`
+	Type     string            `toml:"type" jsonschema:"enum=openai-compat,enum=anthropic,enum=gemini,enum=tavily,enum=brave,enum=serper,enum=openai-image,enum=bfl,enum=stability,enum=imagen,enum=luma,enum=veo,enum=fake"`
 	BaseURL  string            `toml:"base_url,omitempty"`
 	Category string            `toml:"category,omitempty" jsonschema:"enum=chat,enum=search,enum=image,enum=video"`
 	Keys     []string          `toml:"keys,omitempty" jsonschema:"description=Secret references: keychain:<name> or env:<VAR> or file:<path>"`
@@ -55,8 +55,9 @@ type Route struct {
 
 // Target is one hop in a route. Exactly one of Model or Provider is set.
 type Target struct {
-	Model    string `toml:"model,omitempty" jsonschema:"description=provider/model"`
-	Provider string `toml:"provider,omitempty"`
+	Model       string  `toml:"model,omitempty" jsonschema:"description=provider/model"`
+	Provider    string  `toml:"provider,omitempty"`
+	MaxDailyUSD float64 `toml:"max_daily_usd,omitempty" jsonschema:"description=Daily spend cap for this target in USD (UTC day); 0 means unlimited"`
 }
 
 // Defaults names the route used per category for the "frapto/auto" model.
@@ -79,6 +80,10 @@ type Policy struct {
 	BreakerWindow     Duration `toml:"breaker_window,omitempty"`
 	BreakerOpen       Duration `toml:"breaker_open,omitempty"`
 	OnContentFilter   string   `toml:"on_content_filter,omitempty" jsonschema:"enum=fail,enum=fallback"`
+	MaxCostUSDPerJob  float64  `toml:"max_cost_usd_per_job,omitempty" jsonschema:"description=Estimated cost cap per search/image/video request in USD; 0 means unlimited"`
+	DailyBudgetUSD    float64  `toml:"daily_budget_usd,omitempty" jsonschema:"description=Daily spend cap across search/image/video in USD (UTC day); 0 means unlimited"`
+	ImageWait         Duration `toml:"image_wait,omitempty"`
+	VideoPollMax      Duration `toml:"video_poll_max,omitempty"`
 }
 
 // Duration is a time.Duration written as a string such as "30s" in TOML.

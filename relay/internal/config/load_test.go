@@ -144,3 +144,89 @@ func TestValidateHeaders(t *testing.T) {
 	_, err := Parse([]byte(base + "X-Org=\"acme\"\n"))
 	require.NoError(t, err)
 }
+
+func TestCategoryOfTable(t *testing.T) {
+	want := map[string]string{
+		"openai-compat": "chat", "anthropic": "chat", "gemini": "chat",
+		"tavily": "search", "brave": "search", "serper": "search",
+		"openai-image": "image", "bfl": "image", "stability": "image", "imagen": "image",
+		"luma": "video", "veo": "video",
+	}
+	for typ, cat := range want {
+		got, ok := CategoryOf(typ)
+		require.True(t, ok, typ)
+		require.Equal(t, cat, got, typ)
+	}
+	got, ok := CategoryOf("fake")
+	require.True(t, ok)
+	require.Equal(t, "", got)
+	_, ok = CategoryOf("bogus")
+	require.False(t, ok)
+
+	c, err := Parse([]byte("[[providers]]\nid=\"t\"\ntype=\"tavily\"\n[[providers]]\nid=\"f\"\ntype=\"fake\"\n"))
+	require.NoError(t, err)
+	require.Equal(t, "search", c.Providers[0].Category)
+	require.Equal(t, "chat", c.Providers[1].Category)
+}
+
+func TestCategoryMismatchRejected(t *testing.T) {
+	_, err := Parse([]byte("[[providers]]\nid=\"t\"\ntype=\"tavily\"\ncategory=\"image\"\n"))
+	require.ErrorContains(t, err, "providers[0].category \"image\": type \"tavily\" is a search provider")
+	_, err = Parse([]byte("[[providers]]\nid=\"t\"\ntype=\"tavily\"\ncategory=\"search\"\n"))
+	require.NoError(t, err)
+	_, err = Parse([]byte("[[providers]]\nid=\"f\"\ntype=\"fake\"\ncategory=\"video\"\n"))
+	require.NoError(t, err)
+}
+
+func TestRouteCategoryMustMatchProviders(t *testing.T) {
+	prov := "[[providers]]\nid=\"t\"\ntype=\"tavily\"\n[[providers]]\nid=\"i\"\ntype=\"bfl\"\n"
+	_, err := Parse([]byte(prov + "[[routes]]\nname=\"r\"\ncategory=\"search\"\ntargets=[{provider=\"t\"},{provider=\"i\"}]\n"))
+	require.ErrorContains(t, err, "routes[0].targets[1]: provider \"i\" is image, route is search")
+	_, err = Parse([]byte(prov + "[[routes]]\nname=\"r\"\ncategory=\"image\"\ntargets=[{model=\"i/flux-pro\"}]\n"))
+	require.NoError(t, err)
+	_, err = Parse([]byte(prov + "[[routes]]\nname=\"r\"\ntargets=[{model=\"t/x\"}]\n"))
+	require.ErrorContains(t, err, "provider \"t\" is search, route is chat")
+}
+
+func TestToolTypesDefaultBaseURL(t *testing.T) {
+	want := map[string]string{
+		"tavily": "https://api.tavily.com", "brave": "https://api.search.brave.com", "serper": "https://google.serper.dev",
+		"openai-image": "https://api.openai.com", "bfl": "https://api.bfl.ai", "stability": "https://api.stability.ai",
+		"imagen": "https://generativelanguage.googleapis.com",
+		"luma":   "https://api.lumalabs.ai", "veo": "https://generativelanguage.googleapis.com",
+	}
+	var src strings.Builder
+	for typ := range want {
+		src.WriteString("[[providers]]\nid=\"" + typ + "\"\ntype=\"" + typ + "\"\n")
+	}
+	src.WriteString("[[providers]]\nid=\"own\"\ntype=\"tavily\"\nbase_url=\"http://127.0.0.1:9\"\n")
+	c, err := Parse([]byte(src.String()))
+	require.NoError(t, err)
+	for typ, u := range want {
+		p, _ := c.Provider(typ)
+		require.Equal(t, u, p.BaseURL, typ)
+	}
+	p, _ := c.Provider("own")
+	require.Equal(t, "http://127.0.0.1:9", p.BaseURL)
+}
+
+func TestPolicyToolDefaults(t *testing.T) {
+	c, err := Parse([]byte(""))
+	require.NoError(t, err)
+	require.Equal(t, 120*time.Second, c.Policy.ImageWait.Duration)
+	require.Equal(t, 30*time.Minute, c.Policy.VideoPollMax.Duration)
+	require.Equal(t, 0.0, c.Policy.MaxCostUSDPerJob)
+	require.Equal(t, 0.0, c.Policy.DailyBudgetUSD)
+}
+
+func TestNegativeCostRejected(t *testing.T) {
+	_, err := Parse([]byte("[policy]\nmax_cost_usd_per_job=-1\n"))
+	require.ErrorContains(t, err, "policy.max_cost_usd_per_job: must not be negative")
+	_, err = Parse([]byte("[policy]\ndaily_budget_usd=-0.5\n"))
+	require.ErrorContains(t, err, "policy.daily_budget_usd: must not be negative")
+	_, err = Parse([]byte("[[providers]]\nid=\"t\"\ntype=\"tavily\"\n[[routes]]\nname=\"r\"\ncategory=\"search\"\ntargets=[{provider=\"t\", max_daily_usd=-2}]\n"))
+	require.ErrorContains(t, err, "routes[0].targets[0].max_daily_usd: must not be negative")
+	c, err := Parse([]byte("[policy]\nmax_cost_usd_per_job=0.5\ndaily_budget_usd=3\n[[providers]]\nid=\"t\"\ntype=\"tavily\"\n[[routes]]\nname=\"r\"\ncategory=\"search\"\ntargets=[{provider=\"t\", max_daily_usd=1.5}]\n"))
+	require.NoError(t, err)
+	require.Equal(t, 1.5, c.Routes[0].Targets[0].MaxDailyUSD)
+}

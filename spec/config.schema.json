@@ -117,6 +117,20 @@
             "fail",
             "fallback"
           ]
+        },
+        "max_cost_usd_per_job": {
+          "type": "number",
+          "description": "Estimated cost cap per search/image/video request in USD; 0 means unlimited"
+        },
+        "daily_budget_usd": {
+          "type": "number",
+          "description": "Daily spend cap across search/image/video in USD (UTC day); 0 means unlimited"
+        },
+        "image_wait": {
+          "$ref": "#/$defs/Duration"
+        },
+        "video_poll_max": {
+          "$ref": "#/$defs/Duration"
         }
       },
       "additionalProperties": false,
@@ -133,6 +147,15 @@
             "openai-compat",
             "anthropic",
             "gemini",
+            "tavily",
+            "brave",
+            "serper",
+            "openai-image",
+            "bfl",
+            "stability",
+            "imagen",
+            "luma",
+            "veo",
             "fake"
           ]
         },
@@ -233,6 +256,10 @@
         },
         "provider": {
           "type": "string"
+        },
+        "max_daily_usd": {
+          "type": "number",
+          "description": "Daily spend cap for this target in USD (UTC day); 0 means unlimited"
         }
       },
       "additionalProperties": false,

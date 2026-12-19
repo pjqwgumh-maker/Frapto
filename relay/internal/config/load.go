@@ -57,8 +57,16 @@ func (c *Config) ApplyDefaults() {
 		c.Server.Listen = defaultListen
 	}
 	for i := range c.Providers {
-		if c.Providers[i].Category == "" {
-			c.Providers[i].Category = "chat"
+		p := &c.Providers[i]
+		if p.Category == "" {
+			if cat, ok := CategoryOf(p.Type); ok && cat != "" {
+				p.Category = cat
+			} else {
+				p.Category = "chat"
+			}
+		}
+		if p.BaseURL == "" {
+			p.BaseURL = toolBaseURLs[p.Type]
 		}
 	}
 	for i := range c.Routes {
@@ -82,6 +90,8 @@ func (c *Config) ApplyDefaults() {
 	def(&c.Policy.RequestDeadline, 10*time.Minute)
 	def(&c.Policy.BreakerWindow, 60*time.Second)
 	def(&c.Policy.BreakerOpen, 60*time.Second)
+	def(&c.Policy.ImageWait, 120*time.Second)
+	def(&c.Policy.VideoPollMax, 30*time.Minute)
 	if c.Policy.BreakerFailures == 0 {
 		c.Policy.BreakerFailures = 5
 	}
@@ -92,6 +102,36 @@ func (c *Config) ApplyDefaults() {
 
 // credentialHeaders must never hold a plaintext value in the config.
 var credentialHeaders = map[string]bool{"authorization": true, "x-api-key": true, "x-goog-api-key": true}
+
+// providerCategories maps each provider type to its fixed category. The fake
+// type has none: its category field decides.
+var providerCategories = map[string]string{
+	"openai-compat": "chat", "anthropic": "chat", "gemini": "chat",
+	"tavily": "search", "brave": "search", "serper": "search",
+	"openai-image": "image", "bfl": "image", "stability": "image", "imagen": "image",
+	"luma": "video", "veo": "video",
+	"fake": "",
+}
+
+// toolBaseURLs is the default base_url of each tool provider type.
+var toolBaseURLs = map[string]string{
+	"tavily":       "https://api.tavily.com",
+	"brave":        "https://api.search.brave.com",
+	"serper":       "https://google.serper.dev",
+	"openai-image": "https://api.openai.com",
+	"bfl":          "https://api.bfl.ai",
+	"stability":    "https://api.stability.ai",
+	"imagen":       "https://generativelanguage.googleapis.com",
+	"luma":         "https://api.lumalabs.ai",
+	"veo":          "https://generativelanguage.googleapis.com",
+}
+
+// CategoryOf returns the fixed category of a provider type. For "fake" it
+// returns ("", true): the provider's category field decides.
+func CategoryOf(providerType string) (string, bool) {
+	cat, ok := providerCategories[providerType]
+	return cat, ok
+}
 
 var categories = map[string]bool{"chat": true, "search": true, "image": true, "video": true}
 
@@ -120,9 +160,13 @@ func (c *Config) Validate() error {
 			if p.BaseURL == "" {
 				add("providers[%d].base_url is required for openai-compat", i)
 			}
-		case "anthropic", "gemini", "fake":
 		default:
-			add("providers[%d].type %q: not supported yet", i, p.Type)
+			if _, ok := CategoryOf(p.Type); !ok {
+				add("providers[%d].type %q: not supported yet", i, p.Type)
+			}
+		}
+		if want, ok := CategoryOf(p.Type); ok && want != "" && p.Category != want {
+			add("providers[%d].category %q: type %q is a %s provider", i, p.Category, p.Type, want)
 		}
 		if !categories[p.Category] {
 			add("providers[%d].category: unknown category %q", i, p.Category)
@@ -193,6 +237,18 @@ func (c *Config) Validate() error {
 			add("policy.%s: must be positive", p.name)
 		}
 	}
+	if c.Policy.ImageWait.Duration <= 0 {
+		add("policy.image_wait: must be positive")
+	}
+	if c.Policy.VideoPollMax.Duration <= 0 {
+		add("policy.video_poll_max: must be positive")
+	}
+	if c.Policy.MaxCostUSDPerJob < 0 {
+		add("policy.max_cost_usd_per_job: must not be negative")
+	}
+	if c.Policy.DailyBudgetUSD < 0 {
+		add("policy.daily_budget_usd: must not be negative")
+	}
 	if c.Policy.BreakerFailures <= 0 {
 		add("policy.breaker_failures: must be positive")
 	}
@@ -203,6 +259,14 @@ func (c *Config) Validate() error {
 }
 
 func (c *Config) validateTarget(where, category string, t Target, add func(string, ...any)) {
+	if t.MaxDailyUSD < 0 {
+		add("%s.max_daily_usd: must not be negative", where)
+	}
+	checkCategory := func(pid string) {
+		if p, ok := c.Provider(pid); ok && categories[p.Category] && p.Category != category {
+			add("%s: provider %q is %s, route is %s", where, pid, p.Category, category)
+		}
+	}
 	if (t.Model == "") == (t.Provider == "") {
 		add("%s: exactly one of model or provider must be set", where)
 		return
@@ -214,6 +278,7 @@ func (c *Config) validateTarget(where, category string, t Target, add func(strin
 		if _, ok := c.Provider(t.Provider); !ok {
 			add("%s: unknown provider %q", where, t.Provider)
 		}
+		checkCategory(t.Provider)
 		return
 	}
 	pid, model, ok := strings.Cut(t.Model, "/")
@@ -224,6 +289,7 @@ func (c *Config) validateTarget(where, category string, t Target, add func(strin
 	if _, ok := c.Provider(pid); !ok {
 		add("%s.model: unknown provider %q", where, pid)
 	}
+	checkCategory(pid)
 }
 
 // IsSecretRef reports whether s is a keychain:, env: or file: reference.

@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package tool defines the search, image and video adapter interfaces and the
+// helpers they share. Errors use chat.UpstreamError so that the router's
+// health tracking and breakers treat tools and chat alike.
+package tool
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
+)
+
+// MaxResponseBytes caps a JSON response body read by DoJSON (32 MiB).
+const MaxResponseBytes = 32 << 20
+
+// MaxDownloadBytes caps a media body returned by VideoAdapter.Download (512 MiB).
+const MaxDownloadBytes = 512 << 20
+
+// SearchRequest is a provider-neutral web search.
+type SearchRequest struct {
+	Query          string
+	MaxResults     int
+	RecencyDays    int
+	IncludeContent bool
+}
+
+// SearchResult is one hit.
+type SearchResult struct {
+	Title, URL, Snippet string
+	Content             *string
+	PublishedAt         string
+}
+
+// ImageRequest is a provider-neutral image generation request.
+type ImageRequest struct {
+	Prompt  string
+	N       int
+	Size    string
+	Quality string
+}
+
+// Image is one generated image.
+type Image struct {
+	Data []byte
+	MIME string
+}
+
+// ImageResponse holds the images and any request fields the adapter rounded,
+// e.g. "size": "1024x1024".
+type ImageResponse struct {
+	Images   []Image
+	Adjusted map[string]string
+}
+
+// VideoRequest is a provider-neutral video generation request.
+type VideoRequest struct {
+	Prompt      string
+	DurationSec int
+	AspectRatio string
+	Resolution  string
+}
+
+// Video job states.
+const (
+	StateQueued    = "queued"
+	StateRunning   = "running"
+	StateSucceeded = "succeeded"
+	StateFailed    = "failed"
+)
+
+// VideoStatus is the upstream state of a video job. DownloadURL may be a
+// signed URL: it must never be stored, logged or returned to clients.
+type VideoStatus struct {
+	State       string // queued|running|succeeded|failed
+	Progress    float64
+	DownloadURL string
+	Err         *chat.UpstreamError
+}
+
+// SearchAdapter talks to one kind of search provider.
+type SearchAdapter interface {
+	Search(ctx context.Context, t chat.Target, key secrets.Secret, req SearchRequest) ([]SearchResult, error)
+}
+
+// ImageAdapter talks to one kind of image provider.
+type ImageAdapter interface {
+	Generate(ctx context.Context, t chat.Target, key secrets.Secret, req ImageRequest) (*ImageResponse, error)
+}
+
+// VideoAdapter talks to one kind of video provider.
+type VideoAdapter interface {
+	Submit(ctx context.Context, t chat.Target, key secrets.Secret, req VideoRequest) (upstreamID string, err error)
+	Poll(ctx context.Context, t chat.Target, key secrets.Secret, upstreamID string) (VideoStatus, error)
+	// Download returns the media body, capped at MaxDownloadBytes, and its MIME type.
+	Download(ctx context.Context, t chat.Target, key secrets.Secret, st VideoStatus) (io.ReadCloser, string, error)
+}
+
+// Scrub replaces every occurrence of the key value in msg with "***" and then
+// truncates it to chat.MaxMessageLen characters.
+func Scrub(msg string, key secrets.Secret) string {
+	if key.Value != "" {
+		msg = strings.ReplaceAll(msg, key.Value, "***")
+	}
+	return chat.TruncateMessage(msg)
+}
+
+// LimitDownload wraps rc so that at most MaxDownloadBytes are read from it.
+func LimitDownload(rc io.ReadCloser) io.ReadCloser {
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(rc, MaxDownloadBytes), rc}
+}
+
+// DoJSON sends req and decodes a 2xx JSON body into out (nil skips decoding).
+// A non-2xx response becomes a *chat.UpstreamError from classify, or from a
+// status-based default when classify is nil or returns nil; Retry-After is
+// copied into it. Errors never contain the request URL. A cancelled or expired
+// ctx is returned as ctx.Err() so that it is not counted as an upstream failure.
+func DoJSON(ctx context.Context, c *http.Client, req *http.Request, out any, classify func(*http.Response, []byte) *chat.UpstreamError) error {
+	resp, err := c.Do(req.WithContext(ctx))
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		var ne interface{ Timeout() bool }
+		if errors.As(err, &ne) && ne.Timeout() {
+			return &chat.UpstreamError{Class: chat.ClassTimeout, Message: "upstream request timed out"}
+		}
+		return &chat.UpstreamError{Class: chat.ClassServer, Message: "upstream request failed"}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return &chat.UpstreamError{Class: chat.ClassServer, Status: resp.StatusCode, Message: "reading upstream response failed"}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		var ue *chat.UpstreamError
+		if classify != nil {
+			ue = classify(resp, body)
+		}
+		if ue == nil {
+			ue = classifyStatus(resp.StatusCode)
+		}
+		if ue.Status == 0 {
+			ue.Status = resp.StatusCode
+		}
+		if ue.RetryAfter == "" {
+			ue.RetryAfter = resp.Header.Get("Retry-After")
+		}
+		ue.Message = chat.TruncateMessage(ue.Message)
+		return ue
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return &chat.UpstreamError{Class: chat.ClassServer, Status: resp.StatusCode, Message: "invalid upstream response"}
+	}
+	return nil
+}
+
+func classifyStatus(status int) *chat.UpstreamError {
+	var class chat.ErrClass
+	switch {
+	case status == http.StatusTooManyRequests:
+		class = chat.ClassRateLimited
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		class = chat.ClassAuth
+	case status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout:
+		class = chat.ClassTimeout
+	case status >= 500:
+		class = chat.ClassServer
+	default:
+		class = chat.ClassBadRequest
+	}
+	return &chat.UpstreamError{Class: class, Status: status, Message: fmt.Sprintf("upstream returned status %d", status)}
+}
