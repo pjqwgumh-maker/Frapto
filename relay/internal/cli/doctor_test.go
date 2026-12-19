@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -93,4 +94,22 @@ func TestDoctorSkipsDisabledKeys(t *testing.T) {
 	require.Equal(t, []string{"Bearer key-two"}, keys, "the disabled key is never sent")
 	require.Equal(t, check{"provider two", checkOK, "1 models; 1 disabled key(s) skipped"}, out[0])
 	require.Equal(t, check{"provider one", checkWarn, "every key is disabled (skipped)"}, out[1])
+}
+
+// A relay.db that cannot be read is a warning, not silence: disabled keys may
+// then be probed. Doctor never migrates or creates the database.
+func TestDoctorWarnsWhenDisabledKeysCannotBeRead(t *testing.T) {
+	d := home(t)
+	require.NoError(t, os.WriteFile(filepath.Join(d.Data, "relay.db"), []byte("this is not a database, at all, no"), 0o600))
+	cfg := &config.Config{Providers: []config.Provider{{ID: "k", Type: "fake", Keys: []string{"env:X"}}}}
+	out := checkProviderKeys(context.Background(), d, cfg)
+	require.Equal(t, "disabled keys", out[0].Name)
+	require.Equal(t, checkWarn, out[0].Status)
+
+	// no database at all: nothing to warn about, and none is created
+	d2 := home(t)
+	out = checkProviderKeys(context.Background(), d2, cfg)
+	require.NotEqual(t, "disabled keys", out[0].Name)
+	_, err := os.Stat(filepath.Join(d2.Data, "relay.db"))
+	require.True(t, os.IsNotExist(err))
 }

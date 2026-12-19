@@ -117,38 +117,40 @@ func checkProviderKeys(ctx context.Context, d paths.Dirs, cfg *config.Config) []
 	res := &secrets.Resolver{SecretsFile: d.SecretsFile()}
 	pr := probe.NewProber(builtin.NewRegistry(cfg.Policy), res)
 	// A key the operator disabled is skipped, as the Relay itself would skip it.
-	if disabled := disabledKeys(ctx, d); len(disabled) > 0 {
+	var out []check
+	disabled, err := disabledKeys(ctx, d)
+	if err != nil {
+		out = append(out, check{"disabled keys", checkWarn, "cannot read relay.db; keys the operator disabled may be probed"})
+	}
+	if len(disabled) > 0 {
 		pr.Disabled = func(ref string) bool { return disabled[ref] }
 	}
-	var out []check
 	for i := range cfg.Providers {
 		out = append(out, checkProvider(ctx, pr, &cfg.Providers[i]))
 	}
 	return out
 }
 
-// disabledKeys reads the references of the disabled keys from the database. A
-// database that does not exist or cannot be read means none (doctor is not the
-// place to create or repair it).
-func disabledKeys(ctx context.Context, d paths.Dirs) map[string]bool {
+// disabledKeys reads the references of the disabled keys from the database,
+// read-only (doctor must not migrate a database a running relay owns). A
+// database that does not exist has none; one that cannot be read is an error.
+func disabledKeys(ctx context.Context, d paths.Dirs) (map[string]bool, error) {
 	path := filepath.Join(d.Data, "relay.db")
 	if _, err := os.Stat(path); err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
 	}
-	db, err := store.Open(path)
+	refs, err := store.ReadDisabledKeys(ctx, path)
 	if err != nil {
-		return nil
-	}
-	defer func() { _ = db.Close() }()
-	refs, err := db.ListDisabledKeys(ctx)
-	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := make(map[string]bool, len(refs))
 	for _, r := range refs {
 		out[r] = true
 	}
-	return out
+	return out, nil
 }
 
 // checkProvider turns one provider's probe into a doctor check. Details name a

@@ -3,6 +3,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -395,10 +396,26 @@ type hangingSecrets struct {
 	block                  chan struct{}
 	hangStore, hangBackend bool
 	hangDelete             bool
+	hangList, panicStore   bool
+	panicList              bool
 	entered                atomic.Int32 // calls of Store that started
 }
 
+func (h *hangingSecrets) List() ([]string, error) {
+	if h.panicList {
+		panic("boom")
+	}
+	if h.hangList {
+		<-h.block
+		return nil, errors.New("released")
+	}
+	return h.Resolver.List()
+}
+
 func (h *hangingSecrets) Store(name, value string) (secrets.Ref, error) {
+	if h.panicStore {
+		panic("boom")
+	}
 	h.entered.Add(1)
 	if h.hangStore {
 		<-h.block
@@ -699,7 +716,7 @@ func TestKeyDeleteAlsoDeletesKeyStateRow(t *testing.T) {
 
 // A failure to clear the key state after the key itself is gone is reported and
 // leaves the Tracker as the database has it; a retry finishes the job.
-func TestKeyDeleteStateFailureThenRetry(t *testing.T) {
+func TestKeyDeleteStateFailureLeavesTrackerAsTheDatabaseHasIt(t *testing.T) {
 	k := newKeysEnv(t)
 	k.store(t, "spare", groqValue)
 	resp, raw := k.call(t, http.MethodPost, "/admin/v1/keys/"+keyIDOf("keychain:spare")+":disable", "", nil)
@@ -708,6 +725,8 @@ func TestKeyDeleteStateFailureThenRetry(t *testing.T) {
 	resp, raw = k.call(t, http.MethodDelete, "/admin/v1/keys/"+keyIDOf("keychain:spare"), "", nil)
 	require.Equal(t, http.StatusInternalServerError, resp.StatusCode, string(raw))
 	require.True(t, k.tr.Disabled("keychain:spare"), "Tracker and database stay in step")
+	_, err := k.res.Resolve(secrets.Ref{Scheme: "keychain", Name: "spare"})
+	require.Error(t, err, "the secret itself is gone; only the flag could not be cleared")
 }
 
 // ---- :disable and :enable --------------------------------------------------
@@ -985,4 +1004,46 @@ func TestKeyRequestsForUnknownIDsStayOutOfTheKeychain(t *testing.T) {
 	k := newKeysEnv(t, hang(t, func(h *hangingSecrets) { h.hangDelete = true }))
 	resp, _ := k.call(t, http.MethodDelete, "/admin/v1/keys/key_ffffffffffffffff", "", nil)
 	require.Equal(t, http.StatusNotFound, resp.StatusCode, "a hanging Delete was never called")
+}
+
+// A locked keychain (List hangs) does not stop an env or file key from being
+// disabled or enabled: the id is found from the config and the database.
+func TestKeyDisableEnableDoNotNeedTheKeychainList(t *testing.T) {
+	k := newKeysEnv(t, hang(t, func(h *hangingSecrets) { h.hangList = true }))
+	for _, op := range []string{":disable", ":enable"} {
+		resp, raw := k.call(t, http.MethodPost, "/admin/v1/keys/"+keyIDOf("env:KA1")+op, "", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode, "%s: %s", op, raw)
+	}
+	// a stored key nothing uses can only be found through the keychain: 504
+	resp, raw := k.call(t, http.MethodPost, "/admin/v1/keys/"+keyIDOf("keychain:unused")+":disable", "", nil)
+	require.Equal(t, http.StatusGatewayTimeout, resp.StatusCode, string(raw))
+}
+
+// A panic inside a keychain call is a 500, never a 201 for a value that was not
+// stored nor a 404 for a key that may exist.
+func TestKeyPanicInKeychainCallIs500(t *testing.T) {
+	k := newKeysEnv(t, hang(t, func(h *hangingSecrets) { h.panicStore = true }))
+	resp, raw := k.post(t, `{"name":"x","value":"`+groqValue+`"}`)
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode, string(raw))
+	require.NotContains(t, string(raw), groqValue)
+
+	k = newKeysEnv(t, hang(t, func(h *hangingSecrets) { h.panicList = true }))
+	resp, raw = k.call(t, http.MethodDelete, "/admin/v1/keys/"+keyIDOf("keychain:unused"), "", nil)
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode, string(raw))
+}
+
+// The flag write finishes even when the request's context is already gone.
+func TestKeyStateWriteSurvivesCancelledRequest(t *testing.T) {
+	k := newKeysEnv(t)
+	s := &server{Options: Options{DB: k.db, Tracker: k.tr, Log: slog.New(slog.DiscardHandler)}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.NoError(t, s.setDisabled(ctx, "env:KA1", true))
+	dis, err := k.db.ListDisabledKeys(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []string{"env:KA1"}, dis)
+	require.True(t, k.tr.Disabled("env:KA1"))
+	require.NoError(t, s.setDisabled(ctx, "env:KA1", false))
+	dis, _ = k.db.ListDisabledKeys(t.Context())
+	require.Empty(t, dis)
 }

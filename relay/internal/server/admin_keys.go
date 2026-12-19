@@ -274,6 +274,33 @@ func (e *keyEntry) providers() []string {
 	return out
 }
 
+// lightCatalog is the catalogue without the keychain's own list: provider
+// references and disabled flags.
+func (s *server) lightCatalog(ctx context.Context, doc *config.Config) *keyCatalog {
+	c := newCatalog()
+	c.addProviders(doc)
+	s.addDisabled(ctx, c)
+	return c
+}
+
+func (s *server) addDisabled(ctx context.Context, c *keyCatalog) {
+	if s.DB == nil {
+		return
+	}
+	// Best effort: a database that cannot be read only hides the stale flags,
+	// it does not stop the keys from being listed.
+	dis, err := s.DB.ListDisabledKeys(ctx)
+	if err != nil {
+		s.Log.Warn("read disabled keys failed", "err", err)
+		return
+	}
+	for _, d := range dis {
+		if pr, err := secrets.ParseRef(d); err == nil {
+			c.add(pr)
+		}
+	}
+}
+
 // buildCatalog gathers the keys. It asks the secret store for its names, which
 // can wait on the keychain: call it bounded.
 func (s *server) buildCatalog(ctx context.Context, doc *config.Config) (*keyCatalog, error) {
@@ -286,19 +313,7 @@ func (s *server) buildCatalog(ctx context.Context, doc *config.Config) (*keyCata
 		c.add(secrets.Ref{Scheme: "keychain", Name: n})
 	}
 	c.addProviders(doc)
-	if s.DB != nil {
-		// Best effort: a database that cannot be read only hides the stale
-		// flags, it does not stop the keys from being listed.
-		if dis, err := s.DB.ListDisabledKeys(ctx); err != nil {
-			s.Log.Warn("read disabled keys failed", "err", err)
-		} else {
-			for _, d := range dis {
-				if pr, err := secrets.ParseRef(d); err == nil {
-					c.add(pr)
-				}
-			}
-		}
-	}
+	s.addDisabled(ctx, c)
 	return c, nil
 }
 
@@ -409,15 +424,24 @@ func (s *server) keyTarget(w http.ResponseWriter, r *http.Request) (*keyEntry, *
 		return nil, nil, false
 	}
 	id := pathParam(r, "id")
+	// Most keys are found without the keychain: the references the providers use
+	// and the disabled flags in the database. Only an id that is neither (a
+	// stored key nothing uses) needs the keychain's list, so a locked keychain
+	// does not stop an env key from being disabled.
+	if e := s.lightCatalog(r.Context(), d.doc).byID[id]; e != nil {
+		return e, d.doc, true
+	}
 	var (
-		e   *keyEntry
-		err error
+		e    *keyEntry
+		err  error
+		done bool
 	)
 	switch s.bounded(r.Context(), func() {
 		var c *keyCatalog
 		if c, err = s.buildCatalog(r.Context(), d.doc); err == nil {
 			e = c.byID[id]
 		}
+		done = true // last: a panic above leaves it false
 	}) {
 	case ranTimedOut:
 		keychainTimedOut(w)
@@ -426,6 +450,9 @@ func (s *server) keyTarget(w http.ResponseWriter, r *http.Request) (*keyEntry, *
 		return nil, nil, false
 	}
 	switch {
+	case !done:
+		writeError(w, http.StatusInternalServerError, apiError{Type: "internal_error"})
+		return nil, nil, false
 	case err != nil:
 		s.internalError(w, "list keys failed", err)
 		return nil, nil, false
@@ -514,8 +541,8 @@ func (s *server) createKey(w http.ResponseWriter, r *http.Request) {
 	}
 	ref := secrets.Ref{Scheme: "keychain", Name: body.Name}
 	var (
-		existed, failed bool
-		fail            reply
+		existed, failed, stored bool
+		fail                    reply
 	)
 	switch s.bounded(r.Context(), func() {
 		s.keyWrite.Lock()
@@ -537,7 +564,9 @@ func (s *server) createKey(w http.ResponseWriter, r *http.Request) {
 		if _, err := s.Secrets.Store(body.Name, value); err != nil {
 			s.Log.Error("store key failed", "err", scrub(err, value))
 			fail, failed = internalReply(), true
+			return
 		}
+		stored = true // last: a panic above leaves it false
 	}) {
 	case ranTimedOut:
 		keychainTimedOut(w)
@@ -547,6 +576,10 @@ func (s *server) createKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if failed {
 		writeJSON(w, fail.status, fail.body)
+		return
+	}
+	if !stored { // the closure panicked: nothing is known to be stored
+		writeError(w, http.StatusInternalServerError, apiError{Type: "internal_error"})
 		return
 	}
 	c := newCatalog()
@@ -609,6 +642,10 @@ func (s *server) deleteKey(w http.ResponseWriter, r *http.Request) {
 func (s *server) setDisabled(ctx context.Context, ref string, disabled bool) error {
 	s.keyState.Lock()
 	defer s.keyState.Unlock()
+	// Once started the change is finished even if the client goes away or a 504
+	// was already sent: a half-done change would leave a stale flag behind.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyStateTimeout)
+	defer cancel()
 	if s.DB != nil {
 		if err := s.DB.SetKeyDisabled(ctx, ref, disabled); err != nil {
 			return err
@@ -619,6 +656,9 @@ func (s *server) setDisabled(ctx context.Context, ref string, disabled bool) err
 	}
 	return nil
 }
+
+// keyStateTimeout bounds the database write of a key's disabled flag.
+var keyStateTimeout = 5 * time.Second
 
 // ---- :test, :disable, :enable ----------------------------------------------
 

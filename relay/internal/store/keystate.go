@@ -3,6 +3,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -30,6 +32,35 @@ func (s *Store) SetKeyDisabled(ctx context.Context, ref string, disabled bool) e
 func (s *Store) ListDisabledKeys(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT key_ref FROM key_state WHERE disabled = 1 ORDER BY key_ref`)
 	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []string{}
+	for rows.Next() {
+		var ref string
+		if err := rows.Scan(&ref); err != nil {
+			return nil, err
+		}
+		out = append(out, ref)
+	}
+	return out, rows.Err()
+}
+
+// ReadDisabledKeys lists the disabled key references of the database at path
+// without changing it: it opens read-only, applies no migration and creates
+// nothing. A database from before key_state existed has none disabled. For
+// callers (doctor) that must not touch a database a running relay owns.
+func ReadDisabledKeys(ctx context.Context, path string) ([]string, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }()
+	rows, err := db.QueryContext(ctx, `SELECT key_ref FROM key_state WHERE disabled = 1 ORDER BY key_ref`)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return []string{}, nil
+		}
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
