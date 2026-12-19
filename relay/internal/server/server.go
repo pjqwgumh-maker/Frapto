@@ -17,6 +17,7 @@ import (
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/catalog"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/events"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/jobs"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/media"
@@ -79,6 +80,9 @@ type Options struct {
 	// Subscribers reports how many event-stream clients are connected, for
 	// the deep health; nil means none.
 	Subscribers func() int
+	// Events is the hub behind /admin/v1/events (nil answers 503
+	// not_available). The caller publishes to it (EventBridge) and closes it.
+	Events *events.Hub
 }
 
 // SecretStore is the key storage the /keys endpoints use (secrets.Resolver

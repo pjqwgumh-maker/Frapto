@@ -25,6 +25,7 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/cost"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/discovery"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/events"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/jobs"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/media"
@@ -161,6 +162,14 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		_ = ln.Close()
 		return err
 	}
+	// The event hub feeds /admin/v1/events. Requests are announced from the
+	// Recorder's writer goroutine after their row is stored, config reloads
+	// from the Manager; nothing is hooked into the request path.
+	hub := events.NewHub(events.Options{})
+	defer hub.Close()
+	bridge := server.NewEventBridge(hub, mediaStore, log)
+	recorder.SetObserver(bridge.RequestRecorded)
+	cfgMgr.OnReload(bridge.ConfigReloaded)
 	toolReg := builtin.NewToolRegistry(cfg.Policy)
 	rt.SetTools(toolReg, cost.NewLedger(db, nil))
 	// Close order on exit (defers run last-in first): the job manager stops its
@@ -190,7 +199,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 			TokenSource: func() string { return *curToken.Load() }, Port: port, Store: cfgStore, Router: rt, Log: log,
 			Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer,
 			Media: mediaStore, Jobs: jobMgr, Config: cfgMgr, Probe: prober, Secrets: resolver,
-			StartedAt: startedAt, Mode: "daemon",
+			StartedAt: startedAt, Mode: "daemon", Events: hub, Subscribers: hub.Subscribers,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: streaming responses can be long.
@@ -267,6 +276,8 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 					continue
 				}
 				curToken.Store(&got.Token)
+				// Sockets authenticated with the old token must not outlive it.
+				hub.CloseAll("token rotated")
 				log.Info("token reloaded")
 			}
 		}
@@ -288,6 +299,9 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		return fmt.Errorf("serve: %w", err)
 	case <-ctx.Done():
 	}
+	// Event sockets are hijacked connections, which Shutdown does not wait for
+	// or close: end them first, with a proper close frame.
+	hub.Close()
 	shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(shutCtx); err != nil {

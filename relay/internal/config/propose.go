@@ -558,3 +558,14 @@ func SplitErrors(err error) []Problem {
 	}
 	return out
 }
+
+// ScrubbedProblems is SplitErrors with every problem scrubbed of text shaped
+// like a credential. It is for output that is not an API error response and
+// has no one to answer for it, such as the event stream.
+func ScrubbedProblems(err error) []Problem {
+	out := SplitErrors(err)
+	for i := range out {
+		out[i] = scrubProblem(out[i])
+	}
+	return out
+}

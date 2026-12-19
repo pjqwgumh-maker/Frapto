@@ -58,8 +58,8 @@ func TestChatNoFallbackHeaderOnFirstSuccess(t *testing.T) {
 	require.Empty(t, resp.Header.Get("X-Frapto-Fallback-Reason"))
 }
 
-// events reads SSE data payloads until EOF.
-func events(t *testing.T, r io.Reader) []string {
+// sseEvents reads SSE data payloads until EOF.
+func sseEvents(t *testing.T, r io.Reader) []string {
 	t.Helper()
 	var out []string
 	sc := bufio.NewScanner(r)
@@ -77,7 +77,7 @@ func TestChatStreamSSE(t *testing.T) {
 	require.Equal(t, 200, resp.StatusCode)
 	require.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
 	require.Equal(t, "a/m", resp.Header.Get("X-Frapto-Target"))
-	ev := events(t, resp.Body)
+	ev := sseEvents(t, resp.Body)
 	require.Len(t, ev, 4)
 	for _, d := range ev[:3] {
 		require.Contains(t, d, "chat.completion.chunk")
@@ -89,7 +89,7 @@ func TestChatStreamMidStreamError(t *testing.T) {
 	e := newEnv(t, map[string][]string{"a": {"drop:1"}}, nil)
 	resp := e.do(t, "POST", "/v1/chat/completions", chatBody("route:fast", true), nil)
 	require.Equal(t, 200, resp.StatusCode)
-	ev := events(t, resp.Body)
+	ev := sseEvents(t, resp.Body)
 	require.Len(t, ev, 2)
 	require.Contains(t, ev[0], "chat.completion.chunk")
 	var b struct {

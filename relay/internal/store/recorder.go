@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -36,6 +37,8 @@ type Recorder struct {
 
 	warnMu   sync.Mutex
 	lastWarn time.Time
+
+	observer atomic.Pointer[func(RequestRecord)]
 }
 
 // NewRecorder starts the writer goroutine.
@@ -85,8 +88,39 @@ func (r *Recorder) run() {
 		}
 		if err := r.s.insert(*o.rec); err != nil {
 			r.log.Warn("record request failed", "request_id", o.rec.ID, "error", err)
+			continue
 		}
+		r.observe(*o.rec)
 	}
+}
+
+// SetObserver registers fn to be called, from the writer goroutine, with each
+// request record after it was stored (the event stream announces a request
+// only once its row can be read). Records that were dropped or whose insert
+// failed are not observed. fn must not block: it delays the next write. A
+// panic in fn is recovered and logged. Call SetObserver right after
+// NewRecorder, before records flow.
+func (r *Recorder) SetObserver(fn func(RequestRecord)) {
+	if fn == nil {
+		r.observer.Store(nil)
+		return
+	}
+	r.observer.Store(&fn)
+}
+
+func (r *Recorder) observe(rec RequestRecord) {
+	fn := r.observer.Load()
+	if fn == nil {
+		return
+	}
+	defer func() {
+		// The panic value is not logged: it could carry anything the observer
+		// was holding.
+		if recover() != nil {
+			r.log.Warn("request observer panicked", "request_id", rec.ID)
+		}
+	}()
+	(*fn)(rec)
 }
 
 // Record queues rec. If the queue is full (or the recorder is closed) the

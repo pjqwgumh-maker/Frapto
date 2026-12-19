@@ -146,7 +146,7 @@ func principalOf(r *http.Request) (Principal, bool) {
 
 func (s *server) requireToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tok, ok := bearerToken(r)
+		tok, ok := requestToken(r)
 		if ok {
 			var p Principal
 			if p, ok = s.authenticate(tok); ok {
@@ -195,4 +195,17 @@ func bearerToken(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return tok, true
+}
+
+// requestToken is the bearer token of a request. The event stream is the one
+// endpoint that also takes it from Sec-WebSocket-Protocol, because a browser
+// cannot set Authorization on a WebSocket handshake. Never from the URL.
+func requestToken(r *http.Request) (string, bool) {
+	if tok, ok := bearerToken(r); ok {
+		return tok, true
+	}
+	if r.URL.Path == eventsPath {
+		return subprotocolToken(r)
+	}
+	return "", false
 }

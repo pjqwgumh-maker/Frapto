@@ -28,6 +28,7 @@ func (s *server) adminRoutes(r chi.Router) {
 	s.providerRoutes(r)
 	s.keyRoutes(r)
 	s.routeRoutes(r)
+	s.eventRoutes(r)
 	r.Get("/admin/v1/logs", s.adminLogs)
 	r.Get("/admin/v1/logs/{id}", s.adminLog)
 	r.Get("/admin/v1/usage", s.adminUsage)
@@ -109,6 +110,11 @@ func toRequestJSON(r store.RequestRecord) requestJSON {
 	}
 	return out
 }
+
+// RequestJSONOf is the JSON shape of a request in the log API and in the
+// request.completed event. It carries the name of the key an attempt used
+// (key_name) and nothing else about keys, URLs, prompts or bodies.
+func RequestJSONOf(r store.RequestRecord) any { return toRequestJSON(r) }
 
 func (s *server) adminLogs(w http.ResponseWriter, r *http.Request) {
 	if s.DB == nil {
