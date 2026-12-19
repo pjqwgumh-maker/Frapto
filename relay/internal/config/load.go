@@ -5,6 +5,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -65,6 +66,7 @@ func (c *Config) ApplyDefaults() {
 				p.Category = "chat"
 			}
 		}
+		// Tool types get their default base_url here so config is the single source; chat adapters predate this and keep their own.
 		if p.BaseURL == "" {
 			p.BaseURL = toolBaseURLs[p.Type]
 		}
@@ -243,11 +245,11 @@ func (c *Config) Validate() error {
 	if c.Policy.VideoPollMax.Duration <= 0 {
 		add("policy.video_poll_max: must be positive")
 	}
-	if c.Policy.MaxCostUSDPerJob < 0 {
-		add("policy.max_cost_usd_per_job: must not be negative")
+	if !validCost(c.Policy.MaxCostUSDPerJob) {
+		add("policy.max_cost_usd_per_job: must not be negative (finite numbers only)")
 	}
-	if c.Policy.DailyBudgetUSD < 0 {
-		add("policy.daily_budget_usd: must not be negative")
+	if !validCost(c.Policy.DailyBudgetUSD) {
+		add("policy.daily_budget_usd: must not be negative (finite numbers only)")
 	}
 	if c.Policy.BreakerFailures <= 0 {
 		add("policy.breaker_failures: must be positive")
@@ -259,8 +261,8 @@ func (c *Config) Validate() error {
 }
 
 func (c *Config) validateTarget(where, category string, t Target, add func(string, ...any)) {
-	if t.MaxDailyUSD < 0 {
-		add("%s.max_daily_usd: must not be negative", where)
+	if !validCost(t.MaxDailyUSD) {
+		add("%s.max_daily_usd: must not be negative (finite numbers only)", where)
 	}
 	checkCategory := func(pid string) {
 		if p, ok := c.Provider(pid); ok && categories[p.Category] && p.Category != category {
@@ -291,6 +293,9 @@ func (c *Config) validateTarget(where, category string, t Target, add func(strin
 	}
 	checkCategory(pid)
 }
+
+// validCost reports whether a USD amount is finite and not negative.
+func validCost(x float64) bool { return x >= 0 && !math.IsInf(x, 0) }
 
 // IsSecretRef reports whether s is a keychain:, env: or file: reference.
 func IsSecretRef(s string) bool { return validSecretRef(s) }

@@ -230,3 +230,13 @@ func TestNegativeCostRejected(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1.5, c.Routes[0].Targets[0].MaxDailyUSD)
 }
+
+func TestNonFiniteCostRejected(t *testing.T) {
+	for _, v := range []string{"nan", "inf", "-inf"} {
+		_, err := Parse([]byte("[policy]\nmax_cost_usd_per_job=" + v + "\ndaily_budget_usd=" + v + "\n"))
+		require.ErrorContains(t, err, "policy.max_cost_usd_per_job", v)
+		require.ErrorContains(t, err, "policy.daily_budget_usd", v)
+		_, err = Parse([]byte("[[providers]]\nid=\"t\"\ntype=\"tavily\"\n[[routes]]\nname=\"r\"\ncategory=\"search\"\ntargets=[{provider=\"t\", max_daily_usd=" + v + "}]\n"))
+		require.ErrorContains(t, err, "max_daily_usd", v)
+	}
+}

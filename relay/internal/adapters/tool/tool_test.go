@@ -3,8 +3,10 @@
 package tool
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,7 +35,7 @@ func TestDoJSONErrorHasNoURL(t *testing.T) {
 	defer srv.Close()
 	ctx := context.Background()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/search?q=secret-query", nil)
-	err := DoJSON(ctx, srv.Client(), req, &struct{}{}, nil)
+	err := DoJSON(ctx, srv.Client(), req, secrets.Secret{}, &struct{}{}, nil)
 	var ue *chat.UpstreamError
 	require.True(t, errors.As(err, &ue))
 	require.Equal(t, chat.ClassRateLimited, ue.Class)
@@ -46,7 +48,7 @@ func TestDoJSONErrorHasNoURL(t *testing.T) {
 	addr := srv.URL
 	srv.Close()
 	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, addr+"/x?q=secret-query", nil)
-	err = DoJSON(ctx, http.DefaultClient, req, nil, nil)
+	err = DoJSON(ctx, http.DefaultClient, req, secrets.Secret{}, nil, nil)
 	require.True(t, errors.As(err, &ue))
 	require.NotContains(t, err.Error(), addr)
 	require.NotContains(t, err.Error(), "secret-query")
@@ -65,11 +67,11 @@ func TestDoJSONSuccessAndClassify(t *testing.T) {
 	ctx := context.Background()
 	var out struct{ N int }
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/ok", nil)
-	require.NoError(t, DoJSON(ctx, srv.Client(), req, &out, nil))
+	require.NoError(t, DoJSON(ctx, srv.Client(), req, secrets.Secret{}, &out, nil))
 	require.Equal(t, 3, out.N)
 
 	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/bad", nil)
-	err := DoJSON(ctx, srv.Client(), req, &out, func(resp *http.Response, body []byte) *chat.UpstreamError {
+	err := DoJSON(ctx, srv.Client(), req, secrets.Secret{}, &out, func(resp *http.Response, body []byte) *chat.UpstreamError {
 		return &chat.UpstreamError{Class: chat.ClassQuotaExhausted, Status: resp.StatusCode, Message: string(body)}
 	})
 	var ue *chat.UpstreamError
@@ -83,7 +85,7 @@ func TestDoJSONClientCancelIsContextError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
-	err := DoJSON(ctx, srv.Client(), req, nil, nil)
+	err := DoJSON(ctx, srv.Client(), req, secrets.Secret{}, nil, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	var ue *chat.UpstreamError
 	require.False(t, errors.As(err, &ue))
@@ -113,4 +115,69 @@ func TestRegistryByCategory(t *testing.T) {
 	require.True(t, ok)
 	_, ok = r.Video("bfl")
 	require.False(t, ok)
+}
+
+func TestDoJSONScrubsKeyFromClassify(t *testing.T) {
+	key := secrets.Secret{Value: "sk-live-0123456789"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("invalid key " + key.Value))
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	err := DoJSON(ctx, srv.Client(), req, key, nil, func(resp *http.Response, body []byte) *chat.UpstreamError {
+		return &chat.UpstreamError{Class: chat.ClassAuth, Message: string(body)}
+	})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), key.Value)
+	require.Contains(t, err.Error(), "invalid key ***")
+}
+
+func TestScrubErr(t *testing.T) {
+	key := secrets.Secret{Value: "sk-live-0123456789"}
+	ue := ScrubErr(&chat.UpstreamError{Class: chat.ClassServer, Message: "job failed for sk-live-0123456789"}, key)
+	require.Equal(t, "job failed for ***", ue.Message)
+	require.Nil(t, ScrubErr(nil, key))
+}
+
+func TestDoJSONTooLarge(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("\""))
+		_, _ = w.Write(bytes.Repeat([]byte("a"), MaxResponseBytes))
+		_, _ = w.Write([]byte("\""))
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	var out string
+	err := DoJSON(ctx, srv.Client(), req, secrets.Secret{}, &out, nil)
+	require.ErrorContains(t, err, "upstream response too large")
+}
+
+func TestDoJSONErrorBodyCapped(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write(bytes.Repeat([]byte("e"), 1<<20))
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	var seen int
+	_ = DoJSON(ctx, srv.Client(), req, secrets.Secret{}, nil, func(resp *http.Response, body []byte) *chat.UpstreamError {
+		seen = len(body)
+		return nil
+	})
+	require.Equal(t, MaxErrorBodyBytes, seen)
+}
+
+func TestLimitDownloadErrorsPastCap(t *testing.T) {
+	rc := limitDownload(io.NopCloser(bytes.NewReader(make([]byte, 11))), 10)
+	_, err := io.ReadAll(rc)
+	require.ErrorIs(t, err, ErrTooLarge)
+
+	rc = limitDownload(io.NopCloser(bytes.NewReader(make([]byte, 10))), 10)
+	b, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	require.Len(t, b, 10)
 }
