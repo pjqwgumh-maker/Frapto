@@ -28,10 +28,12 @@ var ErrBadProposal = errors.New("a proposal must hold exactly one of config and 
 
 // Problem is one error or warning, located by a config path when one is known
 // (providers[0].keys[1], the positions Validate uses; patch[2] for the third
-// operation of a patch).
+// operation of a patch). Severity is empty for an error and "warning" or
+// "info" for a warning.
 type Problem struct {
-	Path    string `json:"path,omitempty"`
-	Message string `json:"message"`
+	Path     string `json:"path,omitempty"`
+	Message  string `json:"message"`
+	Severity string `json:"severity,omitempty"`
 }
 
 // Proposal is a change suggested by the GUI or an AI assistant: either a
@@ -42,16 +44,20 @@ type Proposal struct {
 	Patch  []jsonpatch.Op  `json:"patch,omitempty"`
 }
 
-// Verdict is what Evaluate says about a proposal. Everything in it is safe to
-// show to an AI assistant or a GUI: it holds secret references, never secret
-// values, and messages never repeat a value from the proposal.
+// Verdict is what Evaluate says about a proposal. Keys and header values are
+// never repeated in a Problem or Warning. Messages still quote some other
+// fields of the proposal when they name what is wrong (a provider id, a type, a
+// model, a default route or a strategy), so a secret pasted into one of those
+// would be echoed.
 //
 // Doc is the resulting document as it would be saved: not defaulted, so
 // nothing the proposer did not write appears in it. It is nil if the patch
 // failed or the document could not be decoded. Patch is the RFC 6902
 // difference between the current document and Doc, and Changes the same
-// difference in human terms. For a rejected proposal, credential-bearing
-// values that are not references are replaced by Redacted in all three.
+// difference in human terms. For a rejected proposal, credential-looking
+// values that are not references and were not already in the config (keys, header
+// literals, base_url credentials) are replaced by Redacted in all three. A valid
+// verdict is exact, for the GUI; ForAssistant gives the copy for an AI assistant.
 type Verdict struct {
 	Valid    bool           `json:"valid"`
 	Problems []Problem      `json:"problems"`
@@ -87,7 +93,14 @@ func Evaluate(base *Config, p Proposal) (*Verdict, error) {
 
 	var result []byte
 	if hasPatch {
-		if result, err = jsonpatch.Apply(baseJSON, p.Patch); err != nil {
+		// Patches run against the base with every absent section, list and map
+		// present but empty, so that "add /policy/x", "add /providers/-" and the
+		// like work. The result is canonicalized, so nothing empty is saved.
+		mat, err := materialize(baseJSON)
+		if err != nil {
+			return nil, fmt.Errorf("evaluate: %w", err)
+		}
+		if result, err = jsonpatch.Apply(mat, p.Patch); err != nil {
 			v.Problems = []Problem{patchProblem(err)}
 			return v, nil
 		}
@@ -108,12 +121,22 @@ func Evaluate(base *Config, p Proposal) (*Verdict, error) {
 	// Validation runs on a copy with defaults; the document keeps none.
 	chk, _ := decodeResult(result)
 	chk.ApplyDefaults()
-	v.Problems = SplitErrors(errors.Join(chk.Validate(), ValidateStrict(chk)))
-	v.Warnings = Lint(chk)
+	v.Problems = SplitErrors(chk.Validate())
+	var legacy []Problem
+	for _, nv := range strictNameViolations(chk) {
+		// A name that is already in the config must not block unrelated edits.
+		if (nv.Route && hasRoute(base, nv.Name)) || (!nv.Route && hasProvider(base, nv.Name)) {
+			legacy = append(legacy, Problem{Path: nv.Path, Message: legacyNameWarning, Severity: SeverityWarning})
+		} else {
+			v.Problems = append(v.Problems, Problem{Path: nv.Path, Message: strictNameRule})
+		}
+	}
+	v.Problems = append(v.Problems, credentialProblems(chk, base)...)
+	v.Warnings = append(legacy, withoutPaths(Lint(chk), v.Problems)...)
 	v.Valid = len(v.Problems) == 0
 
 	if !v.Valid {
-		redactCredentials(doc, base)
+		redactConfig(doc, base)
 	}
 	v.Doc = doc
 	afterJSON, err := json.Marshal(doc)
@@ -129,6 +152,163 @@ func Evaluate(base *Config, p Proposal) (*Verdict, error) {
 	}
 	v.Changes = Diff(base, doc)
 	return v, nil
+}
+
+// legacyNameWarning is the warning for a provider id or route name that fails
+// the API's naming rule but was already in the config.
+const legacyNameWarning = "does not meet the naming rule for names written through the API (letters, digits, '.', '_' and '-'; at most 64 characters); it is kept because it is already in the config"
+
+func hasProvider(c *Config, id string) bool { _, ok := c.Provider(id); return ok }
+func hasRoute(c *Config, name string) bool  { _, ok := c.Route(name); return ok }
+
+// withoutPaths drops the warnings whose path an error already covers.
+func withoutPaths(warnings, errs []Problem) []Problem {
+	covered := map[string]bool{}
+	for _, e := range errs {
+		if e.Path != "" {
+			covered[e.Path] = true
+		}
+	}
+	var out []Problem
+	for _, w := range warnings {
+		if !covered[w.Path] {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// credentialProblems finds credentials a proposal would newly put in the
+// config in plain text: base_url with user:password@, and header literals that
+// look like credentials (by name or by value), when they are new or changed. The
+// same on disk already is only a warning. Anything holding the redaction marker
+// is refused too: it stands for a value that was withheld and must never be
+// saved back. Messages never repeat a value.
+func credentialProblems(chk, base *Config) []Problem {
+	var out []Problem
+	add := func(path, msg string) { out = append(out, Problem{Path: path, Message: msg}) }
+	const markerMsg = "holds the redaction marker, a placeholder for a value that was withheld; it cannot be saved"
+	for i, p := range chk.Providers {
+		old, _ := base.Provider(p.ID)
+		where := fmt.Sprintf("providers[%d]", i)
+		switch {
+		case p.BaseURL == Redacted:
+			add(where+".base_url", markerMsg)
+		case hasUserinfo(p.BaseURL) && (old == nil || old.BaseURL != p.BaseURL):
+			add(where+".base_url", "must not contain credentials (user:password@); put the secret in a header as a keychain:, env: or file: reference")
+		}
+		for j, k := range p.Keys {
+			if k == Redacted {
+				add(fmt.Sprintf("%s.keys[%d]", where, j), markerMsg)
+			}
+		}
+		names := make([]string, 0, len(p.Headers))
+		for h := range p.Headers {
+			names = append(names, h)
+		}
+		sort.Strings(names)
+		for _, h := range names {
+			val := p.Headers[h]
+			switch {
+			case val == Redacted:
+				add(where+".headers."+h, markerMsg)
+			case credentialHeaders[strings.ToLower(h)] || validSecretRef(val) || !credentialLooking(h, val):
+				// Validate already rejects a literal in the credential headers.
+			case old != nil && headerUnchanged(old, h, val):
+			default:
+				add(where+".headers."+h, "looks like a credential but is a literal; it must be a keychain:, env: or file: reference")
+			}
+		}
+	}
+	return out
+}
+
+func headerUnchanged(old *Provider, name, val string) bool {
+	was, ok := old.Headers[name]
+	return ok && was == val
+}
+
+// materialize returns the base document with every absent (or null) section
+// present as {}, every absent list as [] and every absent map as {}, in the
+// providers, routes and targets that exist too, so a patch can add into them.
+// Pointers (fake) and scalars are left alone.
+func materialize(baseJSON []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(baseJSON))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, errors.New("cannot read the base document")
+	}
+	fillAbsent(v, reflect.TypeOf(Config{}))
+	return json.Marshal(v)
+}
+
+func fillAbsent(v any, t reflect.Type) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		m, ok := v.(map[string]any)
+		if !ok || t == durationType {
+			return
+		}
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if name == "" || name == "-" {
+				continue
+			}
+			cur := m[name]
+			if cur == nil {
+				switch {
+				case f.Type == durationType:
+					continue
+				case f.Type.Kind() == reflect.Struct, f.Type.Kind() == reflect.Map:
+					cur = map[string]any{}
+				case f.Type.Kind() == reflect.Slice:
+					cur = []any{}
+				default:
+					continue
+				}
+				m[name] = cur
+			}
+			fillAbsent(cur, f.Type)
+		}
+	case reflect.Slice:
+		if s, ok := v.([]any); ok {
+			for _, e := range s {
+				fillAbsent(e, t.Elem())
+			}
+		}
+	}
+}
+
+// canonicalize turns every empty slice and map into nil, so that a document
+// that spells "nothing" as [] or {} equals one that leaves it out.
+func canonicalize(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			canonicalize(v.Elem())
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			canonicalize(v.Field(i))
+		}
+	case reflect.Slice:
+		if v.Len() == 0 {
+			v.Set(reflect.Zero(v.Type()))
+			return
+		}
+		for i := 0; i < v.Len(); i++ {
+			canonicalize(v.Index(i))
+		}
+	case reflect.Map:
+		if v.Len() == 0 {
+			v.Set(reflect.Zero(v.Type()))
+		}
+	}
 }
 
 // normalize makes the empty lists non-nil so they encode as [].
@@ -192,6 +372,7 @@ func decodeResult(raw []byte) (*Config, []Problem) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, []Problem{decodeProblem(err)}
 	}
+	canonicalize(reflect.ValueOf(&c).Elem())
 	return &c, nil
 }
 
@@ -283,33 +464,6 @@ func typeName(t reflect.Type) string {
 		return "an object"
 	}
 	return "a different type"
-}
-
-// redactCredentials replaces, in doc, every key and header value that is not a
-// secret reference and was not already in base. A rejected proposal's
-// document, patch and diff are shown to an assistant; a plaintext key it pasted
-// must not be sent back.
-func redactCredentials(doc, base *Config) {
-	for i := range doc.Providers {
-		p := &doc.Providers[i]
-		old, _ := base.Provider(p.ID)
-		for j, k := range p.Keys {
-			if !validSecretRef(k) {
-				p.Keys[j] = Redacted
-			}
-		}
-		for name, val := range p.Headers {
-			if validSecretRef(val) {
-				continue
-			}
-			if old != nil {
-				if was, ok := old.Headers[name]; ok && was == val {
-					continue
-				}
-			}
-			p.Headers[name] = Redacted
-		}
-	}
 }
 
 var (

@@ -35,6 +35,24 @@ func requireFails(t *testing.T, doc, patch string) {
 	require.Nil(t, out, "a failed Apply must not return a document")
 }
 
+// requireParseFails asserts that the patch document is refused by Parse.
+func requireParseFails(t *testing.T, patch string) {
+	t.Helper()
+	_, err := Parse([]byte(patch))
+	require.Error(t, err, "patch %s", patch)
+}
+
+// requireApplyFails asserts that the patch parses and that applying it fails
+// without returning a document.
+func requireApplyFails(t *testing.T, doc, patch string) {
+	t.Helper()
+	ops, err := Parse([]byte(patch))
+	require.NoError(t, err, "patch %s must be a valid patch document", patch)
+	out, err := Apply([]byte(doc), ops)
+	require.Error(t, err, "doc %s patch %s: expected an error, got %s", doc, patch, out)
+	require.Nil(t, out)
+}
+
 // TestRFC6902AppendixA runs every example of RFC 6902 appendix A. Rows with an
 // empty want must fail.
 func TestRFC6902AppendixA(t *testing.T) {
@@ -67,7 +85,11 @@ func TestRFC6902AppendixA(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.want == "" {
-				requireFails(t, tc.doc, tc.patch)
+				if strings.HasPrefix(tc.name, "A.13") {
+					requireParseFails(t, tc.patch) // the patch document itself is invalid
+				} else {
+					requireApplyFails(t, tc.doc, tc.patch) // a valid patch the document refuses
+				}
 				return
 			}
 			require.JSONEq(t, tc.want, mustApply(t, tc.doc, tc.patch))
@@ -111,7 +133,7 @@ func TestAddDashAppendsToArray(t *testing.T) {
 	require.JSONEq(t, `{"a":[1,2,1]}`, mustApply(t, `{"a":[1,2]}`, `[{"op":"copy","from":"/a/0","path":"/a/-"}]`))
 }
 
-func TestRejectsDashOnNonArrayAdd(t *testing.T) {
+func TestDashIsOnlyADestination(t *testing.T) {
 	// "-" is only an array position. On an object it is just a name and
 	// valid; but it must be refused wherever it would have to name an
 	// existing array element.
@@ -181,6 +203,14 @@ func TestTestOpFailure(t *testing.T) {
 	mustApply(t, `{"n":1}`, `[{"op":"test","path":"/n","value":1.0}]`)
 	mustApply(t, `{"n":100}`, `[{"op":"test","path":"/n","value":1e2}]`)
 	requireFails(t, `{"n":9007199254740993}`, `[{"op":"test","path":"/n","value":9007199254740992}]`)
+	requireFails(t, `{"n":9007199254740993}`, `[{"op":"test","path":"/n","value":9007199254740992e0}]`)
+	requireFails(t, `{"n":9007199254740993e0}`, `[{"op":"test","path":"/n","value":9007199254740992}]`)
+	mustApply(t, `{"n":9007199254740993}`, `[{"op":"test","path":"/n","value":9007199254740993e0}]`)
+	mustApply(t, `{"n":1}`, `[{"op":"test","path":"/n","value":100e-2}]`)
+	mustApply(t, `{"n":0.5}`, `[{"op":"test","path":"/n","value":5E-1}]`)
+	// Huge exponents are compared without building huge numbers.
+	requireFails(t, `{"n":1e999999}`, `[{"op":"test","path":"/n","value":1e999998}]`)
+	mustApply(t, `{"n":1e999999}`, `[{"op":"test","path":"/n","value":1e999999}]`)
 	// null is a value; a missing member is not null.
 	mustApply(t, `{"n":null}`, `[{"op":"test","path":"/n","value":null}]`)
 	requireFails(t, `{}`, `[{"op":"test","path":"/n","value":null}]`)

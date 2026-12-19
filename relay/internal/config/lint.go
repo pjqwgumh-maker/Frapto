@@ -51,21 +51,67 @@ func ChatDailyCaps(c *Config) []ChatDailyCap {
 	return out
 }
 
-// credentialish matches header names that usually carry a credential.
-var credentialish = regexp.MustCompile(`(?i)key|token|secret|cookie|auth`)
+// Severities of a Problem used as a warning. An error has none.
+const (
+	SeverityWarning = "warning"
+	SeverityInfo    = "info"
+)
+
+var (
+	// credentialish matches header (and query parameter) names that usually
+	// carry a credential, as whole words: X-Api-Key, X-Auth-Token, api_key
+	// match; X-Author, X-Monkey do not.
+	credentialish = regexp.MustCompile(`(?i)(^|[-_])(key|apikey|token|secret|cookie|auth|authorization|password|passwd|credential|credentials|bearer|signature|sid)($|[-_])`)
+	// credentialValue matches values shaped like a credential: an Authorization
+	// scheme, or the prefixes of common API keys and tokens.
+	credentialValue = regexp.MustCompile(`^(?i:bearer|basic)\s|^(sk|pk|rk|ghp|xox[a-z]|AIza)[-_A-Za-z0-9]{16,}`)
+	// userinfoURL matches a URL with user[:password]@ before the host.
+	userinfoURL = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*@`)
+)
+
+// credentialLooking reports whether a header looks like it carries a credential,
+// by its name or by the shape of its value.
+func credentialLooking(name, value string) bool {
+	return credentialHeaders[strings.ToLower(name)] || credentialish.MatchString(name) || credentialValue.MatchString(value)
+}
+
+// hasUserinfo reports whether a URL carries user[:password]@ credentials.
+func hasUserinfo(u string) bool { return userinfoURL.MatchString(u) }
+
+// credentialQuery reports whether a URL has a query parameter whose name looks
+// like a credential (api_key=..., token=...).
+func credentialQuery(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	for name := range u.Query() {
+		if credentialish.MatchString(name) {
+			return true
+		}
+	}
+	return false
+}
 
 // Lint returns the warnings for a config that is valid but worth a second look.
 // Paths use the positions Validate uses. A message never repeats a value from
 // the config.
 func Lint(c *Config) []Problem {
 	var out []Problem
-	warn := func(path, msg string) { out = append(out, Problem{Path: path, Message: msg}) }
+	warn := func(path, msg string) {
+		out = append(out, Problem{Path: path, Message: msg, Severity: SeverityWarning})
+	}
 
 	for _, cp := range ChatDailyCaps(c) {
 		warn(fmt.Sprintf("routes[%d].targets[%d].max_daily_usd", cp.RouteIndex, cp.TargetIndex), ChatDailyCapWarning)
 	}
 
 	for i, p := range c.Providers {
+		if hasUserinfo(p.BaseURL) {
+			warn(fmt.Sprintf("providers[%d].base_url", i), "contains credentials (user:password@); put the secret in a header as a keychain:, env: or file: reference instead")
+		} else if credentialQuery(p.BaseURL) {
+			warn(fmt.Sprintf("providers[%d].base_url", i), "has a query parameter that looks like a credential; put the secret in a header as a keychain:, env: or file: reference instead")
+		}
 		names := make([]string, 0, len(p.Headers))
 		for h := range p.Headers {
 			names = append(names, h)
@@ -73,7 +119,7 @@ func Lint(c *Config) []Problem {
 		sort.Strings(names)
 		for _, h := range names {
 			// Validate already rejects a literal in the three credential headers.
-			if credentialHeaders[strings.ToLower(h)] || !credentialish.MatchString(h) || validSecretRef(p.Headers[h]) {
+			if credentialHeaders[strings.ToLower(h)] || validSecretRef(p.Headers[h]) || !credentialLooking(h, p.Headers[h]) {
 				continue
 			}
 			warn(fmt.Sprintf("providers[%d].headers.%s", i, h), HeaderLiteralWarning)
@@ -89,7 +135,8 @@ func Lint(c *Config) []Problem {
 		}
 	}
 	if len(c.Server.AllowedHosts) > 0 {
-		warn("server.allowed_hosts", "info: extra Host header names are accepted besides localhost; keep the list as short as possible")
+		out = append(out, Problem{Path: "server.allowed_hosts", Severity: SeverityInfo,
+			Message: "extra Host header names are accepted besides localhost; keep the list as short as possible"})
 	}
 
 	aliases := make([]string, 0, len(c.Aliases))
@@ -99,7 +146,7 @@ func Lint(c *Config) []Problem {
 	sort.Strings(aliases)
 	for _, a := range aliases {
 		if !aliasResolves(c, c.Aliases[a]) {
-			warn("aliases."+a, "target names no configured provider or route, so this alias cannot be used")
+			warn("aliases."+a, "target does not resolve to a configured provider, route or default chat route, so this alias cannot be used")
 		}
 	}
 	return out
@@ -110,7 +157,7 @@ func Lint(c *Config) []Problem {
 func aliasResolves(c *Config, to string) bool {
 	switch {
 	case to == "frapto/auto":
-		return true
+		return c.Defaults.Chat != "" // the automatic model needs a default chat route
 	case strings.HasPrefix(to, "route:"):
 		_, ok := c.Route(strings.TrimPrefix(to, "route:"))
 		return ok

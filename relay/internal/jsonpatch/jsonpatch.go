@@ -716,25 +716,38 @@ func equal(a, b any) bool {
 	return false
 }
 
-// numEqual compares numbers exactly when neither has an exponent (big
-// rationals of bounded length), and as float64 otherwise.
+// maxExp bounds the decimal exponent of numbers compared exactly.
+const maxExp = 400
+
+// exactRat parses a JSON number as an exact rational when its text and
+// exponent are small enough not to build a huge value.
+func exactRat(n string) (*big.Rat, bool) {
+	if len(n) > 400 {
+		return nil, false
+	}
+	if i := strings.IndexAny(n, "eE"); i >= 0 {
+		exp, err := strconv.Atoi(n[i+1:])
+		if err != nil || exp > maxExp || exp < -maxExp {
+			return nil, false
+		}
+	}
+	r, ok := new(big.Rat).SetString(n)
+	return r, ok
+}
+
+// numEqual compares numbers exactly (big rationals) when both are of bounded
+// length and exponent, and as float64 beyond that.
 func numEqual(a, b json.Number) bool {
 	if a == b {
 		return true
 	}
-	sa, sb := string(a), string(b)
-	if !strings.ContainsAny(sa+sb, "eE") && len(sa) <= 400 && len(sb) <= 400 {
-		var x, y big.Rat
-		if _, ok := x.SetString(sa); !ok {
-			return false
+	if x, ok := exactRat(string(a)); ok {
+		if y, ok := exactRat(string(b)); ok {
+			return x.Cmp(y) == 0
 		}
-		if _, ok := y.SetString(sb); !ok {
-			return false
-		}
-		return x.Cmp(&y) == 0
 	}
-	fa, err1 := strconv.ParseFloat(sa, 64)
-	fb, err2 := strconv.ParseFloat(sb, 64)
+	fa, err1 := strconv.ParseFloat(string(a), 64)
+	fb, err2 := strconv.ParseFloat(string(b), 64)
 	return err1 == nil && err2 == nil && fa == fb
 }
 

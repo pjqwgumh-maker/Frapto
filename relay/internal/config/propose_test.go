@@ -325,7 +325,7 @@ func TestEvaluateWarningsAreSeparateFromProblems(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, v.Valid)
 	require.Empty(t, v.Problems)
-	require.Equal(t, []Problem{{Path: "routes[0].targets[0].max_daily_usd", Message: ChatDailyCapWarning}}, v.Warnings)
+	require.Equal(t, []Problem{{Path: "routes[0].targets[0].max_daily_usd", Message: ChatDailyCapWarning, Severity: SeverityWarning}}, v.Warnings)
 }
 
 func TestEvaluateUnchangedCredentialsAreNotRedacted(t *testing.T) {
@@ -340,16 +340,13 @@ func TestEvaluateUnchangedCredentialsAreNotRedacted(t *testing.T) {
 }
 
 func TestEvaluateValidResultIsExact(t *testing.T) {
-	// A valid proposal with a secret-looking header literal is allowed (it
-	// only warns); the document and patch are the real result so applying
-	// them gives what was reviewed.
-	v, err := Evaluate(diskDoc(), Proposal{Patch: patchOf(t, `[{"op":"add","path":"/providers/0/headers","value":{"X-Session-Cookie":"abc"}}]`)})
+	// A valid verdict is the real result: applying its patch gives its document.
+	v, err := Evaluate(diskDoc(), Proposal{Patch: patchOf(t, `[{"op":"add","path":"/providers/0/headers","value":{"X-Title":"my app"}}]`)})
 	require.NoError(t, err)
 	require.True(t, v.Valid, "%+v", v.Problems)
-	require.Equal(t, map[string]string{"X-Session-Cookie": "abc"}, v.Doc.Providers[0].Headers)
-	require.Len(t, v.Warnings, 1)
-	require.Equal(t, "providers[0].headers.X-Session-Cookie", v.Warnings[0].Path)
-	require.NotContains(t, v.Warnings[0].Message, "abc")
+	require.Equal(t, map[string]string{"X-Title": "my app"}, v.Doc.Providers[0].Headers)
+	require.Empty(t, v.Warnings)
+	require.Equal(t, []Change{{Path: "providers[id=groq].headers.X-Title", Op: "add", After: "my app"}}, v.Changes)
 }
 
 func TestSplitErrorsPaths(t *testing.T) {
@@ -398,16 +395,235 @@ func joinErrs(msgs ...string) error {
 	return errors.Join(errs...)
 }
 
-func TestEvaluatePatchIntoMissingSectionIsProblem(t *testing.T) {
-	// The document omits empty sections, so a patch that edits inside one has to
-	// add the section first; the failure is a Problem the assistant can act on.
-	v, err := Evaluate(diskDoc(), Proposal{Patch: patchOf(t, `[{"op":"add","path":"/policy/breaker_failures","value":7}]`)})
-	require.NoError(t, err)
-	require.False(t, v.Valid)
-	require.Equal(t, "patch[0]", v.Problems[0].Path)
-	require.Contains(t, v.Problems[0].Message, "parent")
+// absentBase has no optional sections at all: no keys, headers, aliases,
+// defaults, server or policy.
+func absentBase() *Config {
+	return &Config{Version: 1,
+		Providers: []Provider{{ID: "p", Type: "fake", Category: "chat"}},
+		Routes:    []Route{{Name: "r", Category: "chat", Targets: []Target{{Model: "p/m"}}}}}
+}
 
-	v, err = Evaluate(diskDoc(), Proposal{Patch: patchOf(t, `[{"op":"add","path":"/policy","value":{"breaker_failures":7}}]`)})
+func TestEvaluatePatchIntoAbsentSections(t *testing.T) {
+	cases := []struct {
+		name, patch string
+		want        []Change
+		check       func(t *testing.T, c *Config)
+	}{
+		{"policy section", `[{"op":"add","path":"/policy/breaker_failures","value":7}]`,
+			[]Change{{Path: "policy.breaker_failures", Op: "add", After: float64(7)}},
+			func(t *testing.T, c *Config) { require.Equal(t, 7, c.Policy.BreakerFailures) }},
+		{"aliases map", `[{"op":"add","path":"/aliases/x","value":"r"}]`,
+			[]Change{{Path: "aliases.x", Op: "add", After: "r"}},
+			func(t *testing.T, c *Config) { require.Equal(t, map[string]string{"x": "r"}, c.Aliases) }},
+		{"defaults section", `[{"op":"add","path":"/defaults/chat","value":"r"}]`,
+			[]Change{{Path: "defaults.chat", Op: "add", After: "r"}},
+			func(t *testing.T, c *Config) { require.Equal(t, "r", c.Defaults.Chat) }},
+		{"server list", `[{"op":"add","path":"/server/allowed_origins","value":["http://localhost:1420"]}]`,
+			[]Change{{Path: "server.allowed_origins", Op: "add", After: []any{"http://localhost:1420"}}},
+			func(t *testing.T, c *Config) {
+				require.Equal(t, []string{"http://localhost:1420"}, c.Server.AllowedOrigins)
+			}},
+		{"server list append", `[{"op":"add","path":"/server/allowed_origins/-","value":"http://localhost:1420"}]`,
+			[]Change{{Path: "server.allowed_origins", Op: "add", After: []any{"http://localhost:1420"}}},
+			func(t *testing.T, c *Config) {
+				require.Equal(t, []string{"http://localhost:1420"}, c.Server.AllowedOrigins)
+			}},
+		{"keys of a provider without keys", `[{"op":"add","path":"/providers/0/keys/-","value":"env:K"}]`,
+			[]Change{{Path: "providers[id=p].keys", Op: "add", After: []any{"env:K"}}},
+			func(t *testing.T, c *Config) { require.Equal(t, []string{"env:K"}, c.Providers[0].Keys) }},
+		{"headers of a provider without headers", `[{"op":"add","path":"/providers/0/headers/X-Title","value":"app"}]`,
+			[]Change{{Path: "providers[id=p].headers.X-Title", Op: "add", After: "app"}},
+			func(t *testing.T, c *Config) {
+				require.Equal(t, map[string]string{"X-Title": "app"}, c.Providers[0].Headers)
+			}},
+		{"fake script", `[{"op":"add","path":"/providers/0/fake","value":{"script":["ok"]}}]`,
+			[]Change{{Path: "providers[id=p].fake", Op: "add", After: map[string]any{"script": []any{"ok"}}}},
+			func(t *testing.T, c *Config) { require.Equal(t, []string{"ok"}, c.Providers[0].Fake.Script) }},
+		{"policy duration", `[{"op":"add","path":"/policy/ttft_timeout","value":"45s"}]`,
+			[]Change{{Path: "policy.ttft_timeout", Op: "add", After: "45s"}},
+			func(t *testing.T, c *Config) { require.Equal(t, 45e9, float64(c.Policy.TTFTTimeout.Duration)) }},
+		{"target of a route", `[{"op":"add","path":"/routes/0/targets/-","value":{"model":"p/z"}}]`,
+			[]Change{{Path: "routes[name=r].targets[1]", Op: "add", After: map[string]any{"model": "p/z"}}},
+			func(t *testing.T, c *Config) { require.Len(t, c.Routes[0].Targets, 2) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := absentBase()
+			baseJSON, _ := json.Marshal(base)
+			v, err := Evaluate(base, Proposal{Patch: patchOf(t, tc.patch)})
+			require.NoError(t, err)
+			require.True(t, v.Valid, "%+v", v.Problems)
+			require.Equal(t, tc.want, v.Changes)
+			tc.check(t, v.Doc)
+			// No spurious empty sections or collections leak into the document.
+			docJSON, _ := json.Marshal(v.Doc)
+			require.NotContains(t, string(docJSON), "{}")
+			require.NotContains(t, string(docJSON), "[]")
+			// The verdict's patch is against the real (unmaterialized) base.
+			out, err := jsonpatch.Apply(baseJSON, v.Patch)
+			require.NoError(t, err)
+			require.JSONEq(t, string(docJSON), string(out))
+			require.NotContains(t, string(mustJSON(t, v.Patch)), `"value":{}`)
+		})
+	}
+
+	// The first provider of an empty config.
+	v, err := Evaluate(&Config{}, Proposal{Patch: patchOf(t, `[
+		{"op":"add","path":"/providers/-","value":{"id":"f","type":"fake","category":"chat"}},
+		{"op":"add","path":"/routes/-","value":{"name":"r","category":"chat","targets":[{"model":"f/m"}]}},
+		{"op":"add","path":"/defaults/chat","value":"r"}]`)})
 	require.NoError(t, err)
 	require.True(t, v.Valid, "%+v", v.Problems)
+	require.Len(t, v.Doc.Providers, 1)
+	require.Len(t, v.Doc.Routes, 1)
+	require.Equal(t, "r", v.Doc.Defaults.Chat)
+
+	// Mistakes inside an absent section are still caught.
+	v, err = Evaluate(absentBase(), Proposal{Patch: patchOf(t, `[{"op":"add","path":"/policy/nope","value":1}]`)})
+	require.NoError(t, err)
+	require.False(t, v.Valid)
+	require.Contains(t, v.Problems[0].Message, "unknown field")
+	// Removing something that is absent is still an error.
+	v, err = Evaluate(absentBase(), Proposal{Patch: patchOf(t, `[{"op":"remove","path":"/aliases/x"}]`)})
+	require.NoError(t, err)
+	require.False(t, v.Valid)
+	// A whole-config proposal with explicit empty collections is canonical too.
+	v, err = Evaluate(absentBase(), Proposal{Config: json.RawMessage(`{"version":1,"aliases":{},"server":{"allowed_hosts":[]},
+		"providers":[{"id":"p","type":"fake","category":"chat","keys":[],"headers":{}}],
+		"routes":[{"name":"r","category":"chat","targets":[{"model":"p/m"}]}]}`)})
+	require.NoError(t, err)
+	require.True(t, v.Valid, "%+v", v.Problems)
+	require.Empty(t, v.Changes)
+	require.Nil(t, v.Doc.Aliases)
+	require.Nil(t, v.Doc.Providers[0].Keys)
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	require.NoError(t, err)
+	return b
+}
+
+func TestEvaluateLegacyNamesAreWarnings(t *testing.T) {
+	base := diskDoc()
+	base.Providers[0].ID = "my prov"
+	base.Routes[0].Name = "fast route"
+	base.Routes[0].Targets = []Target{{Model: "my prov/llama"}}
+	base.Providers[1].ID = "fake1"
+	base.Defaults.Chat = "fast route"
+	// Unrelated edits are not blocked by names the API would not accept today.
+	v, err := Evaluate(base, Proposal{Patch: patchOf(t, `[{"op":"add","path":"/aliases/x","value":"fast route"}]`)})
+	require.NoError(t, err)
+	require.True(t, v.Valid, "%+v", v.Problems)
+	require.Equal(t, []Problem{
+		{Path: "providers[0].id", Message: legacyNameWarning, Severity: SeverityWarning},
+		{Path: "routes[0].name", Message: legacyNameWarning, Severity: SeverityWarning},
+	}, v.Warnings)
+	require.NotContains(t, string(mustJSON(t, v.Warnings)), "my prov")
+
+	// The very same edit to an unrelated section with only /defaults.
+	v, err = Evaluate(base, Proposal{Patch: patchOf(t, `[{"op":"remove","path":"/defaults"}]`)})
+	require.NoError(t, err)
+	require.True(t, v.Valid, "%+v", v.Problems)
+
+	// New or renamed names are held to the rule.
+	v, err = Evaluate(base, Proposal{Patch: patchOf(t, `[{"op":"add","path":"/providers/-","value":{"id":"new one","type":"fake","category":"chat"}}]`)})
+	require.NoError(t, err)
+	require.False(t, v.Valid)
+	require.Equal(t, []string{"providers[2].id"}, problemPaths(v.Problems))
+	v, err = Evaluate(base, Proposal{Patch: patchOf(t, `[{"op":"replace","path":"/routes/0/name","value":"other route"},{"op":"replace","path":"/defaults/chat","value":"other route"}]`)})
+	require.NoError(t, err)
+	require.False(t, v.Valid)
+	require.Equal(t, []string{"routes[0].name"}, problemPaths(v.Problems))
+	// The exported check itself stays strict for the CRUD handlers.
+	require.Error(t, ValidateStrict(base))
+}
+
+func TestEvaluateNewCredentialLikeHeaderIsAProblem(t *testing.T) {
+	const secret = "sk-PLAINTEXT-0123456789abcdef"
+	base := diskDoc()
+	base.Providers[0].Headers = map[string]string{"X-Auth-Token": "on-disk-literal", "X-Title": "app"}
+
+	cases := map[string]string{
+		"new by name":       `[{"op":"add","path":"/providers/0/headers/X-Session-Cookie","value":"` + secret + `"}]`,
+		"new by value":      `[{"op":"add","path":"/providers/0/headers/X-Title2","value":"Bearer ` + secret + `"}]`,
+		"new by value sk":   `[{"op":"add","path":"/providers/0/headers/X-Other","value":"` + secret + `"}]`,
+		"changed":           `[{"op":"replace","path":"/providers/0/headers/X-Auth-Token","value":"` + secret + `"}]`,
+		"on a new provider": `[{"op":"add","path":"/providers/-","value":{"id":"n","type":"fake","category":"chat","headers":{"X-Password":"` + secret + `"}}}]`,
+	}
+	for name, patch := range cases {
+		t.Run(name, func(t *testing.T) {
+			v, err := Evaluate(base, Proposal{Patch: patchOf(t, patch)})
+			require.NoError(t, err)
+			require.False(t, v.Valid)
+			require.Len(t, v.Problems, 1, "%+v", v.Problems)
+			require.Contains(t, v.Problems[0].Path, ".headers.")
+			require.Contains(t, v.Problems[0].Message, "keychain:")
+			out := shown(t, v)
+			require.NotContains(t, out, secret)
+			require.NotContains(t, out, "PLAINTEXT")
+			// The same path is not also listed as a warning.
+			for _, w := range v.Warnings {
+				require.NotEqual(t, v.Problems[0].Path, w.Path)
+			}
+		})
+	}
+
+	// What is on disk stays a warning, and an unchanged proposal is valid.
+	v, err := Evaluate(base, Proposal{Patch: patchOf(t, `[{"op":"add","path":"/aliases/x","value":"fast"}]`)})
+	require.NoError(t, err)
+	require.True(t, v.Valid, "%+v", v.Problems)
+	require.Equal(t, []string{"providers[0].headers.X-Auth-Token"}, problemPaths(v.Warnings))
+	// A harmless new header is fine, and stays readable in a rejected proposal.
+	v, err = Evaluate(base, Proposal{Patch: patchOf(t, `[{"op":"add","path":"/providers/0/headers/X-App","value":"hello"},{"op":"replace","path":"/version","value":9}]`)})
+	require.NoError(t, err)
+	require.False(t, v.Valid)
+	require.Equal(t, "hello", v.Doc.Providers[0].Headers["X-App"])
+	require.Equal(t, "on-disk-literal", v.Doc.Providers[0].Headers["X-Auth-Token"])
+}
+
+func TestEvaluateBaseURLWithUserinfo(t *testing.T) {
+	const secret = "hunter2-PLAINTEXT"
+	base := diskDoc()
+	for name, patch := range map[string]string{
+		"changed": `[{"op":"replace","path":"/providers/0/base_url","value":"https://user:` + secret + `@api.example.com/v1"}]`,
+		"new":     `[{"op":"add","path":"/providers/-","value":{"id":"n","type":"openai-compat","base_url":"https://bob:` + secret + `@x.example","keys":["env:K"]}}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, err := Evaluate(base, Proposal{Patch: patchOf(t, patch)})
+			require.NoError(t, err)
+			require.False(t, v.Valid)
+			require.Len(t, v.Problems, 1, "%+v", v.Problems)
+			require.Contains(t, v.Problems[0].Path, ".base_url")
+			out := shown(t, v)
+			require.NotContains(t, out, secret)
+			require.NotContains(t, out, "PLAINTEXT")
+		})
+	}
+	// One that is already on disk is only a warning, and unrelated edits pass.
+	legacy := diskDoc()
+	legacy.Providers[0].BaseURL = "https://user:" + secret + "@api.example.com/v1"
+	v, err := Evaluate(legacy, Proposal{Patch: patchOf(t, `[{"op":"add","path":"/aliases/x","value":"fast"}]`)})
+	require.NoError(t, err)
+	require.True(t, v.Valid, "%+v", v.Problems)
+	require.Equal(t, []string{"providers[0].base_url"}, problemPaths(v.Warnings))
+	require.NotContains(t, string(mustJSON(t, v.Warnings)), secret)
+	require.NotContains(t, string(mustJSON(t, v.ForAssistant())), secret)
+}
+
+func TestEvaluateRedactionMarkerCannotBeSaved(t *testing.T) {
+	for name, patch := range map[string]string{
+		"header":   `[{"op":"add","path":"/providers/0/headers/X-Title","value":"` + Redacted + `"}]`,
+		"key":      `[{"op":"add","path":"/providers/0/keys/-","value":"` + Redacted + `"}]`,
+		"base_url": `[{"op":"replace","path":"/providers/0/base_url","value":"` + Redacted + `"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, err := Evaluate(diskDoc(), Proposal{Patch: patchOf(t, patch)})
+			require.NoError(t, err)
+			require.False(t, v.Valid)
+			require.NotEmpty(t, v.Problems)
+			require.Contains(t, shown(t, v), "redaction")
+		})
+	}
 }
