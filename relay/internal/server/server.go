@@ -83,6 +83,9 @@ type Options struct {
 	// Events is the hub behind /admin/v1/events (nil answers 503
 	// not_available). The caller publishes to it (EventBridge) and closes it.
 	Events *events.Hub
+	// Monitor is poked when a key is enabled, disabled or replaced, so the
+	// key.state_changed event follows at once (nil: nothing to poke).
+	Monitor *HealthMonitor
 }
 
 // SecretStore is the key storage the /keys endpoints use (secrets.Resolver

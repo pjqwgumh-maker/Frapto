@@ -146,6 +146,19 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		breaker.SetPolicy(ev.Config.Policy)
 		tracker.ResetInvalid()
 	})
+	// The event hub feeds /admin/v1/events. Requests are announced from the
+	// Recorder's writer goroutine after their row is stored, config reloads
+	// from the Manager, jobs through a non-blocking bridge, and key and
+	// breaker changes by a monitor that polls the Tracker and the Breaker;
+	// nothing is hooked into the request path.
+	hub := events.NewHub(events.Options{})
+	defer hub.Close()
+	monitor := server.NewHealthMonitor(cfgStore, tracker, breaker, hub, 0)
+	cfgMgr.OnReload(func(ev config.ReloadEvent) {
+		if ev.Err == nil {
+			monitor.Poke() // keys and targets may have come or gone
+		}
+	})
 	resolver := &secrets.Resolver{SecretsFile: o.Dirs.SecretsFile(), ForceFile: forceFile}
 	disabledRefs, err := db.ListDisabledKeys(ctx)
 	if err != nil {
@@ -162,11 +175,6 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		_ = ln.Close()
 		return err
 	}
-	// The event hub feeds /admin/v1/events. Requests are announced from the
-	// Recorder's writer goroutine after their row is stored, config reloads
-	// from the Manager; nothing is hooked into the request path.
-	hub := events.NewHub(events.Options{})
-	defer hub.Close()
 	bridge := server.NewEventBridge(hub, mediaStore, log)
 	recorder.SetObserver(bridge.RequestRecorded)
 	cfgMgr.OnReload(bridge.ConfigReloaded)
@@ -176,7 +184,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	// pollers before the Recorder drains and the database closes, because
 	// pollers write job state. Unfinished jobs resume at the next start.
 	jobMgr := jobs.NewManager(jobs.Options{
-		Router: rt, Store: db, Media: mediaStore, Tools: toolReg, Secrets: resolver, Config: cfgStore, Log: log, Sleep: jobSleep,
+		Router: rt, Store: db, Media: mediaStore, Tools: toolReg, Secrets: resolver, Config: cfgStore, Log: log, Sleep: jobSleep, OnUpdate: bridge.JobUpdated,
 	})
 	defer func() { _ = jobMgr.Close() }()
 	if err := jobMgr.Start(ctx); err != nil {
@@ -199,7 +207,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 			TokenSource: func() string { return *curToken.Load() }, Port: port, Store: cfgStore, Router: rt, Log: log,
 			Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer,
 			Media: mediaStore, Jobs: jobMgr, Config: cfgMgr, Probe: prober, Secrets: resolver,
-			StartedAt: startedAt, Mode: "daemon", Events: hub, Subscribers: hub.Subscribers,
+			StartedAt: startedAt, Mode: "daemon", Events: hub, Subscribers: hub.Subscribers, Monitor: monitor,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: streaming responses can be long.
@@ -231,6 +239,12 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		}
 	}()
 	defer func() { stopWatch(); wg.Wait() }()
+
+	// The first tick is the baseline: only changes after it are announced.
+	monitor.Tick()
+	wg.Add(2)
+	go func() { defer wg.Done(); bridge.Run(watchCtx) }()
+	go func() { defer wg.Done(); monitor.Run(watchCtx) }()
 
 	wg.Add(1)
 	go func() {

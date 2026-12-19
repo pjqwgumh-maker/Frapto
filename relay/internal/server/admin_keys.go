@@ -593,6 +593,7 @@ func (s *server) createKey(w http.ResponseWriter, r *http.Request) {
 				s.Tracker.ResetKey(health.KeyID(u.provider + "/" + e.str))
 			}
 		}
+		s.Monitor.Poke()
 	}
 	status := http.StatusCreated
 	if existed {
@@ -654,6 +655,7 @@ func (s *server) setDisabled(ctx context.Context, ref string, disabled bool) err
 	if s.Tracker != nil {
 		s.Tracker.SetDisabled(ref, disabled)
 	}
+	s.Monitor.Poke() // key.state_changed without waiting for the next poll
 	return nil
 }
 
@@ -738,5 +740,6 @@ func (s *server) enableKey(w http.ResponseWriter, r *http.Request) {
 			s.Tracker.ResetKey(health.KeyID(u.provider + "/" + e.str))
 		}
 	}
+	s.Monitor.Poke()
 	writeJSON(w, http.StatusOK, s.viewBounded(r.Context(), e))
 }

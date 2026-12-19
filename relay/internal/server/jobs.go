@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/jobs"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/media"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
 )
 
@@ -43,17 +44,21 @@ type jobJSON struct {
 }
 
 // jobJSON renders j for the API.
-func (s *server) jobJSON(j store.JobRecord) jobJSON {
+func (s *server) jobJSON(j store.JobRecord) jobJSON { return jobToJSON(s.Media, j) }
+
+// jobToJSON renders j for the API and for job.updated events: no upstream job
+// id, URL or key is ever part of it. m (may be nil) names the output's type.
+func jobToJSON(m *media.Store, j store.JobRecord) jobJSON {
 	out := jobJSON{
 		ID: j.ID, Kind: j.Kind, State: j.State, Progress: j.Progress, Target: j.Target,
 		CreatedAt: j.CreatedAt, UpdatedAt: j.UpdatedAt, EstCostUSD: j.EstCostUSD,
 	}
 	if j.State == "succeeded" && j.FileID != "" {
 		mt := "video/mp4"
-		if s.Media != nil {
-			if f, m, err := s.Media.Open(j.FileID); err == nil {
+		if m != nil {
+			if f, t, err := m.Open(j.FileID); err == nil {
 				_ = f.Close()
-				mt = m
+				mt = t
 			}
 		}
 		out.Result = &jobResult{URL: "/frapto/v1/files/" + j.FileID, MIME: mt}
