@@ -230,8 +230,10 @@ func (r *Router) runTool(ctx context.Context, tc toolCall) (*toolOutcome, error)
 	})
 	if err != nil {
 		var af *AllFailedError
-		if errors.As(err, &af) && allCostExcluded(af.Attempts) {
-			return nil, &CostRefusedError{Reason: cost.Reason(af.Attempts[0].Class), Attempts: af.Attempts}
+		if errors.As(err, &af) {
+			if why, ok := costRefusal(af.Attempts); ok {
+				return nil, &CostRefusedError{Reason: why, Attempts: af.Attempts}
+			}
 		}
 		return nil, err
 	}
@@ -241,18 +243,25 @@ func (r *Router) runTool(ctx context.Context, tc toolCall) (*toolOutcome, error)
 	}, nil
 }
 
-func allCostExcluded(as []Attempt) bool {
-	if len(as) == 0 {
-		return false
-	}
+// costRefusal reports whether the cost policy alone kept every target from
+// running, and why (the reason of the first excluded target). Targets that
+// were passed over for another reason that says nothing about cost (no
+// adapter, every key disabled) do not count against it; any other attempt
+// means a target was really tried or failed, so it is not a cost refusal.
+func costRefusal(as []Attempt) (cost.Reason, bool) {
+	var why cost.Reason
 	for _, a := range as {
 		switch a.Class {
 		case ClassCostCapExceeded, ClassDailyBudgetExceeded, ClassPriceUnknown:
+			if why == "" {
+				why = cost.Reason(a.Class)
+			}
+		case ClassNoAdapter, ClassKeyDisabled:
 		default:
-			return false
+			return "", false
 		}
 	}
-	return true
+	return why, why != ""
 }
 
 func wrap[T any](o *toolOutcome, v T) *ToolResult[T] {
@@ -460,10 +469,8 @@ func (r *Router) EstimateVideo(ctx context.Context, spec string, req tool.VideoR
 		// Every target that could run the job is excluded by the cost policy:
 		// refuse, whether or not other targets had no adapter. The reason is
 		// that of the first excluded target, as for a submit.
-		for _, a := range attempts {
-			if a.Class != ClassNoAdapter {
-				return nil, &CostRefusedError{Reason: cost.Reason(a.Class), Attempts: attempts}
-			}
+		if why, ok := costRefusal(attempts); ok {
+			return nil, &CostRefusedError{Reason: why, Attempts: attempts}
 		}
 	}
 	return out, nil

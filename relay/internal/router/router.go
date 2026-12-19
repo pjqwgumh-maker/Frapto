@@ -136,6 +136,16 @@ func (r *Router) Do(ctx context.Context, req ir.ChatRequest) (*Result, error) {
 	return res, nil
 }
 
+// refName is the Name of a key reference ("" for the keyless placeholder or a
+// reference that does not parse); never a value.
+func refName(ref string) string {
+	pr, err := secrets.ParseRef(ref)
+	if err != nil {
+		return ""
+	}
+	return pr.Name
+}
+
 func (r *Router) secret(ref string) (secrets.Secret, string, error) {
 	if ref == "" {
 		return secrets.Secret{}, "", nil

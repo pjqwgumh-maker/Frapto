@@ -96,6 +96,10 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		return err
 	}
 
+	if forceFile {
+		log.Warn("FRAPTO_SECRETS_BACKEND=file: keychain: keys are read from and stored in secrets.toml (plaintext, mode 0600); keys added with the CLI go to the OS keychain and are not visible to this relay")
+	}
+
 	lock, err := discovery.AcquireLock(o.Dirs.LockFile())
 	if err != nil {
 		return err
@@ -172,6 +176,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	}
 	syncer := catalog.NewSyncer(db, reg, resolver, cat, log)
 	syncer.UseRecorder(recorder)
+	syncer.Disabled = tracker.Disabled
 	var curToken atomic.Pointer[string]
 	curToken.Store(&token)
 	port := ln.Addr().(*net.TCPAddr).Port

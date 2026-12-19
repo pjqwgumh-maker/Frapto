@@ -9,6 +9,7 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/cost"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
 )
 
@@ -68,6 +69,14 @@ func (r *Router) tryLoop(ctx, dctx context.Context, spec loopSpec) (*loopOutcome
 	var attempts []Attempt
 	var last *chat.UpstreamError
 	failed := func() error { return &AllFailedError{Attempts: attempts, Last: last} }
+	// skip records a target or key that was passed over without an upstream
+	// call. A real upstream error that happened earlier stays the last one: the
+	// HTTP status mapping and a job's err_class depend on it.
+	skip := func(class chat.ErrClass, msg string) {
+		if last == nil {
+			last = &chat.UpstreamError{Class: class, Message: msg}
+		}
+	}
 
 targetLoop:
 	for i := 0; i < len(plan); i++ { // plan can grow: see "probe in flight" below
@@ -79,7 +88,7 @@ targetLoop:
 		pt := plan[i]
 		if !spec.hasAdapter(pt.provider.Type) {
 			r.log.Warn("no adapter for provider type", "target", pt.name, "type", pt.provider.Type)
-			last = &chat.UpstreamError{Class: ClassNoAdapter, Message: "no adapter for the provider type"}
+			skip(ClassNoAdapter, "no adapter for the provider type")
 			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassNoAdapter})
 			continue
 		}
@@ -87,16 +96,16 @@ targetLoop:
 			// Every key of the target is disabled by the operator. Nothing is
 			// called, resolved or reserved, and neither the tracker nor the
 			// breaker hears about it.
-			last = &chat.UpstreamError{Class: ClassKeyDisabled, Message: "every key of the target is disabled"}
+			skip(ClassKeyDisabled, "every key of the target is disabled")
 			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassKeyDisabled})
 			continue
 		}
 		var hold *cost.Reservation
 		if spec.admit != nil {
-			skip, h := spec.admit(dctx, pt)
-			if skip != "" {
-				last = &chat.UpstreamError{Class: skip, Message: "target excluded by cost policy"}
-				attempts = append(attempts, Attempt{Target: pt.name, Class: skip})
+			why, h := spec.admit(dctx, pt)
+			if why != "" {
+				skip(why, "target excluded by cost policy")
+				attempts = append(attempts, Attempt{Target: pt.name, Class: why})
 				continue
 			}
 			hold = h
@@ -128,17 +137,24 @@ targetLoop:
 		prov, err := chat.ResolveHeaders(r.res, pt.provider)
 		if err != nil {
 			r.log.Warn("cannot resolve header secret", "target", pt.name, "err", err)
-			last = &chat.UpstreamError{Class: ClassKeyUnavailable, Message: "a header secret could not be resolved"}
+			skip(ClassKeyUnavailable, "a header secret could not be resolved")
 			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassKeyUnavailable})
 			releaseProbe()
 			continue
 		}
 		ct := chat.Target{Provider: prov, Model: pt.model}
 		for _, ref := range pt.keys {
+			// The operator may have disabled the key since the plan was made
+			// (this request, or an earlier attempt of it, may be long).
+			if st, _ := r.tr.State(keyID(pt.provider.ID, ref)); st == health.StateDisabled {
+				skip(ClassKeyDisabled, "the key is disabled")
+				attempts = append(attempts, Attempt{Target: pt.name, KeyName: refName(ref), Class: ClassKeyDisabled})
+				continue
+			}
 			key, keyName, err := r.secret(ref)
 			if err != nil {
 				r.log.Warn("cannot resolve key", "target", pt.name, "key", keyName, "err", err)
-				last = &chat.UpstreamError{Class: ClassKeyUnavailable, Message: "the key could not be resolved"}
+				skip(ClassKeyUnavailable, "the key could not be resolved")
 				attempts = append(attempts, Attempt{Target: pt.name, KeyName: keyName, Class: ClassKeyUnavailable})
 				continue
 			}

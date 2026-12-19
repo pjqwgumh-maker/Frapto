@@ -12,6 +12,7 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/cost"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
 )
@@ -103,7 +104,7 @@ func TestAllKeysDisabledRecordsKeyDisabledAttempt(t *testing.T) {
 	require.Equal(t, []string{"b/m", "a/m", "c/m"}, targets(af.Attempts))
 	require.Equal(t, []chat.ErrClass{chat.ClassServer, ClassKeyDisabled, ClassKeyDisabled}, classes(af.Attempts))
 	require.NotNil(t, af.Last, "Last is always set")
-	require.Equal(t, ClassKeyDisabled, af.Last.Class)
+	require.Equal(t, chat.ClassServer, af.Last.Class, "a skipped target does not hide the real upstream error")
 	require.Equal(t, 0, e.fake.Calls("a"))
 	require.Equal(t, 0, e.fake.Calls("c"))
 	require.Equal(t, 1, e.fake.Calls("b"))
@@ -125,6 +126,7 @@ func TestAllKeysDisabledEverywhereStillReturnsAllFailed(t *testing.T) {
 	require.True(t, errors.As(err, &af))
 	require.Len(t, af.Attempts, 3)
 	require.NotNil(t, af.Last)
+	require.Equal(t, ClassKeyDisabled, af.Last.Class, "nothing else happened, so this is the last word")
 	require.Equal(t, 0, e.fake.Calls("a")+e.fake.Calls("b")+e.fake.Calls("c"))
 }
 
@@ -221,5 +223,103 @@ func TestEstimateVideoSkipsAllKeysDisabledTargets(t *testing.T) {
 	var af *AllFailedError
 	require.True(t, errors.As(err, &af))
 	require.Equal(t, []chat.ErrClass{ClassKeyDisabled, ClassKeyDisabled}, classes(af.Attempts))
+	require.Equal(t, 0, e.video.Submits("v1")+e.video.Submits("v2"))
+}
+
+// A real upstream error stays the last one when later targets are skipped:
+// the HTTP status mapping and a job's err_class depend on it.
+func TestSkippedTargetsDoNotOverwriteRealLastError(t *testing.T) {
+	e := newEnv(t, map[string][]string{"b": {"content_filter"}}, map[string][]string{"a": {"env:A1"}}, func(c *config.Config) {
+		c.Policy.OnContentFilter = "fallback"
+		c.Routes[0].Targets = []config.Target{{Model: "a/m"}, {Model: "b/m"}}
+	})
+	e.tr.SetDisabled("env:A1", true) // a goes last, after b
+	_, err := e.r.Do(context.Background(), req(""))
+	var af *AllFailedError
+	require.True(t, errors.As(err, &af))
+	require.Equal(t, []chat.ErrClass{chat.ClassContentFilter, ClassKeyDisabled}, classes(af.Attempts))
+	require.Equal(t, chat.ClassContentFilter, af.Last.Class)
+}
+
+func TestUnresolvableKeyDoesNotOverwriteRealLastError(t *testing.T) {
+	e := newEnv(t, map[string][]string{"a": {"500"}}, map[string][]string{"b": {"env:GONE"}}, func(c *config.Config) {
+		c.Routes[0].Targets = []config.Target{{Model: "a/m"}, {Model: "b/m"}}
+	})
+	e.r.res = &secrets.Resolver{Env: func(n string) string {
+		if n == "GONE" {
+			return ""
+		}
+		return "v"
+	}}
+	_, err := e.r.Do(context.Background(), req(""))
+	var af *AllFailedError
+	require.True(t, errors.As(err, &af))
+	require.Equal(t, []chat.ErrClass{chat.ClassServer, ClassKeyUnavailable}, classes(af.Attempts))
+	require.Equal(t, chat.ClassServer, af.Last.Class)
+}
+
+// A key disabled while a request is in flight is not used by that request's
+// remaining attempts: the state is checked again right before the key is used.
+func TestKeyDisabledDuringRequestIsNotUsedNext(t *testing.T) {
+	e := newEnv(t, map[string][]string{"a": {"429", "ok"}},
+		map[string][]string{"a": {"env:K1", "env:K2"}}, nil)
+	var mu sync.Mutex
+	seen := map[string]int{}
+	e.r.res = &secrets.Resolver{Env: func(n string) string {
+		mu.Lock()
+		seen[n]++
+		mu.Unlock()
+		if n == "K1" { // the operator disables K2 while the first attempt is under way
+			e.tr.SetDisabled("env:K2", true)
+		}
+		return "v"
+	}}
+	res, err := e.r.Do(context.Background(), req(""))
+	require.NoError(t, err)
+	require.Equal(t, "b/m", res.Target)
+	require.Equal(t, []string{"a/m", "a/m", "b/m"}, targets(res.Attempts))
+	require.Equal(t, []chat.ErrClass{chat.ClassRateLimited, ClassKeyDisabled, ""}, classes(res.Attempts))
+	require.Equal(t, "K2", res.Attempts[1].KeyName)
+	require.Zero(t, seen["K2"], "the key disabled mid-request is never resolved")
+	require.Equal(t, 1, e.fake.Calls("a"))
+}
+
+// Plan order: ready targets, then cooling ("forced") ones, then all-disabled ones.
+func TestPlanOrderCoolingBeforeAllDisabled(t *testing.T) {
+	e := newEnv(t, nil, map[string][]string{"a": {"env:A1"}, "b": {"env:B1"}}, nil)
+	e.tr.SetDisabled("env:A1", true)
+	e.tr.ReportFailure("b/env:B1", rateLimited())
+	sim, err := e.r.Simulate(e.cfg, "")
+	require.NoError(t, err)
+	require.Equal(t, []PlannedAttempt{
+		{Target: "c/m"},
+		{Target: "b/m", KeyName: "B1", Reason: ReasonNoAvailableKey},
+		{Target: "a/m", Reason: ReasonKeysDisabled},
+	}, sim)
+}
+
+// A cost-excluded target plus an all-disabled one is a cost refusal for both
+// the submit and the estimate: the disabled target says nothing about cost.
+func TestCostRefusalIgnoresAllDisabledTargets(t *testing.T) {
+	e := newToolEnv(t, nil, func(c *config.Config) {
+		for i := range c.Providers {
+			switch c.Providers[i].ID {
+			case "v1":
+				c.Providers[i].Keys = []string{"env:V1A"}
+			case "v2":
+				c.Providers[i].Keys = []string{"env:V2A"}
+			}
+		}
+	})
+	e.r.tr.SetDisabled("env:V1A", true)
+	const tinyCap = 0.0001
+	_, err := e.r.SubmitVideo(context.Background(), "", tool.VideoRequest{Prompt: "p", DurationSec: 5}, tinyCap)
+	var cr *CostRefusedError
+	require.True(t, errors.As(err, &cr), "submit: %v", err)
+	_, err = e.r.EstimateVideo(context.Background(), "", tool.VideoRequest{Prompt: "p", DurationSec: 5}, tinyCap)
+	var cr2 *CostRefusedError
+	require.True(t, errors.As(err, &cr2), "estimate: %v", err)
+	require.Equal(t, cr.Reason, cr2.Reason)
+	require.NotEqual(t, cost.Reason(ClassKeyDisabled), cr.Reason)
 	require.Equal(t, 0, e.video.Submits("v1")+e.video.Submits("v2"))
 }

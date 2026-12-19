@@ -32,6 +32,9 @@ type Syncer struct {
 	res *secrets.Resolver
 	cat *Catalog
 	log *slog.Logger
+	// Disabled, when set, reports whether the operator disabled the key with
+	// this secret reference. A disabled key is never used for a listing.
+	Disabled func(ref string) bool
 }
 
 // NewSyncer returns a Syncer that reads from st. Writes go to st directly
@@ -100,13 +103,16 @@ func (s *Syncer) SyncAll(ctx context.Context, c *config.Config) error {
 	return nil
 }
 
-// key returns the provider's first resolvable key, or an empty Secret for a
+// key returns the provider's first resolvable key that is not disabled, or an empty Secret for a
 // keyless provider.
 func (s *Syncer) key(p *config.Provider) (secrets.Secret, bool) {
 	if len(p.Keys) == 0 {
 		return secrets.Secret{}, true
 	}
 	for _, ref := range p.Keys {
+		if s.Disabled != nil && s.Disabled(ref) {
+			continue
+		}
 		pr, err := secrets.ParseRef(ref)
 		if err != nil {
 			continue

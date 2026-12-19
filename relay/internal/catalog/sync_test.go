@@ -2,11 +2,13 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -80,4 +82,62 @@ func TestSyncAllResolvesHeaderRefs(t *testing.T) {
 	require.NoError(t, s.SyncAll(context.Background(), c))
 	require.Equal(t, "resolved-GW_TOKEN", gotAuth)
 	require.Equal(t, "env:GW_TOKEN", c.Providers[0].Headers["Authorization"], "config snapshot must stay unchanged")
+}
+
+// syncUpstream serves /v1/models and records the Authorization header of each call.
+func syncUpstream(t *testing.T) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var auths []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auths = append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"x"}]}`))
+	}))
+	t.Cleanup(up.Close)
+	return up, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), auths...)
+	}
+}
+
+func TestSyncSkipsDisabledKeys(t *testing.T) {
+	up, calls := syncUpstream(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "relay.db"))
+	require.NoError(t, err)
+	defer func() { _ = st.Close() }()
+	c := &config.Config{Providers: []config.Provider{
+		{ID: "p", Type: "openai-compat", BaseURL: up.URL + "/v1", Keys: []string{"env:A", "env:B"}},
+	}}
+	c.ApplyDefaults()
+	res := &secrets.Resolver{Env: func(n string) string { return "val-" + n }}
+	s := NewSyncer(st, builtin.NewRegistry(c.Policy), res, Embedded(), slog.New(slog.DiscardHandler))
+	s.Disabled = func(ref string) bool { return ref == "env:A" }
+	require.NoError(t, s.SyncAll(context.Background(), c))
+	require.Equal(t, []string{"Bearer val-B"}, calls(), "the disabled key is never sent upstream")
+	ms, err := s.Models(context.Background())
+	require.NoError(t, err)
+	require.Len(t, ms, 1)
+}
+
+func TestSyncAllKeysDisabledMakesNoUpstreamCall(t *testing.T) {
+	up, calls := syncUpstream(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "relay.db"))
+	require.NoError(t, err)
+	defer func() { _ = st.Close() }()
+	c := &config.Config{Providers: []config.Provider{
+		{ID: "p", Type: "openai-compat", BaseURL: up.URL + "/v1", Keys: []string{"env:A", "env:B"}},
+	}}
+	c.ApplyDefaults()
+	res := &secrets.Resolver{Env: func(n string) string { return "val-" + n }}
+	var buf bytes.Buffer
+	s := NewSyncer(st, builtin.NewRegistry(c.Policy), res, Embedded(), slog.New(slog.NewTextHandler(&buf, nil)))
+	s.Disabled = func(string) bool { return true }
+	require.NoError(t, s.SyncAll(context.Background(), c))
+	require.Empty(t, calls())
+	require.Contains(t, buf.String(), "model sync skipped: no usable key")
+	require.NotContains(t, buf.String(), "val-")
 }

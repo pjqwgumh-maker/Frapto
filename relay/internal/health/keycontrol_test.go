@@ -153,3 +153,34 @@ func TestTrackerDisabledMatchesFileRefsAndNeverKeyless(t *testing.T) {
 	require.False(t, tr.Disabled(""))
 	require.True(t, tr.Available(KeyID("keyless/")), "a keyless provider is never disabled")
 }
+
+// Disabled wins the state, but the cooldown that is still running stays visible.
+func TestTrackerDetailKeepsCooldownOfDisabledKey(t *testing.T) {
+	tr, c := newTestTracker()
+	k := KeyID("p/keychain:k")
+	tr.ReportFailure(k, rl(""))
+	tr.SetDisabled("keychain:k", true)
+	d := tr.Detail(k)
+	require.Equal(t, StateDisabled, d.State)
+	require.Equal(t, c.t.Add(30*time.Second), d.Until)
+	require.Equal(t, 1, d.Failures)
+	st, until := tr.State(k)
+	require.Equal(t, StateDisabled, st)
+	require.True(t, until.IsZero(), "State itself reports no end time for a disabled key")
+
+	c.t = c.t.Add(time.Minute) // cooldown over
+	require.True(t, tr.Detail(k).Until.IsZero())
+}
+
+func TestTrackerLastClassForQuotaAndTimeout(t *testing.T) {
+	tr, _ := newTestTracker()
+	q, to := KeyID("p/keychain:q"), KeyID("p/keychain:t")
+	tr.ReportFailure(q, &chat.UpstreamError{Class: chat.ClassQuotaExhausted, Status: 429})
+	tr.ReportFailure(to, &chat.UpstreamError{Class: chat.ClassTimeout})
+	require.Equal(t, chat.ClassQuotaExhausted, tr.Detail(q).LastClass)
+	require.Equal(t, StateCooling, tr.Detail(q).State)
+	require.Zero(t, tr.Detail(q).Failures, "quota is not counted as a rate-limit failure")
+	require.Equal(t, chat.ClassTimeout, tr.Detail(to).LastClass)
+	require.Equal(t, StateOK, tr.Detail(to).State, "a timeout does not cool the key")
+	require.False(t, tr.Detail(to).LastAt.IsZero())
+}
