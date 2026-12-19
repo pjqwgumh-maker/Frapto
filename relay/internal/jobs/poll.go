@@ -60,7 +60,6 @@ func (m *Manager) poll(ctx context.Context, j store.JobRecord) {
 			done, authFail := m.pollOnce(ctx, &j, ct, key, ad)
 			if authFail != nil {
 				// Refresh the key once and poll again right away.
-				haveKey = false
 				ps := m.pollTarget(j)
 				if ps.why == reasonProviderGone {
 					m.finish(j, failure(ClassProviderGone, messageProviderGone))
