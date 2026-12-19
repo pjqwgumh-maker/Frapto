@@ -118,6 +118,15 @@ func (s *Subscription) Reason() string {
 	return s.reason
 }
 
+// Ended reports that the hub ended the subscription (dropped, CloseAll or
+// Close). Events still buffered on C then belong to a connection that must
+// not be served any more.
+func (s *Subscription) Ended() bool {
+	s.h.mu.Lock()
+	defer s.h.mu.Unlock()
+	return s.closed
+}
+
 // StartSeq is the sequence number of the last event published before the
 // subscription began; every event on C is newer.
 func (s *Subscription) StartSeq() uint64 { return s.startSeq }

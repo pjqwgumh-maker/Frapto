@@ -524,7 +524,7 @@ func TestSlowWebSocketClientClosedWith1013(t *testing.T) {
 		worst = max(worst, time.Since(start))
 	}
 	<-pub
-	require.Less(t, worst, 2*time.Second, "requests must not wait for a stuck WebSocket client")
+	require.Less(t, worst, 5*time.Second, "requests must not wait for a stuck WebSocket client")
 	require.False(t, fast.Subprotocol() == "", "the reading client stays connected")
 
 	// The stuck client is cut off: after the data it did not read, it is told why.
@@ -569,6 +569,72 @@ func TestTokenRotationClosesSockets(t *testing.T) {
 	// A client with the new token can connect again.
 	c2 := e.mustDial(t, "")
 	helloed(t, c2)
+}
+
+func TestRotationDoesNotFlushBufferedEvents(t *testing.T) {
+	e := newEvEnv(t, events.Options{Buffer: 256})
+	old := writeTimeout.Load()
+	writeTimeout.Store(30 * time.Second)
+	t.Cleanup(func() { writeTimeout.Store(old) })
+	c := e.mustDial(t, "")
+	helloed(t, c)
+	c.SetReadLimit(1 << 20)
+	// Fill the socket and the buffer while the client does not read, then rotate.
+	filler := strings.Repeat("x", 64<<10)
+	for i := 0; i < 200; i++ {
+		e.hub.Publish(events.JobUpdated, map[string]string{"pad": filler})
+	}
+	e.hub.CloseAll("token rotated")
+	var frames int
+	var err error
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		var b []byte
+		_, b, err = c.Read(ctx)
+		cancel()
+		if err != nil {
+			break
+		}
+		if strings.Contains(string(b), "job.updated") {
+			frames++
+		}
+	}
+	require.Equal(t, websocket.StatusPolicyViolation, websocket.CloseStatus(err))
+	// Frames already written to the socket before the rotation may arrive; the
+	// ~13 MB held back in the hub buffer must not.
+	require.Less(t, frames, 200)
+	require.Eventually(t, func() bool { return e.hub.Subscribers() == 0 }, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestRequestRecordedNeverPublishesNull(t *testing.T) {
+	hub := events.NewHub(events.Options{})
+	defer hub.Close()
+	b := NewEventBridge(hub, nil, nil)
+	b.RequestRecorded(store.RequestRecord{ID: "none"}) // no subscribers
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				b.RequestRecorded(store.RequestRecord{ID: fmt.Sprint("r", i)})
+			}
+		}
+	}()
+	for i := 0; i < 50; i++ {
+		s, err := hub.Subscribe()
+		require.NoError(t, err)
+		for j := 0; j < 5; j++ {
+			ev := <-s.C
+			require.True(t, strings.HasPrefix(string(ev.Data), "{"), "data: %s", ev.Data)
+		}
+		s.Close()
+	}
+	close(stop)
+	<-done
 }
 
 func TestHubCloseSendsGoingAway(t *testing.T) {

@@ -33,10 +33,6 @@ func NewEventBridge(h *events.Hub, m *media.Store, log *slog.Logger) *EventBridg
 // RequestRecorded announces a request whose row is stored (it is the
 // Recorder's observer): request.completed with the same JSON as /logs/{id}.
 func (b *EventBridge) RequestRecorded(rec store.RequestRecord) {
-	if b.hub.Subscribers() == 0 {
-		b.hub.Publish(events.RequestCompleted, nil) // keeps the numbering; builds nothing
-		return
-	}
 	b.hub.Publish(events.RequestCompleted, RequestJSONOf(rec))
 }
 

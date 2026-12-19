@@ -173,7 +173,7 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case ev, open := <-sub.C:
-			if !open || sub.Dropped() {
+			if !open || sub.Ended() {
 				closeEvents(conn, sub)
 				return
 			}
