@@ -58,3 +58,15 @@ func TestListUnfinishedJobsPages(t *testing.T) {
 	}
 	require.Equal(t, []string{"job_00", "job_01", "job_02", "job_04", "job_05", "job_06"}, got)
 }
+
+func TestCountUnfinishedJobs(t *testing.T) {
+	s := openTemp(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for i, st := range []string{"queued", "running", "succeeded", "failed", "canceled"} {
+		require.NoError(t, s.PutJob(ctx, job(fmt.Sprintf("job_%d", i), st, now)))
+	}
+	n, err := s.CountUnfinishedJobs(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 2, n)
+}

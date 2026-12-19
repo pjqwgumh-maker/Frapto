@@ -12,10 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
-	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
-	"github.com/pjqwgumh-maker/frapto/relay/internal/version"
 )
 
 const (
@@ -44,54 +41,6 @@ func notAvailable(w http.ResponseWriter, what string) {
 
 func badQuery(w http.ResponseWriter, msg string) {
 	writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: msg})
-}
-
-type keyHealth struct {
-	State string     `json:"state"`
-	Until *time.Time `json:"until,omitempty"`
-}
-
-// deepHealth reports circuit state per target and health per key. Keys are
-// named "<provider>/<key name>"; values and references are never included.
-func (s *server) deepHealth(w http.ResponseWriter, _ *http.Request) {
-	if s.Tracker == nil {
-		notAvailable(w, "health tracking")
-		return
-	}
-	c := s.Store.Current()
-	targets := map[string]string{}
-	for _, rt := range c.Routes {
-		for _, t := range rt.Targets {
-			targets[t.Model] = string(health.BreakerClosed)
-		}
-	}
-	if s.Breaker != nil {
-		for t := range targets {
-			targets[t] = string(s.Breaker.State(t))
-		}
-		for t := range s.Breaker.Snapshot() {
-			targets[t] = string(s.Breaker.State(t))
-		}
-	}
-	keys := map[string]keyHealth{}
-	for _, p := range c.Providers {
-		for _, ref := range p.Keys {
-			pr, err := secrets.ParseRef(ref)
-			if err != nil {
-				continue
-			}
-			st, until := s.Tracker.State(health.KeyID(p.ID + "/" + ref))
-			kh := keyHealth{State: string(st)}
-			if !until.IsZero() {
-				u := until.UTC()
-				kh.Until = &u
-			}
-			keys[p.ID+"/"+pr.Name] = kh
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "ok", "version": version.Version, "targets": targets, "keys": keys,
-	})
 }
 
 // maxSinceDays bounds "<N>d" so that N days cannot overflow a Duration.

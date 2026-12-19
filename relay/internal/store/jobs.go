@@ -159,6 +159,13 @@ func (s *Store) ListUnfinishedJobs(ctx context.Context, afterID string, limit in
 	return out, rows.Err()
 }
 
+// CountUnfinishedJobs returns how many jobs are queued or running.
+func (s *Store) CountUnfinishedJobs(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')`).Scan(&n)
+	return n, err
+}
+
 // PruneJobs deletes finished jobs (succeeded, failed, canceled) created more
 // than keep ago and returns the file ids of their results so the caller can
 // remove the files. A queued or running job is never deleted, however old: it

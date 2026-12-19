@@ -76,6 +76,9 @@ type Options struct {
 	// for the status the admin API reports.
 	StartedAt time.Time
 	Mode      string
+	// Subscribers reports how many event-stream clients are connected, for
+	// the deep health; nil means none.
+	Subscribers func() int
 }
 
 // SecretStore is the key storage the /keys endpoints use (secrets.Resolver
