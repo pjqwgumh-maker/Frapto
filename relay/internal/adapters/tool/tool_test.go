@@ -181,3 +181,73 @@ func TestLimitDownloadErrorsPastCap(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, b, 10)
 }
+
+func TestDoBytesReturnsBodyAndHeader(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Finish-Reason", "SUCCESS")
+		_, _ = w.Write([]byte("PNGDATA"))
+	}))
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	body, hdr, err := DoBytes(context.Background(), srv.Client(), req, secrets.Secret{}, 100, nil)
+	require.NoError(t, err)
+	require.Equal(t, "PNGDATA", string(body))
+	require.Equal(t, "SUCCESS", hdr.Get("Finish-Reason"))
+}
+
+func TestDoBytesRejectsOverCapBody(t *testing.T) {
+	for _, chunked := range []bool{false, true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if chunked {
+				w.(http.Flusher).Flush() // no Content-Length
+			}
+			_, _ = w.Write([]byte(strings.Repeat("x", 101)))
+		}))
+		req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+		body, _, err := DoBytes(context.Background(), srv.Client(), req, secrets.Secret{}, 100, nil)
+		srv.Close()
+		require.Nil(t, body)
+		var ue *chat.UpstreamError
+		require.ErrorAs(t, err, &ue)
+		require.Equal(t, chat.ClassServer, ue.Class)
+		require.Equal(t, ErrTooLarge.Error(), ue.Message)
+	}
+}
+
+func TestDoBytesAcceptsExactCap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("x", 100)))
+	}))
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	body, _, err := DoBytes(context.Background(), srv.Client(), req, secrets.Secret{}, 100, nil)
+	require.NoError(t, err)
+	require.Len(t, body, 100)
+}
+
+func TestDoBytesErrorsAreClassifiedAndScrubbed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("sk-abc123 bad"))
+	}))
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	_, _, err := DoBytes(context.Background(), srv.Client(), req, secrets.Secret{Value: "sk-abc123"}, 100,
+		func(_ *http.Response, b []byte) *chat.UpstreamError {
+			return &chat.UpstreamError{Class: chat.ClassContentFilter, Message: string(b)}
+		})
+	var ue *chat.UpstreamError
+	require.ErrorAs(t, err, &ue)
+	require.Equal(t, chat.ClassContentFilter, ue.Class)
+	require.Equal(t, 403, ue.Status)
+	require.NotContains(t, ue.Message, "sk-abc123")
+}
+
+func TestDoBytesCtxCancelIsCtxError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { cancel(); <-r.Context().Done() }))
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	_, _, err := DoBytes(ctx, srv.Client(), req, secrets.Secret{}, 100, nil)
+	require.ErrorIs(t, err, context.Canceled)
+}

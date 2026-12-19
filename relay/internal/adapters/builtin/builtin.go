@@ -11,6 +11,10 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat/openaicompat"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool"
 	toolfake "github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/fake"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/image/bfl"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/image/imagen"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/image/openai"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/image/stability"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/search/brave"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/search/serper"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/search/tavily"
@@ -36,6 +40,10 @@ func NewToolRegistry(p config.Policy) *tool.Registry {
 	r.RegisterSearch(brave.ProviderType, brave.New(p))
 	r.RegisterSearch(serper.ProviderType, serper.New(p))
 	r.RegisterImage(toolfake.ProviderType, toolfake.NewImage())
+	r.RegisterImage(openai.ProviderType, openai.New(p))
+	r.RegisterImage(bfl.ProviderType, bfl.New(p))
+	r.RegisterImage(stability.ProviderType, stability.New(p))
+	r.RegisterImage(imagen.ProviderType, imagen.New(p))
 	r.RegisterVideo(toolfake.ProviderType, toolfake.NewVideo())
 	return r
 }

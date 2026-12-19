@@ -159,6 +159,9 @@ func (c *capReader) Read(p []byte) (int, error) {
 
 func (c *capReader) Close() error { return c.rc.Close() }
 
+// MaxImageBytes caps one generated image, decoded or downloaded (32 MiB).
+const MaxImageBytes = 32 << 20
+
 // DoJSON sends req and decodes a 2xx JSON body (at most MaxResponseBytes)
 // into out (nil skips decoding). A non-2xx response becomes a
 // *chat.UpstreamError from classify, which sees at most MaxErrorBodyBytes of
@@ -167,36 +170,74 @@ func (c *capReader) Close() error { return c.rc.Close() }
 // Scrub with key, and errors never contain the request URL. A cancelled or expired
 // ctx is returned as ctx.Err() so that it is not counted as an upstream failure.
 func DoJSON(ctx context.Context, c *http.Client, req *http.Request, key secrets.Secret, out any, classify func(*http.Response, []byte) *chat.UpstreamError) error {
+	body, _, status, tooLarge, err := doBody(ctx, c, req, key, MaxResponseBytes, classify)
+	if err != nil {
+		return err
+	}
+	if tooLarge {
+		return &chat.UpstreamError{Class: chat.ClassServer, Status: status, Message: ErrTooLarge.Error()}
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return &chat.UpstreamError{Class: chat.ClassServer, Status: status, Message: "invalid upstream response"}
+	}
+	return nil
+}
+
+// DoBytes is DoJSON for a binary body: it returns the 2xx body and its
+// headers. A body longer than limit bytes (checked from Content-Length first,
+// then while reading) is rejected with a fixed ErrTooLarge message, never
+// truncated. Errors are classified and scrubbed exactly as in DoJSON.
+func DoBytes(ctx context.Context, c *http.Client, req *http.Request, key secrets.Secret, limit int64, classify func(*http.Response, []byte) *chat.UpstreamError) ([]byte, http.Header, error) {
+	body, hdr, status, tooLarge, err := doBody(ctx, c, req, key, limit, classify)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tooLarge {
+		return nil, nil, &chat.UpstreamError{Class: chat.ClassServer, Status: status, Message: ErrTooLarge.Error()}
+	}
+	return body, hdr, nil
+}
+
+// doBody sends req and returns a 2xx body of at most okLimit bytes (tooLarge
+// reports a longer one). Non-2xx responses and transport failures come back as
+// the errors documented on DoJSON.
+func doBody(ctx context.Context, c *http.Client, req *http.Request, key secrets.Secret, okLimit int64, classify func(*http.Response, []byte) *chat.UpstreamError) (body []byte, hdr http.Header, status int, tooLarge bool, err error) {
 	resp, err := c.Do(req.WithContext(ctx))
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+			return nil, nil, 0, false, ctxErr
 		}
 		var oe *net.OpError
 		if errors.As(err, &oe) && oe.Op == "dial" {
 			// Never connected: the provider certainly did not see the request.
-			return &chat.UpstreamError{Class: chat.ClassServer, NotSent: true, Message: "upstream connection failed"}
+			return nil, nil, 0, false, &chat.UpstreamError{Class: chat.ClassServer, NotSent: true, Message: "upstream connection failed"}
 		}
 		var ne interface{ Timeout() bool }
 		if errors.As(err, &ne) && ne.Timeout() {
-			return &chat.UpstreamError{Class: chat.ClassTimeout, Message: "upstream request timed out"}
+			return nil, nil, 0, false, &chat.UpstreamError{Class: chat.ClassTimeout, Message: "upstream request timed out"}
 		}
-		return &chat.UpstreamError{Class: chat.ClassServer, Message: "upstream request failed"}
+		return nil, nil, 0, false, &chat.UpstreamError{Class: chat.ClassServer, Message: "upstream request failed"}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	ok := resp.StatusCode >= 200 && resp.StatusCode <= 299
 	limit := int64(MaxErrorBodyBytes)
 	if ok {
-		limit = MaxResponseBytes
+		limit = okLimit
+		if resp.ContentLength > limit {
+			return nil, resp.Header, resp.StatusCode, true, nil
+		}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	body, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+			return nil, nil, 0, false, ctxErr
 		}
-		return &chat.UpstreamError{Class: chat.ClassServer, Status: resp.StatusCode, Message: "reading upstream response failed"}
+		return nil, nil, 0, false, &chat.UpstreamError{Class: chat.ClassServer, Status: resp.StatusCode, Message: "reading upstream response failed"}
 	}
-	tooLarge := int64(len(body)) > limit
+	tooLarge = int64(len(body)) > limit
 	if tooLarge {
 		body = body[:limit]
 	}
@@ -214,18 +255,9 @@ func DoJSON(ctx context.Context, c *http.Client, req *http.Request, key secrets.
 		if ue.RetryAfter == "" {
 			ue.RetryAfter = resp.Header.Get("Retry-After")
 		}
-		return ScrubErr(ue, key)
+		return nil, nil, resp.StatusCode, false, ScrubErr(ue, key)
 	}
-	if tooLarge {
-		return &chat.UpstreamError{Class: chat.ClassServer, Status: resp.StatusCode, Message: ErrTooLarge.Error()}
-	}
-	if out == nil {
-		return nil
-	}
-	if err := json.Unmarshal(body, out); err != nil {
-		return &chat.UpstreamError{Class: chat.ClassServer, Status: resp.StatusCode, Message: "invalid upstream response"}
-	}
-	return nil
+	return body, resp.Header, resp.StatusCode, tooLarge, nil
 }
 
 func classifyStatus(status int) *chat.UpstreamError {

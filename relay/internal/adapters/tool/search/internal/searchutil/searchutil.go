@@ -8,11 +8,11 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
-	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool/internal/errbody"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 )
 
@@ -84,84 +84,10 @@ func DecodeItems[T any](raws []json.RawMessage) []T {
 	return out
 }
 
-// errorTextKeys are the JSON keys whose string values describe an error.
-var errorTextKeys = map[string]bool{"code": true, "message": true, "error": true, "detail": true, "msg": true, "description": true}
-
-// errorStrings returns the values of the code/message-like string fields of a
-// JSON error body, skipping "meta" objects (which carry plan numbers such as
-// quota_limit and say nothing about why the request failed). Non-JSON bodies
-// yield nothing.
-func errorStrings(body []byte) []string {
-	var v any
-	if json.Unmarshal(body, &v) != nil {
-		return nil
-	}
-	var out []string
-	var walk func(v any, key string)
-	walk = func(v any, key string) {
-		switch t := v.(type) {
-		case map[string]any:
-			for k, val := range t {
-				lk := strings.ToLower(k)
-				if lk == "meta" {
-					continue
-				}
-				walk(val, lk)
-			}
-		case []any:
-			for _, e := range t {
-				walk(e, key)
-			}
-		case string:
-			if errorTextKeys[key] {
-				out = append(out, t)
-			}
-		}
-	}
-	walk(v, "")
-	return out
-}
-
-// quotaPhrases are unambiguous signs of exhausted credits or quota.
-var quotaPhrases = []string{"not enough credits", "insufficient credits", "out of credits", "credits exhausted", "insufficient_quota", "quota exhausted", "quota exceeded"}
-
-// rateWords mark a message as a transient rate limit even if it mentions quota.
-var rateWords = []string{"rate limit", "per second", "per minute", "too many requests"}
-
 // IsQuotaBody reports whether an error body says the plan or credits ran out.
-// Only the code/message-like string fields of a JSON body are inspected, and
-// anything ambiguous is not quota (a wrong "quota" verdict parks the key until
-// UTC midnight). Brave codes QUOTA_LIMITED and RATE_LIMITED are authoritative.
-func IsQuotaBody(body []byte) bool {
-	strs := errorStrings(body)
-	for _, s := range strs {
-		switch strings.ToUpper(strings.TrimSpace(s)) {
-		case "QUOTA_LIMITED":
-			return true
-		case "RATE_LIMITED":
-			return false
-		}
-	}
-	for _, s := range strs {
-		m := strings.ToLower(s)
-		rate := false
-		for _, w := range rateWords {
-			if strings.Contains(m, w) {
-				rate = true
-				break
-			}
-		}
-		if rate {
-			continue
-		}
-		for _, p := range quotaPhrases {
-			if strings.Contains(m, p) {
-				return true
-			}
-		}
-	}
-	return false
-}
+// See errbody.IsQuotaBody: only code/message-like JSON string fields count and
+// anything ambiguous is not quota.
+func IsQuotaBody(body []byte) bool { return errbody.IsQuotaBody(body) }
 
 // Classify maps a non-2xx status and body to an UpstreamError using the shared
 // classes. quotaStatuses lists provider-specific statuses that always mean the

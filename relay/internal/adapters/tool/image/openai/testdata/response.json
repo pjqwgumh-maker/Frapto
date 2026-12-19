@@ -1,0 +1,11 @@
+{
+ "created": 1700000000,
+ "data": [
+  {
+   "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+  }
+ ],
+ "usage": {
+  "total_tokens": 100
+ }
+}
