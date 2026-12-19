@@ -23,8 +23,10 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/builtin"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/catalog"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/cost"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/discovery"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/health"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/media"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/paths"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
@@ -111,13 +113,19 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	cat := catalog.Embedded()
 	rt := router.New(cfgStore, reg, resolver, tracker, log, breaker)
 	rt.SetCatalog(cat)
+	mediaStore, err := media.Open(filepath.Join(o.Dirs.Data, "media"))
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	rt.SetTools(builtin.NewToolRegistry(cfg.Policy), cost.NewLedger(db, nil))
 	syncer := catalog.NewSyncer(db, reg, resolver, cat, log)
 	syncer.UseRecorder(recorder)
 	var curToken atomic.Pointer[string]
 	curToken.Store(&token)
 	port := ln.Addr().(*net.TCPAddr).Port
 	srv := &http.Server{
-		Handler:           server.New(server.Options{TokenSource: func() string { return *curToken.Load() }, Port: port, Store: cfgStore, Router: rt, Log: log, Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer}),
+		Handler:           server.New(server.Options{TokenSource: func() string { return *curToken.Load() }, Port: port, Store: cfgStore, Router: rt, Log: log, Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer, Media: mediaStore}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: streaming responses can be long.
 	}

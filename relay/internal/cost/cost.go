@@ -251,6 +251,16 @@ type Reservation struct {
 	done     bool
 }
 
+// Held is the amount (safety margin included) this reservation holds; it is
+// what a caller commits when the request's actual cost is only estimated.
+// A nil Reservation holds nothing.
+func (r *Reservation) Held() float64 {
+	if r == nil {
+		return 0
+	}
+	return r.held
+}
+
 // settle marks the reservation done; it reports whether this call did it.
 func (r *Reservation) settle() bool {
 	if r.done {

@@ -102,7 +102,9 @@ func (s *server) record(rec store.RequestRecord) {
 	if s.Recorder == nil {
 		return
 	}
-	rec.CostUSD = s.cost(rec)
+	if !rec.Tool { // tool requests arrive priced by their ledger reservation
+		rec.CostUSD = s.cost(rec)
+	}
 	s.Recorder.Record(rec)
 }
 

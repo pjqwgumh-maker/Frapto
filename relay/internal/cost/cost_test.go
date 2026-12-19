@@ -459,3 +459,13 @@ func TestReserveRefusesOverflowingTotal(t *testing.T) {
 	require.Zero(t, l.total)
 	l.mu.Unlock()
 }
+
+func TestReservationHeld(t *testing.T) {
+	l := NewLedger(newSpend(), nil)
+	r, reason := l.Reserve(context.Background(), config.Policy{}, config.Target{}, "a", "m", est(0.6), 0)
+	require.Equal(t, ReasonNone, reason)
+	require.InDelta(t, 0.6, r.Held(), 1e-12)
+	var nilRes *Reservation
+	require.Zero(t, nilRes.Held())
+	r.Release()
+}

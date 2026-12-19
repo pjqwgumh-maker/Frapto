@@ -276,7 +276,7 @@ func (r *Router) Image(ctx context.Context, spec string, req tool.ImageRequest, 
 		category:   "image",
 		spec:       spec,
 		reqCap:     reqCap,
-		maxWait:    imageDeadline,
+		maxWait:    r.imageWait(),
 		hasAdapter: func(reg *tool.Registry, typ string) bool { _, ok := reg.Image(typ); return ok },
 		call: func(reg *tool.Registry) func(context.Context, chat.Target, secrets.Secret) error {
 			return func(ctx context.Context, ct chat.Target, key secrets.Secret) error {
@@ -304,6 +304,14 @@ func (r *Router) Image(ctx context.Context, spec string, req tool.ImageRequest, 
 		return nil, err
 	}
 	return wrap(o, v), nil
+}
+
+// imageWait is [policy] image_wait, falling back to the 120 s of spec §5.1.
+func (r *Router) imageWait() time.Duration {
+	if d := r.store.Current().Policy.ImageWait.Duration; d > 0 {
+		return d
+	}
+	return imageDeadline
 }
 
 // SubmitVideo submits a video job to the targets of spec and returns the
