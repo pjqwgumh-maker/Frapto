@@ -168,6 +168,7 @@ func (s *server) deleteRoute(w http.ResponseWriter, r *http.Request) {
 		for i := range doc.Routes {
 			if doc.Routes[i].Name == name {
 				at = i
+				break
 			}
 		}
 		if at < 0 {

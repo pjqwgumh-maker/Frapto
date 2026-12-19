@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -297,4 +298,103 @@ func TestRouteEndpointsNotAvailableWithoutManager(t *testing.T) {
 		resp, raw := e.walkReq(t, w, testToken)
 		require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, "%s %s: %s", w.method, w.path, raw)
 	}
+}
+
+// A hand-written file can hold route names the API would not create. They are
+// listed, and reachable through escaped path segments.
+func TestLegacyRouteNamesViaEscapedPaths(t *testing.T) {
+	doc := baseTOML + `
+[[routes]]
+name = "a b"
+targets = [{ model = "a/m" }]
+
+[[routes]]
+name = "a:simulate"
+targets = [{ model = "a/m" }]
+
+[[routes]]
+name = "a/b"
+targets = [{ model = "a/m" }]
+`
+	for _, c := range []struct{ name, esc string }{
+		{"a b", "a%20b"}, {"a:simulate", "a%3Asimulate"}, {"a/b", "a%2Fb"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newCfgEnv(t, doc)
+			resp, raw := e.call(t, http.MethodGet, "/admin/v1/routes/"+c.esc, "", nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+			require.Equal(t, c.name, decodeRouteResp(t, raw).Route["name"])
+
+			// unchanged legacy name passes the strict naming rule
+			body := mustJSON(t, map[string]any{"name": c.name, "targets": []map[string]string{{"model": "a/m"}, {"model": "a/m"}}})
+			resp, raw = e.call(t, http.MethodPut, "/admin/v1/routes/"+c.esc, body, jsonCT)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+			require.Equal(t, c.name, decodeRouteResp(t, raw).Route["name"])
+			require.Len(t, decodeRouteResp(t, raw).Route["targets"], 2)
+
+			resp, raw = e.call(t, http.MethodDelete, "/admin/v1/routes/"+c.esc, "", nil)
+			require.Equal(t, http.StatusNoContent, resp.StatusCode, string(raw))
+			_, ok := e.store.Current().Route(c.name)
+			require.False(t, ok)
+		})
+	}
+}
+
+func TestDeleteRouteInUseByOtherDefaults(t *testing.T) {
+	doc := routesDoc + `
+[[providers]]
+id = "im"
+type = "fake"
+category = "image"
+
+[[providers]]
+id = "vd"
+type = "fake"
+category = "video"
+
+[[routes]]
+name = "web"
+category = "search"
+targets = [{ provider = "tv" }]
+
+[[routes]]
+name = "pics"
+category = "image"
+targets = [{ provider = "im" }]
+
+[[routes]]
+name = "clips"
+category = "video"
+targets = [{ provider = "vd" }]
+`
+	doc = replaceDefaults(doc, "search = \"web\"\nimage = \"pics\"\nvideo = \"clips\"\n")
+	for name, key := range map[string]string{"web": "search", "pics": "image", "clips": "video"} {
+		e := newCfgEnv(t, doc)
+		resp, raw := e.call(t, http.MethodDelete, "/admin/v1/routes/"+name, "", nil)
+		require.Equal(t, http.StatusConflict, resp.StatusCode, "%s: %s", name, raw)
+		var body struct {
+			Error struct {
+				References map[string][]string `json:"references"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &body))
+		require.Equal(t, []string{key}, body.Error.References["defaults"], name)
+	}
+}
+
+// replaceDefaults appends keys to the [defaults] table of doc (which ends in it).
+func replaceDefaults(doc, extra string) string {
+	i := strings.Index(doc, "[defaults]\nchat = \"fast\"\n")
+	return doc[:i] + "[defaults]\nchat = \"fast\"\n" + extra + doc[i+len("[defaults]\nchat = \"fast\"\n"):]
+}
+
+func TestNonChatRouteMaxDailyUSDDoesNotWarn(t *testing.T) {
+	e := newCfgEnv(t, routesDoc)
+	resp, raw := e.call(t, http.MethodPost, "/admin/v1/routes",
+		`{"name":"web","category":"search","targets":[{"provider":"tv","max_daily_usd":5}]}`, jsonCT)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(raw))
+	for _, w := range decodeRouteResp(t, raw).Warnings {
+		require.NotEqual(t, config.ChatDailyCapWarning, w.Message)
+	}
+	require.Contains(t, string(e.disk(t)), "max_daily_usd")
 }
