@@ -128,6 +128,11 @@ func secretShaped(s string) bool {
 	return false
 }
 
+// SecretShapedName reports whether a name or identifier looks like a credential
+// (the rule new provider ids, route names and header names are held to). The
+// key API holds the names of stored keys to it.
+func SecretShapedName(s string) bool { return secretShaped(s) }
+
 // hasUserinfo reports whether a URL carries user[:password]@ credentials.
 func hasUserinfo(u string) bool { return userinfoURL.MatchString(u) }
 

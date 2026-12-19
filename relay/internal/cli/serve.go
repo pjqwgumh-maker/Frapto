@@ -177,6 +177,10 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 	syncer := catalog.NewSyncer(db, reg, resolver, cat, log)
 	syncer.UseRecorder(recorder)
 	syncer.Disabled = tracker.Disabled
+	// Provider-wide probes (the :test endpoint of a provider) skip the keys the
+	// operator disabled, as requests do.
+	prober := probe.NewProber(reg, resolver)
+	prober.Disabled = tracker.Disabled
 	var curToken atomic.Pointer[string]
 	curToken.Store(&token)
 	port := ln.Addr().(*net.TCPAddr).Port
@@ -185,7 +189,7 @@ func RunServe(ctx context.Context, o ServeOptions) error {
 		Handler: server.New(server.Options{
 			TokenSource: func() string { return *curToken.Load() }, Port: port, Store: cfgStore, Router: rt, Log: log,
 			Recorder: recorder, Models: syncer, Catalog: cat, DB: db, Tracker: tracker, Breaker: breaker, Syncer: syncer,
-			Media: mediaStore, Jobs: jobMgr, Config: cfgMgr, Probe: probe.NewProber(reg, resolver), Secrets: resolver,
+			Media: mediaStore, Jobs: jobMgr, Config: cfgMgr, Probe: prober, Secrets: resolver,
 			StartedAt: startedAt, Mode: "daemon",
 		}),
 		ReadHeaderTimeout: 10 * time.Second,

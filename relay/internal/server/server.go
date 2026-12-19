@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -70,11 +71,22 @@ type Options struct {
 	// answers 503 not_available). Secrets resolves key references to warn
 	// about ones that do not resolve yet (nil: no such warning).
 	Probe   *probe.Prober
-	Secrets *secrets.Resolver
+	Secrets SecretStore
 	// StartedAt and Mode ("daemon", "embedded") describe this Relay process
 	// for the status the admin API reports.
 	StartedAt time.Time
 	Mode      string
+}
+
+// SecretStore is the key storage the /keys endpoints use (secrets.Resolver
+// implements it; a test can wrap it).
+type SecretStore interface {
+	Store(name, value string) (secrets.Ref, error)
+	Delete(name string) error
+	List() ([]string, error)
+	Backend(name string) secrets.Backend
+	Resolve(ref secrets.Ref) (secrets.Secret, error)
+	Has(ref secrets.Ref) bool
 }
 
 // ModelSource lists synced models (catalog.Syncer implements it).
@@ -85,6 +97,13 @@ type ModelSource interface {
 type server struct {
 	Options
 	syncs flight // one models:sync at a time
+	// keychainSlots bounds the key operations that may be stuck on the OS
+	// keychain at once; keyWrite serialises stores and deletes (a name is
+	// checked, then written); keyState serialises the disabled flag, which lives
+	// in the database and the Tracker.
+	keychainSlots chan struct{}
+	keyWrite      sync.Mutex
+	keyState      sync.Mutex
 }
 
 // New returns the Relay's HTTP handler.
@@ -92,7 +111,7 @@ func New(o Options) http.Handler {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	s := &server{Options: o}
+	s := &server{Options: o, keychainSlots: make(chan struct{}, keychainSlotCount)}
 	r := chi.NewRouter()
 	r.Use(s.checkHost, s.checkOrigin, s.limitBody)
 	r.Get("/admin/v1/health", s.health)

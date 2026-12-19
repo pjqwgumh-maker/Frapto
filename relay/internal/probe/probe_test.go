@@ -626,3 +626,78 @@ func (p *Prober) flightCount() int {
 	defer p.mu.Unlock()
 	return len(p.flights)
 }
+
+// A provider-wide probe leaves a disabled key alone: it is not resolved, not
+// sent upstream and reported as skipped (disabled), without failing the others.
+func TestProbeProviderSkipsDisabledKeys(t *testing.T) {
+	var seen []string
+	var mu sync.Mutex
+	l := &lister{fn: func(_ context.Context, _ *config.Provider, key secrets.Secret) ([]string, error) {
+		mu.Lock()
+		seen = append(seen, key.Value)
+		mu.Unlock()
+		return []string{"m"}, nil
+	}}
+	var resolved []string
+	reg := chat.NewRegistry()
+	reg.Register("x-chat", l)
+	res := &secrets.Resolver{Env: func(k string) string {
+		mu.Lock()
+		resolved = append(resolved, k)
+		mu.Unlock()
+		return "v-" + k
+	}}
+	p := NewProber(reg, res)
+	p.Disabled = func(ref string) bool { return ref == "env:K1" }
+	r, err := p.Provider(context.Background(), chatProv("a", "env:K1", "env:K2"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"v-K2"}, seen, "the disabled key is never sent")
+	require.Equal(t, []string{"K2"}, resolved, "nor is it even resolved")
+	require.True(t, r.OK, "a skipped disabled key is not a failure")
+	require.Equal(t, []KeyResult{
+		{Ref: "env:K1", Name: "K1", Class: ClassSkipped, Disabled: true},
+		{Ref: "env:K2", Name: "K2", OK: true},
+	}, r.Keys)
+}
+
+func TestProbeProviderWithOnlyDisabledKeysIsNotOK(t *testing.T) {
+	l := &lister{fn: models(1)}
+	p := newProber(t, "x-chat", l, map[string]string{"K1": "v1"})
+	p.Disabled = func(string) bool { return true }
+	r, err := p.Provider(context.Background(), chatProv("a", "env:K1"))
+	require.NoError(t, err)
+	require.False(t, r.OK)
+	require.Equal(t, ClassKeyDisabled, r.Class)
+	require.Zero(t, l.calls.Load())
+
+	// a tool provider (resolve only) behaves the same
+	tool := &config.Provider{ID: "t", Type: "tavily", Category: "search", Keys: []string{"env:K1"}}
+	r, err = p.Provider(context.Background(), tool)
+	require.NoError(t, err)
+	require.False(t, r.OK)
+	require.Equal(t, ClassKeyDisabled, r.Class)
+	require.True(t, r.Keys[0].Disabled)
+}
+
+// Testing one key on purpose is allowed on a disabled key: Key ignores Disabled.
+func TestProbeKeyTestsADisabledKeyOnPurpose(t *testing.T) {
+	l := &lister{fn: models(2)}
+	p := newProber(t, "x-chat", l, map[string]string{"K1": "v1"})
+	p.Disabled = func(string) bool { return true }
+	r, err := p.Key(context.Background(), "env:K1", []*config.Provider{chatProv("a", "env:K1")})
+	require.NoError(t, err)
+	require.True(t, r.OK)
+	require.EqualValues(t, 1, l.calls.Load())
+	require.False(t, r.Keys[0].Disabled)
+}
+
+// A reference that does not parse is its own fault, not "disabled".
+func TestProbeDisabledDoesNotHideInvalidReference(t *testing.T) {
+	l := &lister{fn: models(1)}
+	p := newProber(t, "x-chat", l, nil)
+	p.Disabled = func(string) bool { return true }
+	r, err := p.Provider(context.Background(), chatProv("a", "nope"))
+	require.NoError(t, err)
+	require.Equal(t, ClassKeyInvalid, r.Keys[0].Class)
+	require.False(t, r.Keys[0].Disabled)
+}

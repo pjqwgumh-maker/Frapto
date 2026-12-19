@@ -62,3 +62,35 @@ func TestDoctorWarnsMaxDailyUSDOnChatRoute(t *testing.T) {
 		require.False(t, strings.HasPrefix(c.Name, "route "), "%+v", c)
 	}
 }
+
+// A key the operator disabled is skipped by doctor (as by the Relay), and the
+// provider is not blamed for it.
+func TestDoctorSkipsDisabledKeys(t *testing.T) {
+	d := home(t)
+	var keys []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"data":[{"id":"m1"}]}`))
+	}))
+	defer up.Close()
+	t.Setenv("FRAPTO_DOCTOR_K1", "key-one")
+	t.Setenv("FRAPTO_DOCTOR_K2", "key-two")
+	cfg := &config.Config{Providers: []config.Provider{
+		{ID: "two", Type: "openai-compat", BaseURL: up.URL, Keys: []string{"env:FRAPTO_DOCTOR_K1", "env:FRAPTO_DOCTOR_K2"}},
+		{ID: "one", Type: "openai-compat", BaseURL: up.URL, Keys: []string{"env:FRAPTO_DOCTOR_K1"}},
+	}}
+	// no database: nothing is disabled
+	out := checkProviderKeys(context.Background(), d, cfg)
+	require.Equal(t, checkOK, out[0].Status, out[0].Detail)
+	require.Len(t, keys, 3)
+
+	db, err := openDB(d)
+	require.NoError(t, err)
+	require.NoError(t, db.SetKeyDisabled(context.Background(), "env:FRAPTO_DOCTOR_K1", true))
+	require.NoError(t, db.Close())
+	keys = nil
+	out = checkProviderKeys(context.Background(), d, cfg)
+	require.Equal(t, []string{"Bearer key-two"}, keys, "the disabled key is never sent")
+	require.Equal(t, check{"provider two", checkOK, "1 models; 1 disabled key(s) skipped"}, out[0])
+	require.Equal(t, check{"provider one", checkWarn, "every key is disabled (skipped)"}, out[1])
+}

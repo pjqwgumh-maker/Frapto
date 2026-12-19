@@ -216,3 +216,10 @@ func TestLintBaseURLCredentials(t *testing.T) {
 	c.Providers[0].BaseURL = "https://alice@api.example.com"
 	require.Len(t, Lint(c), 1)
 }
+
+func TestSecretShapedNameIsExported(t *testing.T) {
+	require.True(t, SecretShapedName("sk-abcdefghijklmnopqrstuvwxyz0123"))
+	require.True(t, SecretShapedName("ghp_ABCDEFGHIJKLMNOPQRSTUV123456"))
+	require.False(t, SecretShapedName("groq"))
+	require.False(t, SecretShapedName("my-key_1.v2"))
+}

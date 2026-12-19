@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/pjqwgumh-maker/frapto/relay/internal/paths"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/probe"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
 )
 
 const (
@@ -114,9 +116,37 @@ func runDoctor(ctx context.Context, d paths.Dirs) []check {
 func checkProviderKeys(ctx context.Context, d paths.Dirs, cfg *config.Config) []check {
 	res := &secrets.Resolver{SecretsFile: d.SecretsFile()}
 	pr := probe.NewProber(builtin.NewRegistry(cfg.Policy), res)
+	// A key the operator disabled is skipped, as the Relay itself would skip it.
+	if disabled := disabledKeys(ctx, d); len(disabled) > 0 {
+		pr.Disabled = func(ref string) bool { return disabled[ref] }
+	}
 	var out []check
 	for i := range cfg.Providers {
 		out = append(out, checkProvider(ctx, pr, &cfg.Providers[i]))
+	}
+	return out
+}
+
+// disabledKeys reads the references of the disabled keys from the database. A
+// database that does not exist or cannot be read means none (doctor is not the
+// place to create or repair it).
+func disabledKeys(ctx context.Context, d paths.Dirs) map[string]bool {
+	path := filepath.Join(d.Data, "relay.db")
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	db, err := store.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = db.Close() }()
+	refs, err := db.ListDisabledKeys(ctx)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]bool, len(refs))
+	for _, r := range refs {
+		out[r] = true
 	}
 	return out
 }
@@ -139,7 +169,19 @@ func checkProvider(ctx context.Context, pr *probe.Prober, p *config.Provider) ch
 	if !tool && r.Kind == probe.KindResolveOnly {
 		return check{name, checkWarn, "cannot check (adapter does not list models)"}
 	}
+	if r.Class == probe.ClassKeyDisabled {
+		return check{name, checkWarn, "every key is disabled (skipped)"}
+	}
+	disabled := 0
+	for _, k := range r.Keys {
+		if k.Disabled {
+			disabled++
+		}
+	}
 	for i, k := range r.Keys {
+		if k.Disabled {
+			continue
+		}
 		switch k.Class {
 		case probe.ClassKeyInvalid:
 			return check{name, checkFail, "invalid key reference"}
@@ -159,7 +201,7 @@ func checkProvider(ctx context.Context, pr *probe.Prober, p *config.Provider) ch
 		return check{name, checkFail, "a header secret could not be resolved"}
 	}
 	for _, k := range r.Keys {
-		if !k.OK {
+		if !k.OK && !k.Disabled {
 			detail := k.Class
 			if k.Status != 0 {
 				detail += fmt.Sprintf(" (HTTP %d)", k.Status)
@@ -167,10 +209,14 @@ func checkProvider(ctx context.Context, pr *probe.Prober, p *config.Provider) ch
 			return check{name, checkFail, detail}
 		}
 	}
-	if tool {
-		return check{name, checkOK, fmt.Sprintf("%d key(s) resolve (the provider is not contacted)", len(p.Keys))}
+	skipped := ""
+	if disabled > 0 {
+		skipped = fmt.Sprintf("; %d disabled key(s) skipped", disabled)
 	}
-	return check{name, checkOK, fmt.Sprintf("%d models", r.Models)}
+	if tool {
+		return check{name, checkOK, fmt.Sprintf("%d key(s) resolve (the provider is not contacted)", len(p.Keys)-disabled) + skipped}
+	}
+	return check{name, checkOK, fmt.Sprintf("%d models", r.Models) + skipped}
 }
 
 // checkChatDailyCaps warns for each chat route target that sets max_daily_usd:

@@ -4,11 +4,16 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/zalando/go-keyring"
@@ -124,4 +129,62 @@ func TestServeDoesNotWarnWithDefaultBackend(t *testing.T) {
 	require.NoError(t, <-done)
 	done <- nil
 	require.NotContains(t, buf.String(), "FRAPTO_SECRETS_BACKEND")
+}
+
+// The key endpoints run on the serve wiring: a key stored through the API with
+// the file backend lands in secrets.toml; disabling is kept in the database,
+// the provider-wide test skips the key, and a restart keeps it disabled.
+func TestServeKeyAPIEndToEnd(t *testing.T) {
+	t.Setenv("FRAPTO_SECRETS_BACKEND", "file")
+	t.Setenv("FRAPTO_TEST_DK1", "dk1-value-0123456789")
+	t.Setenv("FRAPTO_TEST_DK2", "dk2-value-0123456789")
+	d := home(t)
+	require.NoError(t, os.WriteFile(d.ConfigFile(), []byte(disabledKeyConfig), 0o600))
+
+	info, cancel, done := startServe(t, d)
+	req, err := http.NewRequest("POST", info.BaseURL+"/admin/v1/keys", strings.NewReader(`{"name":"fk","value":"gsk-file-backed-value"}`))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+info.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	var out map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
+	_ = resp.Body.Close()
+	require.Equal(t, 201, resp.StatusCode, "%v", out)
+	require.Equal(t, "file", out["backend"])
+	require.Equal(t, "…alue", out["masked"])
+
+	id := "key_" + hashHex16("env:FRAPTO_TEST_DK1")
+	code, out := apiDo(t, info, "POST", "/admin/v1/keys/"+id+":disable", "")
+	require.Equal(t, 200, code, "%v", out)
+	require.Equal(t, true, out["disabled"])
+
+	code, out = apiDo(t, info, "POST", "/admin/v1/providers/a:test", "")
+	require.Equal(t, 200, code, "%v", out)
+	keys := out["keys"].([]any)
+	require.Equal(t, true, keys[0].(map[string]any)["disabled"])
+	require.Equal(t, "skipped", keys[0].(map[string]any)["class"])
+	require.Nil(t, keys[1].(map[string]any)["disabled"])
+
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+		done <- err
+	case <-time.After(15 * time.Second):
+		t.Fatal("serve did not shut down")
+	}
+	info, _, _ = startServe(t, d)
+	code, out = apiDo(t, info, "GET", "/admin/v1/keys", "")
+	require.Equal(t, 200, code, "%v", out)
+	for _, k := range out["keys"].([]any) {
+		kj := k.(map[string]any)
+		require.Equal(t, kj["ref"] == "env:FRAPTO_TEST_DK1", kj["disabled"], kj["ref"])
+	}
+}
+
+func hashHex16(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])[:16]
 }

@@ -69,6 +69,9 @@ const (
 	ClassSkipped = "skipped"
 	// ClassInternal: the adapter panicked; the probe went on.
 	ClassInternal = "internal_error"
+	// ClassKeyDisabled: every key of the provider is disabled, so nothing was
+	// tried. (The same word the router uses for an attempt it skipped.)
+	ClassKeyDisabled = "key_disabled"
 )
 
 // ErrBusy means MaxConcurrent probes are already running.
@@ -85,6 +88,9 @@ type KeyResult struct {
 	// Class is a chat.ErrClass or one of the Class constants here, empty when OK.
 	Class  string `json:"class,omitempty"`
 	Status int    `json:"status,omitempty"`
+	// Disabled marks a key the operator disabled that a provider-wide probe
+	// skipped (Class skipped, not OK, and not a failure of the provider).
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // Result is what a probe found. Class is the first thing that went wrong, empty
@@ -96,6 +102,10 @@ type Result struct {
 	LatencyMS int64       `json:"latency_ms"`
 	Class     string      `json:"class,omitempty"`
 	Keys      []KeyResult `json:"keys"`
+	// Disabled is set by a caller that tested one disabled key on purpose (an
+	// explicit test of a key is allowed; only the provider-wide probes skip
+	// disabled keys).
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // Prober runs probes. At most MaxConcurrent run at once (more get ErrBusy),
@@ -116,6 +126,12 @@ type Prober struct {
 	now   func() time.Time
 
 	slots chan struct{}
+
+	// Disabled, when set, says whether the operator disabled the key
+	// reference. Provider skips a disabled key (nothing is resolved and nothing
+	// is sent with it) and reports it as skipped; Key does not: testing one key
+	// on purpose is allowed. Set it before the Prober is used.
+	Disabled func(ref string) bool
 
 	mu      sync.Mutex
 	flights map[string]*flight
@@ -360,6 +376,35 @@ type slotKey struct {
 	ok     bool
 }
 
+// skipDisabled returns the slot of a key the operator disabled, which a
+// provider-wide probe leaves alone: it is not resolved (a disabled key is not
+// read from the keychain or sent anywhere) and is reported as skipped. A
+// reference that does not parse is not "disabled": it reports its own fault.
+func (p *Prober) skipDisabled(ref string) (slotKey, bool) {
+	if p.Disabled == nil {
+		return slotKey{}, false
+	}
+	pr, err := secrets.ParseRef(ref)
+	if err != nil || !p.Disabled(pr.String()) {
+		return slotKey{}, false
+	}
+	kr := keyIdentity(pr)
+	kr.Class, kr.Disabled = ClassSkipped, true
+	return slotKey{kr: kr}, true
+}
+
+// keyIdentity is how a key is named in a result: the reference, and for a file
+// reference only the file's name.
+func keyIdentity(pr secrets.Ref) KeyResult {
+	kr := KeyResult{Ref: pr.String(), Name: pr.Name}
+	if pr.Scheme == "file" {
+		// The path of a key file is not for an API response: its file name will do.
+		kr.Name = filepath.Base(pr.Name)
+		kr.Ref = "file:" + kr.Name
+	}
+	return kr
+}
+
 // resolveKey parses and resolves a key reference. Neither the reference's
 // content (when it does not parse) nor the value is ever put in the result.
 func (p *Prober) resolveKey(ref string) slotKey {
@@ -367,12 +412,7 @@ func (p *Prober) resolveKey(ref string) slotKey {
 	if err != nil {
 		return slotKey{kr: KeyResult{Class: ClassKeyInvalid}}
 	}
-	kr := KeyResult{Ref: pr.String(), Name: pr.Name}
-	if pr.Scheme == "file" {
-		// The path of a key file is not for an API response: its file name will do.
-		kr.Name = filepath.Base(pr.Name)
-		kr.Ref = "file:" + kr.Name
-	}
+	kr := keyIdentity(pr)
 	s, err := p.res.Resolve(pr)
 	if err != nil {
 		kr.Class = ClassKeyUnavailable
@@ -413,6 +453,10 @@ func (p *Prober) probeProvider(ctx context.Context, st *state, prov *config.Prov
 		slots = append(slots, slotKey{ok: true}) // a keyless provider: one probe with no key
 	default:
 		for _, ref := range prov.Keys {
+			if s, skipped := p.skipDisabled(ref); skipped {
+				slots = append(slots, s)
+				continue
+			}
 			slots = append(slots, p.resolveKey(ref))
 		}
 	}
@@ -420,6 +464,9 @@ func (p *Prober) probeProvider(ctx context.Context, st *state, prov *config.Prov
 	krs := make([]KeyResult, len(slots))
 	for i, s := range slots {
 		krs[i] = s.kr
+		if s.kr.Disabled {
+			continue // skipped for good: not OK, class skipped, not a failure
+		}
 		krs[i].OK = lister == nil && s.ok // a tool provider, or an adapter that cannot list: resolving is all there is
 		if lister != nil && s.ok {
 			krs[i].Class = ClassSkipped // until it has been tried
@@ -474,12 +521,24 @@ func finish(r *Result, took time.Duration) {
 	}
 	r.LatencyMS = took.Milliseconds()
 	r.OK = r.Class == ""
+	disabled := 0
 	for _, k := range r.Keys {
+		if k.Disabled {
+			disabled++ // skipped on purpose: not a failure
+			continue
+		}
 		if !k.OK {
 			r.OK = false
 			if r.Class == "" {
 				r.Class = k.Class
 			}
+		}
+	}
+	if disabled > 0 && disabled == len(r.Keys) {
+		// Nothing was left to try, so nothing can be said to work.
+		r.OK = false
+		if r.Class == "" {
+			r.Class = ClassKeyDisabled
 		}
 	}
 }
