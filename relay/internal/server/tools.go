@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -97,7 +98,9 @@ func validCap(p *float64) (float64, bool) {
 	return *p, true
 }
 
-// commitCost settles res with the held estimate and returns the amount. A
+// commitCost settles res with the held estimate and returns the amount. That
+// estimate includes cost.SafetyMargin, so the cost_usd reported to clients and
+// the spend written to usage_daily are conservative (they err high). A
 // failed write is logged without any request content; the reservation is
 // released by the caller's deferred Release either way.
 func commitCost(rs requestStart, res *cost.Reservation) float64 {
@@ -111,4 +114,54 @@ func commitCost(rs requestStart, res *cost.Reservation) float64 {
 func finishTool(s *server, rs requestStart, rec store.RequestRecord, status int, class string) {
 	rec.Status, rec.Class, rec.Latency = status, class, time.Since(rs.start)
 	s.record(rec)
+}
+
+// Request limits shared by the tool endpoints.
+const (
+	maxQueryBytes  = 2048
+	maxPromptBytes = 32 << 10
+	maxRecencyDays = 3650
+	maxImageSide   = 8192
+	maxQualityLen  = 32
+)
+
+var (
+	sizeRe    = regexp.MustCompile(`^([0-9]{1,5})x([0-9]{1,5})$`)
+	qualityRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+)
+
+// validSize accepts "" (provider default) or WxH with each side 1..8192.
+func validSize(s string) bool {
+	if s == "" {
+		return true
+	}
+	m := sizeRe.FindStringSubmatch(s)
+	if m == nil {
+		return false
+	}
+	for _, d := range m[1:] {
+		n, err := strconv.Atoi(d)
+		if err != nil || n < 1 || n > maxImageSide {
+			return false
+		}
+	}
+	return true
+}
+
+// validQuality accepts "" or a short token.
+func validQuality(q string) bool {
+	return q == "" || (len(q) <= maxQualityLen && qualityRe.MatchString(q))
+}
+
+// errAttempts returns the attempts carried by a router failure.
+func errAttempts(err error) []store.AttemptRecord {
+	var af *router.AllFailedError
+	var cr *router.CostRefusedError
+	switch {
+	case errors.As(err, &af):
+		return attemptRecords(af.Attempts)
+	case errors.As(err, &cr):
+		return attemptRecords(cr.Attempts)
+	}
+	return nil
 }

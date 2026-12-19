@@ -55,6 +55,8 @@ func TestFilesNoSniff(t *testing.T) {
 	require.Equal(t, 200, resp.StatusCode)
 	require.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"))
 	require.Equal(t, "private, no-store", resp.Header.Get("Cache-Control"))
+	require.Equal(t, "sandbox", resp.Header.Get("Content-Security-Policy"))
+	require.Equal(t, "same-origin", resp.Header.Get("Cross-Origin-Resource-Policy"))
 	require.Equal(t, "image/png", resp.Header.Get("Content-Type"))
 	cd := resp.Header.Get("Content-Disposition")
 	require.True(t, strings.HasPrefix(cd, "inline; filename=\"file_"), cd)

@@ -44,6 +44,7 @@ func newToolsEnv(t *testing.T, scripts map[string][]string, mut func(*config.Con
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	rec := store.NewRecorder(st, slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { _ = rec.Close() }) // runs before the store is closed
 	ms, err := media.Open(filepath.Join(dir, "media"))
 	require.NoError(t, err)
 	logs := &bytes.Buffer{}
@@ -235,4 +236,27 @@ func TestSearchCostCommittedToUsage(t *testing.T) {
 	require.NoError(t, err)
 	require.InDelta(t, f["cost_usd"], spent, 1e-12)
 	require.Positive(t, spent)
+}
+
+func TestSearchLimits(t *testing.T) {
+	e := newToolsEnv(t, nil, nil)
+	for _, body := range []string{
+		`{"query":"` + strings.Repeat("a", 2049) + `"}`,
+		`{"query":"q","recency_days":3651}`,
+	} {
+		resp := postJSON(t, e.env, "/frapto/v1/search", body)
+		require.Equal(t, 400, resp.StatusCode, body[:20])
+	}
+	for _, body := range []string{`{"query":"` + strings.Repeat("a", 2048) + `"}`, `{"query":"q","recency_days":3650}`} {
+		require.Equal(t, 200, postJSON(t, e.env, "/frapto/v1/search", body).StatusCode)
+	}
+}
+
+func TestSearchCostRefusedRecordsAttempts(t *testing.T) {
+	e := newToolsEnv(t, nil, func(c *config.Config) { c.Policy.MaxCostUSDPerJob = 0.0000001 })
+	resp := postJSON(t, e.env, "/frapto/v1/search", `{"query":"q"}`)
+	require.Equal(t, 402, resp.StatusCode)
+	recs := e.records(t)
+	require.Len(t, recs, 1)
+	require.Len(t, recs[0].Attempts, 2)
 }

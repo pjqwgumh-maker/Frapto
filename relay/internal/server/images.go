@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool"
-	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
 )
 
 const maxImages = 10
@@ -50,6 +49,15 @@ func (s *server) images(w http.ResponseWriter, r *http.Request) {
 	case req.Prompt == "":
 		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "prompt is required"})
 		return
+	case len(req.Prompt) > maxPromptBytes:
+		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "prompt must be at most 32 KiB"})
+		return
+	case !validSize(req.Size):
+		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "size must be WxH with each side from 1 to 8192"})
+		return
+	case !validQuality(req.Quality):
+		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "quality must be a token of at most 32 characters"})
+		return
 	case n < 1 || n > maxImages:
 		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "n must be between 1 and 10"})
 		return
@@ -67,20 +75,25 @@ func (s *server) images(w http.ResponseWriter, r *http.Request) {
 	res, err := s.Router.Image(r.Context(), req.Model, tool.ImageRequest{Prompt: req.Prompt, N: n, Size: req.Size, Quality: req.Quality}, reqCap)
 	if err != nil {
 		status, class := s.writeToolError(w, r, err)
-		var af *router.AllFailedError
-		var cr *router.CostRefusedError
-		switch {
-		case errors.As(err, &af):
-			rec.Attempts = attemptRecords(af.Attempts)
-		case errors.As(err, &cr):
-			rec.Attempts = attemptRecords(cr.Attempts)
-		}
+		rec.Attempts = errAttempts(err)
 		rs.log.Info("images", "status", status, "class", class, "duration", time.Since(rs.start))
 		finishTool(s, rs, rec, status, class)
 		return
 	}
 	defer res.Reservation.Release()
+	if len(res.Value.Images) == 0 {
+		// An adapter that succeeds without an image is an upstream fault:
+		// nothing is committed (the deferred Release drops the hold).
+		rec.Route, rec.Target, rec.Attempts = res.Route, res.Target, attemptRecords(res.Attempts)
+		writeError(w, http.StatusServiceUnavailable, apiError{Type: "upstream_error", Message: "the provider returned no image"})
+		rs.log.Warn("images: adapter returned no image", "target", res.Target)
+		finishTool(s, rs, rec, http.StatusServiceUnavailable, "upstream_error")
+		return
+	}
 	// The upstream was called and billed: settle the cost whatever happens next.
+	// cost_usd is the reservation's held estimate including cost.SafetyMargin, so
+	// reported spend is conservative. Every result, b64_json ones too, is saved
+	// to media and removed only by the retention sweep (Task 7 must provide it).
 	usd := commitCost(rs, res.Reservation)
 	rec.Route, rec.Target, rec.Attempts, rec.CostUSD = res.Route, res.Target, attemptRecords(res.Attempts), usd
 

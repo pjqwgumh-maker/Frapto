@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool"
-	"github.com/pjqwgumh-maker/frapto/relay/internal/router"
 )
 
 const (
@@ -57,8 +56,11 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	case n < 1 || n > maxMaxResults:
 		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "max_results must be between 1 and 20"})
 		return
-	case req.RecencyDays < 0:
-		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "recency_days must not be negative"})
+	case len(req.Query) > maxQueryBytes:
+		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "query must be at most 2048 bytes"})
+		return
+	case req.RecencyDays < 0 || req.RecencyDays > maxRecencyDays:
+		writeError(w, http.StatusBadRequest, apiError{Type: "invalid_request", Message: "recency_days must be between 0 and 3650"})
 		return
 	}
 
@@ -67,10 +69,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		status, class := s.writeToolError(w, r, err)
-		var af *router.AllFailedError
-		if errors.As(err, &af) {
-			rec.Attempts = attemptRecords(af.Attempts)
-		}
+		rec.Attempts = errAttempts(err)
 		rs.log.Info("search", "status", status, "class", class, "duration", time.Since(rs.start))
 		finishTool(s, rs, rec, status, class)
 		return

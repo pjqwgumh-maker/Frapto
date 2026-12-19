@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,4 +194,40 @@ func TestImagesRecordIsTool(t *testing.T) {
 	}
 	require.InDelta(t, recs[0].CostUSD, total, 1e-12, "the cost must not be added a second time by the request insert")
 	require.NotContains(t, e.logs.String(), prompt)
+}
+
+func TestImagesLimits(t *testing.T) {
+	e := newToolsEnv(t, nil, nil)
+	for _, body := range []string{
+		`{"prompt":"` + strings.Repeat("a", 32<<10+1) + `"}`,
+		`{"prompt":"p","size":"big"}`, `{"prompt":"p","size":"0x10"}`, `{"prompt":"p","size":"8193x10"}`,
+		`{"prompt":"p","size":"10x-1"}`, `{"prompt":"p","size":"1024x1024x1"}`,
+		`{"prompt":"p","quality":"` + strings.Repeat("q", 33) + `"}`, `{"prompt":"p","quality":"a b"}`,
+	} {
+		resp := postJSON(t, e.env, "/v1/images/generations", body)
+		require.Equal(t, 400, resp.StatusCode, body[:min(40, len(body))])
+	}
+	for _, body := range []string{`{"prompt":"p","size":"8192x1","quality":"hd"}`, `{"prompt":"` + strings.Repeat("a", 32<<10) + `"}`} {
+		require.Equal(t, 200, postJSON(t, e.env, "/v1/images/generations", body).StatusCode)
+	}
+}
+
+type emptyImage struct{}
+
+func (emptyImage) Generate(context.Context, chat.Target, secrets.Secret, tool.ImageRequest) (*tool.ImageResponse, error) {
+	return &tool.ImageResponse{}, nil
+}
+
+func TestImagesZeroImagesIsUpstreamError(t *testing.T) {
+	e := newToolsEnv(t, nil, func(c *config.Config) { c.Policy.DailyBudgetUSD = 1 })
+	reg := tool.NewRegistry()
+	reg.RegisterImage("fake", emptyImage{})
+	e.rt.SetTools(reg, cost.NewLedger(e.st, nil))
+	resp := postJSON(t, e.env, "/v1/images/generations", imgBody)
+	require.Equal(t, 503, resp.StatusCode)
+	require.Equal(t, "upstream_error", errType(t, resp))
+	spent, err := e.st.SpentToday(context.Background(), time.Now().UTC(), "", "")
+	require.NoError(t, err)
+	require.Zero(t, spent)
+	require.Zero(t, e.mediaFiles())
 }
