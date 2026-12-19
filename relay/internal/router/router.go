@@ -3,7 +3,6 @@ package router
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sync/atomic"
@@ -64,6 +63,7 @@ type Router struct {
 	log   *slog.Logger
 	rr    atomic.Uint64
 	cat   atomic.Pointer[catalog.Catalog]
+	tools atomic.Pointer[toolDeps]
 }
 
 // New returns a Router. br may be nil to disable the circuit breaker.
@@ -103,128 +103,36 @@ func (r *Router) Do(ctx context.Context, req ir.ChatRequest) (*Result, error) {
 		}
 	}()
 
-	var attempts []Attempt
-	var last *chat.UpstreamError
-	failed := func() error { return &AllFailedError{Attempts: attempts, Last: last} }
-
-targetLoop:
-	for i := 0; i < len(plan); i++ { // plan can grow: see "probe in flight" below
-		pt := plan[i]
-		ad, ok := r.reg.For(pt.provider.Type)
-		if !ok {
-			r.log.Warn("no adapter for provider type", "target", pt.name, "type", pt.provider.Type)
-			last = &chat.UpstreamError{Class: ClassNoAdapter, Message: "no adapter for the provider type"}
-			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassNoAdapter})
-			continue
-		}
-		owner := false // this request owns the half-open probe for pt
-		if !pt.forced {
-			var allowed bool
-			allowed, owner = r.br.Allow(pt.name)
-			if !allowed {
-				// Another request holds the half-open probe. Like an open
-				// target, try this one last rather than never.
-				pt.forced = true
-				plan = append(plan, pt)
-				continue
-			}
-		}
-		// The owner must end the probe on every path out of this target, even
-		// when no attempt reaches a final Report (key errors, client cancel,
-		// non-failure classes). Only the owner ever releases.
-		releaseProbe := func() {
-			if owner {
-				r.br.Release(pt.name)
-				owner = false
-			}
-		}
-		prov, err := chat.ResolveHeaders(r.res, pt.provider)
-		if err != nil {
-			r.log.Warn("cannot resolve header secret", "target", pt.name, "err", err)
-			last = &chat.UpstreamError{Class: ClassKeyUnavailable, Message: "a header secret could not be resolved"}
-			attempts = append(attempts, Attempt{Target: pt.name, Class: ClassKeyUnavailable})
-			releaseProbe()
-			continue
-		}
-		ct := chat.Target{Provider: prov, Model: pt.model}
-		for _, ref := range pt.keys {
-			key, keyName, err := r.secret(ref)
-			if err != nil {
-				r.log.Warn("cannot resolve key", "target", pt.name, "key", keyName, "err", err)
-				last = &chat.UpstreamError{Class: ClassKeyUnavailable, Message: "the key could not be resolved"}
-				attempts = append(attempts, Attempt{Target: pt.name, KeyName: keyName, Class: ClassKeyUnavailable})
-				continue
-			}
-			start := time.Now()
-			var resp *ir.ChatResponse
-			var stream ir.ChunkStream
+	var resp *ir.ChatResponse
+	var stream ir.ChunkStream
+	out, err := r.tryLoop(ctx, dctx, loopSpec{
+		c:    c,
+		plan: plan,
+		hasAdapter: func(typ string) bool {
+			_, ok := r.reg.For(typ)
+			return ok
+		},
+		call: func(cctx context.Context, ct chat.Target, key secrets.Secret) error {
+			ad, _ := r.reg.For(ct.Provider.Type)
+			var err error
+			resp, stream = nil, nil
 			if req.Stream {
-				stream, err = ad.ChatStream(dctx, ct, key, req)
+				stream, err = ad.ChatStream(cctx, ct, key, req)
 			} else {
-				resp, err = ad.Chat(dctx, ct, key, req)
+				resp, err = ad.Chat(cctx, ct, key, req)
 			}
-			a := Attempt{Target: pt.name, KeyName: keyName, Duration: time.Since(start)}
-			kid := keyID(pt.provider.ID, ref)
-			if err == nil {
-				attempts = append(attempts, a)
-				r.tr.ReportSuccess(kid)
-				r.br.Report(pt.name, "", owner)
-				owner = false
-				r.log.Info("attempt", "target", pt.name, "key", keyName, "class", "ok", "duration", a.Duration)
-				res := &Result{Route: route, Target: pt.name, Attempts: attempts, Response: resp}
-				if stream != nil {
-					keepCtx = true
-					res.Stream = &cancelStream{ChunkStream: stream, cancel: cancel}
-				}
-				return res, nil
-			}
-			if ctx.Err() != nil { // client went away: not the key's or target's fault
-				releaseProbe()
-				return nil, ctx.Err()
-			}
-			var ue *chat.UpstreamError
-			if !errors.As(err, &ue) {
-				if dctx.Err() != nil {
-					ue = &chat.UpstreamError{Class: chat.ClassTimeout, Message: "request deadline exceeded"}
-				} else {
-					ue = &chat.UpstreamError{Class: chat.ClassServer, Message: adapterErrorMessage}
-				}
-			}
-			a.Class = ue.Class
-			attempts = append(attempts, a)
-			last = ue
-			r.log.Info("attempt", "target", pt.name, "key", keyName, "class", string(ue.Class), "status", ue.Status, "duration", a.Duration)
-			if dctx.Err() != nil {
-				// The whole-request deadline ran out: the request's budget,
-				// not the key's or the target's fault.
-				releaseProbe()
-				return nil, failed()
-			}
-			r.tr.ReportFailure(kid, ue)
-			r.br.Report(pt.name, ue.Class, owner)
-			if ue.Class == chat.ClassServer || ue.Class == chat.ClassTimeout {
-				owner = false // the report reopened the circuit and ended the probe
-			}
-			switch ue.Class {
-			case chat.ClassBadRequest:
-				releaseProbe()
-				return nil, failed()
-			case chat.ClassContentFilter:
-				releaseProbe()
-				if c.Policy.OnContentFilter == "fallback" {
-					continue targetLoop
-				}
-				return nil, failed()
-			case chat.ClassRateLimited, chat.ClassQuotaExhausted, chat.ClassAuth:
-				continue // next key on the same target
-			default: // server, timeout, context_length
-				releaseProbe()
-				continue targetLoop
-			}
-		}
-		releaseProbe() // no key produced a report (e.g. unresolvable keys)
+			return err
+		},
+	})
+	if err != nil {
+		return nil, err
 	}
-	return nil, failed()
+	res := &Result{Route: route, Target: out.pt.name, Attempts: out.attempts, Response: resp}
+	if stream != nil {
+		keepCtx = true
+		res.Stream = &cancelStream{ChunkStream: stream, cancel: cancel}
+	}
+	return res, nil
 }
 
 func (r *Router) secret(ref string) (secrets.Secret, string, error) {

@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: Apache-2.0
+package router
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/chat"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/adapters/tool"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/catalog"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/cost"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
+)
+
+// ErrCategoryMismatch is returned when a route or provider named for a tool
+// request belongs to another category.
+var ErrCategoryMismatch = errors.New("route or provider is not in the requested category")
+
+// ErrToolsNotConfigured is returned when SetTools has not been called.
+var ErrToolsNotConfigured = errors.New("tool routing is not configured")
+
+// Attempt classes for targets excluded by the cost policy. Like
+// ClassKeyUnavailable they are never reported to the tracker or the breaker.
+const (
+	ClassCostCapExceeded     chat.ErrClass = chat.ErrClass(cost.CostCapExceeded)
+	ClassDailyBudgetExceeded chat.ErrClass = chat.ErrClass(cost.DailyBudgetExceeded)
+	ClassPriceUnknown        chat.ErrClass = chat.ErrClass(cost.PriceUnknown)
+)
+
+// imageDeadline is the longest a synchronous image request may take (spec §5.1).
+const imageDeadline = 120 * time.Second
+
+// CostRefusedError is returned when the cost policy excluded every target.
+// Reason is that of the first excluded target; the server maps it to HTTP 402
+// (cost.PriceUnknown reports as a cost cap: a price is needed only when a cap
+// is set).
+type CostRefusedError struct {
+	Reason   cost.Reason
+	Attempts []Attempt
+}
+
+func (e *CostRefusedError) Error() string {
+	return fmt.Sprintf("all %d targets excluded by cost policy (%s)", len(e.Attempts), e.Reason)
+}
+
+// KeyUse is the key a tool call succeeded with. Secret is for the caller's
+// follow-up calls (video polling) and must never be logged or stored; records
+// keep only KeyName.
+type KeyUse struct {
+	ProviderID, KeyName string
+	Secret              secrets.Secret
+}
+
+// ToolResult is a successful tool routing outcome. The caller owns
+// Reservation: it must Commit the actual cost or Release it (Release is a
+// no-op after Commit, so `defer res.Reservation.Release()` is always safe).
+type ToolResult[T any] struct {
+	Value       T
+	Route       string // route name; "" for a direct target
+	Target      string // "provider/model", or "provider" for a provider-only target
+	Attempts    []Attempt
+	Reservation *cost.Reservation
+	Key         KeyUse
+}
+
+// ResolveTool maps a request's model/route field to targets for category
+// (spec §5.2). An empty spec or "frapto/auto" selects [defaults].<category>;
+// otherwise a route name, "route:name", "provider/model" or, for tools that
+// take no model, a bare provider ID. A route or provider of another category
+// gives ErrCategoryMismatch.
+func ResolveTool(c *config.Config, category, spec string) (Resolution, error) {
+	routeRes := func(name string) (Resolution, error) {
+		rt, ok := c.Route(name)
+		if !ok {
+			return Resolution{}, ErrUnknownModel
+		}
+		if rt.Category != category {
+			return Resolution{}, ErrCategoryMismatch
+		}
+		return Resolution{Route: rt, Targets: rt.Targets, AllowFallback: true}, nil
+	}
+	switch {
+	case spec == "" || spec == AutoModel:
+		var def string
+		switch category {
+		case "search":
+			def = c.Defaults.Search
+		case "image":
+			def = c.Defaults.Image
+		case "video":
+			def = c.Defaults.Video
+		}
+		if def == "" {
+			return Resolution{}, ErrUnknownModel
+		}
+		return routeRes(def)
+	case strings.HasPrefix(spec, "route:"):
+		return routeRes(strings.TrimPrefix(spec, "route:"))
+	}
+	pid, m, ok := strings.Cut(spec, "/")
+	if !ok {
+		if _, isRoute := c.Route(spec); isRoute {
+			return routeRes(spec)
+		}
+		p, found := c.Provider(spec)
+		if !found {
+			return Resolution{}, ErrUnknownModel
+		}
+		if p.Category != category {
+			return Resolution{}, ErrCategoryMismatch
+		}
+		return Resolution{Targets: []config.Target{{Provider: spec}}}, nil
+	}
+	if pid == "" || m == "" {
+		return Resolution{}, ErrUnknownModel
+	}
+	p, found := c.Provider(pid)
+	if !found {
+		return Resolution{}, ErrUnknownModel
+	}
+	if p.Category != category {
+		return Resolution{}, ErrCategoryMismatch
+	}
+	return Resolution{Targets: []config.Target{{Model: spec}}}, nil
+}
+
+type toolDeps struct {
+	reg *tool.Registry
+	led *cost.Ledger
+}
+
+// SetTools enables Search, Image and SubmitVideo with the tool adapters in reg
+// and the cost ledger l. Passing nils disables them.
+func (r *Router) SetTools(reg *tool.Registry, l *cost.Ledger) {
+	if reg == nil || l == nil {
+		r.tools.Store(nil)
+		return
+	}
+	r.tools.Store(&toolDeps{reg: reg, led: l})
+}
+
+// toolCall describes one tool request for runTool.
+type toolCall struct {
+	category   string
+	spec       string
+	reqCap     float64
+	maxWait    time.Duration // upper bound for the whole request; 0 = policy request deadline
+	hasAdapter func(reg *tool.Registry, typ string) bool
+	call       func(reg *tool.Registry) func(ctx context.Context, ct chat.Target, key secrets.Secret) error
+	// price returns the cost estimate for a target given its catalog price lookup.
+	price func(cat *catalog.Catalog, pt plannedTarget) cost.Estimate
+}
+
+type toolOutcome struct {
+	route, target string
+	attempts      []Attempt
+	res           *cost.Reservation
+	key           KeyUse
+}
+
+func (r *Router) runTool(ctx context.Context, tc toolCall) (*toolOutcome, error) {
+	deps := r.tools.Load()
+	if deps == nil {
+		return nil, ErrToolsNotConfigured
+	}
+	c := r.store.Current()
+	resn, err := ResolveTool(c, tc.category, tc.spec)
+	if err != nil {
+		return nil, err
+	}
+	targets := resn.Targets
+	if !resn.AllowFallback && len(targets) > 1 {
+		targets = targets[:1]
+	}
+	plan := buildPlan(c, targets, r.tr, r.br, r.rr.Add(1)-1)
+	route := ""
+	if resn.Route != nil {
+		route = resn.Route.Name
+	}
+	wait := c.Policy.RequestDeadline.Duration
+	if tc.maxWait > 0 && (wait <= 0 || tc.maxWait < wait) {
+		wait = tc.maxWait
+	}
+	dctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+
+	cat := r.cat.Load()
+	if cat == nil {
+		cat = catalog.Embedded()
+	}
+	out, err := r.tryLoop(ctx, dctx, loopSpec{
+		c:          c,
+		plan:       plan,
+		hasAdapter: func(typ string) bool { return tc.hasAdapter(deps.reg, typ) },
+		admit: func(actx context.Context, pt plannedTarget) (chat.ErrClass, *cost.Reservation) {
+			res, why := deps.led.Reserve(actx, c.Policy, pt.target, pt.provider.ID, pt.model, tc.price(cat, pt), tc.reqCap)
+			if why != cost.ReasonNone {
+				return chat.ErrClass(why), nil
+			}
+			return "", res
+		},
+		call:                      tc.call(deps.reg),
+		contextLengthIsBadRequest: true,
+	})
+	if err != nil {
+		var af *AllFailedError
+		if errors.As(err, &af) && allCostExcluded(af.Attempts) {
+			return nil, &CostRefusedError{Reason: cost.Reason(af.Attempts[0].Class), Attempts: af.Attempts}
+		}
+		return nil, err
+	}
+	return &toolOutcome{
+		route: route, target: out.pt.name, attempts: out.attempts, res: out.hold,
+		key: KeyUse{ProviderID: out.pt.provider.ID, KeyName: out.keyName, Secret: out.key},
+	}, nil
+}
+
+func allCostExcluded(as []Attempt) bool {
+	if len(as) == 0 {
+		return false
+	}
+	for _, a := range as {
+		switch a.Class {
+		case ClassCostCapExceeded, ClassDailyBudgetExceeded, ClassPriceUnknown:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func wrap[T any](o *toolOutcome, v T) *ToolResult[T] {
+	return &ToolResult[T]{Value: v, Route: o.route, Target: o.target, Attempts: o.attempts, Reservation: o.res, Key: o.key}
+}
+
+// Search runs a web search on the targets of spec.
+func (r *Router) Search(ctx context.Context, spec string, req tool.SearchRequest) (*ToolResult[[]tool.SearchResult], error) {
+	var v []tool.SearchResult
+	o, err := r.runTool(ctx, toolCall{
+		category:   "search",
+		spec:       spec,
+		hasAdapter: func(reg *tool.Registry, typ string) bool { _, ok := reg.Search(typ); return ok },
+		call: func(reg *tool.Registry) func(context.Context, chat.Target, secrets.Secret) error {
+			return func(ctx context.Context, ct chat.Target, key secrets.Secret) error {
+				ad, _ := reg.Search(ct.Provider.Type)
+				var err error
+				v, err = ad.Search(ctx, ct, key, req)
+				return err
+			}
+		},
+		price: func(cat *catalog.Catalog, pt plannedTarget) cost.Estimate {
+			p, ok := cat.ToolPrice(pt.provider.Type, pt.model, "search")
+			if !ok {
+				return cost.Estimate{}
+			}
+			return cost.EstimateSearch(p)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return wrap(o, v), nil
+}
+
+// Image generates images on the targets of spec. reqCap is the request's own
+// max_cost_usd (0 = none); it can only lower the policy cap.
+func (r *Router) Image(ctx context.Context, spec string, req tool.ImageRequest, reqCap float64) (*ToolResult[*tool.ImageResponse], error) {
+	var v *tool.ImageResponse
+	w, h := parseSize(req.Size)
+	o, err := r.runTool(ctx, toolCall{
+		category:   "image",
+		spec:       spec,
+		reqCap:     reqCap,
+		maxWait:    imageDeadline,
+		hasAdapter: func(reg *tool.Registry, typ string) bool { _, ok := reg.Image(typ); return ok },
+		call: func(reg *tool.Registry) func(context.Context, chat.Target, secrets.Secret) error {
+			return func(ctx context.Context, ct chat.Target, key secrets.Secret) error {
+				ad, _ := reg.Image(ct.Provider.Type)
+				var err error
+				v, err = ad.Generate(ctx, ct, key, req)
+				return err
+			}
+		},
+		price: func(cat *catalog.Catalog, pt plannedTarget) cost.Estimate {
+			var p catalog.ToolPrice
+			var ok bool
+			if req.Quality != "" {
+				p, ok = cat.ToolPrice(pt.provider.Type, pt.model, "image", req.Quality)
+			} else {
+				p, ok = cat.ToolPrice(pt.provider.Type, pt.model, "image")
+			}
+			if !ok {
+				return cost.Estimate{}
+			}
+			return cost.EstimateImageSized(p, req.N, w, h)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return wrap(o, v), nil
+}
+
+// SubmitVideo submits a video job to the targets of spec and returns the
+// upstream job ID. Fallback covers Submit failures only; the caller polls the
+// returned target with Key and never resubmits (spec §5.9).
+func (r *Router) SubmitVideo(ctx context.Context, spec string, req tool.VideoRequest, reqCap float64) (*ToolResult[string], error) {
+	var id string
+	o, err := r.runTool(ctx, toolCall{
+		category:   "video",
+		spec:       spec,
+		reqCap:     reqCap,
+		hasAdapter: func(reg *tool.Registry, typ string) bool { _, ok := reg.Video(typ); return ok },
+		call: func(reg *tool.Registry) func(context.Context, chat.Target, secrets.Secret) error {
+			return func(ctx context.Context, ct chat.Target, key secrets.Secret) error {
+				ad, _ := reg.Video(ct.Provider.Type)
+				var err error
+				id, err = ad.Submit(ctx, ct, key, req)
+				return err
+			}
+		},
+		price: func(cat *catalog.Catalog, pt plannedTarget) cost.Estimate {
+			p, ok := cat.ToolPrice(pt.provider.Type, pt.model, "video")
+			if !ok {
+				return cost.Estimate{}
+			}
+			return cost.EstimateVideo(p, req.DurationSec)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return wrap(o, id), nil
+}
+
+// parseSize reads "WxH"; anything else gives 0, 0 (unknown size).
+func parseSize(s string) (int, int) {
+	a, b, ok := strings.Cut(strings.ToLower(s), "x")
+	if !ok {
+		return 0, 0
+	}
+	w, err1 := strconv.Atoi(a)
+	h, err2 := strconv.Atoi(b)
+	if err1 != nil || err2 != nil {
+		return 0, 0
+	}
+	if w <= 0 || h <= 0 {
+		return 0, 0
+	}
+	return w, h
+}

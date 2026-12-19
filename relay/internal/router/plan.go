@@ -12,7 +12,8 @@ import (
 
 // plannedTarget is one target with the keys to try on it, in order.
 type plannedTarget struct {
-	name     string // "provider/model"
+	name     string // "provider/model"; just "provider" for a provider-only (tool) target
+	target   config.Target
 	provider *config.Provider
 	model    string   // model name sent upstream (provider prefix removed)
 	keys     []string // config key references; [""] for a keyless provider
@@ -33,7 +34,11 @@ func keyID(providerID, ref string) health.KeyID {
 func buildPlan(c *config.Config, targets []config.Target, tr *health.Tracker, br *health.Breaker, rr uint64) []plannedTarget {
 	var ready, deferred []plannedTarget
 	for i, t := range targets {
+		name := t.Model
 		pid, model, ok := strings.Cut(t.Model, "/")
+		if t.Model == "" && t.Provider != "" { // provider-only target (tool routes)
+			pid, model, ok, name = t.Provider, "", true, t.Provider
+		}
 		if !ok {
 			continue
 		}
@@ -53,7 +58,7 @@ func buildPlan(c *config.Config, targets []config.Target, tr *health.Tracker, br
 				avail = append(avail, k)
 			}
 		}
-		pt := plannedTarget{name: t.Model, provider: p, model: model}
+		pt := plannedTarget{name: name, target: t, provider: p, model: model}
 		if len(avail) == 0 {
 			pt.keys = rotated
 			pt.forced = true
@@ -62,7 +67,7 @@ func buildPlan(c *config.Config, targets []config.Target, tr *health.Tracker, br
 			continue
 		}
 		pt.keys = avail
-		if br.State(t.Model) == health.BreakerOpen {
+		if br.State(name) == health.BreakerOpen {
 			pt.forced = true
 			pt.reason = ReasonCircuitOpen
 			deferred = append(deferred, pt)
