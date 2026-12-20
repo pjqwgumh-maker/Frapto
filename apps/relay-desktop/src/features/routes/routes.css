@@ -1,0 +1,287 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * Routes: the patchbay. Inlets (routes) on the left edge of the panel, target
+ * jacks on the right, brass cords between them. The cord layer lies over the
+ * columns but never over text: cords run in the gutter and end on sockets that
+ * sit on the column edges. Brass is used here for the cord and the selection only.
+ */
+.routes {
+  display: grid;
+  gap: 16px;
+  max-inline-size: 1080px;
+}
+.routes-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+.routes-head__intro {
+  margin: 0;
+  max-inline-size: var(--measure);
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+.routes-summary,
+.routes-note {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-muted);
+}
+.routes-link {
+  color: var(--ink);
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+
+/* The panel ---------------------------------------------------------------- */
+.pb {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr);
+  column-gap: clamp(5.5rem, 15vw, 11rem);
+  align-items: stretch;
+  padding-block: 8px 24px;
+}
+.pb-col {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+.pb-colhead {
+  margin: 0 0 10px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+  color: var(--ink-muted);
+}
+.pb-colhead--other {
+  margin-block-start: 28px;
+}
+.pb-none,
+.pb-stale {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-muted);
+}
+.pb-stale {
+  margin-block-start: 12px;
+}
+
+/* Cord layer: over the columns, out of the way of the pointer */
+.pb-cords {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 2;
+}
+.pb-halo {
+  stroke: var(--bg);
+  stroke-width: 8px;
+  stroke-linecap: butt;
+  /* Hide the halo near both ends so it never cuts into the panel edge: dash 0, gap 7%, dash 86%, gap 7%. */
+  stroke-dasharray: 0 7 86 7;
+}
+.pb-cordgroup[data-dim='true'] {
+  opacity: 0.38;
+}
+.pb-cordgroup[data-dim='true'] .fr-cord__line {
+  stroke-width: 1.5px;
+}
+.pb-tag rect {
+  fill: var(--panel);
+  stroke: var(--brass);
+  stroke-width: 1.5px;
+}
+.pb-tag[data-state='resting'] rect {
+  stroke: var(--cord-blue);
+}
+.pb-tag text {
+  fill: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Many cords from one inlet: thinner, so the bundle stays readable. */
+.pb-cordgroup[data-dense='true'] .fr-cord[data-state='active'] .fr-cord__line {
+  stroke-width: 2px;
+}
+.pb-cordgroup[data-dense='true'] .pb-halo {
+  stroke-width: 5px;
+}
+
+/* A selection draws in once; a reduced-motion setting skips it (also gated in script). */
+@keyframes pb-draw {
+  from {
+    clip-path: inset(-8px 100% -8px -8px);
+  }
+  to {
+    clip-path: inset(-8px -8px -8px -8px);
+  }
+}
+.pb-cordgroup[data-draw='true'] {
+  animation: pb-draw 520ms cubic-bezier(0.3, 0.7, 0.2, 1) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pb-cordgroup[data-draw='true'] {
+    animation: none;
+  }
+}
+
+/* Sockets: a hole in the panel edge. Wired ones get a Brass ring. */
+.pb-socket {
+  position: absolute;
+  inset-block-start: 50%;
+  inline-size: 16px;
+  block-size: 16px;
+  box-sizing: border-box;
+  border: 2px solid var(--control-border);
+  border-radius: 50%;
+  background: var(--bg);
+  transform: translateY(-50%);
+}
+.pb-socket[data-live='true'] {
+  border-color: var(--brass);
+}
+
+/* Inlets */
+.pb-inlets {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-around;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pb-inlet {
+  display: block;
+}
+.pb .pb-inlet .pb-inlet__strip {
+  min-block-size: 56px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding-inline-end: 22px;
+}
+.pb-inlet .pb-socket {
+  inset-inline-end: -9px;
+}
+.pb-inlet__text {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+.pb-inlet__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.pb-inlet__meta {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+.pb-inlet__warn {
+  font-size: var(--fs-xs);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* Jacks */
+.pb-jacks {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pb-jack {
+  position: relative;
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+  grid-template-areas:
+    'plate name lamp'
+    '. facts facts'
+    '. warn warn';
+  align-items: center;
+  gap: 2px 12px;
+  min-block-size: 48px;
+  box-sizing: border-box;
+  padding: 8px 14px 8px 22px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.pb-jack .pb-socket {
+  inset-inline-start: -9px;
+}
+.pb-jack[data-used='false'] .pb-jack__name {
+  color: var(--ink-muted);
+}
+.pb-jack__plate {
+  grid-area: plate;
+  display: flex;
+  justify-content: center;
+}
+.pb-jack__order {
+  min-inline-size: 2.2rem;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  text-align: center;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pb-jack__name {
+  grid-area: name;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+.pb-jack__lamp {
+  grid-area: lamp;
+  font-size: var(--fs-sm);
+}
+.pb-jack__facts {
+  grid-area: facts;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+.pb-jack__warn {
+  grid-area: warn;
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin-block-start: 2px;
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+.pb-jack__warn .fr-lamp {
+  margin-block-start: 1px;
+}
+
+/* Narrow: the lamp drops under the name so long names keep room. */
+@media (max-width: 1100px) {
+  .pb-jack {
+    grid-template-columns: 2.75rem minmax(0, 1fr);
+    grid-template-areas:
+      'plate name'
+      '. lamp'
+      '. facts'
+      '. warn';
+  }
+}
