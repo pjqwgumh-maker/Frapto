@@ -1,2 +1,9 @@
 # GoReleaser output
 /dist/
+
+# JS / Relay Desktop
+node_modules/
+apps/relay-desktop/dist/
+apps/relay-desktop/e2e/__shots__/
+apps/relay-desktop/test-results/
+apps/relay-desktop/src-tauri/target/

@@ -13,6 +13,13 @@ Local AI ecosystem: Relay (Go API router with fallback), CLI agent (TS), two Tau
 - Lint: `go vet ./... && golangci-lint run`
 - Regenerate config schema: `go run ./internal/config/cmd/genschema > ../spec/config.schema.json`
 
+## Commands (JS, run at the repo root; Node 22, pnpm 10)
+- Install: `pnpm install --frozen-lockfile`
+- Lint / typecheck / test: `pnpm lint`, `pnpm -r typecheck`, `pnpm -r test`, `pnpm test:scripts`
+- Regenerate Admin API types: `pnpm gen:api` (CI fails on a diff)
+- Build / NOTICE check: `pnpm --filter relay-desktop build && pnpm check:notice`
+- Layout: `packages/api-client`, `packages/ui`, `apps/relay-desktop`. Every JS/TS/CSS/Rust file starts with the SPDX header.
+
 ## Rules
 - Test-first for every behavior. Follow plan names/signatures exactly.
 - Never log, print or commit secret values. Config accepts only `keychain:`, `env:`, `file:` refs.

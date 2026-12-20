@@ -1,0 +1,8 @@
+packages:
+  - packages/*
+  - apps/*
+
+# .npmrc sets ignore-scripts=true. Only the packages below may run install scripts.
+onlyBuiltDependencies:
+  - '@tauri-apps/cli'
+  - esbuild

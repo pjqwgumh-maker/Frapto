@@ -1,0 +1,29 @@
+{
+  "name": "frapto",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write .",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "test:scripts": "node --test scripts/*.test.mjs",
+    "gen:api": "node scripts/gen-api-types.mjs",
+    "gen:check": "pnpm gen:api && git diff --exit-code -- packages/api-client/src/generated",
+    "check:notice": "node scripts/check-notice.mjs \"apps/relay-desktop/dist/**/*.css\"",
+    "dev": "pnpm --filter relay-desktop dev",
+    "e2e": "pnpm --filter relay-desktop e2e"
+  },
+  "devDependencies": {
+    "eslint": "10.17.0",
+    "openapi-typescript": "7.13.0",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.76.0"
+  }
+}

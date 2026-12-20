@@ -1,0 +1,15 @@
+Frapto
+Copyright the Frapto contributors
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product bundles the following third-party fonts in Relay Desktop.
+
+Schibsted Grotesk
+  License: SIL Open Font License 1.1 (OFL-1.1)
+  Full text: licenses/OFL-1.1-schibsted-grotesk.txt
+
+Martian Mono
+  License: SIL Open Font License 1.1 (OFL-1.1)
+  Full text: licenses/OFL-1.1-martian-mono.txt
+
+(Copyright notices and the license texts are filled in when the fonts are bundled.)
