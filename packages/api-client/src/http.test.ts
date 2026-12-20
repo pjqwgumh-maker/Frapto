@@ -130,7 +130,11 @@ describe('http', () => {
   it('times out', async () => {
     vi.useFakeTimers();
     try {
-      const hang = (() => new Promise<Response>(() => undefined)) as typeof fetch;
+      let signal: AbortSignal | null | undefined;
+      const hang = ((_u: unknown, i?: RequestInit) => {
+        signal = i?.signal;
+        return new Promise<Response>(() => undefined);
+      }) as typeof fetch;
       const p = createHttp(stubSource(), { fetch: hang, timeoutMs: 1000 })
         .request('GET', '/admin/v1/keys')
         .catch((e: unknown) => e);
@@ -138,8 +142,112 @@ describe('http', () => {
       const err = await p;
       expect(err).toBeInstanceOf(NetworkError);
       expect((err as Error).message).toMatch(/timed out/);
+      expect(signal?.aborted).toBe(true);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('times out while the body is still being read', async () => {
+    vi.useFakeTimers();
+    try {
+      const slow = (() =>
+        Promise.resolve({
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          body: null,
+          text: () => new Promise<string>(() => undefined),
+        } as unknown as Response)) as typeof fetch;
+      const p = createHttp(stubSource(), { fetch: slow, timeoutMs: 500 })
+        .request('GET', '/x')
+        .catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(await p).toBeInstanceOf(NetworkError);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('honours a caller AbortSignal', async () => {
+    const ac = new AbortController();
+    const hang = (() => new Promise<Response>(() => undefined)) as typeof fetch;
+    const p = createHttp(stubSource(), { fetch: hang })
+      .request('GET', '/x', { signal: ac.signal })
+      .catch((e: unknown) => e);
+    ac.abort();
+    expect(await p).toBeInstanceOf(NetworkError);
+  });
+
+  it('maps a rejecting refresh() or get() to a fixed-message NetworkError', async () => {
+    const { fetch } = fakeFetch([json(401, { error: { type: 'unauthorized' } })]);
+    const src = stubSource();
+    src.refresh = () => Promise.reject(new Error('/home/u/.local/relay.json: no such file'));
+    const err = (await createHttp(src, { fetch })
+      .request('GET', '/x')
+      .catch((e: unknown) => e)) as Error;
+    expect(err).toBeInstanceOf(NetworkError);
+    expect(err.message).not.toContain('relay.json');
+    src.get = () => Promise.reject(new Error('/secret/path'));
+    const err2 = (await createHttp(src, { fetch })
+      .request('GET', '/x')
+      .catch((e: unknown) => e)) as Error;
+    expect(err2.message).not.toContain('/secret');
+  });
+
+  it('shares one in-flight refresh between concurrent 401s', async () => {
+    const src = stubSource(['old', 'new']);
+    const { fetch } = fakeFetch([
+      json(401, { error: { type: 'unauthorized' } }),
+      json(401, { error: { type: 'unauthorized' } }),
+      json(200, {}),
+    ]);
+    const http = createHttp(src, { fetch });
+    await Promise.all([http.request('GET', '/a'), http.request('GET', '/b')]);
+    expect(src.refreshes).toBe(1);
+  });
+
+  it('rejects a non-JSON 2xx body', async () => {
+    const { fetch } = fakeFetch([new Response('<html>proxy</html>', { status: 200 })]);
+    const err = (await createHttp(stubSource(), { fetch })
+      .request('GET', '/x')
+      .catch((e: unknown) => e)) as AdminApiError;
+    expect(err).toBeInstanceOf(AdminApiError);
+    expect(err.type).toBe('bad_response');
+    expect(err.message).not.toContain('html');
+  });
+
+  it('scrubs the bearer token and hostile type/etag from server errors', async () => {
+    const { fetch } = fakeFetch([
+      json(
+        400,
+        {
+          error: {
+            type: `bad_${TOKEN}`,
+            message: `echo ${TOKEN}`,
+            problems: [{ message: TOKEN }],
+            routes: [TOKEN],
+          },
+        },
+        { ETag: `"${TOKEN}"` },
+      ),
+    ]);
+    const err = (await createHttp(stubSource(), { fetch })
+      .request('GET', '/x')
+      .catch((e: unknown) => e)) as AdminApiError;
+    expect(`${err.message}${JSON.stringify(err)}`).not.toContain(TOKEN);
+    expect(err.type).toBe('unknown');
+    expect(err.etag).toBeUndefined();
+  });
+
+  it('lets callers neither override Authorization nor crash on unserialisable bodies', async () => {
+    const { fetch, calls } = fakeFetch([json(200, {})]);
+    const http = createHttp(stubSource(), { fetch });
+    await http.request('GET', '/x', { headers: { Authorization: 'Bearer evil' } });
+    expect(calls[0]!.headers['authorization']).toBe(`Bearer ${TOKEN}`);
+    const cyc: Record<string, unknown> = {};
+    cyc['self'] = cyc;
+    const err = await http.request('POST', '/x', { body: cyc }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NetworkError);
   });
 });

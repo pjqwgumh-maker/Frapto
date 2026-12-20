@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ConnectionSource } from './connection';
-import type { Problem } from './errors';
+import { AdminApiError, type Problem } from './errors';
 import type { components } from './generated/schema';
 import { createHttp, type Http } from './http';
 
@@ -8,6 +8,16 @@ export type Schemas = components['schemas'];
 
 const A = '/admin/v1';
 const enc = encodeURIComponent;
+
+/** A key as an AI assistant may see it: never the masked value. */
+export type AssistantSafeKey = Omit<Schemas['Key'], 'masked'>;
+
+/** Copies a key without `masked`; the field is really absent at runtime. */
+export function toAssistantSafeKey(k: Schemas['Key']): AssistantSafeKey {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { masked: _masked, ...safe } = k;
+  return safe;
+}
 
 export interface ChatResult {
   body: unknown;
@@ -103,9 +113,29 @@ export function createAdminClient(
     ...(opts.fetch ? { fetch: opts.fetch } : {}),
     ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
   });
-  const ifMatch = (etag: string | undefined): Record<string, string> =>
-    etag === undefined ? {} : { 'If-Match': etag };
-  const etagOf = (h: Headers, fallback?: string): string => h.get('ETag') ?? fallback ?? '';
+  const ifMatch = (etag: string | undefined): Record<string, string> => {
+    if (etag === undefined) return {};
+    // An empty tag would be a 428 at runtime: refuse it before sending.
+    if (etag.trim() === '') {
+      throw new AdminApiError({
+        status: 428,
+        type: 'precondition_required',
+        message: 'an ETag is required for this write; read the current value first',
+      });
+    }
+    return { 'If-Match': etag };
+  };
+  const etagOf = (h: Headers, fallback?: string): string => {
+    const e = h.get('ETag') ?? fallback;
+    if (e === undefined || e === '') {
+      throw new AdminApiError({
+        status: 502,
+        type: 'missing_etag',
+        message: 'the relay answered without an ETag',
+      });
+    }
+    return e;
+  };
 
   async function put(
     path: string,

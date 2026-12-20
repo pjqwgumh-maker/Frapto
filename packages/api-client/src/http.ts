@@ -18,6 +18,8 @@ export interface RequestInit2 {
   contentType?: string;
   /** How to read a 2xx body. Default 'json'. */
   as?: 'json' | 'text' | 'none';
+  /** Aborts the request (TanStack Query passes one). */
+  signal?: AbortSignal;
   /** Return non-2xx answers (except 401) instead of throwing. */
   anyStatus?: boolean;
   /** Strings that must never appear in a thrown error (key values). */
@@ -64,16 +66,27 @@ function toProblems(v: unknown, redact: string[] | undefined): Problem[] {
   return out;
 }
 
-async function toApiError(res: Response, redact: string[] | undefined): Promise<AdminApiError> {
+function safeToken(v: unknown, redact: string[] | undefined): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const t = scrub(v, redact);
+  return t === v ? v : undefined;
+}
+
+async function toApiError(
+  res: Response,
+  text: string | undefined,
+  redact: string[],
+): Promise<AdminApiError> {
   let type = 'unknown';
   let message = `request failed with status ${res.status}`;
   let problems: Problem[] = [];
   let references: Record<string, string[]> | undefined;
   try {
-    const parsed: unknown = JSON.parse(await res.text());
+    const parsed: unknown = JSON.parse(text ?? '');
     const err = (parsed as { error?: Record<string, unknown> } | null)?.error;
     if (err && typeof err === 'object') {
-      if (typeof err['type'] === 'string') type = err['type'];
+      const t = err['type'];
+      if (typeof t === 'string' && /^[a-z][a-z_]*$/.test(t) && scrub(t, redact) === t) type = t;
       if (typeof err['message'] === 'string') message = scrub(err['message'], redact);
       problems = toProblems(err['problems'], redact);
       const refs: Record<string, string[]> = {};
@@ -84,7 +97,9 @@ async function toApiError(res: Response, redact: string[] | undefined): Promise<
       for (const src of sources) {
         for (const k of ['routes', 'aliases', 'providers', 'defaults']) {
           const v = src[k];
-          if (Array.isArray(v) && v.every((x) => typeof x === 'string')) refs[k] = v as string[];
+          if (Array.isArray(v) && v.every((x) => typeof x === 'string')) {
+            refs[k] = (v as string[]).map((x) => scrub(x, redact));
+          }
         }
       }
       if (Object.keys(refs).length > 0) references = refs;
@@ -92,7 +107,7 @@ async function toApiError(res: Response, redact: string[] | undefined): Promise<
   } catch {
     // Non-JSON error body: keep the generic message; never echo the body.
   }
-  const etag = res.headers.get('ETag') ?? undefined;
+  const etag = safeToken(res.headers.get('ETag') ?? undefined, redact);
   return new AdminApiError({
     status: res.status,
     type,
@@ -107,39 +122,78 @@ export function createHttp(src: ConnectionSource, opts: HttpOptions = {}): Http 
   const doFetch = opts.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
+  // Connection-source failures are mapped to a fixed message: a Tauri invoke
+  // error could carry a file path or other detail.
+  const connFail = (): NetworkError =>
+    new NetworkError('could not read the relay connection details');
+  const getInfo = (): Promise<ConnectionInfo> => src.get().catch(() => Promise.reject(connFail()));
+  let inflight: Promise<ConnectionInfo> | undefined;
+  const refreshInfo = (): Promise<ConnectionInfo> => {
+    inflight ??= src
+      .refresh()
+      .catch(() => Promise.reject(connFail()))
+      .finally(() => {
+        inflight = undefined;
+      });
+    return inflight;
+  };
+
+  interface Raw {
+    res: Response;
+    text: string | undefined;
+  }
+
+  /** One attempt: the request and the read of its body share one timer and one abort. */
   async function once(
     info: ConnectionInfo,
     method: string,
     path: string,
     init: RequestInit2,
-  ): Promise<Response> {
-    const url = joinUrl(info.baseUrl, path, init.query);
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${info.token.reveal()}`,
-      ...(init.accept ? { Accept: init.accept } : { Accept: 'application/json' }),
-      ...init.headers,
-    };
-    let body: string | undefined;
-    if (init.rawBody !== undefined) {
-      body = init.rawBody;
-      headers['Content-Type'] = init.contentType ?? 'application/octet-stream';
-    } else if (init.body !== undefined) {
-      body = JSON.stringify(init.body);
-      headers['Content-Type'] = init.contentType ?? 'application/json';
-    }
-
+    wantText: boolean,
+  ): Promise<Raw> {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
+    let onAbort: (() => void) | undefined;
+    const guard = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         controller.abort();
         reject(new NetworkError(`${method} ${path} timed out after ${timeoutMs} ms`));
       }, timeoutMs);
+      if (init.signal) {
+        onAbort = () => {
+          controller.abort();
+          reject(new NetworkError(`${method} ${path} was aborted`));
+        };
+        if (init.signal.aborted) onAbort();
+        else init.signal.addEventListener('abort', onAbort, { once: true });
+      }
     });
+    guard.catch(() => undefined);
     try {
+      const url = joinUrl(info.baseUrl, path, init.query);
+      // Caller headers first: they can never override Authorization.
+      const headers: Record<string, string> = {
+        Accept: init.accept ?? 'application/json',
+        ...init.headers,
+        Authorization: `Bearer ${info.token.reveal()}`,
+      };
+      let body: string | undefined;
+      if (init.rawBody !== undefined) {
+        body = init.rawBody;
+        headers['Content-Type'] = init.contentType ?? 'application/octet-stream';
+      } else if (init.body !== undefined) {
+        body = JSON.stringify(init.body);
+        headers['Content-Type'] = init.contentType ?? 'application/json';
+      }
       const reqInit: RequestInit = { method, headers, signal: controller.signal };
       if (body !== undefined) reqInit.body = body;
-      return await Promise.race([doFetch(url, reqInit), timeout]);
+      const res = await Promise.race([doFetch(url, reqInit), guard]);
+      if (!wantText || res.status === 204) {
+        void res.body?.cancel().catch(() => undefined);
+        return { res, text: undefined };
+      }
+      const text = await Promise.race([res.text(), guard]);
+      return { res, text };
     } catch (e) {
       if (e instanceof NetworkError) throw e;
       // Deliberately drop the original message: it may carry the URL.
@@ -147,6 +201,7 @@ export function createHttp(src: ConnectionSource, opts: HttpOptions = {}): Http 
       throw new NetworkError(`${method} ${path} failed (network error)`, { name });
     } finally {
       clearTimeout(timer);
+      if (onAbort) init.signal?.removeEventListener('abort', onAbort);
     }
   }
 
@@ -155,28 +210,39 @@ export function createHttp(src: ConnectionSource, opts: HttpOptions = {}): Http 
     path: string,
     init: RequestInit2 = {},
   ): Promise<HttpResponse<T>> {
-    let res = await once(await src.get(), method, path, init);
-    if (res.status === 401) {
-      // The token may have been rotated: re-read it and retry exactly once.
-      void res.body?.cancel().catch(() => undefined);
-      res = await once(await src.refresh(), method, path, init);
-    }
-    if (!res.ok && !(init.anyStatus === true && res.status !== 401)) {
-      throw await toApiError(res, init.redact);
-    }
     const as = init.as ?? 'json';
+    // Error bodies are always read (to map them); a 2xx body only when wanted.
+    let info = await getInfo();
+    let raw = await once(info, method, path, init, true);
+    if (raw.res.status === 401) {
+      // The token may have been rotated: re-read it and retry exactly once.
+      info = await refreshInfo();
+      raw = await once(info, method, path, init, true);
+    }
+    const { res, text } = raw;
+    const redact = [info.token.reveal(), ...(init.redact ?? [])];
+    if (!res.ok && !(init.anyStatus === true && res.status !== 401)) {
+      throw await toApiError(res, text, redact);
+    }
     let data: unknown;
     if (as === 'none' || res.status === 204) {
-      void res.body?.cancel().catch(() => undefined);
       data = undefined;
     } else if (as === 'text') {
-      data = await res.text();
+      data = text;
+    } else if (text === undefined || text === '') {
+      data = undefined;
     } else {
-      const text = await res.text();
       try {
-        data = text === '' ? undefined : JSON.parse(text);
+        data = JSON.parse(text);
       } catch {
-        data = text;
+        if (init.anyStatus === true && !res.ok) data = text;
+        else {
+          throw new AdminApiError({
+            status: res.status,
+            type: 'bad_response',
+            message: 'the relay answered with a body that is not JSON',
+          });
+        }
       }
     }
     return { status: res.status, headers: res.headers, data: data as T };

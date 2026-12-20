@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { createAdminClient, type AdminClient } from './client';
+import { createAdminClient, toAssistantSafeKey, type AdminClient } from './client';
 import { AdminApiError, NetworkError } from './errors';
-import { BASE, TOKEN, fakeFetch, json, stubSource } from './testkit';
+import { BASE, fakeFetch, json, stubSource } from './testkit';
 
 const mk = (answers: Parameters<typeof fakeFetch>[0]) => {
   const f = fakeFetch(answers);
@@ -195,7 +195,6 @@ describe('chat', () => {
     const r = await client.chat({ model: 'main', messages: [] });
     expect(r.status).toBe(503);
     expect(r.requestId).toBe('req_2');
-    expect(TOKEN).toBeTruthy();
   });
 });
 
@@ -210,5 +209,59 @@ describe('types', () => {
     // @ts-expect-error etag is required
     void (() => c.putRoute('main', { name: 'main', targets: [] }));
     expect(true).toBe(true);
+  });
+});
+
+describe('etag safety', () => {
+  it('throws when the relay sends no ETag', async () => {
+    const a = mk([
+      json(200, { active_etag: 'x', config: null, valid: true, problems: [], warnings: [] }),
+    ]);
+    await expect(a.client.getConfig()).rejects.toMatchObject({ type: 'missing_etag' });
+    const b = mk([new Response('version = 1\n', { status: 200 })]);
+    await expect(b.client.getConfigToml()).rejects.toMatchObject({ type: 'missing_etag' });
+  });
+
+  it('refuses an empty If-Match before sending, and maps a server 428', async () => {
+    const a = mk([json(200, {})]);
+    await expect(a.client.putConfig('', { version: 1 })).rejects.toMatchObject({ status: 428 });
+    await expect(a.client.putRoute('r', { name: 'r', targets: [] }, '  ')).rejects.toMatchObject({
+      status: 428,
+    });
+    expect(a.calls).toHaveLength(0);
+    const b = mk([
+      json(428, { error: { type: 'precondition_required', message: 'send If-Match' } }),
+    ]);
+    await expect(b.client.putProvider('p', { type: 'fake' })).rejects.toMatchObject({
+      status: 428,
+      type: 'precondition_required',
+    });
+  });
+});
+
+describe('assistant-safe key', () => {
+  it('drops masked at runtime', () => {
+    const k = {
+      id: 'key_1',
+      ref: 'keychain:k',
+      name: 'k',
+      scheme: 'keychain' as const,
+      masked: '…1234',
+      available: true,
+      disabled: false,
+      orphan: false,
+      providers: [],
+    };
+    const safe = toAssistantSafeKey(k);
+    expect('masked' in safe).toBe(false);
+    expect(JSON.stringify(safe)).not.toContain('1234');
+    expectTypeOf(safe).not.toHaveProperty('masked');
+  });
+});
+
+describe('chat 401', () => {
+  it('throws instead of returning a 401 chat answer', async () => {
+    const { client } = mk([json(401, { error: { type: 'unauthorized', message: 'no' } })]);
+    await expect(client.chat({ model: 'm', messages: [] })).rejects.toMatchObject({ status: 401 });
   });
 });
