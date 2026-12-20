@@ -12,12 +12,9 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -31,15 +28,10 @@ const (
 	// maxKeyBody bounds a POST /keys body (4 KiB: a value is at most 2048
 	// characters).
 	maxKeyBody = 4 << 10
-	// maxKeyValueChars is the longest key value accepted.
-	maxKeyValueChars = 2048
 	// keychainSlotCount is how many key operations may be stuck on the OS
 	// keychain (or a key file) at once; further ones are refused with 504.
 	keychainSlotCount = 4
 )
-
-// keyNameRe is the charset of the name of a key stored by Relay.
-var keyNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 func (s *server) keyRoutes(r chi.Router) {
 	r.Group(func(r chi.Router) {
@@ -130,6 +122,10 @@ func keyID(ref string) string {
 	h := sha256.Sum256([]byte(ref))
 	return "key_" + hex.EncodeToString(h[:])[:16]
 }
+
+// refKeyID is keyID of a parsed reference. The keys catalog, deep health and the
+// event monitor all derive ids through it, so they cannot drift apart.
+func refKeyID(ref secrets.Ref) string { return keyID(ref.String()) }
 
 // ---- a bounded call --------------------------------------------------------
 
@@ -251,7 +247,7 @@ func (c *keyCatalog) add(ref secrets.Ref) *keyEntry {
 	}
 	e := &keyEntry{ref: ref, str: str}
 	c.entries[str] = e
-	c.byID[keyID(str)] = e
+	c.byID[refKeyID(ref)] = e
 	return e
 }
 
@@ -353,7 +349,7 @@ func (c *keyCatalog) sorted() []*keyEntry {
 // Resolve) for the mask; without, it only asks whether the reference looks
 // usable (Secrets.Has) and leaves Backend and Masked out.
 func (s *server) view(e *keyEntry, full bool) keyJSON {
-	kj := keyJSON{ID: keyID(e.str), Ref: e.str, Name: e.ref.Name, Scheme: e.ref.Scheme, Providers: []keyUse{}}
+	kj := keyJSON{ID: refKeyID(e.ref), Ref: e.str, Name: e.ref.Name, Scheme: e.ref.Scheme, Providers: []keyUse{}}
 	if e.ref.Scheme == "file" {
 		// The directory of a key file is not for an API response.
 		kj.Name = filepath.Base(e.ref.Name)
@@ -499,22 +495,6 @@ func scrub(err error, value string) string {
 	return msg
 }
 
-// cleanKeyValue trims the value (a paste often brings a trailing newline) and
-// checks it. The message never repeats it.
-func cleanKeyValue(v string) (string, string) {
-	v = strings.TrimSpace(v)
-	n := utf8.RuneCountInString(v)
-	switch {
-	case n == 0:
-		return "", "value must not be empty"
-	case n > maxKeyValueChars:
-		return "", fmt.Sprintf("value must be at most %d characters", maxKeyValueChars)
-	case strings.IndexFunc(v, unicode.IsControl) >= 0:
-		return "", "value must not contain control characters or line breaks"
-	}
-	return v, ""
-}
-
 func (s *server) createKey(w http.ResponseWriter, r *http.Request) {
 	if !s.secretsAvailable(w) {
 		return
@@ -523,16 +503,9 @@ func (s *server) createKey(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, maxKeyBody, &body) {
 		return
 	}
-	value, msg := cleanKeyValue(string(body.Value))
-	switch {
-	case !keyNameRe.MatchString(body.Name):
-		badRequest(w, "name must be 1 to 64 characters: letters and digits, then letters, digits, '.', '_' or '-'")
-		return
-	case msg != "":
+	value, msg := config.CheckKeyInput(body.Name, string(body.Value))
+	if msg != "" {
 		badRequest(w, msg)
-		return
-	case config.SecretShapedName(body.Name) || strings.Contains(body.Name, value):
-		badRequest(w, "name looks like a credential; a key's name is shown and logged, so it must not be a secret")
 		return
 	}
 	d, ok := s.readProviders(w)
@@ -599,7 +572,7 @@ func (s *server) createKey(w http.ResponseWriter, r *http.Request) {
 	if existed {
 		status = http.StatusOK
 	}
-	w.Header().Set("Location", "/admin/v1/keys/"+url.PathEscape(keyID(e.str)))
+	w.Header().Set("Location", "/admin/v1/keys/"+url.PathEscape(refKeyID(e.ref)))
 	writeJSON(w, status, s.viewBounded(r.Context(), e))
 }
 

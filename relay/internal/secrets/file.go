@@ -4,13 +4,16 @@ package secrets
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/gofrs/flock"
 )
 
 // secretsFile is the on-disk format of secrets.toml:
@@ -96,4 +99,27 @@ func (r *Resolver) writeFile(f *secretsFile) error {
 		return fmt.Errorf("rename secrets file: %w", err)
 	}
 	return nil
+}
+
+// lockWait bounds the wait for secrets.toml.lock (a package variable for tests).
+var lockWait = 5 * time.Second
+
+// withFileLock runs body holding an exclusive flock on <path>.lock (mode 0600,
+// directory 0700), the same approach as config.lock. It serializes writers in
+// different processes.
+func withFileLock(path string, body func() error) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create secrets dir: %w", err)
+	}
+	fl := flock.New(path + ".lock")
+	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
+	defer cancel()
+	ok, err := fl.TryLockContext(ctx, 20*time.Millisecond)
+	if err != nil || !ok {
+		return errors.New("secrets file is locked by another process; try again")
+	}
+	defer func() { _ = fl.Unlock() }()
+	_ = os.Chmod(path+".lock", 0o600)
+	return body()
 }

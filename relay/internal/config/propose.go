@@ -569,3 +569,21 @@ func ScrubbedProblems(err error) []Problem {
 	}
 	return out
 }
+
+// ScrubError is err's text with each problem scrubbed of credential-shaped text
+// (see ScrubbedProblems), for logs: a TOML parse error can quote the line it
+// failed on, and that line may hold a pasted key.
+func ScrubError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var parts []string
+	for _, p := range ScrubbedProblems(err) {
+		if p.Path != "" {
+			parts = append(parts, p.Path+": "+p.Message)
+		} else {
+			parts = append(parts, p.Message)
+		}
+	}
+	return strings.Join(parts, "; ")
+}

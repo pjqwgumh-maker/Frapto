@@ -4,17 +4,21 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/pjqwgumh-maker/frapto/relay/internal/config"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/paths"
 	"github.com/pjqwgumh-maker/frapto/relay/internal/secrets"
+	"github.com/pjqwgumh-maker/frapto/relay/internal/store"
 )
 
 func resolver() (*secrets.Resolver, error) {
@@ -43,6 +47,11 @@ func newKeyAddCmd() *cobra.Command {
 			value, err := readSecret(cmd)
 			if err != nil {
 				return err
+			}
+			// The same rules as POST /admin/v1/keys; the message never repeats the value.
+			value, problem := config.CheckKeyInput(args[0], value)
+			if problem != "" {
+				return errors.New(problem)
 			}
 			r, err := resolver()
 			if err != nil {
@@ -113,7 +122,7 @@ func newKeyListCmd() *cobra.Command {
 				ref := secrets.Ref{Scheme: "keychain", Name: n}
 				masked := "(unavailable)"
 				if s, err := r.Resolve(ref); err == nil {
-					masked = s.Masked()
+					masked = s.APIMask() // the same last-4 mask as GET /admin/v1/keys
 				}
 				rows = append(rows, row{Name: n, Ref: ref.String(), Masked: masked})
 			}
@@ -129,17 +138,32 @@ func newKeyListCmd() *cobra.Command {
 }
 
 func newKeyRmCmd() *cobra.Command {
-	return &cobra.Command{
+	var force bool
+	cmd := &cobra.Command{
 		Use:   "rm <name>",
 		Short: "Delete a stored key",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			d, err := paths.Resolve()
+			if err != nil {
+				return err
+			}
+			ref := "keychain:" + args[0]
+			// Like DELETE /admin/v1/keys/{id}: refuse while a provider uses the key.
+			if users := providersUsing(d, ref); len(users) > 0 && !force {
+				return fmt.Errorf("providers use %s: %s; change them first, or pass --force to delete the key anyway",
+					ref, strings.Join(users, ", "))
+			}
 			r, err := resolver()
 			if err != nil {
 				return err
 			}
 			if err := r.Delete(args[0]); err != nil {
 				return err
+			}
+			// A leftover "disabled" row would come back if the name is added again.
+			if err := clearKeyState(cmd.Context(), d, ref); err != nil {
+				return fmt.Errorf("deleted %s, but its disabled flag in relay.db could not be cleared: %w", ref, err)
 			}
 			if jsonOut(cmd) {
 				return printJSON(cmd, map[string]string{"deleted": args[0]})
@@ -148,4 +172,50 @@ func newKeyRmCmd() *cobra.Command {
 			return err
 		},
 	}
+	cmd.Flags().BoolVar(&force, "force", false, "delete even if a provider in the config uses the key")
+	return cmd
+}
+
+// providersUsing lists the providers whose keys or header secrets name ref. An
+// unreadable config reports none (the command must still work to remove a
+// key from a broken setup).
+func providersUsing(d paths.Dirs, ref string) []string {
+	doc, _, err := config.DecodeDocument(mustRead(d.ConfigFile()))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, p := range doc.Providers {
+		used := false
+		for _, k := range p.Keys {
+			used = used || k == ref
+		}
+		for _, v := range p.Headers {
+			used = used || v == ref
+		}
+		if used {
+			out = append(out, p.ID)
+		}
+	}
+	return out
+}
+
+func mustRead(path string) []byte {
+	b, _ := os.ReadFile(path)
+	return b
+}
+
+// clearKeyState deletes the key_state row of ref. It opens relay.db read-write
+// only if it exists (the CLI must not create a database), through the store.
+func clearKeyState(ctx context.Context, d paths.Dirs, ref string) error {
+	path := filepath.Join(d.Data, "relay.db")
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	st, err := store.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+	return st.SetKeyDisabled(ctx, ref, false)
 }

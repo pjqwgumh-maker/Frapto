@@ -192,6 +192,15 @@ func Lint(c *Config) []Problem {
 			warn(fmt.Sprintf("server.allowed_origins[%d]", i), "allows a non-loopback browser origin to call the admin API (a token is still required); keep this for development only")
 		}
 	}
+	for i, h := range c.Server.AllowedHosts {
+		host := h
+		if hh, _, err := net.SplitHostPort(h); err == nil {
+			host = hh
+		}
+		if strings.Contains(host, "*") || !loopbackHost(host) {
+			warn(fmt.Sprintf("server.allowed_hosts[%d]", i), "accepts a Host name that is not this machine (or a wildcard), which weakens the protection against DNS rebinding; keep it only if a trusted proxy needs it")
+		}
+	}
 	if len(c.Server.AllowedHosts) > 0 {
 		out = append(out, Problem{Path: "server.allowed_hosts", Severity: SeverityInfo,
 			Message: "extra Host header names are accepted besides localhost; keep the list as short as possible"})

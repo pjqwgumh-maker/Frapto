@@ -92,11 +92,27 @@ func TestLintAllowedHostsInfo(t *testing.T) {
 	c := diskDoc()
 	c.Server.AllowedHosts = []string{"relay.lan"}
 	got := Lint(c)
-	require.Len(t, got, 1)
-	require.Equal(t, "server.allowed_hosts", got[0].Path)
-	require.Equal(t, SeverityInfo, got[0].Severity)
-	require.False(t, strings.HasPrefix(got[0].Message, "info"), got[0].Message)
-	require.NotContains(t, got[0].Message, "relay.lan")
+	require.Len(t, got, 2)
+	require.Equal(t, "server.allowed_hosts[0]", got[0].Path)
+	require.Equal(t, SeverityWarning, got[0].Severity, "a non-loopback host is a warning")
+	require.Equal(t, "server.allowed_hosts", got[1].Path)
+	require.Equal(t, SeverityInfo, got[1].Severity)
+	require.False(t, strings.HasPrefix(got[1].Message, "info"), got[1].Message)
+	for _, p := range got {
+		require.NotContains(t, p.Message, "relay.lan")
+	}
+}
+
+func TestLintAllowedHostsWarnsOnlyForNonLoopbackOrWildcard(t *testing.T) {
+	c := diskDoc()
+	c.Server.AllowedHosts = []string{"localhost", "127.0.0.1:4141", "[::1]", "app.localhost", "*", "*.example.com", "relay.lan:4141", "10.0.0.5"}
+	var warned []string
+	for _, p := range Lint(c) {
+		if p.Severity == SeverityWarning {
+			warned = append(warned, p.Path)
+		}
+	}
+	require.Equal(t, []string{"server.allowed_hosts[4]", "server.allowed_hosts[5]", "server.allowed_hosts[6]", "server.allowed_hosts[7]"}, warned)
 }
 
 func TestLintAliasWithoutProvider(t *testing.T) {
@@ -158,12 +174,12 @@ func TestLintSeverities(t *testing.T) {
 	c.Server.Listen = "0.0.0.0:4141"
 	c.Routes[0].Targets[0].MaxDailyUSD = 1
 	got := Lint(c)
-	require.Len(t, got, 3)
+	require.Len(t, got, 4)
 	bySeverity := map[string]int{}
 	for _, p := range got {
 		bySeverity[p.Severity]++
 	}
-	require.Equal(t, map[string]int{SeverityWarning: 2, SeverityInfo: 1}, bySeverity)
+	require.Equal(t, map[string]int{SeverityWarning: 3, SeverityInfo: 1}, bySeverity)
 }
 
 func TestLintHeaderNameHeuristic(t *testing.T) {

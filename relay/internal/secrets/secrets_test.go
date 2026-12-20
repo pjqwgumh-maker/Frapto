@@ -10,8 +10,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/zalando/go-keyring"
 )
@@ -210,4 +214,91 @@ func TestHasDoesNotResolveKeychainValues(t *testing.T) {
 	require.False(t, r.Has(Ref{"file", f}), "an empty file does not resolve")
 	require.NoError(t, os.WriteFile(f, []byte("value\n"), 0o600))
 	require.True(t, r.Has(Ref{"file", f}))
+}
+
+// Two Resolvers on one secrets.toml stand for two processes (the CLI and a
+// running relay): their read-modify-writes must not lose each other's names.
+func TestConcurrentWritersOnOneFileLoseNothing(t *testing.T) {
+	keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
+	path := filepath.Join(t.TempDir(), "secrets.toml")
+	const per = 20
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		w := w
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := &Resolver{SecretsFile: path}
+			for i := 0; i < per; i++ {
+				_, err := r.Store(fmt.Sprintf("k%d-%d", w, i), "value-"+fmt.Sprint(i))
+				assert.NoError(t, err)
+			}
+		}()
+	}
+	wg.Wait()
+	names, err := (&Resolver{SecretsFile: path}).List()
+	require.NoError(t, err)
+	require.Len(t, names, 4*per)
+	if runtime.GOOS != "windows" {
+		for _, p := range []string{path, path + ".lock"} {
+			st, err := os.Stat(p)
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0o600), st.Mode().Perm(), p)
+		}
+	}
+}
+
+func TestWriteFailsCleanlyWhileAnotherProcessHoldsTheLock(t *testing.T) {
+	keyring.MockInitWithError(keyring.ErrUnsupportedPlatform)
+	old := lockWait
+	lockWait = 100 * time.Millisecond
+	defer func() { lockWait = old }()
+	path := filepath.Join(t.TempDir(), "secrets.toml")
+	held := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = withFileLock(path, func() error { close(held); <-release; return nil })
+	}()
+	<-held
+	_, err := (&Resolver{SecretsFile: path}).Store("a", "v")
+	close(release)
+	require.ErrorContains(t, err, "locked")
+}
+
+// A keychain that blocks (locked keychain prompt) must not block anything that
+// only needs secrets.toml.
+func TestBlockedKeychainStoreDoesNotBlockOtherCalls(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secrets.toml")
+	require.NoError(t, os.WriteFile(path, []byte("[secrets]\nfilekey = \"abc\"\n[index]\nfilekey = true\n"), 0o600))
+	block := make(chan struct{})
+	entered := make(chan struct{})
+	oldSet, oldGet := keychainSet, keychainGet
+	keychainSet = func(string, string) error { close(entered); <-block; return nil }
+	keychainGet = func(string) (string, error) { return "", keyring.ErrNotFound }
+	defer func() { keychainSet, keychainGet = oldSet, oldGet }()
+
+	r := &Resolver{SecretsFile: path}
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = r.Store("blocked", "v") }()
+	<-entered
+
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		names, err := r.List()
+		assert.NoError(t, err)
+		assert.Contains(t, names, "filekey")
+		assert.True(t, r.Has(Ref{Scheme: "keychain", Name: "filekey"}))
+		assert.Equal(t, BackendFile, r.Backend("filekey"))
+		s, err := r.Resolve(Ref{Scheme: "keychain", Name: "filekey"})
+		assert.NoError(t, err)
+		assert.Equal(t, "abc", s.Value)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("List/Has/Backend/Resolve were blocked by a Store stuck in the keychain")
+	}
+	close(block)
+	<-done
 }

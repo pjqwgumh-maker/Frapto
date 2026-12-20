@@ -398,3 +398,23 @@ func TestNonChatRouteMaxDailyUSDDoesNotWarn(t *testing.T) {
 	}
 	require.Contains(t, string(e.disk(t)), "max_daily_usd")
 }
+
+func TestSimulateLegacyRouteNameViaEscapedPath(t *testing.T) {
+	doc := baseTOML + `
+[[routes]]
+name = "a b"
+targets = [{ model = "a/m" }]
+
+[[routes]]
+name = "a/b"
+targets = [{ model = "a/m" }]
+`
+	for _, c := range []struct{ name, esc string }{{"a b", "a%20b"}, {"a/b", "a%2Fb"}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newCfgEnv(t, doc)
+			resp, raw := e.call(t, http.MethodPost, "/admin/v1/routes/"+c.esc+":simulate", "{}", jsonCT)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+			require.Contains(t, string(raw), `"route":"`+c.name+`"`)
+		})
+	}
+}

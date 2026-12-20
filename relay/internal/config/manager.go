@@ -223,7 +223,7 @@ func (m *Manager) applyLocked(raw []byte, source string) (*Config, bool, error) 
 	c, err := Parse(raw)
 	if err != nil {
 		m.lastBadHash = h
-		m.log.Warn("config reload failed; keeping previous config", "error", err, "source", source)
+		m.log.Warn("config reload failed; keeping previous config", "error", ScrubError(err), "source", source)
 		m.fire(ReloadEvent{Err: err, ETag: h, Source: source})
 		return nil, true, err
 	}

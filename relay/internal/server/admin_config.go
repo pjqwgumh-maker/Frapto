@@ -226,7 +226,7 @@ func (d disk) problems() []config.Problem {
 	if d.err == nil {
 		return nil
 	}
-	return []config.Problem{{Message: d.err.Error()}}
+	return config.ScrubbedProblems(d.err)
 }
 
 // internalError logs err (never a request body) and answers 500.
@@ -491,7 +491,7 @@ func (s *server) writeConfigError(w http.ResponseWriter, err error) {
 		writeProblems(w, http.StatusUnprocessableEntity, "invalid_config", []config.Problem{{
 			Message: "the config file on disk cannot be decoded as a document; replace it with a PUT of application/toml"}})
 	case errors.As(err, &ve):
-		writeProblems(w, http.StatusUnprocessableEntity, "invalid_config", config.SplitErrors(ve.Err))
+		writeProblems(w, http.StatusUnprocessableEntity, "invalid_config", config.ScrubbedProblems(ve.Err))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		writeError(w, http.StatusServiceUnavailable, apiError{Type: "not_available", Message: "the config write was interrupted"})
 	default:

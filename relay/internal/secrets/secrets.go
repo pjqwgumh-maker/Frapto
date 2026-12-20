@@ -153,27 +153,26 @@ func (r *Resolver) Resolve(ref Ref) (Secret, error) {
 // Store saves a secret in the OS keychain, falling back to secrets.toml
 // (mode 0600) when the keychain is unavailable. The name is always recorded in
 // the file index. The returned Ref is always keychain:<name>.
+//
+// The OS keychain call (which can block on a locked keychain) runs without
+// holding any lock; only the secrets.toml read-modify-write is locked.
 func (r *Resolver) Store(name, value string) (Ref, error) {
 	if name == "" {
 		return Ref{}, errors.New("secret name must not be empty")
 	}
 	ref := Ref{Scheme: "keychain", Name: name}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	f, err := r.readFile()
-	if err != nil {
+	if r.ForceFile && r.SecretsFile == "" {
+		return Ref{}, errors.New("secrets file backend selected but no secrets file configured")
+	}
+	// Fail early, before anything is stored, if the file cannot be read.
+	if _, err := r.snapshot(); err != nil {
 		return Ref{}, err
 	}
-	if r.ForceFile {
-		if r.SecretsFile == "" {
-			return Ref{}, errors.New("secrets file backend selected but no secrets file configured")
-		}
-		f.Secrets[name] = value
-	} else {
-		err = keychainSet(name, value)
+	inFile := r.ForceFile // does the value go to secrets.toml?
+	if !r.ForceFile {
+		err := keychainSet(name, value)
 		switch {
 		case err == nil:
-			delete(f.Secrets, name)
 		case keychainUnavailable(err):
 			if r.SecretsFile == "" {
 				return Ref{}, errors.New("OS keychain unavailable and no secrets file configured")
@@ -182,16 +181,23 @@ func (r *Resolver) Store(name, value string) (Ref, error) {
 				slog.Warn("OS keychain unavailable; storing secrets in plaintext file",
 					"reason", unavailableReason(err), "file", r.SecretsFile)
 			})
-			f.Secrets[name] = value
+			inFile = true
 		default:
 			return Ref{}, fmt.Errorf("store secret %q in keychain: %w", name, err)
 		}
 	}
-	f.Index[name] = true
 	if r.SecretsFile == "" {
 		return ref, nil
 	}
-	if err := r.writeFile(f); err != nil {
+	err := r.update(func(f *secretsFile) {
+		if inFile {
+			f.Secrets[name] = value
+		} else {
+			delete(f.Secrets, name)
+		}
+		f.Index[name] = true
+	})
+	if err != nil {
 		return Ref{}, err
 	}
 	return ref, nil
@@ -199,10 +205,7 @@ func (r *Resolver) Store(name, value string) (Ref, error) {
 
 // Delete removes a secret from the keychain and the file store.
 func (r *Resolver) Delete(name string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	f, err := r.readFile()
-	if err != nil {
+	if _, err := r.snapshot(); err != nil {
 		return err
 	}
 	// Not-found and keychain-unavailable are not fatal for deletion.
@@ -212,12 +215,38 @@ func (r *Resolver) Delete(name string) error {
 			return fmt.Errorf("delete secret %q from keychain: %w", name, err)
 		}
 	}
-	delete(f.Secrets, name)
-	delete(f.Index, name)
 	if r.SecretsFile == "" {
 		return nil
 	}
-	return r.writeFile(f)
+	return r.update(func(f *secretsFile) {
+		delete(f.Secrets, name)
+		delete(f.Index, name)
+	})
+}
+
+// snapshot reads secrets.toml under the in-process lock. Readers need no file
+// lock: the file is replaced atomically.
+func (r *Resolver) snapshot() (*secretsFile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.readFile()
+}
+
+// update is the one read-modify-write of secrets.toml. It holds the
+// in-process lock and a flock on secrets.toml.lock, so a second process (the
+// CLI against a running relay) cannot lose a write. It must not be called
+// around a keychain call.
+func (r *Resolver) update(change func(*secretsFile)) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return withFileLock(r.SecretsFile, func() error {
+		f, err := r.readFile()
+		if err != nil {
+			return err
+		}
+		change(f)
+		return r.writeFile(f)
+	})
 }
 
 // List returns the stored secret names, sorted.

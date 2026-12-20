@@ -220,7 +220,7 @@ func (s *server) adminSimulate(w http.ResponseWriter, r *http.Request) {
 		notAvailable(w, "the router")
 		return
 	}
-	name := chi.URLParam(r, "name")
+	name := pathParam(r, "name")
 	attempts, err := s.Router.Simulate(s.Store.Current(), name)
 	if errors.Is(err, router.ErrUnknownModel) {
 		writeError(w, http.StatusNotFound, apiError{Type: "not_found", Message: "unknown model or route"})

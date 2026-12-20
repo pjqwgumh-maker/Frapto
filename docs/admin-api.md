@@ -28,7 +28,8 @@ TOKEN=$(jq -r .token relay.json)
 api()  { curl -sS --fail-with-body -H "Authorization: Bearer $TOKEN" "$@"; }
 json() { api -H 'Content-Type: application/json' "$@"; }
 code() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$@"; }
-api "$BASE/admin/v1/health" | jq -c '{status, version}'
+# The cheap liveness check needs no token at all (only ?deep=true does).
+curl -sS --fail-with-body "$BASE/admin/v1/health" | jq -c '{status, version}'
 ```
 
 Rules that hold for every call:
@@ -106,7 +107,7 @@ test "$(code -X PUT -H 'Content-Type: application/json' --data "$NEW" "$BASE/adm
 
 ### Comments in `config.toml`
 
-A JSON write re-encodes the file, so **it drops TOML comments and the order of keys** (the previous version is kept as `config.toml.bak`, one generation). Writes that change nothing do not touch the file. If your file has comments you want to keep, write TOML instead: `GET` with `Accept: application/toml` returns the file's exact bytes, and `PUT` with `Content-Type: application/toml` stores the bytes you send as they are (after validating them), comments included. The CLI's `provider add` and `route set`, and hand edits, also keep comments.
+A JSON write re-encodes the file, so **it drops TOML comments and the order of keys** (the previous version is kept as `config.toml.bak`, one generation). Writes that change nothing do not touch the file. If your file has comments you want to keep, write TOML instead: `GET` with `Accept: application/toml` returns the file's exact bytes, and `PUT` with `Content-Type: application/toml` stores the bytes you send as they are (after validating them), comments included. Hand edits keep comments, of course. **The CLI does not:** `frapto-relay provider add` and `route set` re-encode the file like a JSON write (they print a warning and keep the previous file as `config.toml.bak`), so they drop comments too.
 
 ```bash
 ETAG=$(api "$BASE/admin/v1/config" | jq -r .etag)
@@ -173,7 +174,7 @@ test "$(code -X DELETE "$BASE/admin/v1/providers/good")" = 409
 
 ## 7. Health
 
-`GET /admin/v1/health` is the cheap liveness check (no token needed beyond the usual). `GET /admin/v1/health?deep=true` adds what the app's status screen shows: per provider a `status` (`ok`, `degraded`, `down`) with each key's `id`, `name`, `state` (`ok`, `cooling`, `invalid`, `disabled`), `failures`, `until` and `last_error_class`; per route and target the breaker state and how many keys are available; the number of unfinished jobs; the number of event subscribers; and the configuration's `etag`, `active_etag` and `in_sync` (whether the running config is the file on disk). The older `targets` and `keys` maps are still there for existing clients.
+`GET /admin/v1/health` is the cheap liveness check and needs **no token**. `GET /admin/v1/health?deep=true` needs the admin token and adds what the app's status screen shows: per provider a `status` (`ok`, `degraded`, `down`) with each key's `id`, `name`, `state` (`ok`, `cooling`, `invalid`, `disabled`), `failures`, `until` and `last_error_class`; per route and target the breaker state and how many keys are available; the number of unfinished jobs; the number of event subscribers; and the configuration's `etag`, `active_etag` and `in_sync` (whether the running config is the file on disk). The older `targets` and `keys` maps are still there for existing clients.
 
 ```bash
 api "$BASE/admin/v1/health?deep=true" | jq -c '[.providers[] | {id, status}]'
@@ -229,7 +230,7 @@ Any other origin is refused with `403 forbidden_origin`, on REST and on the WebS
 
 ## 10. Scopes
 
-Every `/admin/v1` route except the cheap `GET /admin/v1/health` needs the `admin` scope. Today the Relay token is the only credential and holds every scope; the scope check is already in place (a principal without `admin` gets `403 insufficient_scope` on all of them), ready for client keys with narrower scopes.
+Every `/admin/v1` route except the cheap, token-free `GET /admin/v1/health` (without `deep`) needs the `admin` scope (`?deep=true` does too). Today the Relay token is the only credential and holds every scope; the scope check is already in place (a principal without `admin` gets `403 insufficient_scope` on all of them), ready for client keys with narrower scopes.
 
 ## 11. Where secrets live: `FRAPTO_SECRETS_BACKEND`
 
@@ -258,10 +259,16 @@ Keys
 - Disabling a key does not stop a video job that is already running from polling with it; cancel the job if you need it to stop. Bulk provider tests and `doctor` skip disabled keys; the explicit key test does not.
 - Disabled state is persisted in `relay.db`. SQLite runs in WAL mode with `synchronous=NORMAL`: a disable is safe against a process crash, but the last write can be lost if the whole machine loses power. Cooldown and `invalid` states live in memory only and are gone after a restart.
 - `frapto-relay doctor` opens `relay.db` read-only.
+- `GET /keys` reads the keychain twice per stored key (once for the value's presence, once for the backend), which may prompt on macOS each time the keychain is locked.
+- A key that was marked `invalid` is retried after any configuration write: every reload clears invalid marks (ResetInvalid), so editing an unrelated route gives a bad key another chance.
+- Health state for keys that were removed from the configuration is not pruned from memory; it is bounded by how often you add and remove keys and is gone at restart.
+- CLI and API differ in small ways. `frapto-relay key add` applies the same validation as `POST /keys` (name charset, no credential-shaped name, 1-2048 characters, no control characters) and `key list` shows the same last-4 mask (`****` below 12 characters). `key rm` refuses while a provider in the config uses the key (like `409 in_use`; `--force` overrides) and clears the key's disabled flag in `relay.db` if that database exists. The CLI always uses the OS keychain (it ignores `FRAPTO_SECRETS_BACKEND`). `secrets.toml` changes by the CLI and by a running relay are serialized with a lock file (`secrets.toml.lock`), so neither loses the other's write.
 - A check-then-act race exists between `in_use` checks and a provider created at the same moment; it is accepted.
 
 Authentication and scopes
 
+- Scope enforcement for `/v1/*` (`chat` / `tools`) is not implemented: the Relay token is the only credential, so every holder has every scope. The `admin` check on `/admin/v1` is in place.
+- A holder of the admin token can edit `server.listen`, `server.allowed_hosts` and `server.allowed_origins` through `PUT /config` (they take effect at the next restart; `Lint` warns about non-loopback values, wildcard hosts and non-loopback origins). Treat the token like the keys it protects.
 - If a program embeds the Relay and supplies its own `Options.Authenticate` hook, the hook replaces the Relay-token check on every route (admin, tool, `/v1/messages`, deep health) and must compare in constant time.
 
 Health
@@ -277,7 +284,7 @@ Events
 - Closing: handler goroutines of the WebSocket connections are not awaited at shutdown; they end promptly once the hub closes.
 - A reload of a bad file reports an `etag` that is the hash of the bad file.
 - `:enable` may very rarely emit one transient state between the flag and the reset.
-- Jobs: `job.updated` events are coalesced per job (the newest state wins, a finished job is never overwritten).
+- Jobs: `job.updated` events are coalesced per job (the newest state wins, a finished job is never overwritten). A failed job's event carries `error.message` like `GET /frapto/v1/jobs/{id}` does (URLs replaced, at most 200 bytes), never an upstream URL or id.
 
 Not here yet
 

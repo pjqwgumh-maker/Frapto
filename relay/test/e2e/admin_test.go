@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -147,7 +148,7 @@ func (a *admin) connect(t *testing.T) *socket {
 			_, b, err := conn.Read(ctx)
 			if err != nil {
 				var ce websocket.CloseError
-				if ok := errorsAs(err, &ce); ok {
+				if errors.As(err, &ce) {
 					s.closed <- ce
 				}
 				return
@@ -214,21 +215,6 @@ func (s *socket) count(t *testing.T, typ string, match func(m map[string]any) bo
 		}
 	}
 	return n
-}
-
-func errorsAs(err error, ce *websocket.CloseError) bool {
-	for err != nil {
-		if c, ok := err.(websocket.CloseError); ok { //nolint:errorlint // CloseError is a value type
-			*ce = c
-			return true
-		}
-		u, ok := err.(interface{ Unwrap() error })
-		if !ok {
-			return false
-		}
-		err = u.Unwrap()
-	}
-	return false
 }
 
 const chatBody = `{"model":"main","messages":[{"role":"user","content":"hi"}]}`
@@ -602,9 +588,11 @@ type = "fake"
 script = ["ok"]
 `
 
-// TestE2EHandEditedConfigStillWorksWithCLI: a user who only edits config.toml
-// by hand keeps working: serve starts on it, `provider add` and `route set`
-// (now on config.EditFile) change it, and the running relay picks the change up.
+// TestE2EHandEditedConfigStillWorksWithCLI: a user who edits config.toml by
+// hand keeps working: serve starts on it, `provider add` and `route set` (now on
+// config.EditFile) change it, and the running relay picks the change up. Those
+// CLI edits re-encode the file, so they drop the comments; they say so and keep
+// the previous file as config.toml.bak.
 func TestE2EHandEditedConfigStillWorksWithCLI(t *testing.T) {
 	r := startRelay(t, commentedConfig)
 	run := func(args ...string) string {
@@ -614,20 +602,43 @@ func TestE2EHandEditedConfigStillWorksWithCLI(t *testing.T) {
 		require.NoError(t, err, string(out))
 		return string(out)
 	}
-	run("provider", "add", "fake", "--id", "b")
-	run("route", "set", "fast", "a/m", "b/m")
+	out := run("provider", "add", "fake", "--id", "b")
+	require.Contains(t, out, "comments in config.toml are not preserved", "the CLI must warn that it drops comments")
 	path := filepath.Join(r.home, "config", "config.toml")
+	bak, err := os.ReadFile(path + ".bak")
+	require.NoError(t, err)
+	require.Contains(t, string(bak), "# my hand-written config", "the previous version is kept in .bak (one generation)")
+	run("route", "set", "fast", "a/m", "b/m")
 	b, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Contains(t, string(b), `name = "fast"`)
-	a := newAdmin(r)
-	var resp *http.Response
-	var body []byte
-	require.Eventually(t, func() bool {
-		resp, body = a.do(t, "POST", "/v1/chat/completions", `{"model":"fast","messages":[{"role":"user","content":"hi"}]}`)
-		return resp.StatusCode == 200
-	}, 5*time.Second, 100*time.Millisecond, "the running relay did not pick up the CLI edit: %s", &body)
+	require.NotContains(t, string(b), "# my hand-written config", "a CLI edit re-encodes the file")
+
+	// The running relay picks the edit up through its file watcher.
+	chat := func() (int, string) {
+		req, err := http.NewRequest("POST", r.info.BaseURL+"/v1/chat/completions",
+			strings.NewReader(`{"model":"fast","messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			return 0, err.Error()
+		}
+		req.Header.Set("Authorization", "Bearer "+r.info.Token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, err.Error()
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	var status int
+	var body string
+	require.Eventually(t, func() bool { status, body = chat(); return status == 200 }, 5*time.Second, 100*time.Millisecond,
+		"the running relay did not pick up the CLI edit")
+	require.Equal(t, 200, status, body)
+
 	// The API sees the CLI's provider too, and an API write on top still works.
+	a := newAdmin(r)
 	_, cfg := a.expect(t, 200, "GET", "/admin/v1/providers/b", "")
 	require.NotNil(t, cfg["provider"])
 	a.expect(t, 201, "POST", "/admin/v1/routes", `{"name":"second","targets":[{"model":"b/m"}]}`)

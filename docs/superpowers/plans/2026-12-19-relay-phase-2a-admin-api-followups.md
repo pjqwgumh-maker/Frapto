@@ -33,6 +33,7 @@ Fill the result column when you run an item. Leave blank until then.
 
 ## 3. Deferred work
 
+- Carried over from the final review (not fixed in this phase): `writeFileAtomic` is duplicated between `config` and `secrets` (and has no directory fsync in the secrets copy); slow request bodies have no read timeout beyond the server's defaults; the Tracker keeps state for removed keys until restart (bounded by churn); a reload resets every `invalid` mark; `PUT /config` can change `server.listen` / `allowed_*` (applies at restart; lint warns).
 - Switch the CLI to the Admin API when a Relay is running; remove the direct file edit path then.
 - Multi-generation `.bak` / config history.
 - Comment-preserving writes (a TOML AST library) if losing comments proves a real complaint.

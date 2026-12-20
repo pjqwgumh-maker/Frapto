@@ -146,7 +146,7 @@ func (s *server) deepHealth(w http.ResponseWriter, r *http.Request) {
 			}
 			d := s.Tracker.Detail(health.KeyID(p.ID + "/" + ref))
 			kd := keyHealthDetail{
-				ID: keyID(ref), Name: name, Scheme: pr.Scheme, State: string(d.State),
+				ID: refKeyID(pr), Name: name, Scheme: pr.Scheme, State: string(d.State),
 				Until: utcPtr(d.Until), Failures: d.Failures, LastErrorClass: string(d.LastClass),
 				LastErrorAt: utcPtr(d.LastAt), Disabled: d.State == health.StateDisabled,
 			}

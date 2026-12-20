@@ -183,7 +183,8 @@ func TestKeyAddFromStdin(t *testing.T) {
 	out, err = run(t, "", "key", "list")
 	require.NoError(t, err)
 	require.Contains(t, out, "groq-main")
-	require.Contains(t, out, "sk-t…3456")
+	require.Contains(t, out, "…3456", "the same last-4 mask as the Admin API")
+	require.NotContains(t, out, "sk-t")
 	require.NotContains(t, out, "sk-test-123456")
 
 	_, err = run(t, "", "key", "rm", "groq-main")

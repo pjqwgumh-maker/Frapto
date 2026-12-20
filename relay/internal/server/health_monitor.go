@@ -129,7 +129,7 @@ func (m *HealthMonitor) Tick() {
 				name = filepath.Base(name) // never the path
 			}
 			ev := keyStateData{
-				KeyID: keyID(ref), ProviderID: p.ID, Name: name, From: string(prev), To: string(d.State),
+				KeyID: refKeyID(pr), ProviderID: p.ID, Name: name, From: string(prev), To: string(d.State),
 				LastErrorClass: string(d.LastClass),
 			}
 			if d.State == health.StateCooling {

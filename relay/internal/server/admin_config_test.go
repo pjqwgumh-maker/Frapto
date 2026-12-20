@@ -1122,3 +1122,15 @@ func TestConfigResponsesAreNotCacheable(t *testing.T) {
 		require.Equal(t, "no-store", resp.Header.Get("Cache-Control"), "%s %s", c.method, c.path)
 	}
 }
+
+// A pasted credential that ends up as a key name in an invalid TOML document
+// must not come back in the 422.
+func TestPutConfigTOMLUnknownKeyNamedLikeACredentialIsScrubbed(t *testing.T) {
+	e := newCfgEnv(t, baseTOML)
+	body, _, _ := e.getConfig(t, "")
+	const cred = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	resp, raw := e.call(t, http.MethodPut, "/admin/v1/config", "version = 1\n"+cred+" = 1\n",
+		hdrs("Content-Type", "application/toml", "If-Match", body.ETag))
+	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, string(raw))
+	require.NotContains(t, string(raw), cred)
+}

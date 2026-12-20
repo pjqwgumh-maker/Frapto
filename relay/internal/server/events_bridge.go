@@ -18,7 +18,9 @@ import (
 // are called from the Recorder's writer goroutine and from the config
 // Manager's reload path, never from a request's own goroutine, and none of
 // them blocks (Hub.Publish does not). Events carry no prompts, bodies, key
-// values, URLs or error messages.
+// values or URLs. A job.updated event is the same object as GET
+// /frapto/v1/jobs/{id}, so a failed job carries error.message (URL-stripped,
+// capped at 200 bytes when stored), exactly as that endpoint does.
 type EventBridge struct {
 	hub   *events.Hub
 	media *media.Store
