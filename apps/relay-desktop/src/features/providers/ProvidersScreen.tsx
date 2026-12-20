@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: Apache-2.0
+import { AdminApiError, type Schemas } from '@frapto/api-client';
+import { Banner, Button, Dialog, EmptyState, Mono, type LampState } from '@frapto/ui';
+import { useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useConnection, useIsStale } from '../../app/connection/useConnectionState';
+import { useHealthDeep } from '../../app/queries/useAdmin';
+import type { ProbeState } from '../keys/ProbeLine';
+import { ProviderForm } from './ProviderForm';
+import { ProviderRow, type RowBusy } from './ProviderRow';
+import { typeDef, type Category } from './providerTypes';
+import { useProviders, useRefreshProviders } from './useProviders';
+import './providers.css';
+
+type ProviderView = Schemas['ProviderView'];
+type View = { kind: 'list' } | { kind: 'form'; editing?: ProviderView; etag?: string };
+
+const GROUPS: Category[] = ['chat', 'search', 'image', 'video'];
+
+const categoryOf = (p: ProviderView): Category =>
+  p.category ?? typeDef(p.type)?.category ?? (p.effective.category as Category);
+
+/**
+ * Providers: what Relay can call. Rows show state and keys by name; the form picks
+ * keys by reference and checks the connection as it saves.
+ */
+export function ProvidersScreen() {
+  const { t } = useTranslation();
+  const { client } = useConnection();
+  const frozen = useIsStale();
+  const providers = useProviders();
+  const health = useHealthDeep();
+  const refresh = useRefreshProviders();
+  const [view, setView] = useState<View>({ kind: 'list' });
+  const [busy, setBusy] = useState<Record<string, RowBusy>>({});
+  const [probes, setProbes] = useState<Record<string, ProbeState>>({});
+  const [deleting, setDeleting] = useState<ProviderView | null>(null);
+  const [lastDeleted, setLastDeleted] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<AdminApiError | null>(null);
+  const head = useRef<HTMLParagraphElement>(null);
+
+  const list = providers.data?.providers;
+  const etag = providers.data?.etag;
+  const statusOf = (id: string): LampState | undefined => {
+    const s = health.data?.providers.find((x) => x.id === id)?.status;
+    return s;
+  };
+
+  async function test(p: ProviderView) {
+    if (!client) return;
+    setBusy((s) => ({ ...s, [p.id]: 'test' }));
+    setProbes((s) => ({ ...s, [p.id]: { kind: 'running' } }));
+    try {
+      const result = await client.testProvider(p.id);
+      setProbes((s) => ({ ...s, [p.id]: { kind: 'done', result } }));
+    } catch (e) {
+      setProbes((s) => ({
+        ...s,
+        [p.id]: { kind: 'failed', ...(e instanceof AdminApiError ? { detail: e.type } : {}) },
+      }));
+    } finally {
+      setBusy((s) => ({ ...s, [p.id]: undefined }));
+    }
+  }
+
+  async function remove(p: ProviderView) {
+    if (!client) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      await client.deleteProvider(p.id, etag);
+      setDeleting(null);
+      head.current?.focus();
+      setProbes((s) => Object.fromEntries(Object.entries(s).filter(([id]) => id !== p.id)));
+      await refresh();
+    } catch (e) {
+      if (e instanceof AdminApiError) setDeleteError(e);
+      else setDeleteError(new AdminApiError({ status: 0, type: 'network_error', message: '' }));
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
+  if (view.kind === 'form') {
+    return (
+      <div className="providers" data-testid="providers-screen">
+        <ProviderForm
+          key={view.editing?.id ?? 'new'}
+          editing={view.editing}
+          etag={view.etag}
+          onBack={() => {
+            setView({ kind: 'list' });
+            queueMicrotask(() => head.current?.focus());
+          }}
+          onChanged={() => void refresh()}
+        />
+      </div>
+    );
+  }
+
+  const openAdd = () => setView({ kind: 'form' });
+  return (
+    <div className="providers" data-testid="providers-screen">
+      <header className="providers-head">
+        <p className="providers-head__intro" ref={head} tabIndex={-1}>
+          {t('providers.intro')}
+        </p>
+        {list && list.length > 0 && (
+          <Button variant="primary" disabled={frozen} onClick={openAdd}>
+            {t('providers.add')}
+          </Button>
+        )}
+      </header>
+
+      {providers.isPending && <p className="providers-loading">{t('providers.loading')}</p>}
+      {!providers.isPending && !list && (
+        <EmptyState
+          title={t('providers.error.title')}
+          body={t('providers.error.body')}
+          action={
+            <Button variant="secondary" onClick={() => void providers.refetch()}>
+              {t('providers.error.retry')}
+            </Button>
+          }
+        />
+      )}
+      {list && list.length === 0 && (
+        <EmptyState
+          title={t('providers.empty.title')}
+          body={t('providers.empty.body')}
+          action={
+            <Button variant="primary" disabled={frozen} onClick={openAdd}>
+              {t('providers.add')}
+            </Button>
+          }
+        />
+      )}
+      {list &&
+        list.length > 0 &&
+        GROUPS.map((g) => {
+          const items = list.filter((p) => categoryOf(p) === g);
+          if (items.length === 0) return null;
+          return (
+            <section key={g} className="providers-group" aria-labelledby={`providers-group-${g}`}>
+              <h2 className="providers-group__title" id={`providers-group-${g}`}>
+                {t(`providers.group.${g}`)}
+              </h2>
+              <ul className="providers-list" aria-label={t(`providers.group.${g}`)}>
+                {items.map((p) => (
+                  <ProviderRow
+                    key={p.id}
+                    p={p}
+                    status={statusOf(p.id)}
+                    probe={probes[p.id]}
+                    busy={busy[p.id]}
+                    frozen={frozen}
+                    onTest={() => void test(p)}
+                    onEdit={() => setView({ kind: 'form', editing: p, ...(etag ? { etag } : {}) })}
+                    onDelete={() => {
+                      setDeleteError(null);
+                      setLastDeleted(p.id);
+                      setDeleting(p);
+                    }}
+                  />
+                ))}
+              </ul>
+            </section>
+          );
+        })}
+
+      <Dialog
+        open={deleting !== null}
+        title={t('providers.delete.title', { id: deleting?.id ?? lastDeleted })}
+        closeLabel={t('providers.delete.close')}
+        onClose={() => setDeleting(null)}
+      >
+        <div className="providers-dialog">
+          <p className="providers-dialog__body">{t('providers.delete.body')}</p>
+          {deleteError && <DeleteError e={deleteError} />}
+          <div className="providers-form__actions">
+            <Button variant="quiet" onClick={() => setDeleting(null)}>
+              {t('providers.delete.keep')}
+            </Button>
+            <Button
+              variant="danger"
+              busy={deleteBusy}
+              disabled={frozen}
+              onClick={() => deleting && void remove(deleting)}
+            >
+              {t('providers.delete.confirm')}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+    </div>
+  );
+}
+
+function DeleteError({ e }: { e: AdminApiError }) {
+  const { t } = useTranslation();
+  const routes = e.references?.['routes'] ?? [];
+  const aliases = e.references?.['aliases'] ?? [];
+  if (e.type === 'in_use' && routes.length + aliases.length > 0) {
+    return (
+      <Banner tone="error" title={t('providers.delete.inUse')}>
+        {routes.length > 0 && <p>{t('providers.delete.routes', { names: routes.join(', ') })}</p>}
+        {aliases.length > 0 && (
+          <p>{t('providers.delete.aliases', { names: aliases.join(', ') })}</p>
+        )}
+        <p>{t('providers.delete.inUseFix')}</p>
+      </Banner>
+    );
+  }
+  return (
+    <Banner tone="error" title={t('providers.row.failed')}>
+      <Mono>{e.type}</Mono> {e.message || t('providers.row.noAnswer')}
+    </Banner>
+  );
+}

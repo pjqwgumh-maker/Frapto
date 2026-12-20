@@ -1,0 +1,46 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* Two versions side by side; the line between them is the only decoration. */
+.conflict {
+  display: grid;
+  gap: 16px;
+  min-inline-size: 0;
+}
+.conflict__cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.conflict__col {
+  min-inline-size: 0;
+  padding: 12px 16px;
+}
+.conflict__col + .conflict__col {
+  border-inline-start: 1px solid var(--line);
+}
+.conflict__head {
+  margin: 0 0 8px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.conflict__body {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-sm);
+}
+.conflict__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+@media (max-width: 720px) {
+  .conflict__cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .conflict__col + .conflict__col {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--line);
+  }
+}

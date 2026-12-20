@@ -1,0 +1,325 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* Providers: strips grouped by what they do. The distinctive part is the row of plugs: the keys a provider is wired to. */
+.providers {
+  display: grid;
+  gap: 24px;
+  max-inline-size: 1040px;
+}
+.providers-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+.providers-head__intro {
+  margin: 0;
+  max-inline-size: var(--measure);
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+.providers-loading {
+  margin: 0;
+  color: var(--ink-muted);
+}
+.providers-group {
+  display: grid;
+  gap: 4px;
+}
+.providers-group__title {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.providers .providers-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.providers .providers-row {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr) auto;
+  grid-template-areas:
+    'lamp id actions'
+    'lamp address actions'
+    'lamp keys actions'
+    'lamp result result';
+  align-items: center;
+  gap: 2px 20px;
+  padding-block: 12px;
+}
+.providers-row__lamp {
+  grid-area: lamp;
+  align-self: start;
+  padding-block-start: 2px;
+}
+.providers .providers-row__lamp .fr-lamp {
+  align-items: flex-start;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+.providers .providers-row__lamp .fr-lamp__shape {
+  margin-block-start: 3px;
+}
+.providers .providers-row__lamp .fr-lamp__label {
+  overflow-wrap: anywhere;
+  line-height: var(--leading-tight);
+  padding-block-start: 2px;
+}
+.providers-row__id {
+  grid-area: id;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  min-inline-size: 0;
+}
+.providers-row__name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.providers-row__type {
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+}
+.providers-row__address {
+  grid-area: address;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-inline-size: 0;
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.providers-row__default {
+  font-size: var(--fs-xs);
+}
+/* Each key is a plug: a dashed socket like the masked tail on the Keys screen. */
+.providers-row__keys {
+  grid-area: keys;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 6px;
+  min-inline-size: 0;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.providers-plug {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  padding: 3px 10px;
+  border: 1px dashed var(--control-border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--ink) 4%, var(--panel));
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.providers-plug--empty {
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+}
+.providers-row__actions {
+  grid-area: actions;
+  align-self: center;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  white-space: nowrap;
+}
+.providers-row__link {
+  padding: 6px 10px;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.providers-row__result {
+  grid-area: result;
+  min-inline-size: 0;
+  margin-block-start: 4px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--line);
+}
+.providers-row__error {
+  margin: 4px 0 0;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+/* Connection check report */
+.providers-report {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+}
+.providers-report__fix {
+  margin: 0;
+  max-inline-size: 72ch;
+  font-size: var(--fs-sm);
+}
+.providers-report__keys {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-sm);
+}
+.providers-report__keys li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+}
+.providers-report__cls {
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+}
+
+/* Form */
+.providers-formwrap {
+  display: grid;
+  gap: 20px;
+  max-inline-size: 720px;
+}
+.providers-formhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.providers-formhead__title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.providers-form {
+  display: grid;
+  gap: 18px;
+}
+.providers-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.providers-keys {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.providers-keys__legend {
+  padding: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.providers-keys__hint,
+.providers-keys__none {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+.providers-keys__error {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+.providers-keys__list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.providers-keys__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 4px 4px 4px 10px;
+  border: 1px dashed var(--control-border);
+  border-radius: var(--radius);
+}
+.providers-keys__name {
+  flex: 1 1 8rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.providers-keys__flag {
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+}
+.providers-result {
+  display: grid;
+  gap: 12px;
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--line);
+}
+.providers-result__title {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+.providers-result__stays {
+  margin: 0;
+  max-inline-size: 72ch;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+.providers-result__warnings {
+  margin: 0;
+  padding-inline-start: 1.2em;
+}
+.providers-dialog {
+  display: grid;
+  gap: 16px;
+}
+.providers-dialog__body {
+  margin: 0;
+}
+.providers-summary {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+}
+.providers-summary dt {
+  color: var(--ink-muted);
+}
+.providers-summary dd {
+  margin: 0;
+  min-inline-size: 0;
+}
+.providers-summary__key {
+  display: block;
+}
+
+@media (max-width: 1180px) {
+  .providers .providers-row {
+    grid-template-columns: 8rem minmax(0, 1fr);
+    grid-template-areas:
+      'lamp id'
+      'lamp address'
+      'lamp keys'
+      'lamp actions'
+      'lamp result';
+  }
+  .providers-row__actions {
+    grid-row: auto;
+    justify-content: flex-start;
+    margin-block-start: 8px;
+  }
+}

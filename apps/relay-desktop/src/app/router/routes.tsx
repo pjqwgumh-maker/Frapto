@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { Shell } from '../shell/Shell';
 import { DashboardScreen } from '../../features/dashboard/DashboardScreen';
+import { ProvidersScreen } from '../../features/providers/ProvidersScreen';
 import { KeysScreen } from '../../features/keys/KeysScreen';
 import { screens } from './meta';
 
@@ -20,6 +21,8 @@ export function AppRoutes() {
         {screens.map((s) =>
           s.path === '/' ? (
             <Route key={s.path} index element={<DashboardScreen />} />
+          ) : s.path === '/providers' ? (
+            <Route key={s.path} path="providers" element={<ProvidersScreen />} />
           ) : s.path === '/keys' ? (
             <Route key={s.path} path="keys" element={<KeysScreen />} />
           ) : (
