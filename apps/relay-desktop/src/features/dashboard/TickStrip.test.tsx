@@ -148,16 +148,60 @@ describe('TickStrip', () => {
     expect(items[1]).toHaveTextContent('upstream_5xx');
   });
 
-  it('announces a summary in a polite live region', async () => {
-    renderDash(<TickStrip />, {
+  it('announces only when the failed or fallback counts change, not per request', async () => {
+    const h = renderDash(<TickStrip />, {
       logs: [log('a', { status: 500 }), log('b', { received_at: at(-5) })],
     });
     await strip();
     const live = screen.getByRole('status');
     expect(live).toHaveAttribute('aria-live', 'polite');
-    await waitFor(() =>
-      expect(live).toHaveTextContent('Last 2 requests: 1 failed, 0 needed a fallback.'),
-    );
+    // nothing is announced for what was already there on load
+    expect(live).toHaveTextContent('');
+    for (let i = 0; i < 4; i++) h.emit(completed(log(`ok${i}`, { received_at: at(20 + i) })));
+    const list = await strip();
+    await waitFor(() => expect(within(list).getAllByRole('button')).toHaveLength(6));
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(live).toHaveTextContent('');
+    h.emit(completed(log('bad', { received_at: at(40), status: 502 })));
+    await waitFor(() => expect(live).toHaveTextContent('2 failed, 0 needed a fallback'), {
+      timeout: 3000,
+    });
+    expect(live.textContent).not.toMatch(/\b7\b/); // no running total
+  });
+
+  it('shows an error with a retry, never "No requests yet", when the logs cannot be read', async () => {
+    const h = renderDash(<TickStrip />, { logs: [] });
+    await screen.findByText('No requests yet');
+    h.client.listLogs.mockRejectedValue(new Error('boom'));
+    h.qc.clear();
+    h.unmount();
+    const h2 = renderDash(<TickStrip />, { logs: null });
+    await screen.findByText("Relay's state could not be read");
+    expect(screen.queryByText('No requests yet')).toBeNull();
+    h2.client.listLogs.mockResolvedValue({ requests: [log('x')] });
+    await userEvent.click(screen.getByRole('button', { name: 'Read the state again' }));
+    await screen.findByRole('list', { name: 'Recent requests, oldest first' });
+  });
+
+  it('describes the pointer target only while the pointer is the last thing used', async () => {
+    renderDash(<TickStrip />, {
+      logs: [
+        log('a', { received_at: at(3), route: 'third' }),
+        log('b', { received_at: at(2), route: 'second' }),
+      ],
+    });
+    const list = await strip();
+    const ticks = within(list).getAllByRole('button');
+    await userEvent.tab();
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(ticks[0]).toHaveAttribute('data-current', 'true');
+    await userEvent.hover(ticks[1] as HTMLElement);
+    expect(ticks[1]).toHaveAttribute('data-current', 'true');
+    await userEvent.keyboard('{ArrowRight}');
+    expect(ticks[1]).toHaveAttribute('data-current', 'true');
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(ticks[0]).toHaveAttribute('data-current', 'true'); // focus wins again after a key
+    expect(ticks.filter((t) => t.hasAttribute('aria-describedby'))).toHaveLength(1);
   });
 
   it('invites a first test chat when there are no requests', async () => {

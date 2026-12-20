@@ -107,6 +107,8 @@ export function TickStrip() {
   const detailId = useId();
   const ordered = [...requests].reverse(); // oldest first
   const [focused, setFocused] = useState<string | null>(null);
+  // Whichever of keyboard and pointer was used last decides what the panel describes.
+  const [viaKey, setViaKey] = useState(false);
   const [hovered, setHovered] = useState<string | null>(null);
   const refs = useRef(new Map<string, HTMLButtonElement>());
 
@@ -117,19 +119,33 @@ export function TickStrip() {
     else if (k === 'fallback') counts.fallback++;
   }
   const served = requests.length - counts.failed - counts.fallback;
-  const summary = useThrottled(
-    requests.length === 0
+  // Announce only a change in the failed/fallback counts (never a running total,
+  // never what was already there on load), and at most once a second.
+  const baseline = useRef<string | null>(null);
+  const countsKey = `${counts.failed}/${counts.fallback}`;
+  if (baseline.current === null && !query.isPending) baseline.current = countsKey;
+  const announced = useThrottled(
+    baseline.current === null || baseline.current === countsKey
       ? ''
-      : t('dashboard.requests.summary', {
-          total: requests.length,
-          failed: counts.failed,
-          fallback: counts.fallback,
-        }),
+      : t('dashboard.requests.summary', counts),
     ANNOUNCE_MS,
   );
 
   if (query.isPending) {
     return <p className="dash-loading">{t('dashboard.loading')}</p>;
+  }
+  if (query.isError && !query.data && requests.length === 0) {
+    return (
+      <EmptyState
+        title={t('dashboard.error.title')}
+        body={t('dashboard.error.body')}
+        action={
+          <Button variant="secondary" onClick={() => void query.refetch()}>
+            {t('dashboard.error.retry')}
+          </Button>
+        }
+      />
+    );
   }
   if (requests.length === 0) {
     return (
@@ -148,7 +164,7 @@ export function TickStrip() {
   const newest = requests[0] as RequestLog;
   const oldest = requests[requests.length - 1] as RequestLog;
   const roving = focused && ordered.some((r) => r.id === focused) ? focused : newest.id;
-  const shownId = hovered ?? focused ?? newest.id;
+  const shownId = (viaKey ? null : hovered) ?? focused ?? newest.id;
   const shown = requests.find((r) => r.id === shownId) ?? newest;
 
   const move = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -177,15 +193,21 @@ export function TickStrip() {
                 data-newest={r.id === newest.id ? 'true' : undefined}
                 tabIndex={r.id === roving ? 0 : -1}
                 aria-label={tickName(t, r)}
-                aria-describedby={detailId}
+                aria-describedby={r.id === shown.id ? detailId : undefined}
                 ref={(el) => {
                   if (el) refs.current.set(r.id, el);
                   else refs.current.delete(r.id);
                 }}
                 onFocus={() => setFocused(r.id)}
-                onMouseEnter={() => setHovered(r.id)}
+                onMouseEnter={() => {
+                  setViaKey(false);
+                  setHovered(r.id);
+                }}
                 onMouseLeave={() => setHovered(null)}
-                onKeyDown={(e) => move(e, i)}
+                onKeyDown={(e) => {
+                  setViaKey(true);
+                  move(e, i);
+                }}
                 onClick={() => navigate(`/logs/${encodeURIComponent(r.id)}`)}
               >
                 <Tick kind={tickKind(r)} label={tickName(t, r)} />
@@ -220,7 +242,7 @@ export function TickStrip() {
         <Detail r={shown} />
       </div>
       <div className="fr-sr" role="status" aria-live="polite" aria-atomic="true">
-        {summary}
+        {announced}
       </div>
     </div>
   );

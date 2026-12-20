@@ -75,7 +75,7 @@
   "dashboard.requests.title": "Recent requests",
   "dashboard.requests.hint": "Each mark is one request. The newest is on the right.",
   "dashboard.requests.label": "Recent requests, oldest first",
-  "dashboard.requests.summary": "Last {{total}} requests: {{failed}} failed, {{fallback}} needed a fallback.",
+  "dashboard.requests.summary": "{{failed}} failed, {{fallback}} needed a fallback among the recent requests.",
   "dashboard.requests.empty.title": "No requests yet",
   "dashboard.requests.empty.body": "Send one test chat and its mark appears here.",
   "dashboard.requests.empty.action": "Send a test chat",
@@ -110,5 +110,6 @@
   "dashboard.routes.none": "No routes yet.",
   "dashboard.routes.allClosed": "All {{total}} targets are accepting requests.",
   "dashboard.routes.someOpen": "{{open}} of {{total}} targets are paused by their breaker.",
-  "dashboard.routes.someOpenHalf": "{{open}} of {{total}} targets are paused by their breaker, {{half}} being tried again."
+  "dashboard.routes.someOpenHalf": "{{open}} of {{total}} targets are paused by their breaker, {{half}} being tried again.",
+  "dashboard.keys.cooldownUnknown": "Not reported"
 }

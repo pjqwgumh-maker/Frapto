@@ -75,7 +75,7 @@
   "dashboard.requests.title": "直近のリクエスト",
   "dashboard.requests.hint": "1 本の目盛が 1 件のリクエストです。右が最新です。",
   "dashboard.requests.label": "直近のリクエスト（古い順）",
-  "dashboard.requests.summary": "直近 {{total}} 件のうち、失敗 {{failed}} 件、フォールバック {{fallback}} 件です。",
+  "dashboard.requests.summary": "直近のリクエストのうち、失敗 {{failed}} 件、フォールバック {{fallback}} 件です。",
   "dashboard.requests.empty.title": "まだリクエストがありません",
   "dashboard.requests.empty.body": "テストチャットを 1 件送ると、ここに目盛が現れます。",
   "dashboard.requests.empty.action": "テストチャットを送る",
@@ -110,5 +110,6 @@
   "dashboard.routes.none": "まだルートがありません。",
   "dashboard.routes.allClosed": "{{total}} 件のターゲットすべてがリクエストを受け付けています。",
   "dashboard.routes.someOpen": "{{total}} 件のターゲットのうち {{open}} 件がブレーカーで休止中です。",
-  "dashboard.routes.someOpenHalf": "{{total}} 件のターゲットのうち {{open}} 件がブレーカーで休止中、{{half}} 件が再試行中です。"
+  "dashboard.routes.someOpenHalf": "{{total}} 件のターゲットのうち {{open}} 件がブレーカーで休止中、{{half}} 件が再試行中です。",
+  "dashboard.keys.cooldownUnknown": "不明"
 }

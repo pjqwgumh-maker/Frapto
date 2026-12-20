@@ -286,3 +286,11 @@
     animation: none;
   }
 }
+
+/* Last known values (connection lost): dashed edges say "not live" in form, besides the shell's banner and desaturation. */
+.dash[data-stale='true'] .dash-ticks__rail,
+.dash[data-stale='true'] .dash-detail,
+.dash[data-stale='true'] .dash-keys,
+.dash[data-stale='true'] .dash-routes {
+  border-style: dashed;
+}

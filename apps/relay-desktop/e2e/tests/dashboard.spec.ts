@@ -181,3 +181,16 @@ test('nothing violates the CSP and nothing sensitive is printed', async ({ page 
   expect(d.pageErrors).toEqual([]);
   expect(d.consoleProblems).toEqual([]);
 });
+
+test('when Relay goes away the last values stay and their edges turn dashed', async ({ page }) => {
+  const relay = await open(page, { theme: 'light', lang: 'en' }, busy);
+  const style = () =>
+    page.evaluate(
+      () => getComputedStyle(document.querySelector('.dash-keys') as Element).borderTopStyle,
+    );
+  expect(await style()).toBe('solid');
+  await relay.down();
+  await page.getByText('The connection to Relay was lost.').waitFor({ timeout: 20_000 });
+  expect(await style()).toBe('dashed');
+  await expect(page.locator('.dash-keys')).toContainText('groq-main');
+});

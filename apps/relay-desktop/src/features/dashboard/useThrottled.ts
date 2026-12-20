@@ -2,9 +2,9 @@
 import { useEffect, useRef, useState } from 'react';
 
 /**
- * The latest value, but changing at most once every `ms`. The first value is
- * immediate; the first change after a quiet spell is immediate, a burst after it yields one trailing update. Used so a live
- * region never reads out more than once a second.
+ * The latest value, but changing at most once every `ms`. The first change after
+ * a quiet spell is immediate; a burst after it yields one trailing update. Used
+ * so a live region never reads out more than once a second.
  */
 export function useThrottled<T>(value: T, ms: number): T {
   const [shown, setShown] = useState(value);

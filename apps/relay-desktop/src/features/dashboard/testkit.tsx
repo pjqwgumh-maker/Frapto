@@ -132,7 +132,7 @@ function Where({ out }: { out: { path: string } }) {
 
 export function renderDash(
   ui: ReactNode,
-  o: { health?: Health | null; logs?: Log[]; state?: ConnState } = {},
+  o: { health?: Health | null; logs?: Log[] | null; state?: ConnState } = {},
 ): Harness & ReturnType<typeof render> {
   const listeners = new Set<BusListener>();
   const client = {
@@ -140,7 +140,10 @@ export function renderDash(
       if (o.health === null) throw new Error('boom');
       return o.health ?? health();
     }),
-    listLogs: vi.fn(async () => ({ requests: o.logs ?? [] })),
+    listLogs: vi.fn(async () => {
+      if (o.logs === null) throw new Error('boom');
+      return { requests: o.logs ?? [] };
+    }),
   };
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const loc = { path: '' };
