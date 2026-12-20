@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: Apache-2.0
+import {
+  Secret,
+  type ConnectionSource,
+  type EventStream,
+  type RelayEvent,
+  type ResyncReason,
+  type StreamStatus,
+} from '@frapto/api-client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { EventsProvider } from '../events/EventsProvider';
+import { ConnectionProvider } from './ConnectionProvider';
+import { manualSource } from './manualSource';
+import { useConnection, useIsStale } from './useConnectionState';
+
+interface Handlers {
+  onEvent(e: RelayEvent): void;
+  onStatus(s: StreamStatus): void;
+  onResync(r: ResyncReason): void;
+}
+
+function fakeStreams() {
+  const opened: { handlers: Handlers; stream: EventStream; closed: boolean }[] = [];
+  const open = vi.fn((_src: ConnectionSource, handlers: Handlers) => {
+    const rec = { handlers, closed: false } as (typeof opened)[number];
+    rec.stream = {
+      status: { state: 'connecting' },
+      close: vi.fn(() => {
+        rec.closed = true;
+      }),
+      retry: vi.fn(),
+    };
+    opened.push(rec);
+    return rec.stream;
+  });
+  return { open, opened, last: () => opened[opened.length - 1]! };
+}
+
+const okSource = (token = 'tok-1'): ConnectionSource => ({
+  kind: 'tauri',
+  get: () => Promise.resolve({ baseUrl: 'http://127.0.0.1:4141', token: new Secret(token) }),
+  refresh: () => Promise.resolve({ baseUrl: 'http://127.0.0.1:4141', token: new Secret(token) }),
+});
+
+const answer = (status: number, body: unknown = {}) =>
+  vi.fn(() =>
+    Promise.resolve(
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    ),
+  ) as unknown as typeof fetch;
+
+function Probe() {
+  const c = useConnection();
+  const stale = useIsStale();
+  return (
+    <div>
+      <p data-testid="kind">{c.state.kind}</p>
+      <p data-testid="stale">{String(stale)}</p>
+      <p data-testid="client">{c.client ? 'yes' : 'no'}</p>
+      <button onClick={c.retry}>retry</button>
+      <button onClick={() => c.connectManually('http://127.0.0.1:9', 'tok-MANUAL')}>manual</button>
+      <button onClick={() => c.connectManually('http://evil.example', 'tok-MANUAL')}>bad</button>
+    </div>
+  );
+}
+
+function setup(o: { source?: ConnectionSource; fetch?: typeof fetch; events?: boolean } = {}) {
+  const streams = fakeStreams();
+  const qc = new QueryClient();
+  const invalidate = vi.spyOn(qc, 'invalidateQueries');
+  const tree = (
+    <QueryClientProvider client={qc}>
+      <ConnectionProvider
+        source={o.source ?? okSource()}
+        fetch={o.fetch ?? answer(200, { status: 'ok', version: 'x' })}
+        openStream={streams.open}
+      >
+        <EventsProvider flushMs={0}>
+          <Probe />
+        </EventsProvider>
+      </ConnectionProvider>
+    </QueryClientProvider>
+  );
+  return { ...render(tree), streams, qc, invalidate };
+}
+
+const kind = () => screen.getByTestId('kind').textContent;
+
+describe('ConnectionProvider', () => {
+  it('discovers a healthy relay and opens the event stream once', async () => {
+    const { streams } = setup();
+    expect(kind()).toBe('discovering');
+    await waitFor(() => expect(kind()).toBe('online'));
+    expect(screen.getByTestId('client')).toHaveTextContent('yes');
+    expect(streams.open).toHaveBeenCalledTimes(1);
+  });
+
+  it('is relay_missing when the source has nothing', async () => {
+    setup({
+      source: {
+        kind: 'tauri',
+        get: () => Promise.reject(new Error('x')),
+        refresh: () => Promise.reject(new Error('x')),
+      },
+    });
+    await waitFor(() => expect(kind()).toBe('relay_missing'));
+    expect(screen.getByTestId('client')).toHaveTextContent('no');
+  });
+
+  it('is relay_missing when nothing answers on the address', async () => {
+    const down = vi.fn(() =>
+      Promise.reject(new TypeError('fetch failed')),
+    ) as unknown as typeof fetch;
+    setup({ fetch: down });
+    await waitFor(() => expect(kind()).toBe('relay_missing'));
+  });
+
+  it('is auth_failed when the token is refused even after a refresh', async () => {
+    setup({ fetch: answer(401, { error: { type: 'unauthorized', message: 'no' } }) });
+    await waitFor(() => expect(kind()).toBe('auth_failed'));
+  });
+
+  it('online → lost keeps the client, marks stale, and lost → online resyncs everything', async () => {
+    const { streams, invalidate } = setup();
+    await waitFor(() => expect(kind()).toBe('online'));
+    const h = streams.last().handlers;
+    act(() => h.onStatus({ state: 'open' }));
+    expect(screen.getByTestId('stale')).toHaveTextContent('false');
+    act(() => h.onStatus({ state: 'relay_down' }));
+    expect(kind()).toBe('lost');
+    expect(screen.getByTestId('stale')).toHaveTextContent('true');
+    expect(screen.getByTestId('client')).toHaveTextContent('yes');
+    act(() => h.onStatus({ state: 'open' }));
+    act(() => h.onResync('reconnect'));
+    expect(kind()).toBe('online');
+    expect(screen.getByTestId('stale')).toHaveTextContent('false');
+    expect(invalidate).toHaveBeenCalledWith();
+  });
+
+  it('a reconnecting stream is stale too', async () => {
+    const { streams } = setup();
+    await waitFor(() => expect(kind()).toBe('online'));
+    act(() =>
+      streams.last().handlers.onStatus({ state: 'reconnecting', attempt: 1, nextInMs: 250 }),
+    );
+    expect(screen.getByTestId('stale')).toHaveTextContent('true');
+  });
+
+  it('auth_failed from the stream (rotated token that cannot be re-read)', async () => {
+    const { streams } = setup();
+    await waitFor(() => expect(kind()).toBe('online'));
+    act(() => streams.last().handlers.onStatus({ state: 'auth_failed' }));
+    expect(kind()).toBe('auth_failed');
+  });
+
+  it('retry() on a lost connection retries the stream; closes the stream on unmount', async () => {
+    const { streams, unmount } = setup();
+    await waitFor(() => expect(kind()).toBe('online'));
+    act(() => streams.last().handlers.onStatus({ state: 'relay_down' }));
+    await userEvent.click(screen.getByText('retry'));
+    expect(streams.last().stream.retry).toHaveBeenCalled();
+    unmount();
+    expect(streams.last().closed).toBe(true);
+  });
+
+  it('manual connect: rejects a non-loopback URL, accepts loopback, never stores the token', async () => {
+    const src = manualSource();
+    const { streams } = setup({ source: src });
+    await waitFor(() => expect(kind()).toBe('relay_missing'));
+    await userEvent.click(screen.getByText('bad'));
+    expect(kind()).toBe('relay_missing');
+    await userEvent.click(screen.getByText('manual'));
+    await waitFor(() => expect(kind()).toBe('online'));
+    expect(streams.open).toHaveBeenCalledTimes(1);
+    const everything = [
+      ...Object.entries(localStorage),
+      ...Object.entries(sessionStorage),
+      document.cookie,
+      location.href,
+      document.body.innerHTML,
+    ].join('|');
+    expect(everything).not.toContain('tok-MANUAL');
+  });
+});

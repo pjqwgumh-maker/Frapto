@@ -5,6 +5,7 @@ export {
   createAdminClient,
   type AdminClient,
   type AssistantSafeKey,
+  type CallOptions,
   toAssistantSafeKey,
   type ChatResult,
   type Schemas,

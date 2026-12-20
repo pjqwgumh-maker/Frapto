@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+import { Secret, type ConnectionInfo, type Schemas } from '@frapto/api-client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import i18n from '../../i18n';
+import {
+  ConnectionContext,
+  useIsStale,
+  type ConnectionApi,
+} from '../connection/useConnectionState';
+import type { ConnState } from '../connection/state';
+import { qk } from '../queries/keys';
+import { Shell } from './Shell';
+
+const info: ConnectionInfo = { baseUrl: 'http://127.0.0.1:4141', token: new Secret('t') };
+
+function api(state: ConnState): ConnectionApi {
+  return {
+    state,
+    client: null,
+    kind: 'manual',
+    retry: vi.fn(),
+    connectManually: vi.fn(() => ({ ok: true as const })),
+    subscribe: () => () => undefined,
+  };
+}
+
+function MutatingButton() {
+  const stale = useIsStale();
+  return <button disabled={stale}>Save</button>;
+}
+
+function renderShell(state: ConnState, path = '/providers') {
+  const qc = new QueryClient();
+  qc.setQueryData(qk.healthDeep, {
+    status: 'ok',
+    version: 'x',
+    targets: {},
+    keys: {},
+    started_at: 'x',
+    uptime_seconds: 1,
+    mode: 'daemon',
+    config: { etag: 'a', active_etag: 'a', in_sync: true },
+    providers: [{ id: 'p', type: 't', category: 'chat', status: 'down', keys: [] }],
+    routes: [],
+    jobs: { unfinished: 0 },
+    events: { subscribers: 1 },
+  } satisfies Schemas['HealthDeep']);
+  const conn = api(state);
+  const view = render(
+    <QueryClientProvider client={qc}>
+      <ConnectionContext.Provider value={conn}>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route element={<Shell />}>
+              <Route index element={<p>home</p>} />
+              <Route path="providers" element={<MutatingButton />} />
+              <Route path="routes" element={<p>routes page</p>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </ConnectionContext.Provider>
+    </QueryClientProvider>,
+  );
+  return { ...view, conn };
+}
+
+const online: ConnState = { kind: 'online', info, stream: { state: 'open' } };
+
+beforeEach(async () => {
+  await i18n.changeLanguage('en');
+});
+
+describe('Shell', () => {
+  it('renders all rack items with labels and lamps', () => {
+    renderShell(online);
+    const nav = screen.getByRole('navigation', { name: 'Main' });
+    const items = within(nav).getAllByRole('listitem');
+    expect(items).toHaveLength(8);
+    for (const label of [
+      'Dashboard',
+      'Providers',
+      'Routes',
+      'Models',
+      'Test',
+      'Logs',
+      'Usage',
+      'Settings',
+    ]) {
+      expect(within(nav).getByText(label)).toBeInTheDocument();
+    }
+    for (const li of items) expect(li.querySelector('.fr-lamp')).not.toBeNull();
+    // the providers item carries the worst provider state, as a word
+    const providers = within(nav).getByText('Providers').closest('li')!;
+    expect(within(providers).getByText('Unreachable')).toBeInTheDocument();
+  });
+
+  it('models and usage are frames only: disabled, not links', () => {
+    renderShell(online);
+    const nav = screen.getByRole('navigation', { name: 'Main' });
+    expect(within(nav).queryByRole('link', { name: /Models/ })).toBeNull();
+    expect(within(nav).getByRole('button', { name: /Models/ })).toBeDisabled();
+    expect(within(nav).getByRole('button', { name: /Usage/ })).toBeDisabled();
+  });
+
+  it('marks the current route with aria-current and the brass bar', async () => {
+    renderShell(online, '/routes');
+    const nav = screen.getByRole('navigation', { name: 'Main' });
+    const current = within(nav).getByRole('link', { name: /Routes/ });
+    expect(current).toHaveAttribute('aria-current', 'page');
+    expect(current).toHaveAttribute('data-current', 'true');
+    expect(within(nav).getByRole('link', { name: /Providers/ })).not.toHaveAttribute(
+      'aria-current',
+    );
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Routes');
+    await userEvent.click(within(nav).getByRole('link', { name: /Providers/ }));
+    expect(within(nav).getByRole('link', { name: /Providers/ })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+  });
+
+  it('expands the rack to show labels and collapses it again', async () => {
+    renderShell(online);
+    const toggle = screen.getByRole('button', { name: 'Expand the sidebar' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(toggle);
+    expect(screen.getByRole('button', { name: 'Collapse the sidebar' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(document.querySelector('[data-rack]')).toHaveAttribute('data-expanded', 'true');
+  });
+
+  it('shows the stale banner and disables mutating buttons when lost', () => {
+    const { conn } = renderShell({ kind: 'lost', since: 1, lastGood: info });
+    expect(screen.getByText('The connection to Relay was lost.')).toBeInTheDocument();
+    expect(screen.getByText(/Showing what was last received/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(document.querySelector('main')).toHaveAttribute('data-stale', 'true');
+    return userEvent.click(screen.getByRole('button', { name: 'Try again' })).then(() => {
+      expect(conn.retry).toHaveBeenCalled();
+    });
+  });
+
+  it('is not stale and the button is enabled when online', () => {
+    renderShell(online);
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+    expect(document.querySelector('main')).not.toHaveAttribute('data-stale');
+    expect(screen.queryByText('The connection to Relay was lost.')).toBeNull();
+  });
+
+  it('collapses the assistant panel by default and keeps the slot empty', async () => {
+    renderShell(online);
+    const toggle = screen.getByRole('button', { name: 'Open the assistant panel' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('assistant-slot')).toBeNull();
+    await userEvent.click(toggle);
+    const slot = screen.getByTestId('assistant-slot');
+    expect(slot).toBeEmptyDOMElement();
+    expect(screen.getByRole('button', { name: 'Close the assistant panel' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    // the panel has its own Close (it covers the toolbar button on narrow windows)
+    await userEvent.click(
+      within(screen.getByRole('complementary')).getByRole('button', { name: 'Close' }),
+    );
+    expect(screen.queryByTestId('assistant-slot')).toBeNull();
+  });
+
+  it('switches language and theme and stores only those two choices', async () => {
+    renderShell(online);
+    await userEvent.click(screen.getByRole('button', { name: /^Language/ }));
+    expect(i18n.language).toBe('ja');
+    expect(screen.getByText('ダッシュボード')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /^テーマ/ }));
+    const stored = JSON.parse(localStorage.getItem('frapto.ui') ?? '{}') as Record<string, string>;
+    expect(Object.keys(stored).sort()).toEqual(['lang', 'theme']);
+    expect(stored['lang']).toBe('ja');
+    expect(document.documentElement.lang).toBe('ja');
+  });
+});

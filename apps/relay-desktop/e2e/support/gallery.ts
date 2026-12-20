@@ -25,7 +25,9 @@ export async function gallery(
   o: { theme: Theme; lang: Lang; width?: number; grayscale?: boolean },
 ): Promise<string> {
   await openGallery(page, o);
-  if (o.grayscale) await page.addStyleTag({ content: 'html{filter:grayscale(1)}' });
+  // CSSOM, not an injected <style>: the strict CSP would refuse the latter.
+  if (o.grayscale)
+    await page.evaluate(() => (document.documentElement.style.filter = 'grayscale(1)'));
   mkdirSync(shotsDir, { recursive: true });
   const path = join(shotsDir, `${name}.png`);
   await page.screenshot({ path, fullPage: true });

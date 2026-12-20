@@ -265,3 +265,23 @@ describe('chat 401', () => {
     await expect(client.chat({ model: 'm', messages: [] })).rejects.toMatchObject({ status: 401 });
   });
 });
+
+describe('AbortSignal on reads', () => {
+  it('cancels a read and passes the signal to fetch', async () => {
+    const { client } = mk([
+      () => new Promise<Response>(() => undefined), // never answers
+    ]);
+    const ac = new AbortController();
+    const p = client.healthDeep({ signal: ac.signal });
+    ac.abort();
+    await expect(p).rejects.toBeInstanceOf(NetworkError);
+  });
+
+  it('listLogs forwards the signal without sending it as a query parameter', async () => {
+    const { client, calls } = mk([json(200, { requests: [] })]);
+    const ac = new AbortController();
+    await client.listLogs({ limit: 5, signal: ac.signal });
+    expect(calls[0]?.url).toContain('limit=5');
+    expect(calls[0]?.url).not.toContain('signal');
+  });
+});

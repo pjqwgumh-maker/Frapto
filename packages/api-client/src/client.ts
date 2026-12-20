@@ -27,11 +27,16 @@ export interface ChatResult {
   status: number;
 }
 
-export interface AdminClient {
-  health(): Promise<Schemas['HealthShallow']>;
-  healthDeep(): Promise<Schemas['HealthDeep']>;
+/** Every read accepts an AbortSignal (TanStack Query passes one) so a stale request can be cancelled. */
+export interface CallOptions {
+  signal?: AbortSignal;
+}
 
-  getConfig(opts?: { view?: 'assistant' | 'effective' }): Promise<{
+export interface AdminClient {
+  health(o?: CallOptions): Promise<Schemas['HealthShallow']>;
+  healthDeep(o?: CallOptions): Promise<Schemas['HealthDeep']>;
+
+  getConfig(opts?: { view?: 'assistant' | 'effective' } & CallOptions): Promise<{
     /** null when the file on disk cannot be decoded. */
     config: Schemas['Config'] | null;
     etag: string;
@@ -40,7 +45,7 @@ export interface AdminClient {
     problems: Problem[];
     warnings: Problem[];
   }>;
-  getConfigToml(): Promise<{ text: string; etag: string }>;
+  getConfigToml(o?: CallOptions): Promise<{ text: string; etag: string }>;
   putConfig(
     etag: string,
     config: Schemas['Config'],
@@ -58,8 +63,8 @@ export interface AdminClient {
     opts?: { view?: 'assistant' },
   ): Promise<Schemas['DiffResponse']>;
 
-  listProviders(): Promise<Schemas['ProviderList']>;
-  getProvider(id: string): Promise<Schemas['ProviderResponse']>;
+  listProviders(o?: CallOptions): Promise<Schemas['ProviderList']>;
+  getProvider(id: string, o?: CallOptions): Promise<Schemas['ProviderResponse']>;
   createProvider(req: Schemas['ProviderRequest']): Promise<Schemas['ProviderResponse']>;
   putProvider(
     id: string,
@@ -67,18 +72,18 @@ export interface AdminClient {
     etag?: string,
   ): Promise<Schemas['ProviderResponse']>;
   deleteProvider(id: string, etag?: string): Promise<void>;
-  testProvider(id: string): Promise<Schemas['ProbeResult']>;
+  testProvider(id: string, o?: CallOptions): Promise<Schemas['ProbeResult']>;
 
-  listKeys(): Promise<Schemas['KeyList']>;
+  listKeys(o?: CallOptions): Promise<Schemas['KeyList']>;
   /** `value` goes into the request body only; it is in no result and no error. */
   createKey(input: { name: string; value: string; replace?: boolean }): Promise<Schemas['Key']>;
   deleteKey(id: string): Promise<void>;
-  testKey(id: string): Promise<Schemas['ProbeResult']>;
+  testKey(id: string, o?: CallOptions): Promise<Schemas['ProbeResult']>;
   enableKey(id: string): Promise<Schemas['Key']>;
   disableKey(id: string): Promise<Schemas['Key']>;
 
-  listRoutes(): Promise<Schemas['RouteList']>;
-  getRoute(name: string): Promise<Schemas['RouteResponse']>;
+  listRoutes(o?: CallOptions): Promise<Schemas['RouteList']>;
+  getRoute(name: string, o?: CallOptions): Promise<Schemas['RouteResponse']>;
   createRoute(req: Schemas['RouteRequest']): Promise<Schemas['RouteResponse']>;
   /** `etag` is required so that a missing If-Match cannot be written. */
   putRoute(
@@ -87,15 +92,17 @@ export interface AdminClient {
     etag: string,
   ): Promise<Schemas['RouteResponse']>;
   deleteRoute(name: string, etag?: string): Promise<void>;
-  simulateRoute(name: string): Promise<Schemas['SimulateResponse']>;
+  simulateRoute(name: string, o?: CallOptions): Promise<Schemas['SimulateResponse']>;
 
-  listLogs(q?: {
-    route?: string;
-    since?: string;
-    errors?: boolean;
-    limit?: number;
-  }): Promise<Schemas['LogList']>;
-  getLog(id: string): Promise<Schemas['RequestLog']>;
+  listLogs(
+    q?: {
+      route?: string;
+      since?: string;
+      errors?: boolean;
+      limit?: number;
+    } & CallOptions,
+  ): Promise<Schemas['LogList']>;
+  getLog(id: string, o?: CallOptions): Promise<Schemas['RequestLog']>;
 
   /**
    * POST /v1/chat/completions. Any HTTP status that is not 401 is returned
@@ -153,20 +160,25 @@ export function createAdminClient(
     };
   }
 
+  const sig = (o?: CallOptions): { signal?: AbortSignal } =>
+    o?.signal ? { signal: o.signal } : {};
   const get = async <T>(
     path: string,
     query?: Record<string, string | number | boolean | undefined>,
-  ) => (await http.request<T>('GET', path, query ? { query } : {})).data;
-  const post = async <T>(path: string, body?: unknown) =>
-    (await http.request<T>('POST', path, body === undefined ? {} : { body })).data;
+    o?: CallOptions,
+  ) => (await http.request<T>('GET', path, { ...(query ? { query } : {}), ...sig(o) })).data;
+  const post = async <T>(path: string, body?: unknown, o?: CallOptions) =>
+    (await http.request<T>('POST', path, { ...(body === undefined ? {} : { body }), ...sig(o) }))
+      .data;
 
   return {
-    health: () => get(`${A}/health`),
-    healthDeep: () => get(`${A}/health`, { deep: true }),
+    health: (o) => get(`${A}/health`, undefined, o),
+    healthDeep: (o) => get(`${A}/health`, { deep: true }, o),
 
     async getConfig(o) {
       const r = await http.request<Schemas['ConfigResponse']>('GET', `${A}/config`, {
         ...(o?.view ? { query: { view: o.view } } : {}),
+        ...sig(o),
       });
       return {
         config: r.data.config,
@@ -177,10 +189,11 @@ export function createAdminClient(
         warnings: r.data.warnings ?? [],
       };
     },
-    async getConfigToml() {
+    async getConfigToml(o) {
       const r = await http.request<string>('GET', `${A}/config`, {
         accept: 'application/toml',
         as: 'text',
+        ...sig(o),
       });
       return { text: r.data, etag: etagOf(r.headers) };
     },
@@ -202,8 +215,8 @@ export function createAdminClient(
         })
       ).data,
 
-    listProviders: () => get(`${A}/providers`),
-    getProvider: (id) => get(`${A}/providers/${enc(id)}`),
+    listProviders: (o) => get(`${A}/providers`, undefined, o),
+    getProvider: (id, o) => get(`${A}/providers/${enc(id)}`, undefined, o),
     createProvider: (req) => post(`${A}/providers`, req),
     putProvider: async (id, req, etag) =>
       (
@@ -218,9 +231,9 @@ export function createAdminClient(
         headers: ifMatch(etag),
       });
     },
-    testProvider: (id) => post(`${A}/providers/${enc(id)}:test`),
+    testProvider: (id, o) => post(`${A}/providers/${enc(id)}:test`, undefined, o),
 
-    listKeys: () => get(`${A}/keys`),
+    listKeys: (o) => get(`${A}/keys`, undefined, o),
     async createKey(input) {
       const r = await http.request<Schemas['Key']>('POST', `${A}/keys`, {
         body: { name: input.name, value: input.value, replace: input.replace ?? false },
@@ -231,12 +244,12 @@ export function createAdminClient(
     async deleteKey(id) {
       await http.request('DELETE', `${A}/keys/${enc(id)}`, { as: 'none' });
     },
-    testKey: (id) => post(`${A}/keys/${enc(id)}:test`),
+    testKey: (id, o) => post(`${A}/keys/${enc(id)}:test`, undefined, o),
     enableKey: (id) => post(`${A}/keys/${enc(id)}:enable`),
     disableKey: (id) => post(`${A}/keys/${enc(id)}:disable`),
 
-    listRoutes: () => get(`${A}/routes`),
-    getRoute: (name) => get(`${A}/routes/${enc(name)}`),
+    listRoutes: (o) => get(`${A}/routes`, undefined, o),
+    getRoute: (name, o) => get(`${A}/routes/${enc(name)}`, undefined, o),
     createRoute: (req) => post(`${A}/routes`, req),
     putRoute: async (name, req, etag) =>
       (
@@ -251,14 +264,15 @@ export function createAdminClient(
         headers: ifMatch(etag),
       });
     },
-    simulateRoute: (name) => post(`${A}/routes/${enc(name)}:simulate`, {}),
+    simulateRoute: (name, o) => post(`${A}/routes/${enc(name)}:simulate`, {}, o),
 
     listLogs: (q) =>
       get(
         `${A}/logs`,
         q ? { route: q.route, since: q.since, errors: q.errors, limit: q.limit } : undefined,
+        q,
       ),
-    getLog: (id) => get(`${A}/logs/${enc(id)}`),
+    getLog: (id, o) => get(`${A}/logs/${enc(id)}`, undefined, o),
 
     async chat(req) {
       const r = await http.request<unknown>('POST', '/v1/chat/completions', {

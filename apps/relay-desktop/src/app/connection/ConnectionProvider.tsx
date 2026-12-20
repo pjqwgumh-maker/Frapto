@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+import {
+  AdminApiError,
+  createAdminClient,
+  openEventStream,
+  type AdminClient,
+  type ConnectionSource,
+  type EventStream,
+} from '@frapto/api-client';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { isManualSource, manualSource } from './manualSource';
+import { connectionReducer, initialConnState } from './state';
+import { isTauri, tauriSource } from './tauriSource';
+import { ConnectionContext, type BusListener, type ConnectionApi } from './useConnectionState';
+
+export interface ConnectionProviderProps {
+  /** Tests inject one. Otherwise: Tauri when present, else the manual form. */
+  source?: ConnectionSource;
+  fetch?: typeof fetch;
+  openStream?: typeof openEventStream;
+  children: ReactNode;
+}
+
+/**
+ * Owns the connection: finds the relay, checks the token with one REST call,
+ * then keeps one event stream open and folds its status into ConnState.
+ */
+export function ConnectionProvider(p: ConnectionProviderProps) {
+  const source = useMemo(
+    () => p.source ?? (isTauri() ? tauriSource() : manualSource()),
+    [p.source],
+  );
+  const qc = useQueryClient();
+  const openStream = p.openStream ?? openEventStream;
+  const fetchImpl = p.fetch;
+  const [state, dispatch] = useReducer(connectionReducer, initialConnState);
+  const [client, setClient] = useState<AdminClient | null>(null);
+  const [epoch, setEpoch] = useState(0);
+  const streamRef = useRef<EventStream | null>(null);
+  const listeners = useRef(new Set<BusListener>());
+
+  useEffect(() => {
+    let cancelled = false;
+    setClient(null);
+    dispatch({ type: 'discovering' });
+    const c = createAdminClient(source, fetchImpl ? { fetch: fetchImpl } : {});
+    void (async () => {
+      try {
+        await source.get();
+      } catch {
+        if (!cancelled) dispatch({ type: 'missing' });
+        return;
+      }
+      try {
+        await c.health();
+      } catch (e) {
+        if (cancelled) return;
+        // Only "nothing answered" means missing; any answer proves a relay is there.
+        if (e instanceof AdminApiError && (e.status === 401 || e.status === 403)) {
+          dispatch({ type: 'auth_failed' });
+          return;
+        }
+        if (!(e instanceof AdminApiError)) {
+          dispatch({ type: 'missing' });
+          return;
+        }
+      }
+      try {
+        const info = await source.get();
+        if (cancelled) return;
+        setClient(c);
+        dispatch({ type: 'online', info });
+      } catch {
+        if (!cancelled) dispatch({ type: 'missing' });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [source, epoch]);
+
+  useEffect(() => {
+    if (!client) return;
+    const stream = openStream(
+      source,
+      {
+        onEvent: (e) => listeners.current.forEach((l) => l.onEvent?.(e)),
+        onStatus: (status) => dispatch({ type: 'stream', status, now: Date.now() }),
+        onResync: (r) => listeners.current.forEach((l) => l.onResync?.(r)),
+      },
+      fetchImpl ? { fetch: fetchImpl } : {},
+    );
+    streamRef.current = stream;
+    return () => {
+      stream.close();
+      streamRef.current = null;
+    };
+  }, [client, source]);
+
+  const retry = useCallback(() => {
+    if (state.kind === 'online' || state.kind === 'lost') {
+      streamRef.current?.retry();
+      return;
+    }
+    if (state.kind === 'discovering') return;
+    void source
+      .refresh()
+      .catch(() => undefined)
+      .then(() => setEpoch((n) => n + 1));
+  }, [state.kind, source]);
+
+  const connectManually = useCallback<ConnectionApi['connectManually']>(
+    (url, token) => {
+      if (!isManualSource(source)) return { ok: false, reason: 'unavailable' };
+      const r = source.set(url, token);
+      if (r.ok) {
+        qc.clear(); // nothing cached for another relay may be shown for this one
+        setEpoch((n) => n + 1);
+      }
+      return r;
+    },
+    [source, qc],
+  );
+
+  const subscribe = useCallback((l: BusListener) => {
+    listeners.current.add(l);
+    return () => {
+      listeners.current.delete(l);
+    };
+  }, []);
+
+  const value = useMemo<ConnectionApi>(
+    () => ({ state, client, kind: source.kind, retry, connectManually, subscribe }),
+    [state, client, source.kind, retry, connectManually, subscribe],
+  );
+  return <ConnectionContext.Provider value={value}>{p.children}</ConnectionContext.Provider>;
+}

@@ -1,0 +1,391 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* App frame: rack | screen | assistant. Colours come from the @frapto/ui tokens only. */
+.app {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  min-block-size: 100vh;
+}
+
+.app-skip {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-start: 72px;
+  z-index: 40;
+  padding: 8px 12px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  font: inherit;
+  transform: translateY(-200%);
+}
+.app-skip:focus {
+  transform: none;
+}
+
+/* Rack ---------------------------------------------------------------------- */
+.app-rack {
+  position: sticky;
+  inset-block-start: 0;
+  align-self: start;
+  box-sizing: border-box;
+  inline-size: 64px;
+  block-size: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: var(--panel);
+  border-inline-end: 1px solid var(--line);
+}
+.app-rack[data-expanded='true'] {
+  inline-size: 232px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app-rack {
+    transition: inline-size 160ms ease-out;
+  }
+}
+
+.app-rack__head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 14px 0 10px;
+  border-block-end: 1px solid var(--line);
+  color: var(--ink);
+}
+.app-rack[data-expanded='true'] .app-rack__head {
+  flex-direction: row;
+  gap: 10px;
+  padding: 14px 8px 10px 18px;
+}
+.app-rack__mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.app-rack__name {
+  display: none;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  font-weight: 700;
+  font-size: var(--fs-base);
+  line-height: var(--leading-tight);
+  letter-spacing: -0.005em;
+}
+.app-rack[data-expanded='true'] .app-rack__name {
+  display: block;
+}
+.app-rack__toggle {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+.app-rack__toggle:hover {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.app-rack__list {
+  flex: 1 1 auto;
+  margin: 0;
+  padding: 6px 0;
+  list-style: none;
+}
+.app-rack__item {
+  margin: 0;
+  padding: 0;
+}
+.app-rack__link {
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  grid-template-areas:
+    'icon label'
+    'icon lamp';
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 1px;
+  box-sizing: border-box;
+  inline-size: 100%;
+  padding: 9px 12px 9px 20px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+.app-rack__link:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.app-rack__link:disabled {
+  color: var(--ink-muted);
+  cursor: not-allowed;
+}
+.app-rack__link[data-current='true']::before {
+  content: '';
+  position: absolute;
+  inset-block: 5px;
+  inset-inline-start: 0;
+  inline-size: 3px;
+  background: var(--brass);
+}
+.app-rack__link[data-current='true'] .app-rack__label {
+  font-weight: 700;
+}
+.app-rack__icon {
+  grid-area: icon;
+  display: grid;
+  place-items: center;
+}
+.app-rack__label {
+  grid-area: label;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: var(--leading-tight);
+}
+.app-rack__lamp {
+  grid-area: lamp;
+  min-inline-size: 0;
+  font-size: var(--fs-xs);
+  line-height: 1.3;
+}
+.app-rack__lamp .fr-lamp {
+  max-inline-size: 100%;
+}
+.app-rack__lamp .fr-lamp__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-muted);
+}
+.app-rack__link:disabled .fr-lamp__label {
+  color: inherit;
+}
+
+/* Collapsed: icon over lamp, centred; the label stays for assistive technology. */
+.app-rack[data-expanded='false'] .app-rack__link {
+  grid-template-columns: 1fr;
+  grid-template-areas: 'icon' 'lamp';
+  justify-items: center;
+  row-gap: 4px;
+  padding: 10px 0 8px;
+}
+.app-rack[data-expanded='false'] .app-rack__label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* The rack's lamps are last-known values too while the connection is lost. */
+.app[data-stale='true'] .app-rack__lamp {
+  filter: grayscale(1);
+}
+
+/* Preferences at the foot of the rack */
+.app-prefs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  border-block-start: 1px solid var(--line);
+}
+.app-prefs__button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.app-prefs__button:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.app-prefs__code {
+  font-weight: 700;
+  font-size: var(--fs-xs);
+  letter-spacing: 0.04em;
+}
+.app-rack[data-expanded='true'] .app-prefs__button {
+  justify-content: flex-start;
+  padding-inline: 20px 12px;
+}
+.app-rack[data-expanded='true'] .app-prefs__code {
+  inline-size: 20px;
+  text-align: center;
+}
+.app-prefs__text {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Centre -------------------------------------------------------------------- */
+.app-center {
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+}
+.app-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px clamp(20px, 3.5vw, 48px);
+  border-block-end: 1px solid var(--line);
+}
+.app-top__title {
+  margin: 0;
+  min-inline-size: 0;
+  font-size: var(--fs-lg);
+  line-height: var(--leading-tight);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.app-top__tools {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 16px;
+}
+.app-notice {
+  padding: 16px clamp(20px, 3.5vw, 48px) 0;
+}
+.app-main {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  padding: 24px clamp(20px, 3.5vw, 48px) 64px;
+  outline-offset: -2px;
+}
+/*
+ * The last known values: still readable, clearly not live. Lowering opacity
+ * further would take muted text below 4.5:1, so the screen is also drained of
+ * colour: lamps and cords lose their hue, and the banner above says why.
+ */
+.app-main[data-stale='true'] {
+  opacity: 0.9;
+  filter: grayscale(1);
+}
+
+/* Assistant (empty slot; Phase 2b fills it) ------------------------------------ */
+.app-assistant {
+  position: sticky;
+  inset-block-start: 0;
+  align-self: start;
+  box-sizing: border-box;
+  inline-size: 320px;
+  block-size: 100vh;
+  padding: 16px 20px;
+  overflow-y: auto;
+  background: var(--panel);
+  border-inline-start: 1px solid var(--line);
+}
+.app-assistant__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-end: 8px;
+}
+.app-assistant__title {
+  margin: 0;
+  font-size: var(--fs-base);
+  line-height: var(--leading-tight);
+  font-weight: 700;
+}
+.app-assistant__note {
+  margin: 0;
+  color: var(--ink-muted);
+}
+.app-assistant__slot {
+  margin-block-start: 16px;
+}
+/* Narrow windows: the panel floats over the screen instead of taking a column. */
+@media (max-width: 900px) {
+  .app-assistant {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-end: 0;
+    z-index: 30;
+    inline-size: min(360px, 100vw);
+  }
+}
+
+/* Gate: no connection --------------------------------------------------------- */
+.app-gate {
+  box-sizing: border-box;
+  min-block-size: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 24px;
+  padding-block: 48px;
+}
+.app-gate__plug {
+  display: flex;
+  align-items: center;
+  color: var(--ink);
+}
+.app-gate__wire {
+  flex: 0 0 clamp(32px, 12vw, 160px);
+  border-block-start: 1.75px dashed var(--control-border);
+}
+.app-gate__plug[data-cord='open'] .app-gate__wire {
+  margin-inline-end: 12px; /* the cord stops short of the jack */
+}
+.app-gate__plug[data-cord='refused'] .app-gate__wire {
+  border-block-start-style: solid;
+}
+.app-gate__inner {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  max-inline-size: calc(var(--measure) + clamp(32px, 12vw, 160px));
+  padding-inline: clamp(32px, 12vw, 160px) 24px;
+}
+.app-gate__title {
+  margin: 0;
+  font-size: var(--fs-xl);
+  line-height: var(--leading-tight);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.app-gate__body {
+  margin: 0;
+  max-inline-size: var(--measure);
+  color: var(--ink);
+}
+.app-connect-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  inline-size: 100%;
+  margin-block-start: 8px;
+}
