@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { nextBackoff, openEventStream, type RelayEvent, type StreamStatus } from './events';
+import {
+  nextBackoff,
+  openEventStream,
+  type EventType,
+  type RelayEvent,
+  type StreamStatus,
+} from './events';
 import { FakeWebSocket } from './testing/fake-websocket';
 import { BASE, TOKEN, fakeFetch, json, stubSource } from './testkit';
 
@@ -14,11 +20,7 @@ function setup(
   o: {
     answers?: Parameters<typeof fakeFetch>[0];
     tokens?: string[];
-    types?: Parameters<typeof openEventStream>[2] extends infer T
-      ? T extends { types?: infer U }
-        ? U
-        : never
-      : never;
+    types?: EventType[];
     random?: () => number;
   } = {},
 ) {
@@ -192,6 +194,7 @@ describe('openEventStream', () => {
     expect(s.resyncs).toEqual([]); // wait for hello
     FakeWebSocket.last.hello();
     expect(s.resyncs).toEqual(['reconnect']);
+    await vi.advanceTimersByTimeAsync(6000); // stable, outside the resync window
     FakeWebSocket.last.serverClose(1001);
     await vi.advanceTimersByTimeAsync(300);
     FakeWebSocket.last.open();
@@ -209,6 +212,7 @@ describe('openEventStream', () => {
     }
     FakeWebSocket.last.open();
     FakeWebSocket.last.hello();
+    await vi.advanceTimersByTimeAsync(5001); // stable
     FakeWebSocket.last.serverClose(1006);
     await flush();
     expect(s.statuses.at(-1)).toEqual({ state: 'reconnecting', attempt: 1, nextInMs: 250 });
@@ -389,5 +393,181 @@ describe('openEventStream', () => {
     expect(s.f.calls.every((c) => !c.url.includes(TOKEN))).toBe(true);
     expect(s.f.calls[0]?.url).toBe(`${BASE}/admin/v1/health`);
     s.stream.close();
+  });
+
+  it('does not reset the backoff on hello alone: a server that drops right after hello backs off', async () => {
+    const s = setup();
+    await openFirst();
+    const delays: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      FakeWebSocket.last.serverClose(1013, 'slow consumer');
+      await flush();
+      const st = s.statuses.at(-1)!;
+      if (st.state === 'reconnecting') delays.push(st.nextInMs);
+      await vi.advanceTimersByTimeAsync(10_000 - 0);
+      FakeWebSocket.last.open();
+      FakeWebSocket.last.hello();
+    }
+    expect(delays).toEqual([250, 500, 1000, 2000]);
+    s.stream.close();
+  });
+
+  it('rate-limits onResync for a 1013 loop and flushes it once the socket is stable', async () => {
+    const s = setup();
+    await openFirst();
+    await vi.advanceTimersByTimeAsync(6000);
+    for (let i = 0; i < 3; i++) {
+      FakeWebSocket.last.serverClose(1013);
+      await vi.advanceTimersByTimeAsync(1500);
+      FakeWebSocket.last.open();
+      FakeWebSocket.last.hello();
+    }
+    // first reconnect resyncs at once; the next two inside the 5s window are held back
+    expect(s.resyncs).toEqual(['slow_consumer']);
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(s.resyncs).toEqual(['slow_consumer', 'slow_consumer']);
+    s.stream.close();
+  });
+
+  it('1008 without a prior hello backs off instead of reconnecting at once', async () => {
+    const s = setup();
+    await flush();
+    for (let i = 0; i < 5; i++) {
+      FakeWebSocket.last.serverClose(1008, 'token rotated');
+      await flush();
+    }
+    expect(FakeWebSocket.instances).toHaveLength(1); // waiting for the backoff timer
+    await vi.advanceTimersByTimeAsync(300);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    FakeWebSocket.last.serverClose(1008);
+    await flush();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(FakeWebSocket.instances).toHaveLength(2); // second delay is 500ms
+    await vi.advanceTimersByTimeAsync(300);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    s.stream.close();
+  });
+
+  it('1008 after hello reconnects at once only once per window', async () => {
+    const s = setup();
+    await openFirst();
+    FakeWebSocket.last.serverClose(1008);
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    FakeWebSocket.last.open();
+    FakeWebSocket.last.hello();
+    FakeWebSocket.last.serverClose(1008); // again within the window
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    s.stream.close();
+  });
+
+  it('a failed refresh on 1008 backs off and reports relay_down', async () => {
+    const s = setup({ answers: [() => Promise.reject(new TypeError('fetch failed'))] });
+    await openFirst();
+    s.src.refresh = () => Promise.reject(new Error('relay.json unreadable'));
+    FakeWebSocket.last.serverClose(1008);
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(s.statuses.at(-1)).toEqual({ state: 'relay_down' });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    s.stream.close();
+  });
+
+  it('keeps relay_down without flicker across repeated failed handshakes', async () => {
+    const s = setup({ answers: [() => Promise.reject(new TypeError('fetch failed'))] });
+    await flush();
+    FakeWebSocket.last.serverClose(1006);
+    await flush();
+    const n = s.statuses.length;
+    await vi.advanceTimersByTimeAsync(300);
+    FakeWebSocket.last.serverClose(1006);
+    await flush();
+    expect(s.statuses.slice(n).map((x) => x.state)).toEqual([]);
+    expect(s.statuses.at(-1)).toEqual({ state: 'relay_down' });
+    s.stream.close();
+  });
+
+  it('applies a slow probe result even after the backoff timer started another attempt', async () => {
+    let release: (r: Response) => void = () => {};
+    const slow = () => new Promise<Response>((r) => (release = r));
+    const s = setup({ answers: [slow, problem(401)] });
+    await flush();
+    FakeWebSocket.last.serverClose(1006);
+    await vi.advanceTimersByTimeAsync(4000);
+    // the timer waited for the probe: no second socket (token not sent again) yet
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    release(json(200, { status: 'ok' }));
+    await flush();
+    expect(s.statuses.at(-1)).toEqual({ state: 'auth_failed' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    s.stream.close();
+  });
+
+  it('times out a hanging REST probe', async () => {
+    const hang = () => new Promise<Response>(() => {});
+    const s = setup({ answers: [hang] });
+    await flush();
+    FakeWebSocket.last.serverClose(1006);
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(s.statuses.at(-1)).toEqual({ state: 'relay_down' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    s.stream.close();
+  });
+
+  it('drops a probe result that arrives after close()', async () => {
+    let release: (r: Response) => void = () => {};
+    const s = setup({ answers: [() => new Promise<Response>((r) => (release = r)), problem(401)] });
+    await flush();
+    FakeWebSocket.last.serverClose(1006);
+    await flush();
+    const n = s.statuses.length;
+    s.stream.close();
+    release(json(200, { status: 'ok' }));
+    await flush();
+    expect(s.statuses.length).toBe(n);
+  });
+
+  it('ignores late events from the old socket after retry()', async () => {
+    const s = setup();
+    await openFirst();
+    const old = FakeWebSocket.last;
+    s.stream.retry();
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    old.message({ seq: 5, type: 'config.reloaded', ts: 't', data: {} });
+    old.serverClose(1006);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.events).toEqual([]);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    s.stream.close();
+  });
+
+  it('retry() from protocol_error reconnects, and retry() with a pending timer connects once', async () => {
+    const s = setup();
+    await flush();
+    FakeWebSocket.last.open('frapto.token.x');
+    expect(s.stream.status).toEqual({ state: 'protocol_error' });
+    s.stream.retry();
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    FakeWebSocket.last.serverClose(1006);
+    await flush();
+    s.stream.retry(); // a reconnect timer is pending
+    await flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    s.stream.close();
+  });
+
+  it('URL-encodes the types filter', async () => {
+    setup({ types: ['a b' as EventType] });
+    await flush();
+    expect(FakeWebSocket.last.url).toContain('?types=a%20b');
   });
 });

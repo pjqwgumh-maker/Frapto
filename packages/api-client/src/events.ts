@@ -48,6 +48,13 @@ export interface EventStreamOptions {
   /** Injected for the REST probe (tests). */
   fetch?: typeof fetch;
   backoff?: BackoffOptions;
+  /** The socket must stay open this long after `hello` before the backoff resets (default 5000). */
+  stableMs?: number;
+  /** Minimum gap between an immediate 1008 reconnect and the next one, and between resyncs (default 5000). */
+  windowMs?: number;
+  /** Timeout of each REST probe request (default 5000). */
+  probeTimeoutMs?: number;
+  now?: () => number;
   random?: () => number;
   setTimeout?: (fn: () => void, ms: number) => unknown;
   clearTimeout?: (id: unknown) => void;
@@ -95,7 +102,7 @@ function parseFrame(
 function wsUrl(info: ConnectionInfo, types: EventType[] | undefined): string {
   const u = new URL(info.baseUrl);
   const scheme = u.protocol === 'https:' ? 'wss:' : 'ws:';
-  const q = types && types.length > 0 ? `?types=${types.join(',')}` : '';
+  const q = types && types.length > 0 ? `?types=${types.map(encodeURIComponent).join(',')}` : '';
   // Never the token: it goes in the subprotocol list only.
   return `${scheme}//${u.host}/admin/v1/events${q}`;
 }
@@ -112,19 +119,41 @@ export function openEventStream(
   const WS = opts.WebSocketImpl ?? WebSocket;
   const random = opts.random ?? Math.random;
   const backoff = opts.backoff ?? DEFAULT_BACKOFF;
+  const stableMs = opts.stableMs ?? 5000;
+  const windowMs = opts.windowMs ?? 5000;
+  const now = opts.now ?? (() => Date.now());
   const setT = opts.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
   const clearT =
     opts.clearTimeout ?? ((id) => globalThis.clearTimeout(id as ReturnType<typeof setTimeout>));
-  const probe: AdminClient = createAdminClient(src, opts.fetch ? { fetch: opts.fetch } : {});
+  const probe: AdminClient = createAdminClient(src, {
+    ...(opts.fetch ? { fetch: opts.fetch } : {}),
+    timeoutMs: opts.probeTimeoutMs ?? 5000,
+  });
 
   let status: StreamStatus = { state: 'connecting' };
   let closed = false;
   let socket: WebSocket | undefined;
-  let timer: unknown;
-  let failures = 0; // consecutive failed attempts since the last hello
-  let epoch = 0; // bumped for every socket; stale async results are dropped
+  let timer: unknown; // reconnect timer
+  let stableTimer: unknown; // resets the backoff / flushes a deferred resync
+  let failures = 0; // consecutive failures; reset only after a stable connection
+  let epoch = 0; // bumped for every socket; stale socket callbacks are dropped
+  let openGen = 0; // bumped on every hello, retry and close; stale probe results are dropped
+  let scheduleId = 0;
+  let probing: Promise<void> | undefined;
+  let lastReconnect: StreamStatus = { state: 'connecting' };
   // Set by any failure; the next hello then asks the caller to re-read REST state.
   let pending: ResyncReason | undefined;
+  let lastResyncAt: number | undefined;
+  let lastRotateAt: number | undefined;
+
+  const PRIORITY: Record<ResyncReason, number> = {
+    reconnect: 0,
+    slow_consumer: 1,
+    token_rotated: 2,
+  };
+  const mark = (r: ResyncReason) => {
+    if (pending === undefined || PRIORITY[r] > PRIORITY[pending]) pending = r;
+  };
 
   const setStatus = (s: StreamStatus) => {
     status = s;
@@ -132,47 +161,92 @@ export function openEventStream(
   };
 
   const clearTimer = () => {
+    scheduleId++;
     if (timer !== undefined) {
       clearT(timer);
       timer = undefined;
     }
   };
+  const clearStable = () => {
+    if (stableTimer !== undefined) {
+      clearT(stableTimer);
+      stableTimer = undefined;
+    }
+  };
+
+  const detach = () => {
+    const ws = socket;
+    socket = undefined;
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+      ws.close(1000);
+    }
+  };
 
   const scheduleReconnect = () => {
     clearTimer();
+    clearStable();
     const ms = nextBackoff(failures, random, backoff);
     failures++;
-    setStatus({ state: 'reconnecting', attempt: failures, nextInMs: ms });
+    lastReconnect = { state: 'reconnecting', attempt: failures, nextInMs: ms };
+    // Stay on relay_down while the probe keeps failing: no flicker back and forth.
+    if (status.state !== 'relay_down' && status.state !== 'auth_failed') setStatus(lastReconnect);
+    const id = scheduleId;
     timer = setT(() => {
       timer = undefined;
-      void connect();
+      // Do not send the token again before a running probe has said whether it is still good.
+      void (probing ?? Promise.resolve()).then(() => {
+        if (closed || id !== scheduleId || status.state === 'auth_failed') return;
+        void connect();
+      });
     }, ms);
   };
 
-  /** After a handshake failure the browser says nothing, so ask REST why. */
-  const diagnose = async (myEpoch: number) => {
-    let next: StreamStatus | undefined;
-    try {
-      await probe.health();
+  /** After a handshake failure the browser says nothing, so ask REST why. One probe at a time. */
+  const diagnose = () => {
+    if (probing) return;
+    const gen = openGen;
+    probing = (async () => {
+      let next: StreamStatus | undefined = lastReconnect;
       try {
-        await probe.healthDeep(); // the REST layer refreshes once on 401
-      } catch (e) {
-        if (e instanceof AdminApiError && (e.status === 401 || e.status === 403)) {
-          next = { state: 'auth_failed' };
+        await probe.health();
+        try {
+          await probe.healthDeep(); // the REST layer refreshes once on 401
+        } catch (e) {
+          if (e instanceof AdminApiError && (e.status === 401 || e.status === 403)) {
+            next = { state: 'auth_failed' };
+          }
         }
+      } catch {
+        next = { state: 'relay_down' };
       }
-    } catch {
-      next = { state: 'relay_down' };
-    }
-    if (closed || myEpoch !== epoch || !next) return;
-    if (next.state === 'auth_failed') clearTimer();
-    setStatus(next);
+      probing = undefined;
+      // Valid until a hello, retry() or close() happened: a late answer still counts when
+      // the backoff timer has already started another attempt.
+      if (closed || gen !== openGen) return;
+      if (next.state === 'auth_failed') {
+        clearTimer();
+        clearStable();
+        epoch++;
+        detach();
+      } else if (next.state === 'reconnecting' && status.state !== 'relay_down') {
+        return;
+      }
+      if (status.state !== next.state || next.state === 'reconnecting') setStatus(next);
+    })();
   };
 
-  const onFailure = (wasOpen: boolean, myEpoch: number) => {
-    pending ??= 'reconnect';
+  const onFailure = (hadHello: boolean) => {
     scheduleReconnect();
-    if (!wasOpen) void diagnose(myEpoch);
+    if (!hadHello) diagnose();
+  };
+
+  const flushResync = () => {
+    const r = pending;
+    if (r === undefined) return;
+    pending = undefined;
+    lastResyncAt = now();
+    handlers.onResync(r);
   };
 
   async function connect(): Promise<void> {
@@ -186,7 +260,7 @@ export function openEventStream(
     try {
       info = await src.get();
     } catch {
-      if (!closed && myEpoch === epoch) onFailure(false, myEpoch);
+      if (!closed && myEpoch === epoch) onFailure(false);
       return;
     }
     if (closed || myEpoch !== epoch) return;
@@ -195,7 +269,7 @@ export function openEventStream(
     try {
       ws = new WS(wsUrl(info, opts.types), ['frapto.v1', `frapto.token.${info.token.reveal()}`]);
     } catch {
-      onFailure(false, myEpoch);
+      onFailure(false);
       return;
     }
     socket = ws;
@@ -207,6 +281,9 @@ export function openEventStream(
       if (ws.protocol !== 'frapto.v1') {
         // A server that selects the token subprotocol echoed it: stop for good.
         epoch++;
+        clearTimer();
+        socket = undefined;
+        ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
         ws.close(1002, 'unexpected subprotocol');
         setStatus({ state: 'protocol_error' });
       }
@@ -219,11 +296,21 @@ export function openEventStream(
       if (f.type === 'hello') {
         if (helloSeen) return;
         helloSeen = true;
-        failures = 0;
-        const resync = pending;
-        pending = undefined;
+        openGen++;
         setStatus({ state: 'open' });
-        if (resync) handlers.onResync(resync);
+        // The backoff resets only if the socket stays up; a flapping server keeps backing off.
+        clearStable();
+        stableTimer = setT(() => {
+          stableTimer = undefined;
+          if (!live()) return;
+          failures = 0;
+          flushResync(); // a resync that was held back by the rate limit
+        }, stableMs);
+        if (pending !== undefined) {
+          // Rate limit: a server that drops us right after hello must not make the UI
+          // refetch everything every few hundred ms. The held reason fires once stable.
+          if (lastResyncAt === undefined || now() - lastResyncAt >= windowMs) flushResync();
+        }
         return;
       }
       if (!helloSeen || !KNOWN.has(f.type)) return;
@@ -233,28 +320,33 @@ export function openEventStream(
     ws.onclose = (ev) => {
       if (!live()) return;
       socket = undefined;
+      clearStable();
       if (ev.code === 1008) {
-        // Token rotated: re-read the connection details and reconnect at once.
-        pending = 'token_rotated';
+        // Token rotated: re-read the connection details. Reconnect at once only when this
+        // socket had been admitted (hello) and the last immediate retry is old enough;
+        // otherwise (rejected handshake, flapping) back off like any other failure.
+        mark('token_rotated');
         epoch++;
+        const immediate =
+          helloSeen && (lastRotateAt === undefined || now() - lastRotateAt >= windowMs);
+        if (immediate) lastRotateAt = now();
+        setStatus({ state: 'reconnecting', attempt: failures + 1, nextInMs: 0 });
+        const myNext = epoch;
         void (async () => {
-          const myNext = epoch;
           try {
             await src.refresh();
           } catch {
-            if (!closed && myNext === epoch) onFailure(false, myNext);
+            if (!closed && myNext === epoch) onFailure(false);
             return;
           }
-          if (!closed && myNext === epoch) {
-            failures = 0;
-            void connect();
-          }
+          if (closed || myNext !== epoch) return;
+          if (immediate) void connect();
+          else onFailure(helloSeen);
         })();
         return;
       }
-      if (ev.code === 1013) pending = 'slow_consumer';
-      else pending ??= 'reconnect';
-      onFailure(helloSeen, myEpoch);
+      mark(ev.code === 1013 ? 'slow_consumer' : 'reconnect');
+      onFailure(helloSeen);
     };
 
     ws.onerror = () => {
@@ -272,23 +364,18 @@ export function openEventStream(
       if (closed) return;
       closed = true;
       epoch++;
+      openGen++;
       clearTimer();
-      const ws = socket;
-      socket = undefined;
-      if (ws) {
-        ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
-        ws.close(1000);
-      }
+      clearStable();
+      detach();
     },
     retry() {
       if (closed) return;
-      const ws = socket;
-      socket = undefined;
       epoch++;
-      if (ws) {
-        ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
-        ws.close(1000);
-      }
+      openGen++;
+      clearTimer();
+      clearStable();
+      detach();
       failures = 0;
       void connect();
     },
