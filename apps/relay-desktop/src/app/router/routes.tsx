@@ -3,6 +3,7 @@ import { EmptyState } from '@frapto/ui';
 import { useTranslation } from 'react-i18next';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { Shell } from '../shell/Shell';
+import { DashboardScreen } from '../../features/dashboard/DashboardScreen';
 import { screens } from './meta';
 
 /** Until a screen is built (Tasks 6 to 13) its path shows this. */
@@ -17,11 +18,12 @@ export function AppRoutes() {
       <Route element={<Shell />}>
         {screens.map((s) =>
           s.path === '/' ? (
-            <Route key={s.path} index element={<Pending />} />
+            <Route key={s.path} index element={<DashboardScreen />} />
           ) : (
             <Route key={s.path} path={s.path.slice(1)} element={<Pending />} />
           ),
         )}
+        <Route path="logs/:id" element={<Pending />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

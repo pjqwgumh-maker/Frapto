@@ -3,7 +3,14 @@ import type { Schemas } from '@frapto/api-client';
 import type { LampState } from '@frapto/ui';
 
 export type RackId =
-  'dashboard' | 'providers' | 'routes' | 'models' | 'test' | 'logs' | 'usage' | 'settings';
+  | 'dashboard'
+  | 'providers'
+  | 'routes'
+  | 'models'
+  | 'test'
+  | 'logs'
+  | 'usage'
+  | 'settings';
 
 const severity: Record<LampState, number> = {
   down: 6,
@@ -27,7 +34,7 @@ export function failureRate(logs: Pick<Schemas['RequestLog'], 'status'>[]): numb
   return logs.filter((l) => l.status >= 400).length / logs.length;
 }
 
-function providerLamp(h: Schemas['HealthDeep']): LampState {
+export function providerLamp(h: Schemas['HealthDeep']): LampState {
   const states: LampState[] = [];
   for (const p of h.providers) {
     states.push(p.status);
@@ -37,7 +44,7 @@ function providerLamp(h: Schemas['HealthDeep']): LampState {
   return worst(states);
 }
 
-function routeLamp(h: Schemas['HealthDeep']): LampState {
+export function routeLamp(h: Schemas['HealthDeep']): LampState {
   const states: LampState[] = [];
   for (const r of h.routes) {
     if (r.targets.length === 0) continue;

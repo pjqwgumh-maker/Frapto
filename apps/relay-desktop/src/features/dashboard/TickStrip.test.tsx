@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it } from 'vitest';
+import i18n from '../../i18n';
+import { TickStrip } from './TickStrip';
+import { completed, log, renderDash } from './testkit';
+import { TICK_CAP } from './useRecentRequests';
+
+const at = (n: number) => new Date(Date.UTC(2026, 11, 20, 9, 0, 0) + n * 1000).toISOString();
+const many = (n: number) =>
+  Array.from({ length: n }, (_, i) => log(`r${i}`, { received_at: at(i) }));
+
+beforeEach(async () => {
+  await i18n.changeLanguage('en');
+});
+
+async function strip() {
+  return screen.findByRole('list', { name: 'Recent requests, oldest first' });
+}
+
+describe('TickStrip', () => {
+  it('adds a tick when a request.completed event arrives', async () => {
+    const h = renderDash(<TickStrip />, { logs: many(3) });
+    const list = await strip();
+    expect(within(list).getAllByRole('button')).toHaveLength(3);
+    h.emit(completed(log('new', { received_at: at(10) })));
+    await waitFor(() => expect(within(list).getAllByRole('button')).toHaveLength(4));
+    // the newest is the last one (right)
+    const names = within(list).getAllByRole('button');
+    expect(names.at(-1)).toHaveAccessibleName(/route main/);
+  });
+
+  it('does not add a second tick when the same event is delivered again', async () => {
+    const h = renderDash(<TickStrip />, { logs: many(2) });
+    const list = await strip();
+    const ev = completed(log('dup', { received_at: at(9) }));
+    h.emit(ev);
+    h.emit(ev);
+    await waitFor(() => expect(within(list).getAllByRole('button')).toHaveLength(3));
+  });
+
+  it('caps ticks at 120 and drops the oldest', async () => {
+    const h = renderDash(<TickStrip />, { logs: many(TICK_CAP) });
+    const list = await strip();
+    expect(within(list).getAllByRole('button')).toHaveLength(TICK_CAP);
+    h.emit(completed(log('newest', { received_at: at(500), route: 'fresh' })));
+    await waitFor(() =>
+      expect(within(list).getAllByRole('button').at(-1)).toHaveAccessibleName(/route fresh/),
+    );
+    expect(within(list).getAllByRole('button')).toHaveLength(TICK_CAP);
+  });
+
+  it('each tick has an accessible name with result and route, not only a color', async () => {
+    renderDash(<TickStrip />, {
+      logs: [
+        log('a', { received_at: at(3) }),
+        log('b', {
+          received_at: at(2),
+          status: 502,
+          class: 'all_targets_failed',
+          route: 'chat-fast',
+        }),
+        log('c', {
+          received_at: at(1),
+          attempts: [
+            { seq: 1, target: 'x', key_name: 'k', duration_ms: 1, class: 'rate_limited' },
+            { seq: 2, target: 'y', key_name: 'k', duration_ms: 1 },
+          ],
+        }),
+      ],
+    });
+    const list = await strip();
+    const [first, second, third] = within(list).getAllByRole('button');
+    expect(first).toHaveAccessibleName('Served after a fallback, route main, groq/llama-3.3-70b');
+    expect(second).toHaveAccessibleName('Failed with status 502, route chat-fast');
+    expect(third).toHaveAccessibleName('Served, route main, groq/llama-3.3-70b');
+  });
+
+  it('shows a fork marker for fallback ticks and a cross for failures', async () => {
+    const { container } = renderDash(<TickStrip />, {
+      logs: [
+        log('a', { received_at: at(3), status: 500 }),
+        log('c', {
+          received_at: at(1),
+          attempts: [
+            { seq: 1, target: 'x', key_name: 'k', duration_ms: 1, class: 'rate_limited' },
+            { seq: 2, target: 'y', key_name: 'k', duration_ms: 1 },
+          ],
+        }),
+      ],
+    });
+    await strip();
+    const list = container.querySelector('.dash-ticks__list') as HTMLElement;
+    expect(list.querySelector('svg[data-shape="fallback"]')).not.toBeNull();
+    expect(list.querySelector('svg[data-shape="failed"]')).not.toBeNull();
+  });
+
+  it('moves along the ticks with the arrow keys (one tab stop) and describes the focused one', async () => {
+    renderDash(<TickStrip />, {
+      logs: [
+        log('a', { received_at: at(3), route: 'third' }),
+        log('b', { received_at: at(2), route: 'second' }),
+        log('c', { received_at: at(1), route: 'first' }),
+      ],
+    });
+    const list = await strip();
+    const ticks = within(list).getAllByRole('button');
+    expect(ticks.filter((b) => b.tabIndex === 0)).toHaveLength(1);
+    await userEvent.tab();
+    expect(ticks[2]).toHaveFocus(); // the newest
+    await userEvent.keyboard('{ArrowLeft}{ArrowLeft}');
+    expect(ticks[0]).toHaveFocus();
+    expect(ticks[0]).toHaveAttribute('data-current', 'true');
+    expect(screen.getByText('first', { selector: '.fr-mono' })).toBeInTheDocument();
+    await userEvent.keyboard('{End}');
+    expect(ticks[2]).toHaveFocus();
+  });
+
+  it('opens the request in Logs on Enter', async () => {
+    const h = renderDash(<TickStrip />, { logs: [log('abc 1', { received_at: at(1) })] });
+    await strip();
+    await userEvent.tab();
+    await userEvent.keyboard('{Enter}');
+    expect(h.path()).toBe('/logs/abc%201');
+  });
+
+  it('shows the attempts of a failed request, in order, with their reasons', async () => {
+    renderDash(<TickStrip />, {
+      logs: [
+        log('a', {
+          status: 503,
+          class: 'all_targets_failed',
+          attempts: [
+            { seq: 1, target: 'groq/a', key_name: 'k1', duration_ms: 30, class: 'rate_limited' },
+            { seq: 2, target: 'gemini/b', key_name: 'k2', duration_ms: 40, class: 'upstream_5xx' },
+          ],
+        }),
+      ],
+    });
+    await strip();
+    const items = screen
+      .getAllByRole('listitem')
+      .filter((li) => li.closest('.dash-detail__attempts'));
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent('groq/a');
+    expect(items[0]).toHaveTextContent('rate_limited');
+    expect(items[1]).toHaveTextContent('upstream_5xx');
+  });
+
+  it('announces a summary in a polite live region', async () => {
+    renderDash(<TickStrip />, {
+      logs: [log('a', { status: 500 }), log('b', { received_at: at(-5) })],
+    });
+    await strip();
+    const live = screen.getByRole('status');
+    expect(live).toHaveAttribute('aria-live', 'polite');
+    await waitFor(() =>
+      expect(live).toHaveTextContent('Last 2 requests: 1 failed, 0 needed a fallback.'),
+    );
+  });
+
+  it('invites a first test chat when there are no requests', async () => {
+    const h = renderDash(<TickStrip />, { logs: [] });
+    await screen.findByText('No requests yet');
+    await userEvent.click(screen.getByRole('button', { name: 'Send a test chat' }));
+    expect(h.path()).toBe('/test');
+  });
+});

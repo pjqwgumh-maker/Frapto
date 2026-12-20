@@ -10,7 +10,7 @@ import type { Page, Route, WebSocketRoute } from '@playwright/test';
 export const RELAY = 'http://127.0.0.1:4141';
 export const TOKEN = 'tok-E2E-SECRET-0123456789';
 
-const key = (id: string, name: string, state: string) => ({
+export const key = (id: string, name: string, state: string) => ({
   id,
   name,
   scheme: 'keychain',
@@ -70,7 +70,7 @@ export const healthDeep = {
   events: { subscribers: 1 },
 };
 
-const log = (id: string, status: number) => ({
+export const log = (id: string, status: number) => ({
   id,
   received_at: '2026-12-20T09:30:00Z',
   client: 'cli',
@@ -96,7 +96,12 @@ export interface MockRelay {
   requests: { url: string; method: string; authorized: boolean }[];
 }
 
-export async function mockRelay(page: Page): Promise<MockRelay> {
+export interface MockData {
+  health?: unknown;
+  logs?: unknown[];
+}
+
+export async function mockRelay(page: Page, data: MockData = {}): Promise<MockRelay> {
   let isUp = true;
   let rejecting = false;
   const sockets = new Set<WebSocketRoute>();
@@ -129,12 +134,14 @@ export async function mockRelay(page: Page): Promise<MockRelay> {
       return json(
         route,
         200,
-        u.searchParams.get('deep') ? healthDeep : { status: 'ok', version: '0.2.0' },
+        u.searchParams.get('deep')
+          ? (data.health ?? healthDeep)
+          : { status: 'ok', version: '0.2.0' },
       );
     }
     if (u.pathname === '/admin/v1/logs') {
       return json(route, 200, {
-        requests: [log('r1', 200), log('r2', 200), log('r3', 502), log('r4', 200)],
+        requests: data.logs ?? [log('r1', 200), log('r2', 200), log('r3', 502), log('r4', 200)],
       });
     }
     return json(route, 404, { error: { type: 'not_found', message: 'not found' } });

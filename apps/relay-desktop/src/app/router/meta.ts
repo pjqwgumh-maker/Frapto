@@ -21,5 +21,7 @@ export const screens: ScreenMeta[] = [
 ];
 
 export function screenFor(pathname: string): ScreenMeta {
-  return screens.find((s) => s.path === pathname) ?? (screens[0] as ScreenMeta);
+  // A request opened from the dashboard (#/logs/<id>) belongs to the Logs item.
+  const path = pathname.startsWith('/logs/') ? '/logs' : pathname;
+  return screens.find((s) => s.path === path) ?? (screens[0] as ScreenMeta);
 }
