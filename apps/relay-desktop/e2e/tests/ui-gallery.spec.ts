@@ -100,7 +100,7 @@ async function expectNoSiblingOverlap(page: Page) {
   expect(overlaps).toEqual([]);
 }
 
-test('Lamp states are told apart in grayscale (shape + label) and the Brass is only selection/focus/cord', async ({
+test('Lamp states are told apart in grayscale: seven distinct shapes, each with its word', async ({
   page,
 }) => {
   await gallery(page, 'gallery-light-en-1280-gray', {

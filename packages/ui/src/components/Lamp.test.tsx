@@ -31,6 +31,8 @@ describe('Lamp', () => {
     const label = screen.getByText('Healthy');
     expect(label).toBeInTheDocument();
     expect(label).toHaveClass('fr-sr');
+    // and sighted mouse users get the word as a tooltip
+    expect(screen.getByTitle('Healthy')).toHaveAttribute('data-compact', 'true');
   });
 
   it('requires a label (type error without)', () => {

@@ -415,11 +415,11 @@ button.fr-strip:hover {
 .fr-cord[data-state='resting'] .fr-cord__line {
   stroke: var(--cord-blue);
   stroke-width: 2px;
-  opacity: 0.7;
+  opacity: var(--resting-opacity);
 }
 .fr-cord[data-state='resting'] .fr-cord__plug {
   fill: var(--cord-blue);
-  opacity: 0.7;
+  opacity: var(--resting-opacity);
 }
 
 /* Motion: only what answers an action, and none of it when asked for less. */

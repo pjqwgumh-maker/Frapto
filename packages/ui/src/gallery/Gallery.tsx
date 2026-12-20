@@ -216,6 +216,7 @@ export function Gallery({ lang }: { lang: GalleryLang }) {
                 <button
                   type="button"
                   className="gal-rack__item"
+                  title={t.rack[name]}
                   aria-current={current === name ? 'page' : undefined}
                   aria-disabled={disabled ? 'true' : undefined}
                   onClick={() => !disabled && setCurrent(name)}

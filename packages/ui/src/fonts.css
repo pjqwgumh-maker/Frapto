@@ -12,5 +12,6 @@
   --font-ui:
     'Schibsted Grotesk Variable', system-ui, 'Hiragino Sans', 'Yu Gothic UI', 'Noto Sans CJK JP',
     'Noto Sans JP', 'WenQuanYi Zen Hei', sans-serif;
+  --font-sans: var(--font-ui);
   --font-mono: 'Martian Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
 }

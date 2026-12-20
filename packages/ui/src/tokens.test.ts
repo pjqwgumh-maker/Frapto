@@ -103,6 +103,28 @@ describe('tokens.css', () => {
     }
   });
 
+  it.each([
+    ['light', light],
+    ['dark', dark],
+  ] as const)('a resting (faded) cord keeps 3:1 on both grounds in %s', (_n, theme) => {
+    const a = parseFloat(light['resting-opacity']!);
+    const mix = (fg: string, bg: string) =>
+      '#' +
+      [1, 3, 5]
+        .map((i) => {
+          const f = parseInt(fg.slice(i, i + 2), 16);
+          const b = parseInt(bg.slice(i, i + 2), 16);
+          return Math.round(f * a + b * (1 - a))
+            .toString(16)
+            .padStart(2, '0');
+        })
+        .join('');
+    for (const ground of ['bg', 'panel']) {
+      const r = contrast(mix(theme['cord-blue']!, theme[ground]!), theme[ground]!);
+      expect(r, `resting cord on ${ground} = ${r.toFixed(2)}`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it('uses the 12/14/16/20/28 scale and 14px/1.6 body', () => {
     for (const [name, px] of [
       ['fs-xs', '12px'],

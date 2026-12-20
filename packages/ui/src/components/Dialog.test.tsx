@@ -64,6 +64,28 @@ describe('Dialog', () => {
     expect(trigger).toHaveFocus();
   });
 
+  it('wraps Tab from last to first and Shift+Tab from first to last', async () => {
+    const user = userEvent.setup();
+    render(<Host />);
+    await user.click(screen.getByText('open'));
+    const close = screen.getByRole('button', { name: 'Close' });
+    const last = screen.getByRole('button', { name: 'last' });
+    expect(close).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(last).toHaveFocus();
+    await user.tab();
+    expect(close).toHaveFocus();
+  });
+
+  it('restores focus to the trigger after Escape', async () => {
+    const user = userEvent.setup();
+    render(<Host />);
+    const trigger = screen.getByText('open');
+    await user.click(trigger);
+    await user.keyboard('{Escape}');
+    expect(trigger).toHaveFocus();
+  });
+
   it('closes on Escape', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();

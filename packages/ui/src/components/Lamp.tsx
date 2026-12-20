@@ -86,7 +86,12 @@ function Shape({ shape }: { shape: Shape }) {
  */
 export function Lamp(p: { state: LampState; label: string; compact?: boolean }) {
   return (
-    <span className="fr-lamp" data-state={p.state} data-compact={p.compact ? 'true' : undefined}>
+    <span
+      className="fr-lamp"
+      data-state={p.state}
+      data-compact={p.compact ? 'true' : undefined}
+      title={p.compact ? p.label : undefined}
+    >
       <Shape shape={shapeOf[p.state]} />
       <span className={p.compact ? 'fr-lamp__label fr-sr' : 'fr-lamp__label'}>{p.label}</span>
     </span>

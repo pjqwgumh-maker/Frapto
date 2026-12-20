@@ -47,6 +47,7 @@
   --leading-body: 1.6;
   --leading-tight: 1.25;
   --measure: 72ch;
+  --resting-opacity: 0.85; /* resting cord: Cord blue still >= 3:1 on both grounds, see tokens.test.ts */
   --focus-width: 2px;
   --focus-offset: 2px;
   color-scheme: light;
@@ -109,8 +110,4 @@
   --text-xl: var(--fs-xl);
 }
 
-/* Monospace is for numbers and identifiers only (latency, ids, key names). */
-@utility mono {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
+/* Monospace is for numbers and identifiers only (latency, ids, key names): use <Mono> / .fr-mono. */
