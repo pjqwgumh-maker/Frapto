@@ -9,14 +9,19 @@ import { useHealthDeep } from '../../app/queries/useAdmin';
  * read at, for the editor in the next step), the breaker and key state per
  * target, and the config's lint warnings.
  */
-export function useRoutes() {
+export function useRouteList() {
   const { client } = useConnection();
-  const list = useQuery({
+  return useQuery({
     queryKey: qk.routes,
     queryFn: ({ signal }) =>
       client ? client.listRoutes({ signal }) : Promise.reject(new Error('offline')),
     enabled: client !== null,
   });
+}
+
+export function useRoutes() {
+  const { client } = useConnection();
+  const list = useRouteList();
   const health = useHealthDeep();
   // Warnings are advice: when they cannot be read the screen still works without them.
   const config = useQuery({

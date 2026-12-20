@@ -3,7 +3,7 @@ import { Lamp } from '@frapto/ui';
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { HashRouter } from 'react-router-dom';
+import { createHashRouter, RouterProvider } from 'react-router-dom';
 import { ConnectionProvider } from './app/connection/ConnectionProvider';
 import { useConnection } from './app/connection/useConnectionState';
 import { EventsProvider } from './app/events/EventsProvider';
@@ -41,13 +41,13 @@ function Gate() {
 
 export function App({ queryClient }: { queryClient?: QueryClient }) {
   const qc = useMemo(() => queryClient ?? createQueryClient(), [queryClient]);
+  // A data router: screens with unsaved edits can ask before the address changes (useBlocker).
+  const router = useMemo(() => createHashRouter([{ path: '*', element: <Gate /> }]), []);
   return (
     <QueryClientProvider client={qc}>
       <ConnectionProvider>
         <EventsProvider>
-          <HashRouter>
-            <Gate />
-          </HashRouter>
+          <RouterProvider router={router} />
         </EventsProvider>
       </ConnectionProvider>
     </QueryClientProvider>

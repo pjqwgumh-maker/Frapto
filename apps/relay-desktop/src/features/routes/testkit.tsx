@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-import { Secret, type AdminClient, type Schemas } from '@frapto/api-client';
+import { AdminApiError, Secret, type AdminClient, type Schemas } from '@frapto/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { vi } from 'vitest';
 import type { ConnState } from '../../app/connection/state';
 import { ConnectionContext, type ConnectionApi } from '../../app/connection/useConnectionState';
@@ -45,17 +45,42 @@ const online: ConnState = {
   stream: { state: 'open' },
 };
 
-function Where({ out }: { out: { path: string } }) {
-  out.path = useLocation().pathname;
-  return null;
+type Fn = ReturnType<typeof vi.fn>;
+
+/** What the fake relay holds. `etag` moves with every accepted write, like the real config's. */
+export interface FakeServer {
+  routes: RouteT[];
+  etag: string;
+  /** Writes the relay accepted, in order. */
+  writes: { name: string; route: RouteT; ifMatch: string }[];
+  /** Change the config behind the screen's back, as another window would. */
+  change(routes: RouteT[]): void;
 }
 
 export interface RoutesHarness {
   qc: QueryClient;
+  server: FakeServer;
   path(): string;
-  client: Record<'listRoutes' | 'healthDeep' | 'getConfig', ReturnType<typeof vi.fn>>;
+  client: Record<
+    | 'listRoutes'
+    | 'healthDeep'
+    | 'getConfig'
+    | 'getRoute'
+    | 'putRoute'
+    | 'createRoute'
+    | 'deleteRoute'
+    | 'listProviders'
+    | 'listModels',
+    Fn
+  >;
   rerenderState(s: ConnState): void;
 }
+
+export const apiError = (
+  status: number,
+  type: string,
+  extra: Partial<ConstructorParameters<typeof AdminApiError>[0]> = {},
+) => new AdminApiError({ status, type, message: `${type} message`, ...extra });
 
 export function renderRoutes(
   ui: ReactNode,
@@ -66,26 +91,68 @@ export function renderRoutes(
     configEtag?: string;
     state?: ConnState;
     at?: string;
+    providers?: Schemas['ProviderView'][];
+    models?: { provider: string; model: string }[];
   } = {},
 ): RoutesHarness & ReturnType<typeof render> {
-  const routes = o.routes ?? [];
+  let n = 1;
+  const server: FakeServer = {
+    routes: structuredClone(o.routes ?? []),
+    etag: '"c1"',
+    writes: [],
+    change(routes) {
+      server.routes = structuredClone(routes);
+      server.etag = `"c${++n}"`;
+    },
+  };
+  const find = (name: string) => server.routes.find((r) => r.name === name);
+  const gone = () => apiError(404, 'not_found');
   const client = {
     listRoutes: vi.fn(async () => {
       if (o.routes === null) throw new Error('boom');
-      return { routes, etag: '"c1"' };
+      return { routes: structuredClone(server.routes), etag: server.etag };
     }),
-    healthDeep: vi.fn(async () => o.health ?? { providers: [], routes: mkHealth(routes) }),
+    getRoute: vi.fn(async (name: string) => {
+      const r = find(name);
+      if (!r) throw gone();
+      return { route: structuredClone(r), etag: server.etag, warnings: [] };
+    }),
+    putRoute: vi.fn(async (name: string, route: RouteT, ifMatch: string) => {
+      if (!find(name)) throw gone();
+      if (ifMatch !== server.etag) throw apiError(412, 'precondition_failed');
+      server.writes.push({ name, route: structuredClone(route), ifMatch });
+      server.routes = server.routes.map((r) => (r.name === name ? structuredClone(route) : r));
+      server.etag = `"c${++n}"`;
+      return { route, etag: server.etag, warnings: [] };
+    }),
+    createRoute: vi.fn(async (route: RouteT) => {
+      if (find(route.name)) throw apiError(409, 'already_exists');
+      server.routes = [...server.routes, structuredClone(route)];
+      server.etag = `"c${++n}"`;
+      return { route, etag: server.etag, warnings: [] };
+    }),
+    deleteRoute: vi.fn(async (name: string, ifMatch?: string) => {
+      if (!find(name)) throw gone();
+      if (ifMatch !== undefined && ifMatch !== server.etag)
+        throw apiError(412, 'precondition_failed');
+      server.routes = server.routes.filter((r) => r.name !== name);
+      server.etag = `"c${++n}"`;
+    }),
+    healthDeep: vi.fn(async () => o.health ?? { providers: [], routes: mkHealth(server.routes) }),
     getConfig: vi.fn(async () => ({
       config: null,
-      etag: o.configEtag ?? '"c1"',
-      activeEtag: o.configEtag ?? '"c1"',
+      etag: o.configEtag ?? server.etag,
+      activeEtag: o.configEtag ?? server.etag,
       valid: true,
       problems: [],
       warnings: o.warnings ?? [],
     })),
+    listProviders: vi.fn(async () => ({ providers: o.providers ?? [], etag: server.etag })),
+    listModels: vi.fn(async () => ({
+      models: (o.models ?? []).map((m) => ({ ...m, synced_at: 'x', known: true })),
+    })),
   };
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const loc = { path: '' };
   const mk = (state: ConnState): ConnectionApi => ({
     state,
     client: client as unknown as AdminClient,
@@ -94,25 +161,28 @@ export function renderRoutes(
     connectManually: vi.fn(() => ({ ok: true as const })),
     subscribe: () => () => undefined,
   });
+  const router = createMemoryRouter(
+    [
+      { path: '/routes', element: ui },
+      { path: '/routes/:name', element: ui },
+      { path: '/settings', element: null },
+      { path: '/providers', element: null },
+    ],
+    { initialEntries: [o.at ?? '/routes'] },
+  );
   const tree = (state: ConnState) => (
     <QueryClientProvider client={qc}>
       <ConnectionContext.Provider value={mk(state)}>
-        <MemoryRouter initialEntries={[o.at ?? '/routes']}>
-          <Where out={loc} />
-          <Routes>
-            <Route path="/routes" element={ui} />
-            <Route path="/routes/:name" element={ui} />
-            <Route path="/settings" element={null} />
-          </Routes>
-        </MemoryRouter>
+        <RouterProvider router={router} />
       </ConnectionContext.Provider>
     </QueryClientProvider>
   );
   const view = render(tree(o.state ?? online));
   return Object.assign(view, {
     qc,
+    server,
     client,
-    path: () => loc.path,
+    path: () => router.state.location.pathname,
     rerenderState: (s: ConnState) => view.rerender(tree(s)),
   });
 }
@@ -137,6 +207,12 @@ export function stubLayout(): () => void {
         y: top,
         toJSON: () => ({}),
       }) as DOMRect;
+    // Editable targets: one 56px row each, in document order, so a drag has something to hit.
+    const sid = this.getAttribute('data-sid');
+    if (sid !== null) {
+      const rows = [...document.querySelectorAll('[data-sid]')];
+      return at(520, 20 + rows.indexOf(this) * 60, 300, 48);
+    }
     const inlet = this.getAttribute('data-inlet-socket');
     const jack = this.getAttribute('data-jack-socket');
     const all = (attr: string) => [...document.querySelectorAll(`[${attr}]`)];

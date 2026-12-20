@@ -100,6 +100,7 @@ export interface MockCall {
   method: string;
   path: string;
   body: unknown;
+  headers: Record<string, string>;
 }
 
 export interface MockData {
@@ -158,6 +159,7 @@ export async function mockRelay(page: Page, data: MockData = {}): Promise<MockRe
         method: req.method(),
         path: u.pathname,
         body: raw ? (JSON.parse(raw) as unknown) : undefined,
+        headers: req.headers(),
       });
       if (answer) {
         return answer.status === 204

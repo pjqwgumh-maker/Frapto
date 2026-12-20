@@ -312,3 +312,224 @@
       'warn';
   }
 }
+
+/* Editing ------------------------------------------------------------------ */
+.routes-head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 8px 12px;
+}
+.routes-empty-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px 20px;
+}
+
+/* The bar says what the draft is in words and a shape: a filled diamond is "not saved", a check is "saved". */
+.rbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 0;
+  border-block: 1px solid var(--line);
+}
+.rbar[data-dirty='true'] {
+  border-block-color: var(--ink);
+}
+.rbar__status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  min-block-size: 36px;
+  font-size: var(--fs-sm);
+  color: var(--ink-muted);
+}
+.rbar[data-dirty='true'] .rbar__status {
+  color: var(--ink);
+  font-weight: 600;
+}
+.rbar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.rbar__sep {
+  inline-size: 1px;
+  block-size: 24px;
+  background: var(--line);
+}
+
+/* A target you can move: the plate, the name, the lamp and four tools. */
+.pb-jack[data-editable='true'] {
+  grid-template-columns: 2.75rem minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    'plate name lamp tools'
+    '. facts facts facts'
+    '. warn warn warn'
+    '. prob prob prob';
+  touch-action: none;
+}
+.pb-jack__tools {
+  grid-area: tools;
+  display: flex;
+  gap: 2px;
+}
+.pb-tool {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+.pb-tool:hover {
+  border-color: var(--control-border);
+}
+.pb-tool[aria-disabled='true'] {
+  color: var(--ink-muted);
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.pb-tool--grip {
+  cursor: grab;
+  touch-action: none;
+  border-color: var(--control-border);
+}
+.pb-tool--grip:active {
+  cursor: grabbing;
+}
+.pb-jack__problems {
+  grid-area: prob;
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin-block-start: 2px;
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+.pb-jack__problems svg {
+  flex: none;
+  margin-block-start: 1px;
+  color: var(--lamp-red);
+}
+.pb-jack[data-invalid='true'] {
+  border-color: var(--lamp-red);
+  border-inline-start-width: 4px;
+}
+
+/* Lifted: the target in your hand is drawn heavier and sits above its neighbours, offset toward the cords. */
+.pb-jack[data-dragging='true'] {
+  z-index: 3;
+  border: 2px solid var(--ink);
+  padding-block: 7px;
+  translate: -6px 0;
+  background: var(--bg);
+}
+.pb-jack[data-dragging='true'] .pb-socket {
+  border-color: var(--brass);
+}
+
+@media (max-width: 1100px) {
+  .pb-jack[data-editable='true'] {
+    grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+    grid-template-areas:
+      'plate name tools'
+      '. lamp lamp'
+      '. facts facts'
+      '. warn warn'
+      '. prob prob';
+  }
+}
+
+/* Dialogs of this screen */
+.routes-dialog {
+  display: grid;
+  gap: 16px;
+  min-inline-size: 0;
+}
+.routes-dialog__note {
+  margin: 0;
+  max-inline-size: var(--measure);
+  font-size: var(--fs-sm);
+}
+.routes-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.routes-dialog__first {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 12px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.routes-dialog__first legend {
+  padding-inline: 6px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.routes-detail {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.routes-problems {
+  margin: 4px 0 0;
+  padding-inline-start: 1.2em;
+}
+
+/* The two versions in the conflict dialog: number plates and, where they differ, a worded mark. */
+.ro {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ro__item {
+  display: grid;
+  grid-template-columns: 2.2rem minmax(0, 1fr);
+  grid-template-areas:
+    'n id'
+    '. mark';
+  gap: 0 8px;
+  align-items: baseline;
+  padding: 4px 0;
+}
+.ro__n {
+  grid-area: n;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.ro__id {
+  grid-area: id;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-sm);
+}
+.ro__mark {
+  grid-area: mark;
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+.ro__item[data-mark='added'] .ro__id,
+.ro__item[data-mark='moved'] .ro__id {
+  font-weight: 600;
+}
+.ro-empty {
+  margin: 0;
+  color: var(--ink-muted);
+}

@@ -102,8 +102,8 @@ describe('RoutesScreen', () => {
         ],
       },
     });
-    const live = await screen.findByRole('status');
-    await waitFor(() => expect(live).toHaveTextContent('main: 2 targets, 1 ready.'));
+    const live = await screen.findByText('main: 2 targets, 1 ready.');
+    expect(live).toHaveAttribute('role', 'status');
     expect(live).toHaveAttribute('aria-live', 'polite');
   });
 

@@ -94,6 +94,8 @@ export interface AdminClient {
   deleteRoute(name: string, etag?: string): Promise<void>;
   simulateRoute(name: string, o?: CallOptions): Promise<Schemas['SimulateResponse']>;
 
+  listModels(o?: CallOptions): Promise<Schemas['ModelList']>;
+
   listLogs(
     q?: {
       route?: string;
@@ -265,6 +267,8 @@ export function createAdminClient(
       });
     },
     simulateRoute: (name, o) => post(`${A}/routes/${enc(name)}:simulate`, {}, o),
+
+    listModels: (o) => get(`${A}/models`, undefined, o),
 
     listLogs: (q) =>
       get(

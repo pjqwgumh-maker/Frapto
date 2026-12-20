@@ -198,6 +198,20 @@ describe('chat', () => {
   });
 });
 
+describe('models', () => {
+  it('listModels reads the synced models', async () => {
+    const { client, calls } = mk([
+      json(200, {
+        models: [{ provider: 'groq', model: 'llama-3.3-70b', synced_at: 'x', known: true }],
+      }),
+    ]);
+    const r = await client.listModels();
+    expect(calls[0]!.init.method).toBe('GET');
+    expect(calls[0]!.url).toContain('/admin/v1/models');
+    expect(r.models[0]!.model).toBe('llama-3.3-70b');
+  });
+});
+
 describe('types', () => {
   it('putConfig, putConfigToml and putRoute require an etag', () => {
     expectTypeOf<AdminClient['putConfig']>().parameter(0).toEqualTypeOf<string>();

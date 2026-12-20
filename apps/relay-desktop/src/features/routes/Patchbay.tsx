@@ -1,9 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type Announcements,
+  type DragEndEvent,
+  type Modifier,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
 import type { Schemas } from '@frapto/api-client';
-import { useMemo, useRef } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CordLayer } from './CordLayer';
 import { Inlet } from './Inlet';
+import { sortIds } from './reorder';
+import { SortableJack } from './SortableJack';
 import { TargetJack } from './TargetJack';
 import {
   buildLinks,
@@ -25,11 +43,24 @@ const reducedMotion = (): boolean =>
   typeof window.matchMedia === 'function' &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+/** Editing: what the screen lets the panel change, and what Relay refused. */
+export interface PatchbayEdit {
+  /** Stale or saving: handles and buttons stay in place but do nothing. */
+  disabled: boolean;
+  onMove(from: number, to: number): void;
+  onRemove(index: number): void;
+  /** Relay's refusals, by index in the selected route's targets. */
+  problems: Map<number, string[]>;
+}
+
+const verticalOnly: Modifier = ({ transform }) => ({ ...transform, x: 0 });
+
 /**
  * The patchbay. Inlets (routes) on the left, target jacks on the right, cords
  * between. The selected route's targets are listed first in try order, so its
  * cords run in order and carry number tags; other routes' cords lie behind it
- * and cross where they share a target. Read-only in this step.
+ * and cross where they share a target. With `edit`, the selected route's
+ * targets can be moved, removed and renumbered; the cords follow.
  */
 export function Patchbay(p: {
   routes: Route[];
@@ -39,11 +70,38 @@ export function Patchbay(p: {
   providers: Schemas['ProviderHealth'][] | undefined;
   warnings: Schemas['Problem'][];
   stale: boolean;
+  edit?: PatchbayEdit;
 }) {
   const { t } = useTranslation();
   const root = useRef<HTMLDivElement>(null);
+  const selectedRoute = p.routes.find((r) => r.name === p.selected);
+  const sids = useMemo(() => sortIds(selectedRoute?.targets ?? []), [selectedRoute]);
+  const editing = p.edit !== undefined;
+  const [heard, setHeard] = useState('');
+  const [tick, setTick] = useState(0);
+  const pendingFocus = useRef<{ sid: string; act: string } | null>(null);
+  const dragFrom = useRef(-1);
+  const dragAt = useRef(-1);
 
-  const links = useMemo(() => buildLinks(p.routes), [p.routes]);
+  // The jacks glide for a moment after a drop; the cords are re-read every frame until they stop.
+  const settleTimer = useRef(0);
+  const follow = useCallback((ms: number) => {
+    cancelAnimationFrame(settleTimer.current);
+    const until = performance.now() + ms;
+    const step = () => {
+      setTick((n) => n + 1);
+      if (performance.now() < until) settleTimer.current = requestAnimationFrame(step);
+    };
+    settleTimer.current = requestAnimationFrame(step);
+  }, []);
+
+  const links = useMemo(() => {
+    const all = buildLinks(p.routes);
+    // In the editor a target named twice is two jacks; the selected route's cords go to its own.
+    return editing
+      ? all.map((l) => (l.inlet === p.selected ? { ...l, jack: sids[l.order - 1] ?? l.jack } : l))
+      : all;
+  }, [p.routes, p.selected, sids, editing]);
   const { own, others } = useMemo(() => jackOrder(p.routes, p.selected), [p.routes, p.selected]);
   const tWarn = useMemo(() => targetWarnings(p.routes, p.warnings), [p.routes, p.warnings]);
   const rWarn = useMemo(() => routeWarnings(p.routes, p.warnings), [p.routes, p.warnings]);
@@ -80,28 +138,135 @@ export function Patchbay(p: {
       });
     return { health, caps, status, orders, warns };
   }, [p.health, p.providers, p.routes, p.selected, links, own, others, tWarn]);
-  const stateOf = (id: string) => lookups.status.get(id)?.state ?? 'unknown';
+  const idOfSid = useMemo(
+    () => new Map(sids.map((sid, i) => [sid, targetId(selectedRoute?.targets[i] ?? {})])),
+    [sids, selectedRoute],
+  );
+  const stateOf = (jackKey: string) =>
+    lookups.status.get(idOfSid.get(jackKey) ?? jackKey)?.state ?? 'unknown';
 
   const layoutKey = [
     p.selected,
     ...p.routes.map((r) => `${r.name}:${r.targets.map(targetId).join(',')}`),
     JSON.stringify([...lookups.warns]),
+    String(tick),
   ].join('|');
   const anchors = useAnchors(root, layoutKey);
   const cords = useMemo(() => computeCords(anchors.inlets, anchors.jacks, links), [anchors, links]);
 
+  const unknown: JackStatus = { state: 'unknown', reason: 'unknown' };
   const jack = (id: string) => (
     <TargetJack
       key={id}
       id={id}
       orders={lookups.orders.get(id) ?? []}
-      status={lookups.status.get(id) ?? { state: 'unknown', reason: 'unknown' }}
+      status={lookups.status.get(id) ?? unknown}
       health={lookups.health.get(id)}
       maxDailyUsd={lookups.caps.get(id)}
       warnings={lookups.warns.get(id) ?? []}
     />
   );
-  const selectedRoute = p.routes.find((r) => r.name === p.selected);
+
+  const edit = p.edit;
+  const moveBy = (from: number, to: number, act: string) => {
+    if (!edit || edit.disabled || from === to) return;
+    const sid = sids[from] ?? '';
+    pendingFocus.current = { sid, act };
+    setHeard(t('routes.dnd.end', { name: idOfSid.get(sid) ?? sid, from: from + 1, to: to + 1 }));
+    edit.onMove(from, to);
+    follow(reducedMotion() ? 0 : 320);
+  };
+  const removeAt = (index: number) => {
+    if (!edit || edit.disabled) return;
+    const sid = sids[index] ?? '';
+    // Focus goes to the target that takes its place.
+    const next = sids[index + 1] ?? sids[index - 1];
+    pendingFocus.current = next ? { sid: next, act: 'remove' } : { sid: '', act: 'none' };
+    setHeard(t('routes.removed', { name: idOfSid.get(sid) ?? sid }));
+    edit.onRemove(index);
+    follow(reducedMotion() ? 0 : 320);
+  };
+  useLayoutEffect(() => {
+    const f = pendingFocus.current;
+    if (!f) return;
+    pendingFocus.current = null;
+    if (f.act === 'none') {
+      root.current?.querySelector<HTMLElement>('.pb-none')?.focus();
+      return;
+    }
+    const li = [...(root.current?.querySelectorAll<HTMLElement>('[data-sid]') ?? [])].find(
+      (n) => n.getAttribute('data-sid') === f.sid,
+    );
+    li?.querySelector<HTMLElement>(`[data-act="${f.act}"]`)?.focus();
+  });
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const nameOfSid = (sid: unknown) => idOfSid.get(String(sid)) ?? String(sid);
+  const posOf = (sid: unknown) => sids.indexOf(String(sid)) + 1;
+  const announcements: Announcements = {
+    onDragStart: ({ active }) => {
+      dragFrom.current = posOf(active.id);
+      dragAt.current = dragFrom.current;
+      return t('routes.dnd.start', {
+        name: nameOfSid(active.id),
+        pos: posOf(active.id),
+        total: sids.length,
+      });
+    },
+    onDragOver: ({ active, over }) => {
+      // Picking up reports "over" the place it already holds; that would drown out "picked up".
+      if (!over || posOf(over.id) === dragAt.current) return undefined;
+      dragAt.current = posOf(over.id);
+      return t('routes.dnd.over', {
+        name: nameOfSid(active.id),
+        pos: dragAt.current,
+        total: sids.length,
+      });
+    },
+    onDragEnd: ({ active, over }) => {
+      const to = over ? posOf(over.id) : dragFrom.current;
+      return to === dragFrom.current
+        ? t('routes.dnd.same', { name: nameOfSid(active.id), pos: dragFrom.current })
+        : t('routes.dnd.end', { name: nameOfSid(active.id), from: dragFrom.current, to });
+    },
+    onDragCancel: ({ active }) =>
+      t('routes.dnd.cancel', { name: nameOfSid(active.id), pos: dragFrom.current }),
+  };
+  const onDragEnd = (e: DragEndEvent) => {
+    if (!edit || !e.over) return;
+    const from = sids.indexOf(String(e.active.id));
+    const to = sids.indexOf(String(e.over.id));
+    if (from < 0 || to < 0 || from === to) return;
+    edit.onMove(from, to);
+    follow(reducedMotion() ? 0 : 320);
+  };
+
+  const ownJacks = (selectedRoute?.targets ?? []).map((tg, i) => {
+    const sid = sids[i] ?? '';
+    const id = targetId(tg);
+    return (
+      <SortableJack
+        key={sid}
+        sid={sid}
+        index={i}
+        total={sids.length}
+        disabled={edit?.disabled ?? true}
+        reduced={reducedMotion()}
+        problems={edit?.problems.get(i) ?? []}
+        onMove={(from, to) => moveBy(from, to, to > from ? 'down' : 'up')}
+        onRemove={removeAt}
+        id={id}
+        orders={[i + 1]}
+        status={lookups.status.get(id) ?? unknown}
+        health={lookups.health.get(id)}
+        maxDailyUsd={tg.max_daily_usd}
+        warnings={lookups.warns.get(id) ?? []}
+      />
+    );
+  });
 
   return (
     <div className="pb" ref={root} data-stale={p.stale ? 'true' : undefined}>
@@ -136,12 +301,36 @@ export function Patchbay(p: {
           {t('routes.targets.own', { name: p.selected })}
         </h3>
         {selectedRoute && selectedRoute.targets.length === 0 ? (
-          <p className="pb-none">{t('routes.targets.none')}</p>
+          <p className="pb-none" tabIndex={-1}>
+            {t('routes.targets.none')}
+          </p>
+        ) : editing ? (
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            modifiers={[verticalOnly]}
+            accessibility={{
+              announcements,
+              screenReaderInstructions: { draggable: t('routes.dnd.instructions') },
+              restoreFocus: true,
+            }}
+            onDragMove={() => setTick((n) => n + 1)}
+            onDragEnd={onDragEnd}
+          >
+            <SortableContext items={sids} strategy={verticalListSortingStrategy}>
+              <ol className="pb-jacks" aria-labelledby="pb-jacks">
+                {ownJacks}
+              </ol>
+            </SortableContext>
+          </DndContext>
         ) : (
           <ol className="pb-jacks" aria-labelledby="pb-jacks">
             {own.map(jack)}
           </ol>
         )}
+        <p className="fr-sr" role="status" aria-live="polite">
+          {heard}
+        </p>
         {others.length > 0 && (
           <>
             <h3 className="pb-colhead pb-colhead--other" id="pb-jacks-other">

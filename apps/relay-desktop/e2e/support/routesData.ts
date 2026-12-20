@@ -208,3 +208,141 @@ export function routesApi(
     return undefined;
   };
 }
+
+export interface EditableRoutes {
+  handle: NonNullable<MockData['handle']>;
+  /** What another window did: replaces the routes and moves the ETag. */
+  change(routes: RouteRecord[]): void;
+  routes(): RouteRecord[];
+  /** Accepted writes, in order, with the If-Match each carried. */
+  writes: { method: string; path: string; ifMatch: string | undefined; body: unknown }[];
+  /** Answer the next PUT with this instead of handling it. */
+  failNextPut(status: number, body: unknown): void;
+}
+
+export const editProviders = () => [
+  {
+    id: 'groq',
+    type: 'openai-compat',
+    category: 'chat',
+    keys: ['keychain:groq-main'],
+    effective: { category: 'chat' },
+  },
+  {
+    id: 'gemini',
+    type: 'gemini',
+    category: 'chat',
+    keys: [],
+    effective: { category: 'chat' },
+  },
+  { id: 'tavily', type: 'tavily', category: 'search', keys: [], effective: { category: 'search' } },
+];
+
+/** A relay that keeps its routes and ETag: writes need the current If-Match, like the real one. */
+export function routesEditApi(initial: RouteRecord[], warnings: Problem[] = []): EditableRoutes {
+  let routes = structuredClone(initial);
+  let n = 1;
+  let etag = '"c1"';
+  let fail: { status: number; body: unknown } | null = null;
+  const writes: EditableRoutes['writes'] = [];
+  const bump = () => (etag = `"c${++n}"`);
+  const handle: EditableRoutes['handle'] = (c) => {
+    const m = /^\/admin\/v1\/routes(?:\/([^/:]+))?$/.exec(c.path);
+    if (c.method === 'GET' && c.path === '/admin/v1/routes') {
+      return { status: 200, body: { routes, etag } };
+    }
+    if (c.method === 'GET' && c.path === '/admin/v1/config') {
+      return {
+        status: 200,
+        body: { config: {}, etag, active_etag: etag, valid: true, problems: [], warnings },
+      };
+    }
+    if (c.method === 'GET' && c.path === '/admin/v1/providers') {
+      return { status: 200, body: { providers: editProviders(), etag } };
+    }
+    if (c.method === 'GET' && c.path === '/admin/v1/models') {
+      return {
+        status: 200,
+        body: {
+          models: [
+            { provider: 'groq', model: 'llama-3.3-70b-versatile', synced_at: 'x', known: true },
+            { provider: 'groq', model: 'gemma2-9b-it', synced_at: 'x', known: true },
+          ],
+        },
+      };
+    }
+    const name = m?.[1] ? decodeURIComponent(m[1]) : undefined;
+    const at = routes.findIndex((r) => r.name === name);
+    if (c.method === 'GET' && name) {
+      return at < 0
+        ? { status: 404, body: { error: { type: 'not_found', message: 'no such route' } } }
+        : { status: 200, body: { route: routes[at], etag, warnings: [] } };
+    }
+    const ifMatch = c.headers['if-match'];
+    const record = () =>
+      writes.push({ method: c.method, path: c.path, ifMatch, body: structuredClone(c.body) });
+    if (c.method === 'PUT' && name) {
+      if (fail) {
+        const f = fail;
+        fail = null;
+        return f;
+      }
+      if (at < 0) return { status: 404, body: { error: { type: 'not_found', message: 'gone' } } };
+      if (ifMatch !== etag) {
+        return {
+          status: 412,
+          body: { error: { type: 'precondition_failed', message: 'the config has changed' } },
+        };
+      }
+      record();
+      routes[at] = c.body as RouteRecord;
+      bump();
+      return { status: 200, body: { route: routes[at], etag, warnings: [] } };
+    }
+    if (c.method === 'POST' && c.path === '/admin/v1/routes') {
+      const r = c.body as RouteRecord;
+      if (routes.some((x) => x.name === r.name)) {
+        return { status: 409, body: { error: { type: 'already_exists', message: 'exists' } } };
+      }
+      record();
+      routes = [...routes, r];
+      bump();
+      return { status: 201, body: { route: r, etag, warnings: [] } };
+    }
+    if (c.method === 'DELETE' && name) {
+      if (at < 0) return { status: 404, body: { error: { type: 'not_found', message: 'gone' } } };
+      if (ifMatch !== undefined && ifMatch !== etag) {
+        return { status: 412, body: { error: { type: 'precondition_failed', message: 'moved' } } };
+      }
+      if (name === 'fast') {
+        return {
+          status: 409,
+          body: {
+            error: {
+              type: 'in_use',
+              message: 'the route is still referenced by defaults or aliases; change them first',
+              references: { defaults: ['chat'], aliases: ['gpt-4o-mini'] },
+            },
+          },
+        };
+      }
+      record();
+      routes = routes.filter((r) => r.name !== name);
+      bump();
+      return { status: 204 };
+    }
+    return undefined;
+  };
+  return {
+    handle,
+    change(next) {
+      routes = structuredClone(next);
+      bump();
+    },
+    routes: () => routes,
+    writes,
+    failNextPut(status, body) {
+      fail = { status, body };
+    },
+  };
+}

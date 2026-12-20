@@ -1,9 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Schemas } from '@frapto/api-client';
 import { Lamp, Mono } from '@frapto/ui';
-import { useId } from 'react';
+import { useId, type CSSProperties, type HTMLAttributes, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
+import { DownIcon, GripIcon, RemoveIcon, UpIcon } from './editIcons';
 import type { JackStatus } from './layout';
+
+/** What an editable jack gets from the sortable list around it. */
+export interface JackEdit {
+  sid: string;
+  index: number;
+  total: number;
+  /** Stale or saving: the controls stay but do nothing. */
+  disabled: boolean;
+  /** What Relay refused about this target when the order was saved. */
+  problems: string[];
+  setNodeRef: Ref<HTMLLIElement>;
+  setHandleRef: Ref<HTMLButtonElement>;
+  style: CSSProperties;
+  dragging: boolean;
+  handle: HTMLAttributes<HTMLButtonElement>;
+  onUp(): void;
+  onDown(): void;
+  onRemove(): void;
+}
 
 /** One target on the panel: a socket for the cords, the try-order plate, the name and what is wrong with it. */
 export function TargetJack(p: {
@@ -13,6 +33,7 @@ export function TargetJack(p: {
   health: Schemas['TargetHealth'] | undefined;
   maxDailyUsd: number | undefined;
   warnings: string[];
+  edit?: JackEdit;
 }) {
   const { t, i18n } = useTranslation();
   const uid = useId();
@@ -40,18 +61,30 @@ export function TargetJack(p: {
 
   const factsId = `${uid}-facts`;
   const warnId = `${uid}-warn`;
+  const probId = `${uid}-problem`;
+  const e = p.edit;
   // Named by order, target and state; the facts and warnings are its description.
   // Neither replaces the content, so a reader browsing the list still reaches all of it.
   return (
     <li
       className="pb-jack"
       aria-labelledby={`${uid}-order ${uid}-name ${uid}-lamp`}
+      ref={e?.setNodeRef}
+      style={e?.style}
+      data-sid={e?.sid}
+      data-dragging={e?.dragging ? 'true' : undefined}
+      data-invalid={e && e.problems.length > 0 ? 'true' : undefined}
       aria-describedby={
-        [facts.length > 0 ? factsId : '', p.warnings.length > 0 ? warnId : '']
+        [
+          facts.length > 0 ? factsId : '',
+          p.warnings.length > 0 ? warnId : '',
+          e && e.problems.length > 0 ? probId : '',
+        ]
           .filter(Boolean)
           .join(' ') || undefined
       }
       data-state={p.status.state}
+      data-editable={e ? 'true' : undefined}
       data-used={plate ? 'true' : 'false'}
     >
       <span
@@ -78,6 +111,71 @@ export function TargetJack(p: {
           {facts.map((f) => (
             <span key={f}>{f}</span>
           ))}
+        </span>
+      )}
+      {e && (
+        <span className="pb-jack__tools">
+          <button
+            type="button"
+            className="pb-tool pb-tool--grip"
+            ref={e.setHandleRef}
+            {...e.handle}
+            aria-label={t('routes.jack.grip', { name: p.id, pos: e.index + 1, total: e.total })}
+            data-act="grip"
+          >
+            <GripIcon size={18} />
+          </button>
+          <button
+            type="button"
+            className="pb-tool"
+            data-act="up"
+            aria-label={t('routes.jack.up', { name: p.id })}
+            aria-disabled={e.disabled || e.index === 0 ? 'true' : undefined}
+            onClick={() => {
+              if (!e.disabled && e.index > 0) e.onUp();
+            }}
+          >
+            <UpIcon size={18} />
+          </button>
+          <button
+            type="button"
+            className="pb-tool"
+            data-act="down"
+            aria-label={t('routes.jack.down', { name: p.id })}
+            aria-disabled={e.disabled || e.index === e.total - 1 ? 'true' : undefined}
+            onClick={() => {
+              if (!e.disabled && e.index < e.total - 1) e.onDown();
+            }}
+          >
+            <DownIcon size={18} />
+          </button>
+          <button
+            type="button"
+            className="pb-tool"
+            data-act="remove"
+            aria-label={t('routes.jack.remove', { name: p.id })}
+            aria-disabled={e.disabled ? 'true' : undefined}
+            onClick={() => {
+              if (!e.disabled) e.onRemove();
+            }}
+          >
+            <RemoveIcon size={18} />
+          </button>
+        </span>
+      )}
+      {e && e.problems.length > 0 && (
+        <span className="pb-jack__problems" id={probId}>
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+            <circle cx="7" cy="7" r="6" fill="currentColor" />
+            <path
+              d="M4.75 4.75l4.5 4.5M9.25 4.75l-4.5 4.5"
+              stroke="var(--on-lamp-red)"
+              strokeWidth="1.5"
+            />
+          </svg>
+          <span>
+            <span className="pb-jack__src">{t('routes.jack.refused')}</span> {e.problems.join(' ')}
+          </span>
         </span>
       )}
       {p.warnings.length > 0 && (
