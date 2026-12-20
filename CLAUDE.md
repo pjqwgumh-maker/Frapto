@@ -3,7 +3,7 @@
 Local AI ecosystem: Relay (Go API router with fallback), CLI agent (TS), two Tauri desktop apps.
 
 - Design spec: `docs/superpowers/specs/2026-12-18-frapto-design.md`
-- Current plan: `docs/superpowers/plans/2026-12-18-relay-phase-1a.md`
+- Current plan: `docs/superpowers/plans/2026-12-19-relay-phase-2a-admin-api.md`
 - License: Apache-2.0. Every Go file starts with `// SPDX-License-Identifier: Apache-2.0`.
 
 ## Commands (run in `relay/`)

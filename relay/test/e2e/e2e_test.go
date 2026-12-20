@@ -7,6 +7,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -61,9 +63,29 @@ type relay struct {
 	cmd    *exec.Cmd
 	exited chan struct{}
 	info   discovery
-	json   string // path of relay.json
-	bin    string // path of the built binary
-	home   string // FRAPTO_HOME of the running relay
+	json   string      // path of relay.json
+	bin    string      // path of the built binary
+	home   string      // FRAPTO_HOME of the running relay
+	out    *syncBuffer // everything the relay wrote to stdout and stderr
+}
+
+// syncBuffer is a bytes.Buffer that the exec package's copying goroutines and
+// the test can use at the same time.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 // startRelay builds the binary and serves cfg under a fresh FRAPTO_HOME.
@@ -79,7 +101,8 @@ func startRelay(t *testing.T, cfg string, env ...string) *relay {
 	require.NoError(t, os.MkdirAll(filepath.Join(home, "config"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config", "config.toml"), []byte(cfg), 0o600))
 
-	r := &relay{cmd: exec.Command(bin, "serve"), exited: make(chan struct{}), json: filepath.Join(home, "run", "relay.json"), bin: bin, home: home}
+	r := &relay{cmd: exec.Command(bin, "serve"), exited: make(chan struct{}), json: filepath.Join(home, "run", "relay.json"), bin: bin, home: home, out: &syncBuffer{}}
+	r.cmd.Stdout, r.cmd.Stderr = r.out, r.out
 	r.cmd.Env = append(append(os.Environ(), "FRAPTO_HOME="+home), env...)
 	require.NoError(t, r.cmd.Start())
 	go func() { _ = r.cmd.Wait(); close(r.exited) }()

@@ -114,6 +114,8 @@ Use the `base_url` from `relay.json` (normally `http://127.0.0.1:4141/v1`; the p
   claude
   ```
 
+To manage keys, providers, routes and the config over HTTP instead of the CLI, see [`docs/admin-api.md`](admin-api.md) (the Admin API).
+
 ---
 
 # Frapto Relay クイックスタート（日本語）
@@ -231,3 +233,5 @@ URL は `relay.json` の `base_url`（通常 `http://127.0.0.1:4141/v1`。4141 �
   export ANTHROPIC_MODEL=fast
   claude
   ```
+
+CLI の代わりに HTTP でキー・プロバイダー・ルート・設定を管理するには [`docs/admin-api.md`](admin-api.md)（Admin API、英語）を参照してください。

@@ -83,3 +83,19 @@ The chat hot path (`router.Do`, now built on the shared `try.go` loop) shows
 no measurable regression. The cost is memory and binary size from the new
 adapters, well inside the gates. The concurrent-burst row stays informational
 on shared hosts (see above).
+
+## Phase 2a-1 re-run (2026-12-20)
+
+Same host and harness as the Phase 1c re-run, 3 runs of `go test -tags perf -count=1 -v ./test/perf/`, compared with the recorded Phase 1c "HEAD" column (the measurements were not interleaved with a pre-2a build, so differences under about 0.1 ms are within host noise).
+
+| Metric | 1c HEAD (3 runs) | 2a-1 HEAD (3 runs) | Verdict |
+|---|---|---|---|
+| Binary | 22.58 MB | 23.42 MB | +0.84 MB (WebSocket library, admin API), < 30 MB |
+| Startup (max) | 6.4 - 10.2 ms | 6.5 - 9.1 ms | far below 300 ms |
+| Idle RSS | 18.1 - 18.3 MB | 19.0 - 19.5 MB | +1.1 MB, < 40 MB |
+| 100 open streams | 33.3 - 35.1 MB | 35.0 - 41.2 MB | up to +6 MB (one run high), < 150 MB |
+| Sequential added p50 | 0.36 - 0.45 ms | 0.39 - 0.47 ms | no clear regression (upper end +0.02 ms) |
+| Sequential added p99 | 1.01 - 1.12 ms | 0.92 - 1.11 ms | no regression |
+| Concurrent added p50 | 9.8 - 11.0 ms | 8.4 - 10.8 ms | same (informational) |
+
+The chat hot path (Tracker `disabled` check, Recorder observer) shows no measurable change. Memory and binary size grew a little with the admin API and event hub; the 100-stream RSS varied more than before (35.0, 41.2) and I did not separate noise from a real increase there; it stays well inside the 150 MB gate.
