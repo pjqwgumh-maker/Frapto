@@ -1,0 +1,116 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * Frapto design tokens. Names are materials of a switchboard (see
+ * docs/superpowers/specs/2026-12-19-relay-desktop-ui-design.md section 2).
+ * Same names in both themes, different values.
+ *
+ * Contrast (WCAG relative luminance; enforced by src/tokens.test.ts):
+ *   text            >= 4.5:1  (ink, ink-muted, on-ink, on-lamp-red, lamp-red, cord-blue as text)
+ *   UI parts        >= 3:1    (brass lines and focus rings, lamp shapes, control borders)
+ *
+ * Light: the plan values Enamel #e8ecea, Panel #f5f7f5, Bakelite #1d2326 and
+ * Cord blue #3c5ba9 already pass and are kept as is. Three plan values fail
+ * against Enamel and were darkened by the smallest step that passes:
+ *   Brass      #b58a3c -> #a67e37  (2.64:1 -> 3.1:1 on Enamel; it is the focus ring and the cord)
+ *   Lamp green #2f9a6e -> #2e956b  (2.95:1 -> 3.1:1 on Enamel; lamp shape must be 3:1)
+ *   Lamp red   #c0452f -> #b6422d  (4.26:1 -> 4.6:1 on Enamel; red is also used as error text)
+ * Dark: Bakelite is the ground, Enamel the ink. Panel is one step lighter than
+ * the ground. Brass / lamps / blue are lifted to >= 4.6:1 on Panel (the worst
+ * ground), which also clears 3:1 for UI parts with room to spare:
+ *   brass #c29a4f, green #4ba882, red #d48172, blue #8397c8.
+ * Muted ink and the control border were chosen the same way (>= 4.5:1 and >= 3:1).
+ */
+
+:root {
+  --bg: #e8ecea; /* Enamel */
+  --panel: #f5f7f5; /* Panel */
+  --ink: #1d2326; /* Bakelite */
+  --ink-muted: #4a5659;
+  --line: #c3ccc8; /* structure only: row and column edges */
+  --control-border: #6f7e7a;
+  --brass: #a67e37; /* selection, focus, cord: nothing else */
+  --lamp-green: #2e956b;
+  --lamp-red: #b6422d;
+  --cord-blue: #3c5ba9;
+  --on-ink: #f5f7f5;
+  --on-lamp-red: #ffffff;
+  --scrim: #1d2326; /* modal backdrop base, mixed with transparency */
+
+  /* theme-independent */
+  --radius: 3px;
+  --fs-xs: 12px;
+  --fs-sm: 14px;
+  --fs-base: 16px;
+  --fs-lg: 20px;
+  --fs-xl: 28px;
+  --leading-body: 1.6;
+  --leading-tight: 1.25;
+  --measure: 72ch;
+  --focus-width: 2px;
+  --focus-offset: 2px;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --bg: #1d2326;
+  --panel: #263034;
+  --ink: #e8ecea;
+  --ink-muted: #a9b6b2;
+  --line: #3a474c;
+  --control-border: #7d8d89;
+  --brass: #c29a4f;
+  --lamp-green: #4ba882;
+  --lamp-red: #d48172;
+  --cord-blue: #8397c8;
+  --on-ink: #1d2326;
+  --on-lamp-red: #1d2326;
+  --scrim: #000000;
+  color-scheme: dark;
+}
+
+/* "system" (and no attribute at all) follows the OS. Keep the values identical to the dark block. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']):not([data-theme='dark']) {
+    --bg: #1d2326;
+    --panel: #263034;
+    --ink: #e8ecea;
+    --ink-muted: #a9b6b2;
+    --line: #3a474c;
+    --control-border: #7d8d89;
+    --brass: #c29a4f;
+    --lamp-green: #4ba882;
+    --lamp-red: #d48172;
+    --cord-blue: #8397c8;
+    --on-ink: #1d2326;
+    --on-lamp-red: #1d2326;
+    --scrim: #000000;
+    color-scheme: dark;
+  }
+}
+
+/* Tailwind v4: expose the tokens as utilities (bg-enamel, text-ink, text-brass, ...). */
+@theme inline {
+  --color-enamel: var(--bg);
+  --color-panel: var(--panel);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-line: var(--line);
+  --color-control: var(--control-border);
+  --color-brass: var(--brass);
+  --color-lamp-green: var(--lamp-green);
+  --color-lamp-red: var(--lamp-red);
+  --color-cord-blue: var(--cord-blue);
+  --radius-strip: var(--radius);
+  --text-xs: var(--fs-xs);
+  --text-sm: var(--fs-sm);
+  --text-base: var(--fs-base);
+  --text-lg: var(--fs-lg);
+  --text-xl: var(--fs-xl);
+}
+
+/* Monospace is for numbers and identifiers only (latency, ids, key names). */
+@utility mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}

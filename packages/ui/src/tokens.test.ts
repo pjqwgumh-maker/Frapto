@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: Apache-2.0
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const css = readFileSync(join(here, 'tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+
+function block(selector: string): Record<string, string> {
+  const start = css.indexOf(selector + ' {');
+  if (start < 0) throw new Error(`no block ${selector}`);
+  const body = css.slice(css.indexOf('{', start) + 1, css.indexOf('}', start));
+  const out: Record<string, string> = {};
+  for (const m of body.matchAll(/--([\w-]+)\s*:\s*([^;]+);/g)) out[m[1]!] = m[2]!.trim();
+  return out;
+}
+
+const light = block(':root');
+const dark = block(":root[data-theme='dark']");
+const system = block(":root:not([data-theme='light']):not([data-theme='dark'])");
+
+function luminance(hex: string): number {
+  const c = [1, 3, 5]
+    .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+}
+export function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+const colorTokens = [
+  'bg',
+  'panel',
+  'ink',
+  'ink-muted',
+  'line',
+  'control-border',
+  'brass',
+  'lamp-green',
+  'lamp-red',
+  'cord-blue',
+  'on-ink',
+  'on-lamp-red',
+];
+
+// [foreground, background, minimum ratio]: 4.5 for text, 3 for UI parts (shapes, borders, focus).
+const pairs: [string, string, number][] = [
+  ['ink', 'bg', 4.5],
+  ['ink', 'panel', 4.5],
+  ['ink-muted', 'bg', 4.5],
+  ['ink-muted', 'panel', 4.5],
+  ['on-ink', 'ink', 4.5],
+  ['on-lamp-red', 'lamp-red', 4.5],
+  ['lamp-red', 'bg', 4.5],
+  ['lamp-red', 'panel', 4.5],
+  ['cord-blue', 'bg', 4.5],
+  ['cord-blue', 'panel', 4.5],
+  ['brass', 'bg', 3],
+  ['brass', 'panel', 3],
+  ['lamp-green', 'bg', 3],
+  ['lamp-green', 'panel', 3],
+  ['control-border', 'bg', 3],
+  ['control-border', 'panel', 3],
+];
+
+describe('tokens.css', () => {
+  it('defines every token in both light and dark', () => {
+    for (const t of colorTokens) {
+      expect(light[t], `light --${t}`).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(dark[t], `dark --${t}`).toMatch(/^#[0-9a-f]{6}$/i);
+    }
+    expect(Object.keys(dark).sort()).toEqual(Object.keys(system).sort());
+    // the theme-independent scale lives only in :root
+    expect(light['radius']).toBe('3px');
+  });
+
+  it('follows the OS in system mode with the same values as dark', () => {
+    for (const t of colorTokens) expect(system[t], `system --${t}`).toBe(dark[t]);
+  });
+
+  it('keeps the design-plan hex values where they already satisfy the ratios', () => {
+    expect(light['bg']).toBe('#e8ecea');
+    expect(light['panel']).toBe('#f5f7f5');
+    expect(light['ink']).toBe('#1d2326');
+    expect(dark['bg']).toBe('#1d2326');
+    expect(dark['ink']).toBe('#e8ecea');
+    expect(light['cord-blue']).toBe('#3c5ba9');
+  });
+
+  it.each([
+    ['light', light],
+    ['dark', dark],
+  ] as const)('text and background pairs meet their ratio in %s', (_name, theme) => {
+    for (const [fg, bg, min] of pairs) {
+      const ratio = contrast(theme[fg]!, theme[bg]!);
+      expect(
+        ratio,
+        `${fg} on ${bg} (${theme[fg]} / ${theme[bg]}) = ${ratio.toFixed(2)}`,
+      ).toBeGreaterThanOrEqual(min);
+    }
+  });
+
+  it('uses the 12/14/16/20/28 scale and 14px/1.6 body', () => {
+    for (const [name, px] of [
+      ['fs-xs', '12px'],
+      ['fs-sm', '14px'],
+      ['fs-base', '16px'],
+      ['fs-lg', '20px'],
+      ['fs-xl', '28px'],
+    ] as const)
+      expect(light[name]).toBe(px);
+    expect(light['leading-body']).toBe('1.6');
+  });
+});

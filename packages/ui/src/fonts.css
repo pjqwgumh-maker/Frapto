@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * Both fonts ship inside the app (Vite emits the woff2 files as assets; the
+ * CSP allows font-src 'self' only). Licence: SIL OFL-1.1, see NOTICE.
+ * Japanese falls back to the OS gothic.
+ */
+@import '@fontsource-variable/schibsted-grotesk/wght.css';
+@import '@fontsource-variable/martian-mono/wght.css';
+
+@theme static {
+  --font-ui:
+    'Schibsted Grotesk Variable', system-ui, 'Hiragino Sans', 'Yu Gothic UI', 'Noto Sans CJK JP',
+    'Noto Sans JP', 'WenQuanYi Zen Hei', sans-serif;
+  --font-mono: 'Martian Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+}

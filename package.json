@@ -15,7 +15,7 @@
     "test:scripts": "node --test scripts/*.test.mjs",
     "gen:api": "node scripts/gen-api-types.mjs",
     "gen:check": "pnpm gen:api && git diff --exit-code -- packages/api-client/src/generated",
-    "check:notice": "node scripts/check-notice.mjs \"apps/relay-desktop/dist/**/*.css\"",
+    "check:notice": "node scripts/check-notice.mjs \"apps/relay-desktop/dist/**/*.css\" --require-match",
     "dev": "pnpm --filter relay-desktop dev",
     "e2e": "pnpm --filter relay-desktop e2e"
   },

@@ -2,14 +2,22 @@ Frapto
 Copyright the Frapto contributors
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-This product bundles the following third-party fonts in Relay Desktop.
+This product bundles the following third-party fonts in Relay Desktop. They are
+unmodified, distributed as the @fontsource-variable packages (version 5.3.1) and
+emitted as woff2 files into the application's assets/ directory at build time.
 
 Schibsted Grotesk
+  Copyright 2023 The Schibsted-Grotesk Project Authors
+  (https://github.com/schibsted/schibsted-grotesk)
   License: SIL Open Font License 1.1 (OFL-1.1)
   Full text: licenses/OFL-1.1-schibsted-grotesk.txt
+  Bundled files: apps/relay-desktop/dist/assets/schibsted-grotesk-*-wght-normal-*.woff2
+  (from @fontsource-variable/schibsted-grotesk, CSS family "Schibsted Grotesk Variable")
 
 Martian Mono
+  Copyright 2020 The Martian Mono Project Authors
+  (https://github.com/evilmartians/mono)
   License: SIL Open Font License 1.1 (OFL-1.1)
   Full text: licenses/OFL-1.1-martian-mono.txt
-
-(Copyright notices and the license texts are filled in when the fonts are bundled.)
+  Bundled files: apps/relay-desktop/dist/assets/martian-mono-*-wght-normal-*.woff2
+  (from @fontsource-variable/martian-mono, CSS family "Martian Mono Variable")
