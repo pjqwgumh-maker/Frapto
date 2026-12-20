@@ -2,7 +2,16 @@
 import AxeBuilder from '@axe-core/playwright';
 import { csp } from '../../csp';
 import { expect, test, type Page } from '@playwright/test';
-import { connect, prepare, ready, shot, violations, type Lang, type Theme } from '../support/app';
+import {
+  connect,
+  diagnostics,
+  prepare,
+  ready,
+  shot,
+  violations,
+  type Lang,
+  type Theme,
+} from '../support/app';
 import { mockRelay, TOKEN, type MockRelay } from '../support/mockRelay';
 
 const T = {
@@ -59,6 +68,9 @@ test('the strict policy is served as a header and nothing violates it', async ({
   await relay.down();
   await page.getByText('The connection to Relay was lost.').waitFor({ timeout: 20_000 });
   expect(await violations(page)).toEqual([]);
+  const d = diagnostics(page, [TOKEN], { relayWasDown: true });
+  expect(d.leaked).toEqual([]);
+  expect(d.pageErrors).toEqual([]);
 });
 
 test('relay missing: web mode asks for the address, and the token never reaches URL or storage', async ({
@@ -144,6 +156,9 @@ test('stale: the banner appears, the page is dimmed, axe passes', async ({ page 
     timeout: 20_000,
   });
   await expect(page.locator('main')).toHaveAttribute('data-stale', 'true');
+  // the rack is outside <main>: its lamps are greyed by .app[data-stale]
+  await expect(page.locator('.app')).toHaveAttribute('data-stale', 'true');
+  await expect(page.locator('.app-rack__lamp').first()).toHaveCSS('filter', 'grayscale(1)');
   await expect(page.getByText('Disconnected', { exact: true })).toBeVisible();
   // last values are still on screen, not blanked
   await expect(
@@ -156,6 +171,13 @@ test('stale: the banner appears, the page is dimmed, axe passes', async ({ page 
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByText('The connection to Relay was lost.')).toBeHidden({ timeout: 20_000 });
   await expect(page.locator('main')).not.toHaveAttribute('data-stale', 'true');
+  await expect(page.locator('.app')).not.toHaveAttribute('data-stale', 'true');
+  await expect(page.locator('.app-rack__lamp').first()).toHaveCSS('filter', 'none');
+  // nothing secret was ever printed, and nothing threw
+  const d = diagnostics(page, [TOKEN, 'sk-'], { relayWasDown: true });
+  expect(d.leaked).toEqual([]);
+  expect(d.pageErrors).toEqual([]);
+  expect(d.consoleProblems).toEqual([]);
 });
 
 test('screenshots: rack collapsed and expanded, ja dark, narrow with the assistant overlay', async ({

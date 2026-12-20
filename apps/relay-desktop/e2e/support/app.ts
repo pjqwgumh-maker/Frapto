@@ -4,6 +4,8 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { RELAY, TOKEN } from './mockRelay';
 
+const logs = new WeakMap<Page, { console: { type: string; text: string }[]; errors: string[] }>();
+
 export type Theme = 'light' | 'dark';
 export type Lang = 'ja' | 'en';
 export const shotsDir = join(import.meta.dirname, '..', '__shots__');
@@ -13,6 +15,10 @@ export async function prepare(
   page: Page,
   o: { theme: Theme; lang: Lang; width?: number; height?: number },
 ) {
+  const rec = { console: [] as { type: string; text: string }[], errors: [] as string[] };
+  logs.set(page, rec);
+  page.on('console', (m) => rec.console.push({ type: m.type(), text: m.text() }));
+  page.on('pageerror', (e) => rec.errors.push(`${e.name}: ${e.message}`));
   await page.setViewportSize({ width: o.width ?? 1280, height: o.height ?? 860 });
   await page.addInitScript(
     ({ lang, theme }) => {
@@ -54,4 +60,26 @@ export async function shot(page: Page, name: string): Promise<string> {
   await ready(page);
   await page.screenshot({ path });
   return path;
+}
+
+/**
+ * Everything the page printed or threw since `prepare`. Secrets must never be in
+ * it; uncaught errors and console errors must be absent. The browser's own
+ * "Failed to load resource" line is allowed only when the test took the relay
+ * down on purpose (`relayWasDown`).
+ */
+export function diagnostics(page: Page, secrets: string[], o: { relayWasDown?: boolean } = {}) {
+  const rec = logs.get(page) ?? { console: [], errors: [] };
+  const all = [...rec.console.map((c) => c.text), ...rec.errors];
+  const leaked = all.filter((t) => secrets.some((s) => t.includes(s)));
+  const bad = rec.console.filter(
+    (c) =>
+      (c.type === 'error' || c.type === 'warning') &&
+      !(o.relayWasDown && /Failed to load resource|WebSocket connection/.test(c.text)),
+  );
+  return {
+    leaked,
+    pageErrors: rec.errors,
+    consoleProblems: bad.map((c) => `${c.type}: ${c.text}`),
+  };
 }

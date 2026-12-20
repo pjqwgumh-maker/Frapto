@@ -32,6 +32,12 @@ function Glyph({ theme }: { theme: ThemeChoice }) {
   );
 }
 
+/**
+ * Endonyms: each language is named in itself, on purpose, so they are not
+ * translated and do not go through i18n. The no-restricted-syntax rule only
+ * flags JSX text and text attributes, so this object literal is exempt by
+ * design; i18n.test.ts pins both the rule scope and these two values.
+ */
 const NAMES: Record<Lang, string> = { ja: '日本語', en: 'English' };
 
 /**

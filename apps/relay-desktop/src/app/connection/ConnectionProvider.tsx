@@ -45,6 +45,7 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
   const [state, dispatch] = useReducer(connectionReducer, initialConnState);
   const [client, setClient] = useState<AdminClient | null>(null);
   const [epoch, setEpoch] = useState(0);
+  const [streamEpoch, setStreamEpoch] = useState(0);
   const streamRef = useRef<EventStream | null>(null);
   const listeners = useRef(new Set<BusListener>());
 
@@ -104,11 +105,18 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
       stream.close();
       streamRef.current = null;
     };
-  }, [client, source]);
+  }, [client, source, streamEpoch]);
 
   const retry = useCallback(() => {
     if (state.kind === 'online' || state.kind === 'lost') {
-      streamRef.current?.retry();
+      // Re-read the connection first: the relay may have restarted on another port or
+      // with a new token. Then reopen the stream against whatever the source says now.
+      // The data on screen stays (marked stale) until the new stream reports `open`.
+      void source
+        .refresh()
+        .then((info) => dispatch({ type: 'refreshed', info }))
+        .catch(() => undefined)
+        .then(() => setStreamEpoch((n) => n + 1));
       return;
     }
     if (state.kind === 'discovering') return;

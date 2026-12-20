@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import { Secret, type ConnectionInfo, type Schemas } from '@frapto/api-client';
+import { Secret, type AdminClient, type ConnectionInfo, type Schemas } from '@frapto/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,8 +33,8 @@ function MutatingButton() {
   return <button disabled={stale}>Save</button>;
 }
 
-function renderShell(state: ConnState, path = '/providers') {
-  const qc = new QueryClient();
+function renderShell(state: ConnState, path = '/providers', client: AdminClient | null = null) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   qc.setQueryData(qk.healthDeep, {
     status: 'ok',
     version: 'x',
@@ -49,7 +49,7 @@ function renderShell(state: ConnState, path = '/providers') {
     jobs: { unfinished: 0 },
     events: { subscribers: 1 },
   } satisfies Schemas['HealthDeep']);
-  const conn = api(state);
+  const conn = { ...api(state), client };
   const view = render(
     <QueryClientProvider client={qc}>
       <ConnectionContext.Provider value={conn}>
@@ -141,6 +141,12 @@ describe('Shell', () => {
     expect(screen.getByText(/Showing what was last received/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     expect(document.querySelector('main')).toHaveAttribute('data-stale', 'true');
+    // the rack sits outside <main>; its lamps are greyed through .app[data-stale]
+    expect(document.querySelector('.app')).toHaveAttribute('data-stale', 'true');
+    expect(document.querySelector('[data-rack]')?.closest('.app')).toHaveAttribute(
+      'data-stale',
+      'true',
+    );
     return userEvent.click(screen.getByRole('button', { name: 'Try again' })).then(() => {
       expect(conn.retry).toHaveBeenCalled();
     });
@@ -150,7 +156,39 @@ describe('Shell', () => {
     renderShell(online);
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
     expect(document.querySelector('main')).not.toHaveAttribute('data-stale');
+    expect(document.querySelector('.app')).not.toHaveAttribute('data-stale');
     expect(screen.queryByText('The connection to Relay was lost.')).toBeNull();
+  });
+
+  it('marks the shell stale when REST refetches fail although the stream is open', async () => {
+    const failing = {
+      healthDeep: vi.fn(() => Promise.reject(new Error('hang'))),
+      listLogs: vi.fn(() => Promise.reject(new Error('hang'))),
+    } as unknown as AdminClient;
+    renderShell(online, '/providers', failing);
+    await waitFor(() =>
+      expect(document.querySelector('.app')).toHaveAttribute('data-stale', 'true'),
+    );
+    expect(document.querySelector('main')).toHaveAttribute('data-stale', 'true');
+  });
+
+  it('names each language in itself on the language button (endonyms are not translated)', () => {
+    renderShell(online);
+    const ja = screen.getAllByRole('button', { name: /Language: English\. Switch to 日本語/ });
+    expect(ja.length).toBeGreaterThan(0);
+  });
+
+  it('moves focus into the assistant panel, closes on Escape from anywhere and restores focus', async () => {
+    renderShell(online);
+    const toggle = screen.getByRole('button', { name: 'Open the assistant panel' });
+    await userEvent.click(toggle);
+    const panel = screen.getByRole('complementary', { name: 'Assistant' });
+    expect(panel).toHaveFocus();
+    // Escape works with focus outside the panel too
+    screen.getByRole('main').focus();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('complementary', { name: 'Assistant' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open the assistant panel' })).toHaveFocus();
   });
 
   it('collapses the assistant panel by default and keeps the slot empty', async () => {

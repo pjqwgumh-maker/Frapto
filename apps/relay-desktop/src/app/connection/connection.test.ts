@@ -58,6 +58,23 @@ describe('connection reducer', () => {
     expect(s).toMatchObject({ kind: 'online', stream: { state: 'reconnecting' } });
   });
 
+  it('refreshed swaps the connection details without leaving lost or online', () => {
+    const a = { baseUrl: 'http://127.0.0.1:1', token: new Secret('a') };
+    const b = { baseUrl: 'http://127.0.0.1:2', token: new Secret('b') };
+    expect(
+      connectionReducer({ kind: 'lost', since: 5, lastGood: a }, { type: 'refreshed', info: b }),
+    ).toEqual({
+      kind: 'lost',
+      since: 5,
+      lastGood: b,
+    });
+    const on: ConnState = { kind: 'online', info: a, stream: { state: 'open' } };
+    expect(connectionReducer(on, { type: 'refreshed', info: b })).toEqual({ ...on, info: b });
+    expect(connectionReducer({ kind: 'relay_missing' }, { type: 'refreshed', info: b })).toEqual({
+      kind: 'relay_missing',
+    });
+  });
+
   it('auth_failed after a failed refresh', () => {
     let s: ConnState = connectionReducer(initialConnState, { type: 'online', info: info() });
     s = connectionReducer(s, { type: 'stream', status: { state: 'auth_failed' }, now: 1 });

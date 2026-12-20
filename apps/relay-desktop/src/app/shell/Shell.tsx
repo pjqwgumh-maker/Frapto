@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Banner, Button, Lamp, type LampState } from '@frapto/ui';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useConnection, useIsStale } from '../connection/useConnectionState';
@@ -9,6 +9,14 @@ import { useHealthDeep, useRecentLogs } from '../queries/useAdmin';
 import { AssistantSlot } from './AssistantSlot';
 import { sectionLamps } from './lamps';
 import { Rack } from './Rack';
+
+const OVERLAY_QUERY = '(max-width: 900px)';
+const FOCUSABLE =
+  'a[href],button:not([disabled]),input,select,textarea,[tabindex]:not([tabindex="-1"])';
+
+/** At 900px and below the assistant panel covers the screen, so it behaves as a dialog. */
+const isOverlay = () =>
+  typeof window.matchMedia === 'function' && window.matchMedia(OVERLAY_QUERY).matches;
 
 function connectionLamp(s: ReturnType<typeof useConnection>['state']): {
   state: LampState;
@@ -30,15 +38,55 @@ function connectionLamp(s: ReturnType<typeof useConnection>['state']): {
 export function Shell() {
   const { t } = useTranslation();
   const conn = useConnection();
-  const stale = useIsStale();
+  const connStale = useIsStale();
   const { pathname } = useLocation();
   const screen = screenFor(pathname);
   const [rackOpen, setRackOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const toolsRef = useRef<HTMLDivElement>(null);
+  const wasOpen = useRef(false);
+
+  // Focus moves into the panel on open and back to its toggle on close; Escape
+  // closes it from anywhere, not only from inside.
+  useEffect(() => {
+    if (assistantOpen) {
+      wasOpen.current = true;
+      panelRef.current?.focus();
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setAssistantOpen(false);
+      };
+      document.addEventListener('keydown', onKey);
+      return () => document.removeEventListener('keydown', onKey);
+    }
+    if (wasOpen.current) {
+      wasOpen.current = false;
+      toolsRef.current?.querySelector<HTMLElement>('button[aria-expanded]')?.focus();
+    }
+    return undefined;
+  }, [assistantOpen]);
+
+  const trapTab = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key !== 'Tab' || !isOverlay()) return;
+    const items = [...e.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)];
+    const first = items[0] ?? e.currentTarget;
+    const last = items[items.length - 1] ?? e.currentTarget;
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || active === e.currentTarget)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
 
   const health = useHealthDeep();
   const logs = useRecentLogs();
+  // REST can fail while the stream is still open (a relay that hangs on HTTP but
+  // answers on WebSocket). TanStack keeps the old data; it must not look fresh.
+  const stale = connStale || health.isRefetchError || logs.isRefetchError;
   const lamps = sectionLamps({ health: health.data, logs: logs.data?.requests });
   const cl = connectionLamp(conn.state);
 
@@ -47,6 +95,7 @@ export function Shell() {
       className="app"
       data-rack-expanded={rackOpen ? 'true' : 'false'}
       data-assistant={assistantOpen ? 'open' : 'closed'}
+      data-stale={stale ? 'true' : undefined}
     >
       <button type="button" className="app-skip" onClick={() => mainRef.current?.focus()}>
         {t('shell.skip')}
@@ -60,7 +109,7 @@ export function Shell() {
       <div className="app-center">
         <header className="app-top">
           <h1 className="app-top__title">{t(screen.titleKey)}</h1>
-          <div className="app-top__tools">
+          <div className="app-top__tools" ref={toolsRef}>
             <Lamp state={cl.state} label={t(`shell.conn.${cl.key}`)} />
             <Button
               variant="secondary"
@@ -106,11 +155,11 @@ export function Shell() {
       </div>
       {assistantOpen && (
         <aside
+          ref={panelRef}
+          tabIndex={-1}
           className="app-assistant"
           aria-label={t('shell.assistant.title')}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') setAssistantOpen(false);
-          }}
+          onKeyDown={trapTab}
         >
           <div className="app-assistant__head">
             <h2 className="app-assistant__title">{t('shell.assistant.title')}</h2>

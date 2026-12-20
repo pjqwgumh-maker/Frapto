@@ -159,14 +159,43 @@ describe('ConnectionProvider', () => {
     expect(kind()).toBe('auth_failed');
   });
 
-  it('retry() on a lost connection retries the stream; closes the stream on unmount', async () => {
+  it('closes the stream on unmount', async () => {
     const { streams, unmount } = setup();
     await waitFor(() => expect(kind()).toBe('online'));
     act(() => streams.last().handlers.onStatus({ state: 'relay_down' }));
-    await userEvent.click(screen.getByText('retry'));
-    expect(streams.last().stream.retry).toHaveBeenCalled();
     unmount();
     expect(streams.last().closed).toBe(true);
+  });
+
+  it('retry() while lost re-reads the source and reopens the stream at the new address', async () => {
+    let url = 'http://127.0.0.1:4141';
+    const refresh = vi.fn(() => {
+      url = 'http://127.0.0.1:5252';
+      return Promise.resolve({ baseUrl: url, token: new Secret('tok-2') });
+    });
+    const source: ConnectionSource = {
+      kind: 'tauri',
+      get: () => Promise.resolve({ baseUrl: url, token: new Secret('tok-1') }),
+      refresh,
+    };
+    const { streams } = setup({ source });
+    await waitFor(() => expect(kind()).toBe('online'));
+    const first = streams.last();
+    act(() => first.handlers.onStatus({ state: 'relay_down' }));
+    expect(kind()).toBe('lost');
+    await userEvent.click(screen.getByText('retry'));
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(2));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(first.closed).toBe(true);
+    // still stale until the new stream says open
+    expect(kind()).toBe('lost');
+    expect(screen.getByTestId('stale')).toHaveTextContent('true');
+    const next = streams.last();
+    // the new stream reads the source, which now answers with the new address
+    expect((await source.get()).baseUrl).toBe('http://127.0.0.1:5252');
+    act(() => next.handlers.onStatus({ state: 'open' }));
+    expect(kind()).toBe('online');
+    expect(screen.getByTestId('stale')).toHaveTextContent('false');
   });
 
   it('manual connect: rejects a non-loopback URL, accepts loopback, never stores the token', async () => {

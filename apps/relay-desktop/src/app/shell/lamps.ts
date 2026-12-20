@@ -3,14 +3,7 @@ import type { Schemas } from '@frapto/api-client';
 import type { LampState } from '@frapto/ui';
 
 export type RackId =
-  | 'dashboard'
-  | 'providers'
-  | 'routes'
-  | 'models'
-  | 'test'
-  | 'logs'
-  | 'usage'
-  | 'settings';
+  'dashboard' | 'providers' | 'routes' | 'models' | 'test' | 'logs' | 'usage' | 'settings';
 
 const severity: Record<LampState, number> = {
   down: 6,

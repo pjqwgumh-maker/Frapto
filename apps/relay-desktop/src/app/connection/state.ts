@@ -14,6 +14,8 @@ export type ConnAction =
   | { type: 'missing' }
   | { type: 'auth_failed' }
   | { type: 'online'; info: ConnectionInfo }
+  /** The source was re-read (retry). Keeps the kind, so stale data stays marked stale. */
+  | { type: 'refreshed'; info: ConnectionInfo }
   | { type: 'stream'; status: StreamStatus; now: number };
 
 export const initialConnState: ConnState = { kind: 'discovering' };
@@ -29,6 +31,10 @@ export function connectionReducer(state: ConnState, a: ConnAction): ConnState {
       return { kind: 'auth_failed' };
     case 'online':
       return { kind: 'online', info: a.info, stream: { state: 'connecting' } };
+    case 'refreshed':
+      if (state.kind === 'online') return { ...state, info: a.info };
+      if (state.kind === 'lost') return { ...state, lastGood: a.info };
+      return state;
     case 'stream': {
       // Stream noise only means something once a connection was established.
       if (state.kind !== 'online' && state.kind !== 'lost') return state;
