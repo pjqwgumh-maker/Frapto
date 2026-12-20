@@ -1,23 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('./check-notice.mjs', import.meta.url));
 
-function run(css, notice) {
+function run(css, notice, extra = [], cssRel = 'out.css') {
   const dir = mkdtempSync(join(tmpdir(), 'check-notice-'));
-  const cssPath = join(dir, 'out.css');
+  const cssPath = join(dir, cssRel);
+  mkdirSync(dirname(cssPath), { recursive: true });
   const noticePath = join(dir, 'NOTICE');
   writeFileSync(cssPath, css);
   writeFileSync(noticePath, notice);
-  return spawnSync(process.execPath, [script, cssPath, '--notice', noticePath], {
+  const r = spawnSync(process.execPath, [script, cssPath, '--notice', noticePath, ...extra], {
     encoding: 'utf8',
   });
+  r.dir = dir;
+  return r;
 }
 
 test('fails when a bundled font family is missing from NOTICE', () => {
@@ -37,5 +40,36 @@ test('ignores system font stacks in font-family declarations outside @font-face'
   const css =
     'body{font-family:"Hiragino Sans","Yu Gothic UI",sans-serif}@font-face{font-family:"Foo Sans";src:url(a.woff2)}';
   const r = run(css, 'Foo Sans\n');
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('glob ** matches zero or more directories (dist/a/b/x.css)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'check-notice-glob-'));
+  const noticePath = join(dir, 'NOTICE');
+  writeFileSync(noticePath, 'Bar\n');
+  for (const rel of ['x.css', 'a/x.css', 'a/b/x.css']) {
+    mkdirSync(dirname(join(dir, 'dist', rel)), { recursive: true });
+    writeFileSync(join(dir, 'dist', rel), '@font-face{font-family:"Foo Sans"}');
+  }
+  const r = spawnSync(
+    process.execPath,
+    [script, join(dir, 'dist/**/*.css'), '--notice', noticePath],
+    { encoding: 'utf8' },
+  );
+  assert.equal(r.status, 1);
+  assert.equal((r.stderr.match(/Foo Sans/g) ?? []).length, 3, r.stderr);
+});
+
+test('--require-match fails when nothing matches; default is lenient', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'check-notice-none-'));
+  const noticePath = join(dir, 'NOTICE');
+  writeFileSync(noticePath, 'x\n');
+  const args = [script, join(dir, 'dist/**/*.css'), '--notice', noticePath];
+  assert.equal(spawnSync(process.execPath, args).status, 0);
+  assert.equal(spawnSync(process.execPath, [...args, '--require-match']).status, 1);
+});
+
+test('ignores @font-face inside CSS comments', () => {
+  const r = run('/* @font-face{font-family:"Ghost"} */', 'Foo\n');
   assert.equal(r.status, 0, r.stderr);
 });

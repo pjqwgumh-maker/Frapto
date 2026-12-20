@@ -2,7 +2,9 @@ packages:
   - packages/*
   - apps/*
 
-# .npmrc sets ignore-scripts=true. Only the packages below may run install scripts.
+# .npmrc sets ignore-scripts=true, so no dependency lifecycle script runs and
+# the allowlist below is inert. It is kept so the intent survives if ignore-scripts
+# is ever relaxed: only @tauri-apps/cli may then run install scripts. (Vite 8 uses
+# rolldown, so there is no esbuild postinstall to allow.)
 onlyBuiltDependencies:
   - '@tauri-apps/cli'
-  - esbuild

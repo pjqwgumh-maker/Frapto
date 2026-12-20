@@ -13,6 +13,16 @@ const hardcodedText = [
       'JSXAttribute[name.name=/^(aria-label|title|placeholder|alt|aria-description)$/] > Literal',
     message: 'Hardcoded UI text in an attribute. Use t().',
   },
+  {
+    selector:
+      'JSXAttribute[name.name=/^(aria-label|title|placeholder|alt|aria-description)$/] > JSXExpressionContainer > :matches(Literal[value=/\\S/], TemplateLiteral)',
+    message: 'Hardcoded UI text in an attribute expression. Use t().',
+  },
+  {
+    selector:
+      'JSXElement > JSXExpressionContainer > :matches(Literal[value=/\\S/], TemplateLiteral)',
+    message: 'Hardcoded UI text in a JSX child expression. Use t().',
+  },
 ];
 
 export default tseslint.config(
@@ -30,7 +40,7 @@ export default tseslint.config(
   },
   ...tseslint.configs.recommended,
   {
-    files: ['**/*.{ts,tsx}'],
+    files: ['**/*.{ts,tsx,mjs,js}'],
     rules: {
       'no-restricted-syntax': ['error', ...hardcodedText],
     },
