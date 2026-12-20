@@ -96,9 +96,17 @@ export interface MockRelay {
   requests: { url: string; method: string; authorized: boolean }[];
 }
 
+export interface MockCall {
+  method: string;
+  path: string;
+  body: unknown;
+}
+
 export interface MockData {
   health?: unknown;
   logs?: unknown[];
+  /** Answers any other Admin API call; returning undefined falls through to 404. */
+  handle?: (c: MockCall) => { status: number; body?: unknown } | undefined;
 }
 
 export async function mockRelay(page: Page, data: MockData = {}): Promise<MockRelay> {
@@ -143,6 +151,19 @@ export async function mockRelay(page: Page, data: MockData = {}): Promise<MockRe
       return json(route, 200, {
         requests: data.logs ?? [log('r1', 200), log('r2', 200), log('r3', 502), log('r4', 200)],
       });
+    }
+    if (data.handle) {
+      const raw = req.postData();
+      const answer = data.handle({
+        method: req.method(),
+        path: u.pathname,
+        body: raw ? (JSON.parse(raw) as unknown) : undefined,
+      });
+      if (answer) {
+        return answer.status === 204
+          ? route.fulfill({ status: 204, headers: cors })
+          : json(route, answer.status, answer.body ?? {});
+      }
     }
     return json(route, 404, { error: { type: 'not_found', message: 'not found' } });
   });

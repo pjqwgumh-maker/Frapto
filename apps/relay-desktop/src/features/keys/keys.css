@@ -1,0 +1,226 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* Keys: write-only. Quiet strips; the one distinctive thing is the socket the masked tail sits in. */
+.keys {
+  display: grid;
+  gap: 24px;
+  max-inline-size: 1040px;
+}
+.keys-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+.keys-head__intro {
+  margin: 0;
+  max-inline-size: var(--measure);
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+.keys-loading {
+  margin: 0;
+  color: var(--ink-muted);
+}
+
+.keys .keys-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* A key is a low strip: state, identity and use on the left, the socket, then what you can do. */
+.keys .keys-row {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr) minmax(6.5rem, max-content) auto;
+  grid-template-areas:
+    'lamp id value actions'
+    'lamp use value actions'
+    'lamp result result result';
+  align-items: center;
+  gap: 2px 20px;
+  padding-block: 12px;
+}
+.keys-row__lamp {
+  grid-area: lamp;
+  align-self: start;
+  padding-block-start: 2px;
+}
+.keys-row__id {
+  grid-area: id;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+.keys-row__name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.keys-row__where {
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+}
+.keys-row__where[data-file='true']::before {
+  content: '\25A0\00a0';
+}
+.keys-row__value {
+  grid-area: value;
+  grid-row: 1 / span 2;
+  justify-self: end;
+  align-self: center;
+}
+/* The masked tail sits in an inset socket: read-only by its very shape. */
+.keys-socket {
+  display: inline-block;
+  box-sizing: border-box;
+  min-inline-size: 7ch;
+  padding: 3px 10px;
+  border: 1px dashed var(--control-border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--ink) 4%, var(--panel));
+  font-size: var(--fs-sm);
+  text-align: center;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+.keys-socket--empty {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+  letter-spacing: 0;
+}
+.keys-row__detail {
+  grid-area: use;
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.keys-row__use {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+.keys-row__provider {
+  color: var(--ink);
+  font-size: var(--fs-xs);
+}
+.keys-row__provider:not(:last-child)::after {
+  content: ',';
+  color: var(--ink-muted);
+}
+.keys-row__actions {
+  grid-area: actions;
+  grid-row: 1 / span 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  white-space: nowrap;
+}
+.keys-row__external {
+  margin: 0;
+  max-inline-size: 60ch;
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+}
+.keys .keys-row__spacer {
+  visibility: hidden;
+}
+.keys-row__result {
+  grid-area: result;
+  min-inline-size: 0;
+  margin-block-start: 4px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--line);
+}
+.keys-row__error {
+  margin: 4px 0 0;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.keys-probe {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+.keys-probe__fact {
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+}
+
+/* Add and delete dialogs */
+.keys-add {
+  display: grid;
+  gap: 16px;
+}
+.keys-add__value {
+  letter-spacing: 0.12em;
+}
+.keys-add__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.keys-delete__body {
+  margin: 0;
+}
+.keys-steps {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.keys-steps__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.keys-steps__item[data-done='true'] svg {
+  color: var(--lamp-green);
+}
+
+/* Narrower: the actions drop under the identity instead of squeezing it. */
+@media (max-width: 1180px) {
+  .keys .keys-row {
+    grid-template-columns: 8rem minmax(0, 1fr) minmax(6.5rem, max-content);
+    grid-template-areas:
+      'lamp id value'
+      'lamp use value'
+      'lamp actions actions'
+      'lamp result result';
+  }
+  .keys-row__actions {
+    grid-row: auto;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    margin-block-start: 8px;
+  }
+}
+
+/* A long lamp word (Japanese has no spaces) wraps inside its column instead of running into the name. */
+.keys .keys-row__lamp .fr-lamp {
+  align-items: flex-start;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+.keys .keys-row__lamp .fr-lamp__shape {
+  margin-block-start: 3px;
+}
+.keys .keys-row__lamp .fr-lamp__label {
+  overflow-wrap: anywhere;
+  line-height: var(--leading-tight);
+  padding-block-start: 2px;
+}

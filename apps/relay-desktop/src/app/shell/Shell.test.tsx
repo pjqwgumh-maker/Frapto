@@ -78,8 +78,10 @@ describe('Shell', () => {
   it('renders all rack items with labels and lamps', () => {
     renderShell(online);
     const nav = screen.getByRole('navigation', { name: 'Main' });
-    const items = within(nav).getAllByRole('listitem');
+    // Keys is a link under Providers, not a rack item of its own: it has no lamp.
+    const items = Array.from(nav.querySelectorAll('.app-rack__item'));
     expect(items).toHaveLength(8);
+    expect(within(nav).getByRole('link', { name: 'Keys' })).toHaveAttribute('href', '/keys');
     for (const label of [
       'Dashboard',
       'Providers',

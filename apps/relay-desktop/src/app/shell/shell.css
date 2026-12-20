@@ -389,3 +389,47 @@
   inline-size: 100%;
   margin-block-start: 8px;
 }
+
+/* Keys sits under Providers: a short indented link, since keys belong to providers. */
+.app-rack__sub {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.app-rack__sublink {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  padding: 5px 12px 7px 56px;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+}
+.app-rack__sublink:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.app-rack__sublink[data-current='true'] {
+  font-weight: 700;
+}
+.app-rack__sublink[data-current='true']::before {
+  content: '';
+  position: absolute;
+  inset-block: 4px;
+  inset-inline-start: 0;
+  inline-size: 3px;
+  background: var(--brass);
+}
+.app-rack[data-expanded='false'] .app-rack__sublink {
+  justify-content: center;
+  padding-inline: 0;
+}
+.app-rack[data-expanded='false'] .app-rack__sublabel {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

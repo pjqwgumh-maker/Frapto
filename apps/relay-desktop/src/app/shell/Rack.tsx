@@ -13,7 +13,7 @@ import {
 } from '@frapto/ui';
 import type { ComponentType } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import type { RackId } from './lamps';
 import { PrefControls } from './Theme';
 
@@ -42,6 +42,7 @@ export function Rack(p: {
 }) {
   const { t } = useTranslation();
   const compact = !p.expanded;
+  const onKeys = useLocation().pathname === '/keys';
   return (
     <nav
       className="app-rack"
@@ -126,6 +127,33 @@ export function Rack(p: {
               >
                 {body}
               </Link>
+              {id === 'providers' && (
+                <ul className="app-rack__sub">
+                  <li>
+                    <Link
+                      to="/keys"
+                      className="app-rack__sublink"
+                      aria-current={onKeys ? 'page' : undefined}
+                      data-current={onKeys ? 'true' : undefined}
+                    >
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        aria-hidden="true"
+                        focusable="false"
+                      >
+                        <circle cx="5" cy="8" r="2.75" />
+                        <path d="M7.75 8H14M11.5 8v2.5" />
+                      </svg>
+                      <span className="app-rack__sublabel">{t('shell.title.keys')}</span>
+                    </Link>
+                  </li>
+                </ul>
+              )}
             </li>
           );
         })}

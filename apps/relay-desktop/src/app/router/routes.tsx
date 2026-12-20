@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { Shell } from '../shell/Shell';
 import { DashboardScreen } from '../../features/dashboard/DashboardScreen';
+import { KeysScreen } from '../../features/keys/KeysScreen';
 import { screens } from './meta';
 
 /** Until a screen is built (Tasks 6 to 13) its path shows this. */
@@ -19,6 +20,8 @@ export function AppRoutes() {
         {screens.map((s) =>
           s.path === '/' ? (
             <Route key={s.path} index element={<DashboardScreen />} />
+          ) : s.path === '/keys' ? (
+            <Route key={s.path} path="keys" element={<KeysScreen />} />
           ) : (
             <Route key={s.path} path={s.path.slice(1)} element={<Pending />} />
           ),
