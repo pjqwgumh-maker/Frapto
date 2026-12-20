@@ -52,4 +52,49 @@ describe('PreconditionConflict', () => {
     expect(h.keep).not.toHaveBeenCalled();
     expect(h.take).not.toHaveBeenCalled();
   });
+
+  it('can name its own buttons, disable keep, and show a note', async () => {
+    const h = { keep: vi.fn(), take: vi.fn(), close: vi.fn() };
+    render(
+      <PreconditionConflict
+        open
+        mine="a"
+        theirs="b"
+        render={(v) => <span>{String(v)}</span>}
+        keepLabel="Delete anyway"
+        takeLabel="Keep the provider"
+        keepDisabled
+        note="hidden values"
+        onKeepMine={h.keep}
+        onTakeTheirs={h.take}
+        onClose={h.close}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Delete anyway' })).toBeDisabled();
+    expect(screen.getByText('hidden values')).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Keep the provider' }));
+    expect(h.take).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores Escape while busy and disables both choices', async () => {
+    const h = { keep: vi.fn(), take: vi.fn(), close: vi.fn() };
+    render(
+      <PreconditionConflict
+        open
+        busy
+        mine="a"
+        theirs="b"
+        render={(v) => <span>{String(v)}</span>}
+        onKeepMine={h.keep}
+        onTakeTheirs={h.take}
+        onClose={h.close}
+      />,
+    );
+    await userEvent.setup().keyboard('{Escape}');
+    expect(h.close).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Use the server version' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+  });
 });

@@ -16,6 +16,12 @@ export interface PreconditionConflictProps {
   /** Closing decides nothing: both versions stay as they are. */
   onClose(): void;
   busy?: boolean;
+  /** Names for the two choices when "save again / use theirs" does not fit (a delete). */
+  keepLabel?: string;
+  takeLabel?: string;
+  /** Keeping mine is not possible; `note` says why. */
+  keepDisabled?: boolean;
+  note?: ReactNode;
 }
 
 /**
@@ -31,12 +37,15 @@ export function PreconditionConflict(p: PreconditionConflictProps) {
       open={p.open}
       title={t('conflict.title')}
       closeLabel={t('conflict.close')}
-      onClose={p.onClose}
+      onClose={() => {
+        if (!p.busy) p.onClose();
+      }}
     >
       <div className="conflict">
         <Banner tone="warn" title={t('conflict.lead')}>
           {t('conflict.body')}
         </Banner>
+        {p.note && <Banner tone="info" title={String(p.note)} />}
         <div className="conflict__cols">
           <section className="conflict__col" aria-labelledby={theirsId}>
             <h3 className="conflict__head" id={theirsId}>
@@ -52,14 +61,19 @@ export function PreconditionConflict(p: PreconditionConflictProps) {
           </section>
         </div>
         <div className="conflict__actions">
-          <Button variant="quiet" onClick={p.onClose}>
+          <Button variant="quiet" disabled={p.busy ?? false} onClick={p.onClose}>
             {t('conflict.later')}
           </Button>
           <Button variant="secondary" busy={p.busy ?? false} onClick={p.onTakeTheirs}>
-            {t('conflict.takeTheirs')}
+            {p.takeLabel ?? t('conflict.takeTheirs')}
           </Button>
-          <Button variant="primary" busy={p.busy ?? false} onClick={p.onKeepMine}>
-            {t('conflict.keepMine')}
+          <Button
+            variant="primary"
+            busy={p.busy ?? false}
+            disabled={p.keepDisabled ?? false}
+            onClick={p.onKeepMine}
+          >
+            {p.keepLabel ?? t('conflict.keepMine')}
           </Button>
         </div>
       </div>

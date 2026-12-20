@@ -107,17 +107,58 @@ const FIELD_OF: Record<string, string> = {
   base_url: 'baseUrl',
   keys: 'keys',
   headers: 'headers',
+  fake: 'fake',
 };
+
+/** The fields this form draws an error for. Anything else has to reach the user another way. */
+const SHOWN = new Set(['id', 'baseUrl', 'keys']);
+
+/** The first path segment that names a provider member ("providers[0].headers.x" is `headers`). */
+function fieldOf(path: string | undefined): string | undefined {
+  if (!path) return undefined;
+  for (const seg of path.split('.')) {
+    const f = FIELD_OF[seg.replace(/\[\d+\]$/, '')];
+    if (f) return f;
+  }
+  return undefined;
+}
 
 /** Server problem paths ("keys[0]", "providers.groq.base_url") to form fields; first message wins. */
 export function problemsToFields(ps: Problem[]): Record<string, string> {
   const out: Record<string, string> = {};
   for (const p of ps) {
-    if (!p.path) continue;
-    const last = p.path.split('.').pop() ?? '';
-    const name = last.replace(/\[\d+\]$/, '');
-    const field = FIELD_OF[name];
+    const field = fieldOf(p.path);
     if (field && out[field] === undefined) out[field] = p.message;
   }
   return out;
+}
+
+/** Problems no field of the form shows: they go in a banner instead of vanishing. */
+export function unmappedProblems(ps: Problem[]): Problem[] {
+  return ps.filter((p) => {
+    const f = fieldOf(p.path);
+    return f === undefined || !SHOWN.has(f);
+  });
+}
+
+/** What the server puts in place of a credential-bearing value it will not show (and will not accept back). */
+export const REDACTED_PREFIX = '(redacted:';
+export function isRedacted(s: string | undefined): boolean {
+  return s !== undefined && s.startsWith(REDACTED_PREFIX);
+}
+
+const USERINFO_RE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*@/;
+const CRED_NAME_RE =
+  /(^|[-_])(key|apikey|token|secret|cookie|auth|authorization|password|passwd|credential|credentials|bearer|signature|sid)($|[-_])/i;
+
+/** The same two rules the server applies to a new base_url; the text itself is never reported. */
+export function baseUrlProblem(raw: string): 'userinfo' | 'query' | null {
+  const u = raw.trim();
+  if (USERINFO_RE.test(u)) return 'userinfo';
+  try {
+    for (const name of new URL(u).searchParams.keys()) if (CRED_NAME_RE.test(name)) return 'query';
+  } catch {
+    // not a URL: the server's own check has the last word
+  }
+  return null;
 }

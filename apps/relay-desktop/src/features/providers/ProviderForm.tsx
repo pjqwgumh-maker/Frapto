@@ -12,8 +12,11 @@ import { ProbeReport } from './ProbeReport';
 import { refName } from './ProviderRow';
 import {
   ID_RE,
+  baseUrlProblem,
   isKeyRef,
+  isRedacted,
   problemsToFields,
+  unmappedProblems,
   toRequest,
   typeDef,
   visibleTypes,
@@ -26,6 +29,9 @@ type ProviderView = Schemas['ProviderView'];
 type Failure =
   | { kind: 'exists' }
   | { kind: 'network'; id: string }
+  | { kind: 'existsMaybe'; id: string }
+  | { kind: 'gone' }
+  | { kind: 'problems'; items: Schemas['Problem'][] }
   | { kind: 'other'; type: string; message: string };
 interface Result {
   id: string;
@@ -33,10 +39,24 @@ interface Result {
   probe: ProbeState;
 }
 interface Conflict {
+  /** My edits laid over the server's current version: the only thing "Save my change again" sends. */
   mine: ProviderRequest;
   theirs: ProviderView;
   theirsEtag: string;
+  /** The server version holds values Relay hides, so nothing can be saved over it from here. */
+  blocked: boolean;
 }
+/** What the server held when this form last read it: edits are measured against it. */
+interface Baseline {
+  baseUrl: string;
+  keys: KeyRef[];
+}
+
+const sameKeys = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((k, i) => k === b[i]);
+const USERINFO = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*@/;
+const hasHidden = (h: Record<string, string> | undefined) =>
+  h !== undefined && Object.values(h).some(isRedacted);
 
 const NEW_KEY = '__new__';
 
@@ -50,31 +70,68 @@ export interface ProviderFormProps {
   onChanged(): void;
 }
 
-function Summary({ v }: { v: unknown }) {
+export function Summary({ v }: { v: unknown }) {
   const { t } = useTranslation();
   const p = v as {
     type: string;
     base_url?: string;
     keys?: string[];
+    headers?: Record<string, string>;
+    fake?: unknown;
     effective?: { base_url: string };
   };
   const address = p.base_url ?? p.effective?.base_url;
+  const hiddenAddress = address !== undefined && (isRedacted(address) || USERINFO.test(address));
+  const headers = Object.entries(p.headers ?? {});
   return (
     <dl className="providers-summary">
       <dt>{t('providers.summary.type')}</dt>
       <dd>{t(`providers.type.${p.type.replace('-', '_')}`)}</dd>
       <dt>{t('providers.summary.baseUrl')}</dt>
-      <dd>{address ? <Mono>{address}</Mono> : t('providers.row.defaultAddress')}</dd>
+      <dd>
+        {hiddenAddress ? (
+          t('providers.summary.hidden')
+        ) : address ? (
+          <Mono>{address}</Mono>
+        ) : (
+          t('providers.row.defaultAddress')
+        )}
+      </dd>
       <dt>{t('providers.summary.keys')}</dt>
       <dd>
         {p.keys && p.keys.length > 0
-          ? p.keys.map((k) => (
-              <Mono key={k} className="providers-summary__key">
-                {refName(k)}
-              </Mono>
-            ))
+          ? p.keys.map((k) =>
+              isKeyRef(k) ? (
+                <Mono key={k} className="providers-summary__key">
+                  {refName(k)}
+                </Mono>
+              ) : (
+                <span key={k}>{t('providers.summary.hidden')}</span>
+              ),
+            )
           : t('providers.summary.none')}
       </dd>
+      {headers.length > 0 && (
+        <>
+          <dt>{t('providers.summary.headers')}</dt>
+          <dd>
+            <ul className="providers-summary__headers">
+              {headers.map(([name, value]) => (
+                <li key={name}>
+                  <Mono>{name}</Mono>{' '}
+                  {isKeyRef(value) ? <Mono>{value}</Mono> : t('providers.summary.hidden')}
+                </li>
+              ))}
+            </ul>
+          </dd>
+        </>
+      )}
+      {p.fake !== undefined && (
+        <>
+          <dt>{t('providers.summary.fake')}</dt>
+          <dd>{t('providers.summary.fakeSet')}</dd>
+        </>
+      )}
     </dl>
   );
 }
@@ -97,9 +154,20 @@ export function ProviderForm(p: ProviderFormProps) {
   const isEdit = initial !== undefined || createdId !== null;
   const [id, setId] = useState(initial?.id ?? '');
   const [type, setType] = useState<ProviderType>(initial?.type ?? 'openai-compat');
-  const [baseUrl, setBaseUrl] = useState(initial?.base_url ?? '');
+  const [baseUrl, setBaseUrl] = useState(
+    initial?.base_url !== undefined && !isRedacted(initial.base_url) ? initial.base_url : '',
+  );
+  const [urlHidden, setUrlHidden] = useState(isRedacted(initial?.base_url));
   const [refs, setRefs] = useState<KeyRef[]>((initial?.keys ?? []).filter(isKeyRef));
+  const [dropped, setDropped] = useState(
+    (initial?.keys ?? []).length - (initial?.keys ?? []).filter(isKeyRef).length,
+  );
   const [carry, setCarry] = useState({ headers: initial?.headers, fake: initial?.fake });
+  const [base, setBase] = useState<Baseline>({
+    baseUrl:
+      initial?.base_url !== undefined && !isRedacted(initial.base_url) ? initial.base_url : '',
+    keys: (initial?.keys ?? []).filter(isKeyRef),
+  });
   const [etag, setEtag] = useState<string | undefined>(p.etag);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -108,11 +176,19 @@ export function ProviderForm(p: ProviderFormProps) {
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [addingKey, setAddingKey] = useState(false);
   const known = useRef<Set<string>>(new Set());
+  const maybeSaved = useRef(false);
+  const resultHead = useRef<HTMLHeadingElement>(null);
   const head = useRef<HTMLHeadingElement>(null);
   const pick = useRef<HTMLSelectElement>(null);
   const def = typeDef(type);
+  const hiddenHeaders = hasHidden(carry.headers);
 
   useEffect(() => head.current?.focus(), []);
+  // A finished save moves focus to its outcome, which would otherwise be announced to no one.
+  const resultId = result?.id;
+  useEffect(() => {
+    if (resultId) resultHead.current?.focus();
+  }, [resultId]);
 
   // A key stored through the dialog is chosen for this provider right away.
   useEffect(() => {
@@ -148,78 +224,155 @@ export function ProviderForm(p: ProviderFormProps) {
     setResult({ id: providerId, warnings, probe });
   }
 
-  async function save(etagOverride?: string) {
+  /** Read a server version into the form, as what the server holds now. */
+  function applyView(v: ProviderView, tag: string) {
+    const addr = v.base_url !== undefined && !isRedacted(v.base_url) ? v.base_url : '';
+    const keys = (v.keys ?? []).filter(isKeyRef);
+    setType(v.type);
+    setBaseUrl(addr);
+    setUrlHidden(isRedacted(v.base_url));
+    setRefs(keys);
+    setDropped((v.keys ?? []).length - keys.length);
+    setCarry({ headers: v.headers, fake: v.fake });
+    setBase({ baseUrl: addr, keys });
+    setEtag(tag);
+  }
+
+  async function save() {
     if (!client || busy) return;
     const next: Record<string, string> = {};
     if (!isEdit && !ID_RE.test(id)) next['id'] = t('providers.form.idInvalid');
-    if (def?.baseUrl === 'required' && baseUrl.trim() === '')
-      next['baseUrl'] = t('providers.form.baseUrlMissing');
+    if (def?.baseUrl !== 'none') {
+      const bad = baseUrlProblem(baseUrl);
+      if (urlHidden && baseUrl.trim() === '') next['baseUrl'] = t('providers.form.baseUrlHidden');
+      else if (def?.baseUrl === 'required' && baseUrl.trim() === '')
+        next['baseUrl'] = t('providers.form.baseUrlMissing');
+      else if (bad === 'userinfo') next['baseUrl'] = t('providers.form.baseUrlUserinfo');
+      else if (bad === 'query') next['baseUrl'] = t('providers.form.baseUrlQuery');
+    }
     setErrors(next);
     setFailure(null);
     if (Object.keys(next).length > 0) return;
-    const req = toRequest({
-      id,
-      type,
-      baseUrl: def?.baseUrl === 'none' ? '' : baseUrl,
-      keys: refs,
-      headers: carry.headers,
-      fake: carry.fake,
-    });
+    await send(
+      toRequest({
+        id,
+        type,
+        baseUrl: def?.baseUrl === 'none' ? '' : baseUrl,
+        keys: refs,
+        headers: carry.headers,
+        fake: carry.fake,
+      }),
+      etag,
+    );
+  }
+
+  async function send(req: ProviderRequest, ifMatch: string | undefined) {
+    if (!client) return;
     setBusy(true);
-    setConflict(null);
     try {
-      const res = isEdit
-        ? await client.putProvider(id, req, etagOverride ?? etag)
+      const out = isEdit
+        ? await client.putProvider(id, req, ifMatch)
         : await client.createProvider(req);
-      setEtag(res.etag);
-      setCreatedId(res.provider.id);
+      setEtag(out.etag);
+      setCreatedId(out.provider.id);
+      setBase({
+        baseUrl:
+          out.provider.base_url !== undefined && !isRedacted(out.provider.base_url)
+            ? out.provider.base_url
+            : '',
+        keys: (out.provider.keys ?? []).filter(isKeyRef),
+      });
+      setConflict(null);
       setBusy(false);
       p.onChanged();
-      await check(res.provider.id, res.warnings);
+      await check(out.provider.id, out.warnings);
     } catch (e) {
       setBusy(false);
       await explain(e, req);
     }
   }
 
+  /** Mine = the server's current version plus only the fields I changed since I read it. */
+  function overlay(cur: ProviderView, curEtag: string): Conflict {
+    const urlEdited = baseUrl.trim() !== base.baseUrl.trim();
+    const keysEdited = !sameKeys(refs, base.keys);
+    const theirKeys = (cur.keys ?? []).filter(isKeyRef);
+    const blocked =
+      hasHidden(cur.headers) ||
+      (!urlEdited && isRedacted(cur.base_url)) ||
+      (!keysEdited && theirKeys.length !== (cur.keys ?? []).length);
+    const mine: ProviderRequest = { id: cur.id, type: cur.type };
+    const url = urlEdited ? baseUrl.trim() : cur.base_url;
+    if (url !== undefined && url !== '' && !isRedacted(url)) mine.base_url = url;
+    mine.keys = keysEdited ? [...refs] : theirKeys;
+    if (cur.headers && Object.keys(cur.headers).length > 0) mine.headers = cur.headers;
+    if (cur.fake) mine.fake = cur.fake;
+    return { mine, theirs: cur, theirsEtag: curEtag, blocked };
+  }
+
   async function explain(e: unknown, req: ProviderRequest) {
-    if (e instanceof NetworkError) {
+    if (e instanceof NetworkError || (e instanceof AdminApiError && e.status === 504)) {
       // The request may have left before the answer was lost: the outcome is unknown.
+      maybeSaved.current = true;
+      setConflict(null);
       p.onChanged();
       return setFailure({ kind: 'network', id });
     }
-    if (!(e instanceof AdminApiError))
+    if (!(e instanceof AdminApiError)) {
+      setConflict(null);
       return setFailure({ kind: 'other', type: 'unknown', message: '' });
+    }
     if (e.status === 412 && client) {
       try {
         const cur = await client.getProvider(id);
-        return setConflict({ mine: req, theirs: cur.provider, theirsEtag: cur.etag });
+        return setConflict(overlay(cur.provider, cur.etag));
       } catch (e2) {
+        setConflict(null);
+        if (e2 instanceof AdminApiError && e2.status === 404) {
+          p.onChanged();
+          return setFailure({ kind: 'gone' });
+        }
         const d = e2 instanceof AdminApiError ? e2 : e;
         return setFailure({ kind: 'other', type: d.type, message: d.message });
       }
     }
+    setConflict(null);
     if (e.status === 409 && !isEdit && e.type !== 'config_locked') {
+      if (maybeSaved.current) return setFailure({ kind: 'existsMaybe', id: req.id ?? id });
       setErrors({ id: t('providers.form.exists') });
       return;
     }
     const fields = problemsToFields(e.problems);
-    if (Object.keys(fields).length > 0) {
+    const loose = unmappedProblems(e.problems);
+    if (Object.keys(fields).length > 0 || loose.length > 0) {
       setErrors(fields);
+      if (loose.length > 0) setFailure({ kind: 'problems', items: loose });
       return;
     }
-    if (e.status === 504) p.onChanged();
     setFailure({ kind: 'other', type: e.type, message: e.message });
+  }
+
+  async function openAsEdit(providerId: string) {
+    if (!client) return;
+    try {
+      const cur = await client.getProvider(providerId);
+      setCreatedId(cur.provider.id);
+      applyView(cur.provider, cur.etag);
+      setFailure(null);
+      setErrors({});
+    } catch (e) {
+      const d = e instanceof AdminApiError ? e : null;
+      setFailure(
+        d
+          ? { kind: 'other', type: d.type, message: d.message }
+          : { kind: 'network', id: providerId },
+      );
+    }
   }
 
   function takeTheirs() {
     if (!conflict) return;
-    const v = conflict.theirs;
-    setType(v.type);
-    setBaseUrl(v.base_url ?? '');
-    setRefs((v.keys ?? []).filter(isKeyRef));
-    setCarry({ headers: v.headers, fake: v.fake });
-    setEtag(conflict.theirsEtag);
+    applyView(conflict.theirs, conflict.theirsEtag);
     setConflict(null);
     setResult(null);
     setErrors({});
@@ -257,6 +410,35 @@ export function ProviderForm(p: ProviderFormProps) {
           <Banner tone="error" title={t('providers.form.networkTitle')}>
             {t('providers.form.networkBody', { id: failure.id })}
           </Banner>
+        )}
+        {failure?.kind === 'existsMaybe' && (
+          <Banner tone="error" title={t('providers.form.existsMaybe')}>
+            <Button variant="secondary" onClick={() => void openAsEdit(failure.id)}>
+              {t('providers.form.openAsEdit')}
+            </Button>
+          </Banner>
+        )}
+        {failure?.kind === 'gone' && (
+          <Banner tone="error" title={t('providers.form.gone', { id })} />
+        )}
+        {failure?.kind === 'problems' && (
+          <Banner tone="error" title={t('providers.form.problemsTitle')}>
+            <ul className="providers-result__warnings">
+              {failure.items.map((x, i) => (
+                <li key={i}>
+                  {x.path && <Mono>{x.path}</Mono>} {x.message}
+                </li>
+              ))}
+            </ul>
+          </Banner>
+        )}
+        {hiddenHeaders && (
+          <Banner tone="warn" title={t('providers.form.hiddenTitle')}>
+            {t('providers.form.hiddenBody')}
+          </Banner>
+        )}
+        {dropped > 0 && (
+          <Banner tone="warn" title={t('providers.form.keysDropped', { count: dropped })} />
         )}
         {failure?.kind === 'other' && (
           <Banner tone="error" title={t('providers.form.failed')}>
@@ -403,7 +585,7 @@ export function ProviderForm(p: ProviderFormProps) {
         </fieldset>
 
         <div className="providers-form__actions">
-          <Button variant="primary" type="submit" busy={busy} disabled={offline}>
+          <Button variant="primary" type="submit" busy={busy} disabled={offline || hiddenHeaders}>
             {t('providers.form.save')}
           </Button>
         </div>
@@ -411,7 +593,12 @@ export function ProviderForm(p: ProviderFormProps) {
 
       {result && (
         <section className="providers-result" aria-labelledby="providers-result-h">
-          <h3 className="providers-result__title" id="providers-result-h">
+          <h3
+            className="providers-result__title"
+            id="providers-result-h"
+            ref={resultHead}
+            tabIndex={-1}
+          >
             {t('providers.form.saved', { id: result.id })}
           </h3>
           {result.warnings.length > 0 && (
@@ -457,7 +644,10 @@ export function ProviderForm(p: ProviderFormProps) {
         mine={conflict?.mine}
         theirs={conflict?.theirs}
         render={(v) => <Summary v={v} />}
-        onKeepMine={() => conflict && void save(conflict.theirsEtag)}
+        busy={busy}
+        keepDisabled={conflict?.blocked ?? false}
+        {...(conflict?.blocked ? { note: t('conflict.hiddenNote') } : {})}
+        onKeepMine={() => conflict && void send(conflict.mine, conflict.theirsEtag)}
         onTakeTheirs={takeTheirs}
         onClose={() => setConflict(null)}
       />

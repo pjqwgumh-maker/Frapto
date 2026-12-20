@@ -16,7 +16,6 @@ export interface ProviderRowProps {
   busy?: RowBusy;
   /** The connection is lost: nothing may change. */
   frozen: boolean;
-  error?: { type: string; message: string } | undefined;
   onTest(): void;
   onEdit(): void;
   onDelete(): void;
@@ -98,15 +97,9 @@ export function ProviderRow(p: ProviderRowProps) {
           {t('providers.row.delete')}
         </Button>
       </div>
-      {(p.probe || p.error) && (
+      {p.probe && (
         <div className="providers-row__result">
-          {p.probe && <ProbeReport probe={p.probe} />}
-          {p.error && (
-            <p className="providers-row__error" role="alert">
-              <strong>{t('providers.row.failed')}</strong> <Mono>{p.error.type}</Mono>{' '}
-              {p.error.message || t('providers.row.noAnswer')}
-            </p>
-          )}
+          <ProbeReport probe={p.probe} />
         </div>
       )}
     </Strip>

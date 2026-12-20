@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NetworkError } from '@frapto/api-client';
 import i18n from '../../i18n';
 import { ProviderForm } from './ProviderForm';
-import { apiError, mkProvider, problem, renderProviders } from './testkit';
+import { apiError, mkProvider, problem, renderProviders, res } from './testkit';
+import { AdminApiError } from '@frapto/api-client';
 
 beforeEach(async () => {
   await i18n.changeLanguage('en');
@@ -213,5 +214,271 @@ describe('ProviderForm', () => {
     await screen.findByRole('option', { name: /groq-main/ });
     await u.selectOptions(pick, screen.getByRole('option', { name: 'Store a new key…' }));
     expect(screen.getByRole('dialog', { name: 'Add a key' })).toBeInTheDocument();
+  });
+});
+
+const SAVE = 'Save provider and check connection';
+const MARKER = '(redacted: not a secret reference)';
+
+async function conflictSetup(
+  theirs: Parameters<typeof mkProvider>[1],
+  extra: Partial<Parameters<typeof renderProviders>[1] & object> = {},
+) {
+  const first = vi.fn(async () => {
+    throw apiError(412, 'precondition_failed');
+  });
+  const h = renderProviders(
+    <ProviderForm
+      {...props()}
+      editing={mkProvider('groq', { headers: { 'x-team': 'keychain:team' } })}
+      etag={'"e1"'}
+    />,
+    {
+      client: {
+        putProvider: first,
+        getProvider: vi.fn(async (id: string) => res(mkProvider(id, theirs), '"e9"')),
+      },
+      ...extra,
+    },
+  );
+  const u = userEvent.setup();
+  const addr = screen.getByLabelText(/Address/);
+  await u.clear(addr);
+  await u.type(addr, 'https://mine.example/v1');
+  await u.click(screen.getByRole('button', { name: SAVE }));
+  const dialog = await screen.findByRole('dialog', { name: /config changed/ });
+  return { h, u, dialog };
+}
+
+describe('ProviderForm conflict: only my edits are re-applied', () => {
+  it('keep mine carries the other writer headers and keys it never showed as mine', async () => {
+    const { h, u, dialog } = await conflictSetup({
+      base_url: 'https://theirs.example/v1',
+      keys: ['keychain:their-new-key'],
+      headers: { 'x-team': 'keychain:team-rotated', 'x-extra': 'env:EXTRA' },
+      fake: { script: ['ok'] },
+    });
+    h.client.putProvider.mockImplementationOnce(async (id: string, r: never) =>
+      res(mkProvider(id, r), '"e10"'),
+    );
+    await u.click(within(dialog).getByRole('button', { name: 'Save my change again' }));
+    await waitFor(() => expect(h.client.putProvider).toHaveBeenCalledTimes(2));
+    const [, req, etag] = h.client.putProvider.mock.calls[1] as [
+      string,
+      Record<string, unknown>,
+      string,
+    ];
+    expect(etag).toBe('"e9"');
+    expect(req['base_url']).toBe('https://mine.example/v1'); // the one thing I edited
+    expect(req['keys']).toEqual(['keychain:their-new-key']); // not mine: theirs stays
+    expect(req['headers']).toEqual({ 'x-team': 'keychain:team-rotated', 'x-extra': 'env:EXTRA' });
+    expect(req['fake']).toEqual({ script: ['ok'] });
+  });
+
+  it('shows header names and references, and hides literal values', async () => {
+    const { dialog } = await conflictSetup({
+      headers: { 'x-team': 'keychain:team', 'x-note': 'literal-secret-text' },
+      fake: { script: ['ok'] },
+    });
+    expect(within(dialog).getAllByText('x-team').length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText('keychain:team').length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText('x-note').length).toBeGreaterThan(0);
+    expect(dialog.textContent).not.toContain('literal-secret-text');
+    expect(within(dialog).getAllByText('hidden').length).toBeGreaterThan(0);
+  });
+
+  it('stays open and busy until the second save is answered', async () => {
+    const { h, u, dialog } = await conflictSetup({ base_url: 'https://theirs.example/v1' });
+    let done!: () => void;
+    h.client.putProvider.mockImplementationOnce(
+      (id: string, r: never) =>
+        new Promise((resolve) => {
+          done = () => resolve(res(mkProvider(id, r), '"e10"'));
+        }),
+    );
+    await u.click(within(dialog).getByRole('button', { name: 'Save my change again' }));
+    expect(screen.getByRole('dialog', { name: /config changed/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Use the server version' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    done();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('opens the dialog again on a second 412 with the newest version', async () => {
+    const { h, u, dialog } = await conflictSetup({ base_url: 'https://theirs.example/v1' });
+    h.client.putProvider.mockImplementationOnce(async () => {
+      throw apiError(412, 'precondition_failed');
+    });
+    h.client.getProvider.mockImplementationOnce(async (id: string) =>
+      res(mkProvider(id, { base_url: 'https://newer.example/v1' }), '"e11"'),
+    );
+    await u.click(within(dialog).getByRole('button', { name: 'Save my change again' }));
+    await waitFor(() => expect(h.client.putProvider).toHaveBeenCalledTimes(2));
+    const again = await screen.findByRole('dialog', { name: /config changed/ });
+    expect(await within(again).findByText('https://newer.example/v1')).toBeInTheDocument();
+    expect(within(again).queryByText('https://theirs.example/v1')).not.toBeInTheDocument();
+  });
+
+  it('says so when the provider was removed meanwhile', async () => {
+    const h = renderProviders(
+      <ProviderForm {...props()} editing={mkProvider('groq')} etag={'"e1"'} />,
+      {
+        client: {
+          putProvider: vi.fn(async () => {
+            throw apiError(412, 'precondition_failed');
+          }),
+          getProvider: vi.fn(async () => {
+            throw apiError(404, 'not_found');
+          }),
+        },
+      },
+    );
+    const u = userEvent.setup();
+    await u.click(screen.getByRole('button', { name: SAVE }));
+    expect(await screen.findByText(/was removed meanwhile/)).toBeInTheDocument();
+    expect(h.client.putProvider).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ProviderForm refusals and hidden values', () => {
+  it('shows a 422 problem that has no field (headers) in the banner', async () => {
+    renderProviders(<ProviderForm {...props()} editing={mkProvider('groq')} etag={'"e1"'} />, {
+      client: {
+        putProvider: vi.fn(async () => {
+          throw new AdminApiError({
+            status: 422,
+            type: 'invalid_config',
+            message: 'the provider is not valid',
+            problems: [
+              {
+                path: 'providers[0].headers.x-team',
+                message: 'looks like a credential but is a literal',
+              },
+              { path: 'providers[0].base_url', message: 'must be http or https' },
+            ],
+          });
+        }),
+      },
+    });
+    await userEvent.setup().click(screen.getByRole('button', { name: SAVE }));
+    const banner = await screen.findByRole('alert');
+    expect(banner).toHaveTextContent('headers.x-team');
+    expect(banner).toHaveTextContent('looks like a credential but is a literal');
+    expect(screen.getByText('must be http or https')).toBeInTheDocument(); // still at its field
+  });
+
+  it('never sends the redaction marker: hidden headers block saving', async () => {
+    const h = renderProviders(
+      <ProviderForm
+        {...props()}
+        editing={mkProvider('groq', { headers: { 'x-api-token': MARKER } })}
+        etag={'"e1"'}
+      />,
+    );
+    expect(screen.getByText('This provider holds values Relay hides')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: SAVE })).toBeDisabled();
+    expect(h.client.putProvider).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('redacted: not a secret');
+  });
+
+  it('a hidden address must be typed again and the marker is not an input value', async () => {
+    const h = renderProviders(
+      <ProviderForm
+        {...props()}
+        editing={mkProvider('groq', { base_url: MARKER })}
+        etag={'"e1"'}
+      />,
+    );
+    const addr = screen.getByLabelText(/Address/);
+    expect(addr).toHaveValue('');
+    const u = userEvent.setup();
+    await u.click(screen.getByRole('button', { name: SAVE }));
+    expect(await screen.findByText(/hides the current address/)).toBeInTheDocument();
+    expect(h.client.putProvider).not.toHaveBeenCalled();
+    await u.type(addr, 'https://clean.example/v1');
+    await u.click(screen.getByRole('button', { name: SAVE }));
+    await waitFor(() => expect(h.client.putProvider).toHaveBeenCalled());
+    const req = h.client.putProvider.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(req['base_url']).toBe('https://clean.example/v1');
+  });
+
+  it('tells how many key entries are not shown and will be removed', async () => {
+    renderProviders(
+      <ProviderForm
+        {...props()}
+        editing={mkProvider('groq', { keys: ['keychain:groq-main', MARKER] })}
+        etag={'"e1"'}
+      />,
+    );
+    expect(screen.getByText(/1 key entry is not a reference/)).toBeInTheDocument();
+  });
+
+  it('refuses credentials in the address before anything is sent and never repeats them', async () => {
+    const h = renderProviders(<ProviderForm {...props()} />);
+    const u = userEvent.setup();
+    await u.type(screen.getByLabelText('Name'), 'groq');
+    await u.type(screen.getByLabelText(/Address/), 'https://me:hunter2@api.example.com/v1');
+    await u.click(screen.getByRole('button', { name: SAVE }));
+    expect(await screen.findByText(/must not contain user:password@/)).toBeInTheDocument();
+    expect(h.client.createProvider).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('hunter2');
+  });
+});
+
+describe('ProviderForm unknown outcomes', () => {
+  it.each([
+    ['create', undefined],
+    ['update', mkProvider('groq')],
+  ])('504 on %s is an unknown outcome, not "not saved"', async (_n, editing) => {
+    const p = props();
+    const fail = vi.fn(async () => {
+      throw apiError(504, 'gateway_timeout');
+    });
+    renderProviders(<ProviderForm {...p} editing={editing} etag={editing ? '"e1"' : undefined} />, {
+      client: { createProvider: fail, putProvider: fail },
+    });
+    const u = userEvent.setup();
+    if (!editing) await fillBasics(u);
+    await u.click(screen.getByRole('button', { name: SAVE }));
+    expect(await screen.findByText(/Saving may or may not have happened/)).toBeInTheDocument();
+    expect(screen.queryByText('The provider was not saved')).not.toBeInTheDocument();
+    expect(p.onChanged).toHaveBeenCalled();
+  });
+
+  it('a 409 after an unknown outcome offers to open the provider as an edit', async () => {
+    const create = vi
+      .fn()
+      .mockRejectedValueOnce(apiError(504, 'gateway_timeout'))
+      .mockRejectedValueOnce(apiError(409, 'already_exists'));
+    const h = renderProviders(<ProviderForm {...props()} />, {
+      client: {
+        createProvider: create,
+        getProvider: vi.fn(async (id: string) => res(mkProvider(id), '"e5"')),
+      },
+    });
+    const u = userEvent.setup();
+    await fillBasics(u);
+    await u.click(screen.getByRole('button', { name: SAVE }));
+    await screen.findByText(/Saving may or may not have happened/);
+    await u.click(screen.getByRole('button', { name: SAVE }));
+    expect(
+      await screen.findByText(/your earlier attempt may have gone through/),
+    ).toBeInTheDocument();
+    await u.click(screen.getByRole('button', { name: 'Open it as an edit' }));
+    await waitFor(() => expect(screen.getByLabelText('Name')).toBeDisabled());
+    await u.click(screen.getByRole('button', { name: SAVE }));
+    await waitFor(() => expect(h.client.putProvider).toHaveBeenCalled());
+    expect(h.client.putProvider.mock.calls[0]?.[2]).toBe('"e5"');
+  });
+
+  it('moves focus to the result when a save has been checked', async () => {
+    renderProviders(<ProviderForm {...props()} />);
+    const u = userEvent.setup();
+    await fillBasics(u);
+    await u.click(screen.getByRole('button', { name: SAVE }));
+    const heading = await screen.findByRole('heading', { name: 'Saved groq.' });
+    await waitFor(() => expect(heading).toHaveFocus());
   });
 });

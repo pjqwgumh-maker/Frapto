@@ -6,7 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PROVIDER_TYPES,
   isEditableType,
+  baseUrlProblem,
+  isRedacted,
   problemsToFields,
+  unmappedProblems,
   toRequest,
   visibleTypes,
   type KeyRef,
@@ -133,5 +136,30 @@ describe('problemsToFields', () => {
         { path: 'keys[1]', message: 'second' },
       ]),
     ).toEqual({ keys: 'first' });
+  });
+});
+
+describe('base url and hidden values', () => {
+  it('refuses credentials in a base url without repeating them', () => {
+    expect(baseUrlProblem('https://user:pw@api.example.com/v1')).toBe('userinfo');
+    expect(baseUrlProblem('https://api.example.com/v1?api_key=abc')).toBe('query');
+    expect(baseUrlProblem('https://api.example.com/v1?page=2')).toBeNull();
+    expect(baseUrlProblem('http://127.0.0.1:11434/v1')).toBeNull();
+  });
+
+  it('knows the server redaction marker', () => {
+    expect(isRedacted('(redacted: not a secret reference)')).toBe(true);
+    expect(isRedacted('keychain:groq')).toBe(false);
+    expect(isRedacted(undefined)).toBe(false);
+  });
+
+  it('finds problems that no form field shows', () => {
+    const ps = [
+      { path: 'providers[0].keys[0]', message: 'a' },
+      { path: 'providers[0].headers.x-team', message: 'b' },
+      { message: 'c' },
+      { path: 'providers[0].base_url', message: 'd' },
+    ];
+    expect(unmappedProblems(ps).map((x) => x.message)).toEqual(['b', 'c']);
   });
 });

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-import { AdminApiError, type Schemas } from '@frapto/api-client';
+import { AdminApiError, NetworkError, type Schemas } from '@frapto/api-client';
 import { Banner, Button, Dialog, EmptyState, Mono, type LampState } from '@frapto/ui';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PreconditionConflict } from '../../app/conflict/PreconditionConflict';
 import { useConnection, useIsStale } from '../../app/connection/useConnectionState';
 import { useHealthDeep } from '../../app/queries/useAdmin';
 import type { ProbeState } from '../keys/ProbeLine';
-import { ProviderForm } from './ProviderForm';
+import { ProviderForm, Summary } from './ProviderForm';
 import { ProviderRow, type RowBusy } from './ProviderRow';
 import { typeDef, type Category } from './providerTypes';
 import { useProviders, useRefreshProviders } from './useProviders';
@@ -38,6 +39,11 @@ export function ProvidersScreen() {
   const [lastDeleted, setLastDeleted] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<AdminApiError | null>(null);
+  const [deleteNote, setDeleteNote] = useState<'unknown' | 'gone' | null>(null);
+  const [deleteConflict, setDeleteConflict] = useState<{
+    theirs: ProviderView;
+    etag: string;
+  } | null>(null);
   const head = useRef<HTMLParagraphElement>(null);
 
   const list = providers.data?.providers;
@@ -64,19 +70,35 @@ export function ProvidersScreen() {
     }
   }
 
-  async function remove(p: ProviderView) {
+  async function remove(p: ProviderView, ifMatch: string | undefined = etag) {
     if (!client) return;
     setDeleteBusy(true);
     setDeleteError(null);
+    setDeleteNote(null);
     try {
-      await client.deleteProvider(p.id, etag);
+      await client.deleteProvider(p.id, ifMatch);
       setDeleting(null);
+      setDeleteConflict(null);
       head.current?.focus();
       setProbes((s) => Object.fromEntries(Object.entries(s).filter(([id]) => id !== p.id)));
       await refresh();
     } catch (e) {
-      if (e instanceof AdminApiError) setDeleteError(e);
-      else setDeleteError(new AdminApiError({ status: 0, type: 'network_error', message: '' }));
+      setDeleteConflict(null);
+      if (e instanceof NetworkError || (e instanceof AdminApiError && e.status === 504)) {
+        // The request may have left before the answer was lost: look again before saying anything.
+        setDeleteNote('unknown');
+        await refresh();
+      } else if (e instanceof AdminApiError && e.status === 412) {
+        await refresh();
+        try {
+          const cur = await client.getProvider(p.id);
+          setDeleteConflict({ theirs: cur.provider, etag: cur.etag });
+        } catch (e2) {
+          if (e2 instanceof AdminApiError && e2.status === 404) setDeleteNote('gone');
+          else setDeleteError(e2 instanceof AdminApiError ? e2 : e);
+        }
+      } else if (e instanceof AdminApiError) setDeleteError(e);
+      else setDeleteNote('unknown');
     } finally {
       setDeleteBusy(false);
     }
@@ -159,6 +181,7 @@ export function ProvidersScreen() {
                     onEdit={() => setView({ kind: 'form', editing: p, ...(etag ? { etag } : {}) })}
                     onDelete={() => {
                       setDeleteError(null);
+                      setDeleteNote(null);
                       setLastDeleted(p.id);
                       setDeleting(p);
                     }}
@@ -170,7 +193,7 @@ export function ProvidersScreen() {
         })}
 
       <Dialog
-        open={deleting !== null}
+        open={deleting !== null && deleteConflict === null}
         title={t('providers.delete.title', { id: deleting?.id ?? lastDeleted })}
         closeLabel={t('providers.delete.close')}
         onClose={() => setDeleting(null)}
@@ -178,6 +201,17 @@ export function ProvidersScreen() {
         <div className="providers-dialog">
           <p className="providers-dialog__body">{t('providers.delete.body')}</p>
           {deleteError && <DeleteError e={deleteError} />}
+          {deleteNote === 'unknown' && (
+            <Banner tone="warn" title={t('providers.delete.unknownTitle')}>
+              {t('providers.delete.unknownBody', { id: deleting?.id ?? lastDeleted })}
+            </Banner>
+          )}
+          {deleteNote === 'gone' && (
+            <Banner
+              tone="info"
+              title={t('providers.delete.gone', { id: deleting?.id ?? lastDeleted })}
+            />
+          )}
           <div className="providers-form__actions">
             <Button variant="quiet" onClick={() => setDeleting(null)}>
               {t('providers.delete.keep')}
@@ -185,7 +219,7 @@ export function ProvidersScreen() {
             <Button
               variant="danger"
               busy={deleteBusy}
-              disabled={frozen}
+              disabled={frozen || deleteError?.type === 'in_use' || deleteNote === 'gone'}
               onClick={() => deleting && void remove(deleting)}
             >
               {t('providers.delete.confirm')}
@@ -193,6 +227,30 @@ export function ProvidersScreen() {
           </div>
         </div>
       </Dialog>
+      <PreconditionConflict
+        open={deleteConflict !== null}
+        mine={{ type: deleteConflict?.theirs.type ?? 'openai-compat' }}
+        theirs={deleteConflict?.theirs}
+        render={(v) =>
+          v === deleteConflict?.theirs ? (
+            <Summary v={v} />
+          ) : (
+            <p className="providers-dialog__body">{t('providers.delete.mine')}</p>
+          )
+        }
+        busy={deleteBusy}
+        keepLabel={t('conflict.deleteKeep')}
+        takeLabel={t('conflict.deleteTake')}
+        onKeepMine={() => deleting && deleteConflict && void remove(deleting, deleteConflict.etag)}
+        onTakeTheirs={() => {
+          setDeleteConflict(null);
+          setDeleting(null);
+        }}
+        onClose={() => {
+          setDeleteConflict(null);
+          setDeleting(null);
+        }}
+      />
     </div>
   );
 }

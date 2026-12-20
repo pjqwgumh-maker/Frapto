@@ -13,7 +13,7 @@ import {
   type Theme,
 } from '../support/app';
 import { keysApi, mixedKeys } from '../support/keysData';
-import { mockRelay } from '../support/mockRelay';
+import { TOKEN, mockRelay } from '../support/mockRelay';
 import {
   manyProviders,
   probeFail,
@@ -181,10 +181,23 @@ test('delete: in_use names routes and aliases; a free provider goes', async ({ p
   expect(api.providers.some((p) => p.id === 'local')).toBe(false);
 });
 
-test('no field takes a key value, and the token is not on the page', async ({ page }) => {
+test('the form takes no key value and the connection token is nowhere in the page, URL or storage', async ({
+  page,
+}) => {
   await open(page, { theme: 'light', lang: 'en' });
   await page.getByRole('button', { name: 'Add a provider' }).first().click();
+  // every control on the form: none is a secret-shaped input
   expect(await page.locator('input[type=password]').count()).toBe(0);
+  for (const input of await page.locator('form input').all()) {
+    expect(await input.getAttribute('type')).not.toBe('password');
+  }
+  expect(await page.content()).not.toContain(TOKEN);
+  expect(await page.evaluate(() => document.body.innerText)).not.toContain(TOKEN);
+  expect(page.url()).not.toContain(TOKEN);
+  const stored = await page.evaluate(() =>
+    JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), document.cookie]),
+  );
+  expect(stored).not.toContain(TOKEN);
 });
 
 for (const theme of ['light', 'dark'] as const) {

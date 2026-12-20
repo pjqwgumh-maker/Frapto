@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
 import { ProvidersScreen } from './ProvidersScreen';
 import { apiError, mkProvider, renderProviders, res } from './testkit';
-import { AdminApiError } from '@frapto/api-client';
+import { AdminApiError, NetworkError } from '@frapto/api-client';
 
 beforeEach(async () => {
   await i18n.changeLanguage('en');
@@ -173,5 +173,123 @@ describe('ProvidersScreen', () => {
     await screen.findByText('groq');
     expect(screen.getByRole('button', { name: 'Add a provider' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Delete groq' })).toBeDisabled();
+  });
+});
+
+const del = (name = 'Delete groq') => screen.getByRole('button', { name });
+
+describe('ProvidersScreen delete outcomes', () => {
+  it('412 on delete re-reads the list and offers the conflict choice', async () => {
+    const h = renderProviders(<ProvidersScreen />, {
+      providers: [mkProvider('groq')],
+      client: {
+        deleteProvider: vi
+          .fn()
+          .mockRejectedValueOnce(apiError(412, 'precondition_failed'))
+          .mockResolvedValueOnce(undefined),
+        getProvider: vi.fn(async (id: string) =>
+          res(mkProvider(id, { base_url: 'https://changed.example/v1' }), '"e9"'),
+        ),
+      },
+    });
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole('button', { name: 'Delete groq' }));
+    await u.click(screen.getByRole('button', { name: 'Delete provider' }));
+    const dialog = await screen.findByRole('dialog', { name: /config changed/ });
+    expect(within(dialog).getByText('https://changed.example/v1')).toBeInTheDocument();
+    expect(within(dialog).getByText('Delete this provider')).toBeInTheDocument();
+    expect(h.client.listProviders.mock.calls.length).toBeGreaterThan(1); // the list was read again
+    await u.click(within(dialog).getByRole('button', { name: 'Delete anyway' }));
+    await waitFor(() => expect(h.client.deleteProvider).toHaveBeenCalledTimes(2));
+    expect(h.client.deleteProvider.mock.calls[1]).toEqual(['groq', '"e9"']);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('412 on delete: keeping the provider writes nothing', async () => {
+    const h = renderProviders(<ProvidersScreen />, {
+      providers: [mkProvider('groq')],
+      client: {
+        deleteProvider: vi.fn(async () => {
+          throw apiError(412, 'precondition_failed');
+        }),
+      },
+    });
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole('button', { name: 'Delete groq' }));
+    await u.click(screen.getByRole('button', { name: 'Delete provider' }));
+    const dialog = await screen.findByRole('dialog', { name: /config changed/ });
+    await u.click(within(dialog).getByRole('button', { name: 'Keep the provider' }));
+    expect(h.client.deleteProvider).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('412 on delete when the provider is already gone says so', async () => {
+    renderProviders(<ProvidersScreen />, {
+      providers: [mkProvider('groq')],
+      client: {
+        deleteProvider: vi.fn(async () => {
+          throw apiError(412, 'precondition_failed');
+        }),
+        getProvider: vi.fn(async () => {
+          throw apiError(404, 'not_found');
+        }),
+      },
+    });
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole('button', { name: 'Delete groq' }));
+    await u.click(screen.getByRole('button', { name: 'Delete provider' }));
+    expect(await screen.findByText(/was already removed/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['504', apiError(504, 'gateway_timeout')],
+    ['a lost answer', new NetworkError('network error')],
+  ])('%s on delete is an unknown outcome and reads the list again', async (_n, err) => {
+    const h = renderProviders(<ProvidersScreen />, {
+      providers: [mkProvider('groq')],
+      client: {
+        deleteProvider: vi.fn(async () => {
+          throw err;
+        }),
+      },
+    });
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole('button', { name: 'Delete groq' }));
+    await u.click(screen.getByRole('button', { name: 'Delete provider' }));
+    expect(await screen.findByText(/may or may not have happened/)).toBeInTheDocument();
+    expect(screen.queryByText('The change was not made')).not.toBeInTheDocument();
+    expect(h.client.listProviders.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('after in_use the delete button is off until the dialog is opened again', async () => {
+    renderProviders(<ProvidersScreen />, {
+      providers: [mkProvider('groq')],
+      client: {
+        deleteProvider: vi.fn(async () => {
+          throw new AdminApiError({
+            status: 409,
+            type: 'in_use',
+            message: 'used',
+            references: { routes: ['fast'] },
+          });
+        }),
+      },
+    });
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole('button', { name: 'Delete groq' }));
+    await u.click(screen.getByRole('button', { name: 'Delete provider' }));
+    await screen.findByText('Routes: fast');
+    expect(screen.getByRole('button', { name: 'Delete provider' })).toBeDisabled();
+    await u.click(screen.getByRole('button', { name: 'Keep provider' }));
+    await u.click(del());
+    expect(screen.getByRole('button', { name: 'Delete provider' })).toBeEnabled();
+  });
+
+  it('returns focus to the row button when the delete dialog is closed', async () => {
+    renderProviders(<ProvidersScreen />, { providers: [mkProvider('groq')] });
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole('button', { name: 'Delete groq' }));
+    await u.click(screen.getByRole('button', { name: 'Keep provider' }));
+    await waitFor(() => expect(del()).toHaveFocus());
   });
 });
