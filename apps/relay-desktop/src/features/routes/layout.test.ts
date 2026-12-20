@@ -5,7 +5,9 @@ import {
   buildLinks,
   computeCords,
   jackOrder,
-  jackStateOf,
+  jackStatusOf,
+  providerOf,
+  warningKey,
   routeWarnings,
   targetId,
   targetWarnings,
@@ -106,7 +108,15 @@ describe('computeCords', () => {
   });
 });
 
-describe('jackStateOf', () => {
+describe('providerOf', () => {
+  it('is the part before the slash, or the whole id for a provider-only target', () => {
+    expect(providerOf('groq/llama')).toBe('groq');
+    expect(providerOf('tavily')).toBe('tavily');
+    expect(providerOf('a/b/c')).toBe('a');
+  });
+});
+
+describe('jackStatusOf', () => {
   const th = (over: Partial<Schemas['TargetHealth']>): Schemas['TargetHealth'] => ({
     target: 'x/1',
     breaker: 'closed',
@@ -115,22 +125,48 @@ describe('jackStateOf', () => {
     keys_total: 1,
     ...over,
   });
-  const table: [string, Schemas['TargetHealth'] | undefined, string][] = [
-    ['closed with a key', th({}), 'ok'],
-    ['open breaker', th({ breaker: 'open' }), 'cooling'],
-    ['half-open breaker', th({ breaker: 'half_open' }), 'cooling'],
-    ['no keys at all', th({ keys_available: 0, keys_total: 0 }), 'down'],
-    ['keys exist but none usable', th({ keys_available: 0, keys_total: 2 }), 'disabled'],
-    ['open breaker beats unusable keys', th({ breaker: 'open', keys_available: 0 }), 'cooling'],
-    ['no health entry', undefined, 'unknown'],
+  const key = (state: Schemas['KeyState']): Schemas['KeyHealth'] =>
+    ({
+      id: state,
+      name: state,
+      scheme: 'keychain',
+      state,
+      failures: 0,
+      disabled: state === 'disabled',
+    }) as Schemas['KeyHealth'];
+  const none = th({ keys_available: 0, keys_total: 2 });
+  const table: [
+    string,
+    Schemas['TargetHealth'] | undefined,
+    Schemas['KeyHealth'][] | undefined,
+    string,
+    string,
+  ][] = [
+    ['closed with a usable key', th({}), undefined, 'ok', 'ok'],
+    ['open breaker', th({ breaker: 'open' }), undefined, 'cooling', 'breaker'],
+    ['half-open breaker', th({ breaker: 'half_open' }), undefined, 'cooling', 'breaker'],
+    ['no key attached at all', th({ keys_available: 0, keys_total: 0 }), [], 'degraded', 'noKey'],
+    [
+      'open breaker beats unusable keys',
+      th({ breaker: 'open', keys_available: 0 }),
+      [key('invalid')],
+      'cooling',
+      'breaker',
+    ],
+    ['every key turned off', none, [key('disabled'), key('disabled')], 'disabled', 'allDisabled'],
+    ['every key rejected', none, [key('invalid'), key('invalid')], 'invalid', 'allInvalid'],
+    ['every key cooling down', none, [key('cooling'), key('cooling')], 'cooling', 'allCooling'],
+    ['mixed reasons', none, [key('cooling'), key('invalid')], 'degraded', 'noUsable'],
+    ['unusable, provider keys unknown', none, undefined, 'degraded', 'noUsable'],
+    ['no health entry', undefined, undefined, 'unknown', 'unknown'],
   ];
-  it.each(table)('maps %s', (_n, input, expected) => {
-    expect(jackStateOf(input)).toBe(expected);
+  it.each(table)('maps %s', (_n, input, keys, state, reason) => {
+    expect(jackStatusOf(input, keys)).toEqual({ state, reason });
   });
 });
 
 describe('warnings', () => {
-  const rs = [route('a', 'x/1', 'y/2'), route('b', 'z/3')];
+  const rs = [route('a', 'x/1', 'y/2'), route('b', 'x/1')];
   const problems: Schemas['Problem'][] = [
     {
       path: 'routes[0].targets[1].max_daily_usd',
@@ -139,11 +175,15 @@ describe('warnings', () => {
     },
     { path: 'routes[1].name', message: 'odd name', severity: 'warning' },
     { path: 'providers[0].id', message: 'unrelated', severity: 'warning' },
+    { path: 'routes[0].targets[9].max_daily_usd', message: 'out of range', severity: 'warning' },
     { message: 'no path' },
   ];
-  it('attaches target warnings by route and target index', () => {
-    expect(targetWarnings(rs, problems).get('y/2')).toEqual(['cap not enforced']);
-    expect(targetWarnings(rs, problems).get('x/1')).toBeUndefined();
+  it('keys target warnings by route name and target index, not by target id', () => {
+    const w = targetWarnings(rs, problems);
+    expect(w.get(warningKey('a', 1))).toEqual(['cap not enforced']);
+    // the same target in another route carries nothing
+    expect(w.get(warningKey('b', 0))).toBeUndefined();
+    expect(w.size).toBe(1);
   });
   it('attaches route-level warnings to the route', () => {
     expect(routeWarnings(rs, problems).get('b')).toEqual(['odd name']);

@@ -2,7 +2,8 @@
 import { Cord, type CordState, type LampState } from '@frapto/ui';
 import type { PlacedCord } from './layout';
 
-const restingStates: readonly LampState[] = ['cooling', 'down', 'disabled'];
+// Anything that is not ready (and not merely unchecked) is drawn as a resting cord.
+const readyStates: readonly LampState[] = ['ok', 'unknown'];
 
 /**
  * The cords, behind the text and out of the way of the pointer. Every cord is
@@ -35,7 +36,7 @@ export function CordLayer(p: {
             data-dense={mine.length > 10 ? 'true' : undefined}
           >
             {mine.map((c) => {
-              const resting = restingStates.includes(p.stateOf(c.jack));
+              const resting = !readyStates.includes(p.stateOf(c.jack));
               const state: CordState = !sel ? 'idle' : resting ? 'resting' : 'active';
               return (
                 <g key={c.id}>
@@ -46,7 +47,7 @@ export function CordLayer(p: {
             })}
             {sel &&
               mine.map((c) => {
-                const resting = restingStates.includes(p.stateOf(c.jack));
+                const resting = !readyStates.includes(p.stateOf(c.jack));
                 return (
                   <g
                     key={`tag-${c.id}`}

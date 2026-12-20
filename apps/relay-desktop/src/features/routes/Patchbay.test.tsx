@@ -21,6 +21,7 @@ function pb(
   o: {
     selected?: string;
     health?: Schemas['RouteHealth'][];
+    providers?: Schemas['ProviderHealth'][];
     warnings?: Schemas['Problem'][];
     stale?: boolean;
   } = {},
@@ -31,6 +32,7 @@ function pb(
       selected={o.selected ?? routes[0]?.name ?? ''}
       onSelect={() => undefined}
       health={o.health ?? mkHealth(routes)}
+      providers={o.providers ?? []}
       warnings={o.warnings ?? []}
       stale={o.stale ?? false}
     />,
@@ -61,8 +63,8 @@ describe('Patchbay', () => {
 
   it('every jack has an accessible name: order, provider/model, state label', () => {
     pb(rs);
-    expect(jack('1. groq/llama, Healthy')).toBeInTheDocument();
-    expect(jack('2. gemini/flash, Healthy')).toBeInTheDocument();
+    expect(jack('1. groq/llama Healthy')).toBeInTheDocument();
+    expect(jack('2. gemini/flash Healthy')).toBeInTheDocument();
   });
 
   it('resting (open breaker) targets render a dashed cord and the cooling lamp with label', () => {
@@ -71,7 +73,7 @@ describe('Patchbay', () => {
     });
     const { container } = pb(rs, { health });
     const j = jack(/gemini\/flash/);
-    expect(within(j).getByText('Cooling down')).toBeInTheDocument();
+    expect(within(j).getByText('Resting, breaker open')).toBeInTheDocument();
     expect(j.querySelector('.fr-lamp[data-state="cooling"] [data-shape="half"]')).not.toBeNull();
     const resting = container.querySelectorAll(
       '[data-route-cords="main"] .fr-cord[data-state="resting"]',
@@ -90,20 +92,144 @@ describe('Patchbay', () => {
     expect(within(jack(/gemini\/flash/)).getByText(/Tried again at/)).toBeInTheDocument();
   });
 
-  it('shows warnings next to the target', () => {
+  it('shows warnings next to the target of the selected route, labelled as the relay is speaking', () => {
+    const warnings: Schemas['Problem'][] = [
+      {
+        path: 'routes[0].targets[1].max_daily_usd',
+        message: 'something odd here',
+        severity: 'warning',
+      },
+    ];
+    const { unmount } = pb(rs, { warnings });
+    const j = jack(/gemini\/flash/);
+    expect(within(j).getByText('something odd here')).toBeInTheDocument();
+    expect(within(j).getByText('Relay says:')).toBeInTheDocument();
+    expect(within(jack(/groq\/llama/)).queryByText(/something odd/)).toBeNull();
+    unmount();
+    // the same target in another route is not the one the warning names
+    pb(rs, { warnings, selected: 'fast' });
+    expect(screen.queryByText('something odd here')).toBeNull();
+  });
+
+  it('shows the known chat-cap warning in the UI language', () => {
     pb(rs, {
       warnings: [
         {
           path: 'routes[0].targets[1].max_daily_usd',
-          message: 'cap is not enforced for chat',
+          message: 'max_daily_usd is not enforced for chat routes yet.',
           severity: 'warning',
         },
       ],
     });
     expect(
-      within(jack(/gemini\/flash/)).getByText(/cap is not enforced for chat/),
+      screen.getByText('The daily cap is not enforced for chat routes yet.'),
     ).toBeInTheDocument();
-    expect(within(jack(/groq\/llama/)).queryByText(/not enforced/)).toBeNull();
+  });
+
+  it('the facts and warnings are reachable: the item is described by them, not replaced by a label', () => {
+    pb(rs, {
+      health: mkHealth(rs, {
+        'gemini/flash': { breaker: 'open', open_until: '2026-12-20T10:03:00Z', keys_total: 2 },
+      }),
+      warnings: [
+        {
+          path: 'routes[0].targets[1].max_daily_usd',
+          message: 'something odd here',
+          severity: 'warning',
+        },
+      ],
+    });
+    const j = jack(/gemini\/flash/);
+    expect(j).not.toHaveAttribute('aria-label');
+    expect(j).toHaveAccessibleName('2. gemini/flash Resting, breaker open');
+    const description = j
+      .getAttribute('aria-describedby')!
+      .split(' ')
+      .map((id) => document.getElementById(id)?.textContent)
+      .join(' ');
+    expect(description).toMatch(/keys usable/);
+    expect(description).toMatch(/Tried again at/);
+    expect(description).toMatch(/something odd here/);
+    // and the same text is still plain content of the item
+    expect(within(j).getByText(/Tried again at/)).toBeInTheDocument();
+  });
+
+  describe('says what is actually wrong with a target', () => {
+    const key = (state: Schemas['KeyState']) =>
+      ({
+        id: state,
+        name: state,
+        scheme: 'keychain',
+        state,
+        failures: 0,
+        disabled: state === 'disabled',
+      }) as Schemas['KeyHealth'];
+    const one = [mkRoute('r', ['p/m'])];
+    const provider = (keys: Schemas['KeyHealth'][]): Schemas['ProviderHealth'][] => [
+      { id: 'p', type: 'openai', category: 'chat', status: 'down', keys },
+    ];
+    const rows: [string, Schemas['TargetHealth'], Schemas['KeyHealth'][], string, string][] = [
+      [
+        'no key attached',
+        th('p/m', { keys_available: 0, keys_total: 0 }),
+        [],
+        'No key attached',
+        'bang',
+      ],
+      [
+        'all disabled',
+        th('p/m', { keys_available: 0, keys_total: 2 }),
+        [key('disabled'), key('disabled')],
+        'All keys turned off',
+        'ring',
+      ],
+      [
+        'all rejected',
+        th('p/m', { keys_available: 0, keys_total: 2 }),
+        [key('invalid'), key('invalid')],
+        'All keys rejected',
+        'cross',
+      ],
+      [
+        'all cooling',
+        th('p/m', { keys_available: 0, keys_total: 2 }),
+        [key('cooling'), key('cooling')],
+        'All keys cooling down',
+        'half',
+      ],
+      [
+        'mixed',
+        th('p/m', { keys_available: 0, keys_total: 2 }),
+        [key('cooling'), key('invalid')],
+        'No usable key',
+        'bang',
+      ],
+      ['breaker', th('p/m', { breaker: 'open' }), [key('ok')], 'Resting, breaker open', 'half'],
+    ];
+    it.each(rows)('%s', (_n, target, keys, label, shape) => {
+      const { container } = pb(one, {
+        health: [{ name: 'r', category: 'chat', targets: [target] }],
+        providers: provider(keys),
+      });
+      const j = jack(/p\/m/);
+      expect(within(j).getByText(label)).toBeInTheDocument();
+      expect(j.querySelector(`[data-shape="${shape}"]`)).not.toBeNull();
+      // never claims the relay cannot be reached, or that someone turned keys off, unless true
+      if (label !== 'All keys turned off') expect(screen.queryByText('Turned off')).toBeNull();
+      expect(screen.queryByText('Unreachable')).toBeNull();
+      // every non-ready target is a resting cord
+      expect(container.querySelectorAll('.fr-cord[data-state="resting"]')).toHaveLength(1);
+    });
+  });
+
+  it('a target no cord of the selected route reaches has no plate and no blank plate column', () => {
+    pb(rs);
+    const other = screen.getByText('gemini/flash').closest('li');
+    expect(other).not.toBeNull();
+    const fast = pb([mkRoute('a', ['x/1']), mkRoute('b', ['y/2'])]);
+    const used = fast.container.querySelectorAll('.pb-jack[data-used="false"]');
+    expect(used).toHaveLength(1);
+    expect(used[0]?.querySelector('.pb-jack__plate')).toBeNull();
   });
 
   it('shows the daily cap and the usable key count', () => {

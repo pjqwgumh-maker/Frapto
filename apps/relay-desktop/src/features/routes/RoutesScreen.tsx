@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useIsStale } from '../../app/connection/useConnectionState';
 import { Patchbay } from './Patchbay';
 import { SimulateSlot } from './SimulateSlot';
-import { jackStateOf } from './layout';
+import { jackStatusOf, providerOf } from './layout';
 import { useRoutes } from './useRoutes';
 import './routes.css';
 
@@ -15,7 +15,7 @@ export function RoutesScreen() {
   const { name: wanted } = useParams();
   const navigate = useNavigate();
   const stale = useIsStale();
-  const { list, routes, health, warnings } = useRoutes();
+  const { list, routes, health, providers, warnings } = useRoutes();
 
   if (list.isPending) return <p className="routes-note">{t('routes.loading')}</p>;
   if (!routes) {
@@ -48,9 +48,16 @@ export function RoutesScreen() {
   const found = routes.find((r) => r.name === wanted);
   const current = found ?? routes[0]!;
   const rh = health?.find((r) => r.name === current.name);
-  const ready = current.targets.filter(
-    (tg) => jackStateOf(rh?.targets.find((x) => x.target === (tg.model ?? tg.provider))) === 'ok',
-  ).length;
+  const ready = current.targets.filter((tg) => {
+    const id = tg.model ?? tg.provider ?? '';
+    const keys = providers?.find((x) => x.id === providerOf(id))?.keys;
+    return (
+      jackStatusOf(
+        rh?.targets.find((x) => x.target === id),
+        keys,
+      ).state === 'ok'
+    );
+  }).length;
 
   return (
     <div className="routes" data-testid="routes-screen">
@@ -73,6 +80,7 @@ export function RoutesScreen() {
         selected={current.name}
         onSelect={(n) => void navigate(`/routes/${encodeURIComponent(n)}`)}
         health={health}
+        providers={providers}
         warnings={warnings}
         stale={stale}
       />

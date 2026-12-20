@@ -25,11 +25,16 @@ export function useRoutes() {
       client ? client.getConfig({ signal }) : Promise.reject(new Error('offline')),
     enabled: client !== null,
   });
+  // The lint paths index into the config's routes. They only line up with this
+  // list when both were read from the same config version; otherwise show none.
+  const sameVersion =
+    list.data !== undefined && config.data !== undefined && list.data.etag === config.data.etag;
   return {
     list,
     routes: list.data?.routes,
     etag: list.data?.etag,
     health: health.data?.routes,
-    warnings: config.data?.warnings ?? [],
+    providers: health.data?.providers,
+    warnings: sameVersion ? (config.data?.warnings ?? []) : [],
   };
 }

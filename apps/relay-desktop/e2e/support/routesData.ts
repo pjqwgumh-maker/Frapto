@@ -104,8 +104,8 @@ export const healthFor = (routes: RouteRecord[], hand: Record<string, unknown> =
 });
 
 /** The hand-set states of `threeRoutes`: one resting, one without a usable key, one with no key. */
-export const threeHealth = () =>
-  healthFor(threeRoutes(), {
+export const threeHealth = () => ({
+  ...healthFor(threeRoutes(), {
     'groq/llama-3.3-70b-versatile': {
       target: 'groq/llama-3.3-70b-versatile',
       breaker: 'closed',
@@ -163,7 +163,26 @@ export const threeHealth = () =>
       keys_available: 2,
       keys_total: 3,
     },
-  });
+  }),
+  providers: [
+    {
+      id: 'claude',
+      type: 'anthropic',
+      category: 'chat',
+      status: 'down',
+      keys: [
+        {
+          id: 'k1',
+          name: 'claude-main',
+          scheme: 'keychain',
+          state: 'disabled',
+          failures: 0,
+          disabled: true,
+        },
+      ],
+    },
+  ],
+});
 
 export function routesApi(
   routes: RouteRecord[],

@@ -353,10 +353,19 @@
   "routes.category.video": "動画",
   "routes.inlet.targets_one": "ターゲット {{count}} 件",
   "routes.inlet.targets_other": "ターゲット {{count}} 件",
-  "routes.jack.noKey": "キーが未設定",
   "routes.jack.cap": "1 日あたり {{amount}} まで",
   "routes.jack.until": "{{time}} に再試行",
   "routes.jack.warning": "注意",
   "routes.jack.keys_one": "使えるキー {{ok}} / {{count}} 本",
-  "routes.jack.keys_other": "使えるキー {{ok}} / {{count}} 本"
+  "routes.jack.keys_other": "使えるキー {{ok}} / {{count}} 本",
+  "routes.state.ok": "正常",
+  "routes.state.unknown": "未確認",
+  "routes.state.breaker": "休止中（ブレーカー作動）",
+  "routes.state.noKey": "キーが未設定",
+  "routes.state.allDisabled": "キーがすべて無効",
+  "routes.state.allInvalid": "キーがすべて拒否された",
+  "routes.state.allCooling": "キーがすべて休止中",
+  "routes.state.noUsable": "使えるキーがない",
+  "routes.jack.serverMessage": "Relay からの通知:",
+  "routes.warn.chatCap": "1 日の上限は、チャットのルートではまだ適用されません。"
 }

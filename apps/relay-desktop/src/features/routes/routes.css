@@ -87,10 +87,10 @@
   stroke-dasharray: 0 7 86 7;
 }
 .pb-cordgroup[data-dim='true'] {
-  opacity: 0.38;
+  opacity: 0.3;
 }
 .pb-cordgroup[data-dim='true'] .fr-cord__line {
-  stroke-width: 1.5px;
+  stroke-width: 1.25px;
 }
 .pb-tag rect {
   fill: var(--panel);
@@ -109,7 +109,8 @@
 
 /* Many cords from one inlet: thinner, so the bundle stays readable. */
 .pb-cordgroup[data-dense='true'] .fr-cord[data-state='active'] .fr-cord__line {
-  stroke-width: 2px;
+  stroke-width: 1.5px;
+  opacity: 0.8;
 }
 .pb-cordgroup[data-dense='true'] .pb-halo {
   stroke-width: 5px;
@@ -179,9 +180,11 @@
   inline-size: 100%;
 }
 .pb-inlet__name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-size: var(--fs-sm);
   font-weight: 600;
 }
@@ -261,8 +264,15 @@
   font-size: var(--fs-xs);
   color: var(--ink-muted);
 }
-.pb-jack__warn {
+.pb-jack__warns {
   grid-area: warn;
+  display: grid;
+  gap: 2px;
+}
+.pb-jack__src {
+  color: var(--ink-muted);
+}
+.pb-jack__warn {
   display: flex;
   gap: 6px;
   align-items: flex-start;
@@ -274,6 +284,15 @@
   margin-block-start: 1px;
 }
 
+/* A jack no cord of the selected route reaches has no plate: its name starts at the edge. */
+.pb-jack[data-used='false'] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'name lamp'
+    'facts facts'
+    'warn warn';
+}
+
 /* Narrow: the lamp drops under the name so long names keep room. */
 @media (max-width: 1100px) {
   .pb-jack {
@@ -283,5 +302,13 @@
       '. lamp'
       '. facts'
       '. warn';
+  }
+  .pb-jack[data-used='false'] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'name'
+      'lamp'
+      'facts'
+      'warn';
   }
 }

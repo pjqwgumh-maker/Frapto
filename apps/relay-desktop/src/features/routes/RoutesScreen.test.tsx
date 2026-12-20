@@ -38,7 +38,7 @@ describe('RoutesScreen', () => {
     const main = await screen.findByRole('button', { name: /main/ });
     expect(main).toHaveAttribute('aria-current', 'true');
     expect(screen.getByRole('button', { name: /fast/ })).not.toHaveAttribute('aria-current');
-    expect(screen.getByRole('listitem', { name: '1. a/1, Healthy' })).toBeInTheDocument();
+    expect(screen.getByRole('listitem', { name: '1. a/1 Healthy' })).toBeInTheDocument();
   });
 
   it('selecting an inlet highlights its cords and dims the others', async () => {
@@ -53,7 +53,7 @@ describe('RoutesScreen', () => {
       expect(root.querySelector('[data-route-cords="fast"]')?.getAttribute('data-dim')).toBeNull(),
     );
     expect(root.querySelector('[data-route-cords="main"]')?.getAttribute('data-dim')).toBe('true');
-    expect(screen.getByRole('listitem', { name: '1. c/3, Healthy' })).toBeInTheDocument();
+    expect(screen.getByRole('listitem', { name: '1. c/3 Healthy' })).toBeInTheDocument();
   });
 
   it('opens the route named in the address, and says when it does not exist', async () => {
@@ -126,5 +126,28 @@ describe('RoutesScreen', () => {
     });
     expect(await screen.findByText('Showing the last known state.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /main/ })).toBeInTheDocument();
+  });
+
+  const warning = [
+    {
+      path: 'routes[0].targets[0].max_daily_usd',
+      message: 'something odd here',
+      severity: 'warning' as const,
+    },
+  ];
+  it('shows lint warnings when /routes and /config come from the same config version', async () => {
+    renderRoutes(<RoutesScreen />, { routes: [mkRoute('main', ['a/1'])], warnings: warning });
+    expect(await screen.findByText('something odd here')).toBeInTheDocument();
+  });
+
+  it('shows none when the two were read at different versions (indexes may not line up)', async () => {
+    const h = renderRoutes(<RoutesScreen />, {
+      routes: [mkRoute('main', ['a/1'])],
+      warnings: warning,
+      configEtag: '"c2"',
+    });
+    await screen.findByRole('button', { name: /main/ });
+    await waitFor(() => expect(h.client.getConfig).toHaveBeenCalled());
+    expect(screen.queryByText('something odd here')).toBeNull();
   });
 });

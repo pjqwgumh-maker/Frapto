@@ -63,6 +63,7 @@ export function renderRoutes(
     routes?: RouteT[] | null;
     health?: unknown;
     warnings?: Problem[];
+    configEtag?: string;
     state?: ConnState;
     at?: string;
   } = {},
@@ -71,13 +72,13 @@ export function renderRoutes(
   const client = {
     listRoutes: vi.fn(async () => {
       if (o.routes === null) throw new Error('boom');
-      return { routes, etag: '"r1"' };
+      return { routes, etag: '"c1"' };
     }),
     healthDeep: vi.fn(async () => o.health ?? { providers: [], routes: mkHealth(routes) }),
     getConfig: vi.fn(async () => ({
       config: null,
-      etag: '"c1"',
-      activeEtag: '"c1"',
+      etag: o.configEtag ?? '"c1"',
+      activeEtag: o.configEtag ?? '"c1"',
       valid: true,
       problems: [],
       warnings: o.warnings ?? [],

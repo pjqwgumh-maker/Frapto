@@ -107,23 +107,54 @@ export function computeCords(
   return out;
 }
 
+/** The provider a target belongs to: the part before the first slash. */
+export const providerOf = (id: string): string => id.split('/')[0] ?? id;
+
+/** Why a jack shows its lamp. Each reason has its own wording (routes.state.<reason>). */
+export type JackReason =
+  'ok' | 'unknown' | 'breaker' | 'noKey' | 'allDisabled' | 'allInvalid' | 'allCooling' | 'noUsable';
+
+export interface JackStatus {
+  state: LampState;
+  reason: JackReason;
+}
+
 /**
- * A target's lamp. Order matters: no key at all is the first thing to fix,
- * then a paused breaker (it will come back by itself), then keys that exist
- * but cannot be used right now.
+ * A target's lamp and the true reason for it. Order: a paused breaker first
+ * (it comes back by itself); then no key at all; then keys that exist but
+ * cannot be used, named by what the provider's keys are actually doing.
+ * `keys` is the provider's key list from deep health; without it the reason
+ * is the plain "no usable key".
  */
-export function jackStateOf(h: Schemas['TargetHealth'] | undefined): LampState {
-  if (!h) return 'unknown';
-  if (h.keys_total === 0) return 'down';
-  if (h.breaker === 'open' || h.breaker === 'half_open') return 'cooling';
-  if (h.keys_available === 0) return 'disabled';
-  return 'ok';
+export function jackStatusOf(
+  h: Schemas['TargetHealth'] | undefined,
+  keys?: readonly Schemas['KeyHealth'][],
+): JackStatus {
+  if (!h) return { state: 'unknown', reason: 'unknown' };
+  if (h.breaker === 'open' || h.breaker === 'half_open') {
+    return { state: 'cooling', reason: 'breaker' };
+  }
+  if (h.keys_total === 0) return { state: 'degraded', reason: 'noKey' };
+  if (h.keys_available > 0) return { state: 'ok', reason: 'ok' };
+  const states = new Set((keys ?? []).map((k) => k.state));
+  if (states.size === 1) {
+    if (states.has('disabled')) return { state: 'disabled', reason: 'allDisabled' };
+    if (states.has('invalid')) return { state: 'invalid', reason: 'allInvalid' };
+    if (states.has('cooling')) return { state: 'cooling', reason: 'allCooling' };
+  }
+  return { state: 'degraded', reason: 'noUsable' };
 }
 
 const TARGET_PATH = /^routes\[(\d+)\]\.targets\[(\d+)\]/;
 const ROUTE_PATH = /^routes\[(\d+)\](?:\.(?!targets\b)|$)/;
 
-/** Warnings from the lint of the whole config, filed under the target they name. */
+/** Key of a warning on one target of one route: the route's name and the target's index. */
+export const warningKey = (route: string, index: number): string => `${route}#${index}`;
+
+/**
+ * Warnings from the lint of the whole config, filed under route + target
+ * index. Never by target id: the same target in two routes can warn in one only.
+ */
 export function targetWarnings(
   routes: readonly Route[],
   problems: readonly Problem[],
@@ -132,12 +163,13 @@ export function targetWarnings(
   for (const p of problems) {
     const m = TARGET_PATH.exec(p.path ?? '');
     if (!m) continue;
-    const t = routes[Number(m[1])]?.targets[Number(m[2])];
-    if (!t) continue;
-    const id = targetId(t);
-    const list = out.get(id) ?? [];
+    const r = routes[Number(m[1])];
+    const i = Number(m[2]);
+    if (!r || !r.targets[i]) continue;
+    const k = warningKey(r.name, i);
+    const list = out.get(k) ?? [];
     if (!list.includes(p.message)) list.push(p.message);
-    out.set(id, list);
+    out.set(k, list);
   }
   return out;
 }

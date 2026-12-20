@@ -353,10 +353,19 @@
   "routes.category.video": "Video",
   "routes.inlet.targets_one": "with {{count}} target",
   "routes.inlet.targets_other": "with {{count}} targets",
-  "routes.jack.noKey": "No key attached",
   "routes.jack.cap": "Up to {{amount}} a day",
   "routes.jack.until": "Tried again at {{time}}",
   "routes.jack.warning": "Warning",
   "routes.jack.keys_one": "{{ok}} of {{count}} key usable",
-  "routes.jack.keys_other": "{{ok}} of {{count}} keys usable"
+  "routes.jack.keys_other": "{{ok}} of {{count}} keys usable",
+  "routes.state.ok": "Healthy",
+  "routes.state.unknown": "Not checked yet",
+  "routes.state.breaker": "Resting, breaker open",
+  "routes.state.noKey": "No key attached",
+  "routes.state.allDisabled": "All keys turned off",
+  "routes.state.allInvalid": "All keys rejected",
+  "routes.state.allCooling": "All keys cooling down",
+  "routes.state.noUsable": "No usable key",
+  "routes.jack.serverMessage": "Relay says:",
+  "routes.warn.chatCap": "The daily cap is not enforced for chat routes yet."
 }

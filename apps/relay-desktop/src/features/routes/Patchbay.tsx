@@ -9,7 +9,10 @@ import {
   buildLinks,
   computeCords,
   jackOrder,
-  jackStateOf,
+  jackStatusOf,
+  providerOf,
+  warningKey,
+  type JackStatus,
   routeWarnings,
   targetId,
   targetWarnings,
@@ -33,6 +36,7 @@ export function Patchbay(p: {
   selected: string;
   onSelect: (name: string) => void;
   health: Schemas['RouteHealth'][] | undefined;
+  providers: Schemas['ProviderHealth'][] | undefined;
   warnings: Schemas['Problem'][];
   stale: boolean;
 }) {
@@ -44,25 +48,44 @@ export function Patchbay(p: {
   const tWarn = useMemo(() => targetWarnings(p.routes, p.warnings), [p.routes, p.warnings]);
   const rWarn = useMemo(() => routeWarnings(p.routes, p.warnings), [p.routes, p.warnings]);
 
-  // The selected route's own entry wins, so a shared target shows what that route sees.
-  const healthOf = (id: string) =>
-    [...(p.health ?? [])]
-      .sort((a, b) => Number(b.name === p.selected) - Number(a.name === p.selected))
-      .flatMap((r) => r.targets)
-      .find((x) => x.target === id);
-  const capOf = (id: string) =>
-    [...p.routes]
-      .sort((a, b) => Number(b.name === p.selected) - Number(a.name === p.selected))
-      .flatMap((r) => r.targets)
-      .find((x) => targetId(x) === id)?.max_daily_usd;
-  const stateOf = (id: string) => jackStateOf(healthOf(id));
-  const ordersOf = (id: string) =>
-    links.filter((l) => l.inlet === p.selected && l.jack === id).map((l) => l.order);
+  // Lookups, built once. The selected route's own entry wins for a shared target.
+  const lookups = useMemo(() => {
+    const first = (name: string) => (a: { name: string }, b: { name: string }) =>
+      Number(b.name === name) - Number(a.name === name);
+    const health = new Map<string, Schemas['TargetHealth']>();
+    for (const r of [...(p.health ?? [])].sort(first(p.selected))) {
+      for (const x of r.targets) if (!health.has(x.target)) health.set(x.target, x);
+    }
+    const caps = new Map<string, number | undefined>();
+    for (const r of [...p.routes].sort(first(p.selected))) {
+      for (const x of r.targets) if (!caps.has(targetId(x))) caps.set(targetId(x), x.max_daily_usd);
+    }
+    const status = new Map<string, JackStatus>();
+    for (const id of new Set([...own, ...others])) {
+      const keys = p.providers?.find((x) => x.id === providerOf(id))?.keys;
+      status.set(id, jackStatusOf(health.get(id), keys));
+    }
+    const orders = new Map<string, number[]>();
+    for (const l of links) {
+      if (l.inlet !== p.selected) continue;
+      orders.set(l.jack, [...(orders.get(l.jack) ?? []), l.order]);
+    }
+    // Warnings only for the selected route's own targets, by route + index.
+    const warns = new Map<string, string[]>();
+    p.routes
+      .find((r) => r.name === p.selected)
+      ?.targets.forEach((t, i) => {
+        const w = tWarn.get(warningKey(p.selected, i));
+        if (w) warns.set(targetId(t), [...(warns.get(targetId(t)) ?? []), ...w]);
+      });
+    return { health, caps, status, orders, warns };
+  }, [p.health, p.providers, p.routes, p.selected, links, own, others, tWarn]);
+  const stateOf = (id: string) => lookups.status.get(id)?.state ?? 'unknown';
 
   const layoutKey = [
     p.selected,
     ...p.routes.map((r) => `${r.name}:${r.targets.map(targetId).join(',')}`),
-    JSON.stringify([...tWarn]),
+    JSON.stringify([...lookups.warns]),
   ].join('|');
   const anchors = useAnchors(root, layoutKey);
   const cords = useMemo(() => computeCords(anchors.inlets, anchors.jacks, links), [anchors, links]);
@@ -71,11 +94,11 @@ export function Patchbay(p: {
     <TargetJack
       key={id}
       id={id}
-      orders={ordersOf(id)}
-      state={stateOf(id)}
-      health={healthOf(id)}
-      maxDailyUsd={capOf(id)}
-      warnings={tWarn.get(id) ?? []}
+      orders={lookups.orders.get(id) ?? []}
+      status={lookups.status.get(id) ?? { state: 'unknown', reason: 'unknown' }}
+      health={lookups.health.get(id)}
+      maxDailyUsd={lookups.caps.get(id)}
+      warnings={lookups.warns.get(id) ?? []}
     />
   );
   const selectedRoute = p.routes.find((r) => r.name === p.selected);
