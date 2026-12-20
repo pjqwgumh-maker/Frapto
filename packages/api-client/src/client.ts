@@ -9,13 +9,13 @@ export type Schemas = components['schemas'];
 const A = '/admin/v1';
 const enc = encodeURIComponent;
 
-/** A key as an AI assistant may see it: never the masked value. */
-export type AssistantSafeKey = Omit<Schemas['Key'], 'masked'>;
+/** A key as an AI assistant may see it: never the masked value and never the reference. */
+export type AssistantSafeKey = Omit<Schemas['Key'], 'masked' | 'ref'>;
 
-/** Copies a key without `masked`; the field is really absent at runtime. */
+/** Copies a key without `masked` and `ref`; the fields are really absent at runtime. */
 export function toAssistantSafeKey(k: Schemas['Key']): AssistantSafeKey {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { masked: _masked, ...safe } = k;
+  const { masked: _masked, ref: _ref, ...safe } = k;
   return safe;
 }
 

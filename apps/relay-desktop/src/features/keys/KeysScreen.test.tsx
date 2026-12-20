@@ -186,6 +186,43 @@ describe('KeysScreen', () => {
     await screen.findByText('No keys yet');
     expect(h.client.deleteKey).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('dialog')).toBeNull();
+    // the row and its button are gone: focus lands on the screen intro, not on <body>
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toHaveClass('keys-head__intro');
+  });
+
+  it('keeps focus on the screen after the first key is saved from the empty state', async () => {
+    let keys: Key[] = [];
+    renderKeys(<KeysScreen />, {
+      client: {
+        listKeys: vi.fn(async () => ({ keys })),
+        createKey: vi.fn(async (i: { name: string }) => {
+          keys = [mkKey(i.name)];
+          return keys[0];
+        }),
+      },
+    });
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole('button', { name: 'Add a key' }));
+    await u.type(screen.getByLabelText('Name', { selector: 'input' }), 'groq');
+    await u.type(screen.getByLabelText('Key value'), 'sk-x');
+    await u.click(screen.getByRole('button', { name: 'Save key and check connection' }));
+    await u.click(await screen.findByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toHaveClass('keys-head__intro'));
+  });
+
+  it('shows a sentence, not an empty message, when a row action gets no answer', async () => {
+    renderKeys(<KeysScreen />, {
+      keys: [mkKey('a')],
+      client: { disableKey: vi.fn(async () => Promise.reject(new Error('socket hang up'))) },
+    });
+    const u = userEvent.setup();
+    await screen.findByText('a');
+    await u.click(screen.getByRole('button', { name: 'Disable key a' }));
+    const alert = await within(row('a')).findByRole('alert');
+    expect(alert).toHaveTextContent('Relay did not answer. Check that it is running.');
+    expect(alert).not.toHaveTextContent('socket hang up');
   });
 
   it('disables mutating actions while the connection is lost', async () => {

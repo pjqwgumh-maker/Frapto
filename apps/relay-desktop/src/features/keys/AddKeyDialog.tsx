@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { AdminApiError, NetworkError, type Schemas } from '@frapto/api-client';
 import { Banner, Button, Dialog, Field, Mono, controlClass } from '@frapto/ui';
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useConnection, useIsStale } from '../../app/connection/useConnectionState';
 import { ProbeLine, type ProbeState } from './ProbeLine';
@@ -11,7 +11,7 @@ import { useSecretSubmit, VALUE_REQUIRED } from './secretForm';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 type Failure =
-  | { kind: 'exists' }
+  | { kind: 'exists'; name: string }
   | { kind: 'timeout' }
   | { kind: 'network' }
   | { kind: 'other'; type: string; message: string };
@@ -21,7 +21,7 @@ interface Outcome {
   probe: ProbeState;
 }
 
-function AddKeyForm(p: { onClose(): void; onChanged(): void }) {
+function AddKeyForm(p: { onClose(): void; onChanged(): void; onBusy(b: boolean): void }) {
   const { t } = useTranslation();
   const { client } = useConnection();
   const offline = useIsStale();
@@ -32,6 +32,14 @@ function AddKeyForm(p: { onClose(): void; onChanged(): void }) {
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<Outcome | null>(null);
+  const actions = useRef<HTMLDivElement>(null);
+  const { onBusy } = p;
+  useEffect(() => onBusy(busy), [busy, onBusy]);
+  // The form swaps for the saved view and its input unmounts: put focus where the next step is.
+  const isSaved = saved !== null;
+  useEffect(() => {
+    if (isSaved) actions.current?.querySelector('button')?.focus();
+  }, [isSaved]);
 
   async function save() {
     setNameError(undefined);
@@ -40,7 +48,8 @@ function AddKeyForm(p: { onClose(): void; onChanged(): void }) {
       setNameError(t('keys.add.nameInvalid'));
       return;
     }
-    const replace = failure?.kind === 'exists';
+    // Replace is only ever for the very name the server said exists; any edit of the name drops it.
+    const replace = failure?.kind === 'exists' && failure.name === name;
     setFailure(null);
     setBusy(true);
     const r = await submit({ name, ...(replace ? { replace: true } : {}) });
@@ -48,9 +57,14 @@ function AddKeyForm(p: { onClose(): void; onChanged(): void }) {
       setBusy(false);
       inputRef.current?.focus(); // the field was wiped: the next thing to do is type the value again
       const e = r.error;
-      if (e instanceof NetworkError) return setFailure({ kind: 'network' });
+      if (e instanceof NetworkError) {
+        // The request may have left before the answer was lost: the outcome is unknown.
+        p.onChanged();
+        return setFailure({ kind: 'network' });
+      }
       if (e.type === VALUE_REQUIRED) return setValueError(t('keys.add.valueRequired'));
-      if (e.status === 409 && e.type === 'already_exists') return setFailure({ kind: 'exists' });
+      if (e.status === 409 && e.type === 'already_exists')
+        return setFailure({ kind: 'exists', name });
       if (e.status === 504) {
         p.onChanged(); // the keychain may have finished after all: read the list again
         return setFailure({ kind: 'timeout' });
@@ -91,7 +105,7 @@ function AddKeyForm(p: { onClose(): void; onChanged(): void }) {
           </li>
         </ol>
         {saved.key.backend === 'file' && <Banner tone="warn" title={t('keys.add.fileNotice')} />}
-        <div className="keys-add__actions">
+        <div className="keys-add__actions" ref={actions}>
           <Button variant="primary" onClick={p.onClose}>
             {t('keys.add.done')}
           </Button>
@@ -100,7 +114,7 @@ function AddKeyForm(p: { onClose(): void; onChanged(): void }) {
     );
   }
 
-  const exists = failure?.kind === 'exists';
+  const exists = failure?.kind === 'exists' && failure.name === name;
   return (
     <form
       className="keys-add"
@@ -111,7 +125,7 @@ function AddKeyForm(p: { onClose(): void; onChanged(): void }) {
       }}
     >
       {offline && <Banner tone="warn" title={t('keys.add.offline')} />}
-      {failure?.kind === 'exists' && (
+      {exists && (
         <Banner tone="info" title={t('keys.add.exists.title', { name })}>
           {t('keys.add.exists.body')}
         </Banner>
@@ -123,7 +137,7 @@ function AddKeyForm(p: { onClose(): void; onChanged(): void }) {
       )}
       {failure?.kind === 'network' && (
         <Banner tone="error" title={t('keys.add.network.title')}>
-          {t('keys.add.network.body')}
+          {t('keys.add.network.body', { name })}
         </Banner>
       )}
       {failure?.kind === 'other' && (
@@ -146,7 +160,10 @@ function AddKeyForm(p: { onClose(): void; onChanged(): void }) {
             autoComplete="off"
             autoCapitalize="off"
             spellCheck={false}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setName(e.target.value);
+              setNameError(undefined);
+            }}
           />
         )}
       </Field>
@@ -162,14 +179,17 @@ function AddKeyForm(p: { onClose(): void; onChanged(): void }) {
             ref={inputRef}
             className={`${controlClass} fr-mono keys-add__value`}
             type="password"
-            autoComplete="off"
+            autoComplete="new-password"
+            data-1p-ignore
+            data-lpignore="true"
+            data-form-type="other"
             autoCapitalize="off"
             spellCheck={false}
           />
         )}
       </Field>
       <div className="keys-add__actions">
-        <Button variant="quiet" onClick={p.onClose}>
+        <Button variant="quiet" disabled={busy} onClick={p.onClose}>
           {t('keys.add.cancel')}
         </Button>
         <Button variant="primary" type="submit" busy={busy} disabled={offline}>
@@ -186,14 +206,21 @@ function AddKeyForm(p: { onClose(): void; onChanged(): void }) {
  */
 export function AddKeyDialog(p: { open: boolean; onClose(): void; onChanged(): void }) {
   const { t } = useTranslation();
+  // While a value is in flight the dialog stays: closing would only hide the outcome.
+  const inFlight = useRef(false);
+  const setInFlight = useCallback((b: boolean) => {
+    inFlight.current = b;
+  }, []);
   return (
     <Dialog
       open={p.open}
       title={t('keys.add.title')}
       closeLabel={t('keys.add.close')}
-      onClose={p.onClose}
+      onClose={() => {
+        if (!inFlight.current) p.onClose();
+      }}
     >
-      <AddKeyForm onClose={p.onClose} onChanged={p.onChanged} />
+      <AddKeyForm onClose={p.onClose} onChanged={p.onChanged} onBusy={setInFlight} />
     </Dialog>
   );
 }

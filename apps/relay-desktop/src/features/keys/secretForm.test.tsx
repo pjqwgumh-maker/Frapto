@@ -3,7 +3,8 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NetworkError } from '@frapto/api-client';
-import { toAssistantSafeKey, useSecretSubmit } from './secretForm';
+import { StrictMode } from 'react';
+import { useSecretSubmit } from './secretForm';
 import { apiError, everywhere, mkKey, problem, renderKeys, SECRET } from './testkit';
 
 let last: Awaited<ReturnType<ReturnType<typeof useSecretSubmit>['submit']>> | undefined;
@@ -12,7 +13,7 @@ function Probe({ replace }: { replace?: boolean }) {
   const s = useSecretSubmit();
   return (
     <div>
-      <input aria-label="value" ref={s.inputRef} type="password" autoComplete="off" />
+      <input aria-label="value" ref={s.inputRef} type="password" />
       <button
         onClick={async () => {
           last = await s.submit({ name: 'groq', ...(replace ? { replace } : {}) });
@@ -106,13 +107,6 @@ describe('useSecretSubmit', () => {
     for (const s of spyed) expect(JSON.stringify(s.mock.calls)).not.toContain(SECRET);
   });
 
-  it('input is type=password with autocomplete=off', () => {
-    renderKeys(<Probe />);
-    const el = screen.getByLabelText('value');
-    expect(el).toHaveAttribute('type', 'password');
-    expect(el).toHaveAttribute('autocomplete', 'off');
-  });
-
   it('clear() empties the field', async () => {
     renderKeys(<Probe />);
     const u = userEvent.setup();
@@ -129,17 +123,68 @@ describe('useSecretSubmit', () => {
     h.unmount();
     expect(el.value).toBe('');
   });
-});
 
-describe('toAssistantSafeKey', () => {
-  it('drops masked and ref and keeps a lamp state', () => {
-    const safe = toAssistantSafeKey(mkKey('groq', { masked: '…abcd' }));
-    expect(Object.keys(safe).sort()).toEqual(
-      ['disabled', 'id', 'name', 'orphan', 'scheme', 'state'].sort(),
+  it('has taken the text off the field while createKey is still pending', async () => {
+    let release: (k: ReturnType<typeof mkKey>) => void = () => undefined;
+    const createKey = vi.fn(() => new Promise<ReturnType<typeof mkKey>>((r) => (release = r)));
+    const h = renderKeys(<Probe />, { client: { createKey } });
+    await typeAndGo();
+    await waitFor(() => expect(createKey).toHaveBeenCalled());
+    expect(screen.getByLabelText('value')).toHaveValue('');
+    expect(everywhere(h.qc)).not.toContain(SECRET);
+    release(mkKey('groq'));
+    await waitFor(() => expect(last?.ok).toBe(true));
+  });
+
+  it('leaves nothing behind when the component goes away mid-request', async () => {
+    let release: (k: ReturnType<typeof mkKey>) => void = () => undefined;
+    const createKey = vi.fn(() => new Promise<ReturnType<typeof mkKey>>((r) => (release = r)));
+    const h = renderKeys(<Probe />, { client: { createKey } });
+    const el = screen.getByLabelText('value') as HTMLInputElement;
+    await typeAndGo();
+    await waitFor(() => expect(createKey).toHaveBeenCalled());
+    h.unmount();
+    expect(el.value).toBe('');
+    release(mkKey('groq'));
+    await waitFor(() => expect(last?.ok).toBe(true));
+    expect(el.value).toBe('');
+    expect(document.body.innerHTML).not.toContain(SECRET);
+  });
+
+  it('works under StrictMode (effects run twice) and still wipes', async () => {
+    const h = renderKeys(
+      <StrictMode>
+        <Probe />
+      </StrictMode>,
     );
-    expect(JSON.stringify(safe)).not.toContain('abcd');
-    expect(safe.state).toBe('ok');
-    expect(toAssistantSafeKey(mkKey('a', { disabled: true })).state).toBe('disabled');
-    expect(toAssistantSafeKey(mkKey('b', { available: false })).state).toBe('invalid');
+    await typeAndGo();
+    await waitFor(() => expect(last?.ok).toBe(true));
+    expect(screen.getByLabelText('value')).toHaveValue('');
+    expect(h.client.createKey).toHaveBeenCalledTimes(1);
+    expect(everywhere(h.qc)).not.toContain(SECRET);
+  });
+
+  it.each([
+    ['422', () => problem('value', 'too short')],
+    ['network failure', () => new NetworkError('network error')],
+    ['unexpected throw', () => new Error(`boom ${SECRET}`)],
+  ])('does not log the value on a %s', async (_n, mk) => {
+    renderKeys(<Probe />, { client: { createKey: vi.fn(async () => Promise.reject(mk())) } });
+    await typeAndGo();
+    await waitFor(() => expect(last?.ok).toBe(false));
+    for (const s of spyed) expect(JSON.stringify(s.mock.calls)).not.toContain(SECRET);
+  });
+
+  it('clears the field even when createKey throws before returning a promise', async () => {
+    renderKeys(<Probe />, {
+      client: {
+        createKey: vi.fn(() => {
+          throw new Error(`sync ${SECRET}`);
+        }),
+      },
+    });
+    await typeAndGo();
+    await waitFor(() => expect(last?.ok).toBe(false));
+    expect(screen.getByLabelText('value')).toHaveValue('');
   });
 });

@@ -42,7 +42,11 @@ describe('AddKeyDialog', () => {
     await open();
     const v = screen.getByLabelText('Key value');
     expect(v).toHaveAttribute('type', 'password');
-    expect(v).toHaveAttribute('autocomplete', 'off');
+    expect(v).toHaveAttribute('autocomplete', 'new-password');
+    expect(v).toHaveAttribute('data-1p-ignore');
+    expect(v).toHaveAttribute('data-lpignore', 'true');
+    expect(v).toHaveAttribute('data-form-type', 'other');
+    expect(screen.getByLabelText('Name')).toHaveAttribute('autocomplete', 'off');
     expect(v).toHaveAttribute('spellcheck', 'false');
     expect(screen.queryByRole('button', { name: /show|reveal/i })).toBeNull();
   });
@@ -166,15 +170,102 @@ describe('AddKeyDialog', () => {
     expect(screen.getByLabelText('Key value')).toHaveValue('');
   });
 
-  it('names a lost connection without any input text', async () => {
-    const h = renderKeys(<Host />, {
+  it('treats a lost connection as outcome unknown: refreshes and never says nothing was saved', async () => {
+    const onChanged = vi.fn();
+    const h = renderKeys(<Host onChanged={onChanged} />, {
       client: { createKey: vi.fn(async () => Promise.reject(new NetworkError('network error'))) },
     });
     const u = await open();
     await fill(u);
     await u.click(submit());
     expect(await screen.findByText('Relay did not answer')).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalled();
+    expect(document.body.textContent).not.toMatch(/nothing was saved/i);
+    expect(document.body.textContent).toMatch(/may have been saved/i);
+    expect(screen.getByLabelText('Key value')).toHaveValue('');
     expect(everywhere(h.qc)).not.toContain(SECRET);
+  });
+
+  it('binds replace to the name the server refused: editing the name drops it', async () => {
+    const createKey = vi
+      .fn()
+      .mockRejectedValueOnce(apiError(409, 'already_exists'))
+      .mockResolvedValueOnce(mkKey('groq-other'));
+    renderKeys(<Host />, { client: { createKey } });
+    const u = await open();
+    await fill(u, 'groq-main');
+    await u.click(submit());
+    await screen.findByText('A key named groq-main already exists');
+    expect(screen.getByRole('button', { name: 'Replace key and check connection' })).toBeVisible();
+    await u.type(screen.getByLabelText('Name'), '2');
+    expect(screen.queryByText(/already exists/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save key and check connection' })).toBeVisible();
+    await u.type(screen.getByLabelText('Key value'), SECRET);
+    await u.click(submit());
+    await waitFor(() => expect(createKey).toHaveBeenCalledTimes(2));
+    expect(createKey.mock.calls[1]?.[0]).toEqual({ name: 'groq-main2', value: SECRET });
+    expect('replace' in (createKey.mock.calls[1]?.[0] as object)).toBe(false);
+  });
+
+  it('keeps replace when the name is changed back to the refused one', async () => {
+    const createKey = vi
+      .fn()
+      .mockRejectedValueOnce(apiError(409, 'already_exists'))
+      .mockResolvedValueOnce(mkKey('ab'));
+    renderKeys(<Host />, { client: { createKey } });
+    const u = await open();
+    await fill(u, 'ab');
+    await u.click(submit());
+    await screen.findByText('A key named ab already exists');
+    await u.type(screen.getByLabelText('Name'), 'c');
+    await u.type(screen.getByLabelText('Name'), '{Backspace}');
+    expect(await screen.findByText('A key named ab already exists')).toBeInTheDocument();
+  });
+
+  it('shows the real 400 invalid_request shape (message only) as type and message', async () => {
+    const h = renderKeys(<Host />, {
+      client: {
+        createKey: vi.fn(async () =>
+          Promise.reject(apiError(400, 'invalid_request', 'the request body is not valid JSON')),
+        ),
+      },
+    });
+    const u = await open();
+    await fill(u);
+    await u.click(submit());
+    const alert = await screen.findByRole('alert');
+    expect(within(alert).getByText('invalid_request')).toBeInTheDocument();
+    expect(within(alert).getByText(/not valid JSON/)).toBeInTheDocument();
+    expect(everywhere(h.qc)).not.toContain(SECRET);
+  });
+
+  it('moves focus to Done when the form gives way to the saved view', async () => {
+    renderKeys(<Host />);
+    const u = await open();
+    await fill(u);
+    await u.click(submit());
+    await screen.findByText('Saved as groq-main');
+    expect(screen.getByRole('button', { name: 'Done' })).toHaveFocus();
+  });
+
+  it('cannot be closed while the value is in flight, and wipes it on the way', async () => {
+    let release: (k: ReturnType<typeof mkKey>) => void = () => undefined;
+    const createKey = vi.fn(() => new Promise<ReturnType<typeof mkKey>>((r) => (release = r)));
+    const h = renderKeys(<Host />, { client: { createKey } });
+    const u = await open();
+    await fill(u);
+    await u.click(submit());
+    await waitFor(() => expect(createKey).toHaveBeenCalled());
+    expect(screen.getByLabelText('Key value')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await u.click(screen.getByRole('button', { name: 'Close' }));
+    await u.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    release(mkKey('groq-main'));
+    await screen.findByText('Saved as groq-main');
+    expect(everywhere(h.qc)).not.toContain(SECRET);
+    await u.click(screen.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('shows type and message of an unexpected API error, not the value', async () => {

@@ -254,6 +254,9 @@ describe('assistant-safe key', () => {
     };
     const safe = toAssistantSafeKey(k);
     expect('masked' in safe).toBe(false);
+    expect('ref' in safe).toBe(false);
+    expect(JSON.stringify(safe)).not.toContain('keychain:k');
+    expectTypeOf(safe).not.toHaveProperty('ref');
     expect(JSON.stringify(safe)).not.toContain('1234');
     expectTypeOf(safe).not.toHaveProperty('masked');
   });

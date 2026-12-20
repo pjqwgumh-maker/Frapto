@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { AdminApiError, type Schemas } from '@frapto/api-client';
 import { Banner, Button, Dialog, EmptyState, Mono } from '@frapto/ui';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useConnection, useIsStale } from '../../app/connection/useConnectionState';
 import { AddKeyDialog } from './AddKeyDialog';
@@ -16,7 +16,7 @@ type RowError = { type: string; message: string };
 function describe(e: unknown): RowError {
   return e instanceof AdminApiError
     ? { type: e.type, message: e.message }
-    : { type: 'network_error', message: '' };
+    : { type: 'network_error', message: '' }; // shown as a fixed sentence, never as raw text
 }
 
 /**
@@ -35,6 +35,9 @@ export function KeysScreen() {
   const [probes, setProbes] = useState<Record<string, ProbeState>>({});
   const [errors, setErrors] = useState<Record<string, RowError | undefined>>({});
   const [deleting, setDeleting] = useState<Key | null>(null);
+  // Kept after the dialog closes so its title does not go blank during the fade-out.
+  const [lastDeleted, setLastDeleted] = useState('');
+  const head = useRef<HTMLParagraphElement>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<AdminApiError | null>(null);
 
@@ -78,6 +81,8 @@ export function KeysScreen() {
     try {
       await client.deleteKey(k.id);
       setDeleting(null);
+      // The row (and the button that opened the dialog) is gone: land on the list's intro.
+      head.current?.focus();
       setProbes((s) => Object.fromEntries(Object.entries(s).filter(([id]) => id !== k.id)));
       await refresh();
     } catch (e) {
@@ -92,7 +97,9 @@ export function KeysScreen() {
   return (
     <div className="keys" data-testid="keys-screen">
       <header className="keys-head">
-        <p className="keys-head__intro">{t('keys.intro')}</p>
+        <p className="keys-head__intro" ref={head} tabIndex={-1}>
+          {t('keys.intro')}
+        </p>
         {list && list.length > 0 && (
           <Button variant="primary" disabled={frozen} onClick={() => setAdding(true)}>
             {t('keys.add')}
@@ -137,6 +144,7 @@ export function KeysScreen() {
               onToggle={() => void toggle(k)}
               onDelete={() => {
                 setDeleteError(null);
+                setLastDeleted(k.name);
                 setDeleting(k);
               }}
             />
@@ -146,13 +154,20 @@ export function KeysScreen() {
 
       <AddKeyDialog
         open={adding}
-        onClose={() => setAdding(false)}
+        onClose={() => {
+          setAdding(false);
+          // From the empty state the opener unmounts once a key is saved: focus would fall to <body>.
+          queueMicrotask(() => {
+            if (document.activeElement === document.body || !document.activeElement)
+              head.current?.focus();
+          });
+        }}
         onChanged={() => void refresh()}
       />
 
       <Dialog
         open={deleting !== null}
-        title={t('keys.delete.title', { name: deleting?.name ?? '' })}
+        title={t('keys.delete.title', { name: deleting?.name ?? lastDeleted })}
         closeLabel={t('keys.add.close')}
         onClose={() => setDeleting(null)}
       >
@@ -190,7 +205,7 @@ function DeleteError({ e }: { e: AdminApiError }) {
   }
   return (
     <Banner tone="error" title={t('keys.row.failed')}>
-      <Mono>{e.type}</Mono> {e.message}
+      <Mono>{e.type}</Mono> {e.message || t('keys.row.noAnswer')}
     </Banner>
   );
 }

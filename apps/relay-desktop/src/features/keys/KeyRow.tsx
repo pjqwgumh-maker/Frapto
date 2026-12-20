@@ -119,7 +119,8 @@ export function KeyRow(p: KeyRowProps) {
           {p.probe && <ProbeLine probe={p.probe} />}
           {p.error && (
             <p className="keys-row__error" role="alert">
-              <strong>{t('keys.row.failed')}</strong> <Mono>{p.error.type}</Mono> {p.error.message}
+              <strong>{t('keys.row.failed')}</strong> <Mono>{p.error.type}</Mono>{' '}
+              {p.error.message || t('keys.row.noAnswer')}
             </p>
           )}
         </div>

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { AdminApiError, NetworkError, type Schemas } from '@frapto/api-client';
-import type { LampState } from '@frapto/ui';
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { useConnection } from '../../app/connection/useConnectionState';
-import { keyLamp } from './keyState';
 
 export type SecretResult =
   { ok: true; key: Schemas['Key'] } | { ok: false; error: AdminApiError | NetworkError };
@@ -15,7 +13,8 @@ export const VALUE_REQUIRED = 'value_required';
  * The only door a key's value goes through. The input is uncontrolled, so React
  * never holds the text: it lives in the DOM field until `submit` reads it, is
  * wiped from the field as soon as the request has been handed over, and the local
- * variable is dropped when the request ends. There is no useMutation here on
+ * variable is released when the request ends (the string itself stays in JS memory until
+ * it is collected; the guarantee here is the DOM, the React state and the caches). There is no useMutation here on
  * purpose: its `variables` would keep the value in the mutation cache.
  */
 export function useSecretSubmit(): {
@@ -76,21 +75,4 @@ export function useSecretSubmit(): {
   );
 
   return { inputRef, submit, clear };
-}
-
-/** A key as an AI assistant may see it: the lamp, never `masked` or `ref`. (Phase 2b) */
-export type AssistantSafeKey = Pick<
-  Schemas['Key'],
-  'id' | 'name' | 'scheme' | 'disabled' | 'orphan'
-> & { state: LampState };
-
-export function toAssistantSafeKey(k: Schemas['Key']): AssistantSafeKey {
-  return {
-    id: k.id,
-    name: k.name,
-    scheme: k.scheme,
-    disabled: k.disabled,
-    orphan: k.orphan,
-    state: keyLamp(k),
-  };
 }
