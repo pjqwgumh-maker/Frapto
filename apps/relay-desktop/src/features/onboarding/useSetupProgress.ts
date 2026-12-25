@@ -4,6 +4,7 @@ import { useKeys } from '../keys/useKeys';
 import { useProviders } from '../providers/useProviders';
 import { useRouteList } from '../routes/useRoutes';
 import { setupProgress } from './steps';
+import { useSetupState } from './setupStore';
 
 /**
  * Setup progress from four ordinary reads. They are the same queries the other screens
@@ -14,12 +15,16 @@ export function useSetupProgress() {
   const providers = useProviders();
   const routes = useRouteList();
   const logs = useRecentLogs(1);
+  const [setup, setSetup] = useSetupState();
   const all = [keys, providers, routes, logs];
   return {
     loading: all.some((q) => q.isPending),
     failed: all.some((q) => q.isError && q.data === undefined),
     retry: () => all.forEach((q) => void (q.isError ? q.refetch() : undefined)),
+    skipped: setup.keySkipped && (keys.data?.keys.length ?? 0) === 0,
+    skipKey: () => setSetup({ keySkipped: true }),
     progress: setupProgress({
+      keySkipped: setup.keySkipped,
       keys: keys.data?.keys ?? [],
       providers: providers.data?.providers ?? [],
       routes: routes.data?.routes ?? [],

@@ -7,6 +7,7 @@ import { createHashRouter, RouterProvider } from 'react-router-dom';
 import { ConnectionProvider } from './app/connection/ConnectionProvider';
 import { useConnection } from './app/connection/useConnectionState';
 import { EventsProvider } from './app/events/EventsProvider';
+import { SetupStoreProvider } from './features/onboarding/setupStore';
 import { ConfigStoreProvider } from './features/config/configStore';
 import { EditorStoreProvider } from './features/routes/editorStore';
 import { createQueryClient } from './app/queries/queryClient';
@@ -51,7 +52,9 @@ export function App({ queryClient }: { queryClient?: QueryClient }) {
         <EventsProvider>
           <EditorStoreProvider>
             <ConfigStoreProvider>
-              <RouterProvider router={router} />
+              <SetupStoreProvider>
+                <RouterProvider router={router} />
+              </SetupStoreProvider>
             </ConfigStoreProvider>
           </EditorStoreProvider>
         </EventsProvider>

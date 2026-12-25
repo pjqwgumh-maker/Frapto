@@ -46,10 +46,10 @@ describe('TestChatScreen', () => {
     await userEvent.setup().type(box, 'ping');
     await userEvent.setup().click(send());
     expect(await screen.findByText('Pong from gemini.')).toBeInTheDocument();
-    expect(h.client['chat']).toHaveBeenCalledWith({
-      model: 'main',
-      messages: [{ role: 'user', content: 'ping' }],
-    });
+    expect(h.client['chat']).toHaveBeenCalledWith(
+      { model: 'main', messages: [{ role: 'user', content: 'ping' }] },
+      { signal: expect.any(AbortSignal) },
+    );
     const outcome = screen.getByRole('region', { name: 'Result' });
     expect(
       within(outcome).getByText('gemini/flash', { selector: '.test-outcome__target' }),
@@ -118,8 +118,118 @@ describe('TestChatScreen', () => {
     expect(await screen.findByText('No target answered')).toBeInTheDocument();
     expect(screen.getByText('Key rejected')).toBeInTheDocument();
     expect(screen.getByText('Quota used up')).toBeInTheDocument();
-    expect(screen.getByText(/Fix the first failure/)).toBeInTheDocument();
+    expect(screen.getByText(/Check the value of the key/)).toBeInTheDocument();
     expect(screen.queryByText('Pong.')).toBeNull();
+  });
+
+  it('the hint follows the first failed attempt: a used-up quota says wait or add a key', async () => {
+    renderApp(<TestChatScreen />, {
+      routes,
+      chat: {
+        status: 503,
+        requestId: 'req_9',
+        body: { error: { type: 'all_targets_failed', message: 'x' } },
+      },
+      logById: log('req_9', {
+        status: 503,
+        class: 'all_targets_failed',
+        target: '',
+        attempts: [
+          { seq: 1, target: 'a/1', key_name: 'k', duration_ms: 4, class: 'quota_exhausted' },
+        ],
+      }),
+    });
+    await screen.findByLabelText('Route');
+    await userEvent.setup().click(send());
+    expect(await screen.findByText(/hit a rate or quota limit/)).toBeInTheDocument();
+    expect(screen.queryByText(/Check the value of the key/)).toBeNull();
+  });
+
+  it("marks the relay text as the relay's own words and localizes its type", async () => {
+    renderApp(<TestChatScreen />, {
+      routes,
+      chat: {
+        status: 503,
+        requestId: '',
+        body: { error: { type: 'all_targets_failed', message: 'every target failed' } },
+      },
+    });
+    await screen.findByLabelText('Route');
+    await userEvent.setup().click(send());
+    const text = await screen.findByText('every target failed');
+    expect(text).toHaveAttribute('data-server-text');
+    expect(screen.getByText('Message from the relay')).toBeInTheDocument();
+    expect(screen.getByText('all_targets_failed')).toBeInTheDocument();
+  });
+
+  it('a 401 reads as a token problem, not a bad route name', async () => {
+    renderApp(<TestChatScreen />, { routes, chat: apiError(401, 'unauthorized') });
+    await screen.findByLabelText('Route');
+    await userEvent.setup().click(send());
+    expect(await screen.findByText('Relay did not accept the token')).toBeInTheDocument();
+    expect(screen.queryByText('The relay refused the request')).toBeNull();
+    expect(
+      within(screen.getByRole('region', { name: 'Result' })).queryByText(/route name/),
+    ).toBeNull();
+  });
+
+  it('passes an abort signal, and aborts it when the screen goes away mid-flight', async () => {
+    let signal: AbortSignal | undefined;
+    const h = renderApp(<TestChatScreen />, { routes });
+    h.client['chat']?.mockImplementation(
+      (_r: unknown, o?: { signal?: AbortSignal }) =>
+        new Promise((_res, rej) => {
+          signal = o?.signal;
+          o?.signal?.addEventListener('abort', () => rej(new NetworkError('aborted')));
+        }),
+    );
+    await screen.findByLabelText('Route');
+    await userEvent.setup().click(send());
+    await waitFor(() => expect(signal).toBeDefined());
+    expect(signal?.aborted).toBe(false);
+    h.unmount();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('stops reading the attempt record when the screen goes away', async () => {
+    const h = renderApp(<TestChatScreen />, { routes, logById: apiError(404, 'not_found') });
+    await screen.findByLabelText('Route');
+    await userEvent.setup().click(send());
+    await screen.findByText('Pong.');
+    const calls = h.client['getLog']?.mock.calls.length ?? 0;
+    h.unmount();
+    await new Promise((r) => setTimeout(r, 500));
+    expect(h.client['getLog']?.mock.calls.length).toBe(calls);
+  });
+
+  it('says a direct answer from the record, and "not verified" when the record cannot be read', async () => {
+    renderApp(<TestChatScreen />, { routes });
+    await screen.findByLabelText('Route');
+    await userEvent.setup().click(send());
+    expect(await screen.findByText('The first target answered.')).toBeInTheDocument();
+  });
+
+  it('a fallback seen only in the record is still reported', async () => {
+    renderApp(<TestChatScreen />, {
+      routes,
+      logById: log('req_1', {
+        attempts: [
+          { seq: 1, target: 'a/1', key_name: 'k', duration_ms: 4, class: 'timeout' },
+          { seq: 2, target: 'b/2', key_name: 'k2', duration_ms: 40 },
+        ],
+      }),
+    });
+    await screen.findByLabelText('Route');
+    await userEvent.setup().click(send());
+    expect(await screen.findByText(/because: Timed out/)).toBeInTheDocument();
+  });
+
+  it('does not claim a direct answer when the record is unreadable', async () => {
+    renderApp(<TestChatScreen />, { routes, logById: apiError(404, 'not_found') });
+    await screen.findByLabelText('Route');
+    await userEvent.setup().click(send());
+    expect(await screen.findByText(/not verified/i)).toBeInTheDocument();
+    expect(screen.queryByText('The first target answered.')).toBeNull();
   });
 
   it('504 and a lost connection both say the outcome is unknown', async () => {

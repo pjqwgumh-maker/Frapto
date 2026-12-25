@@ -33,7 +33,7 @@ export function FirstRun() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const stale = useIsStale();
-  const { loading, failed, retry, progress } = useSetupProgress();
+  const { loading, failed, retry, progress, skipped, skipKey } = useSetupProgress();
   const refreshKeys = useRefreshKeys();
   const refreshProviders = useRefreshProviders();
   const [view, setView] = useState<View>('steps');
@@ -108,7 +108,12 @@ export function FirstRun() {
                 <p className="setup-text">{t(`onboarding.${s}.body`)}</p>
               </div>
               <div className="setup-side">
-                {state === 'done' && <Lamp state="ok" label={t('onboarding.state.done')} />}
+                {state === 'done' &&
+                  (s === 'key' && skipped ? (
+                    <Lamp state="disabled" label={t('onboarding.state.skipped')} />
+                  ) : (
+                    <Lamp state="ok" label={t('onboarding.state.done')} />
+                  ))}
                 {state === 'waiting' && (
                   <Lamp state="unknown" label={t('onboarding.state.waiting')} />
                 )}
@@ -121,6 +126,11 @@ export function FirstRun() {
                     <Button variant="primary" disabled={stale && s !== 'test'} onClick={act[s]}>
                       {t(ACTION[s])}
                     </Button>
+                    {s === 'key' && (
+                      <Button variant="secondary" onClick={skipKey}>
+                        {t('onboarding.key.skip')}
+                      </Button>
+                    )}
                   </>
                 )}
               </div>

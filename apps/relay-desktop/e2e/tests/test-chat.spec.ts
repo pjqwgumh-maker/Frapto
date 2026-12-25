@@ -154,3 +154,42 @@ test('shots: first run at 0, 1, 2 and 3 steps done', async ({ page }) => {
     }
   }
 });
+
+/** WCAG relative luminance of a computed `rgb(...)` or `color(srgb ...)` colour. */
+function luminance(css: string): number {
+  const unit = css.startsWith('color(') ? 1 : 255;
+  const [r, g, b] = (css.match(/\d+(\.\d+)?/g) ?? ['0', '0', '0']).slice(0, 3).map((v) => {
+    const c = Number(v) / unit;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (r as number) + 0.7152 * (g as number) + 0.0722 * (b as number);
+}
+
+test('the primary Send button keeps 4.5:1 in every theme, idle and under the pointer', async ({
+  page,
+}) => {
+  for (const [theme, lang] of [
+    ['light', 'en'],
+    ['dark', 'ja'],
+    ['dark', 'en'],
+    ['light', 'ja'],
+  ] as const) {
+    await openTest(page, { theme, lang }, base);
+    const button = page.getByRole('button', { name: send(lang) });
+    for (const hover of [false, true]) {
+      if (hover) await button.hover();
+      else await page.mouse.move(0, 0);
+      const colours = await button.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return { fg: s.color, bg: s.backgroundColor, opacity: s.opacity };
+      });
+      const [a, b] = [luminance(colours.fg), luminance(colours.bg)].sort((x, y) => y - x);
+      const ratio = ((a as number) + 0.05) / ((b as number) + 0.05);
+      expect(colours.opacity).toBe('1');
+      expect(
+        ratio,
+        `${theme}-${lang} hover=${hover}: ${colours.fg} on ${colours.bg}`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});

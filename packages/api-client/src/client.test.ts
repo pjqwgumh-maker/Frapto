@@ -221,6 +221,15 @@ describe('chat', () => {
     expect(calls[0]!.url).toBe(`${BASE}/v1/chat/completions`);
   });
 
+  it('chat passes an abort signal: an aborted call throws NetworkError', async () => {
+    const ctl = new AbortController();
+    const { client } = mk([json(200, { choices: [] })]);
+    ctl.abort();
+    await expect(
+      client.chat({ model: 'main', messages: [] }, { signal: ctl.signal }),
+    ).rejects.toMatchObject({ name: 'NetworkError' });
+  });
+
   it('returns a non-2xx chat answer with its request id', async () => {
     const { client } = mk([
       json(503, { error: { message: 'all down' } }, { 'X-Frapto-Request-Id': 'req_2' }),

@@ -8,17 +8,19 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useConnection, useIsStale } from '../../app/connection/useConnectionState';
 import { qk } from '../../app/queries/keys';
 import { AttemptTrace } from '../logs/AttemptTrace';
-import { classLabel } from '../logs/classLabel';
+import { classLabel, isKnownClass } from '../logs/classLabel';
+import { sortedAttempts } from '../logs/logFilters';
 import { useRouteList } from '../routes/useRoutes';
 import { useTestChat, type TestResult } from './useTestChat';
 import './test.css';
 
-type Kind = 'served' | 'failed' | 'refused' | 'unknown';
+type Kind = 'served' | 'failed' | 'refused' | 'unknown' | 'auth';
 
 function kindOf(
   r: TestResult | null,
   error: AdminApiError | NetworkError | undefined,
 ): Kind | null {
+  if (error instanceof AdminApiError && error.status === 401) return 'auth';
   if (error) return error instanceof AdminApiError && error.status !== 504 ? 'refused' : 'unknown';
   if (!r) return null;
   if (r.status === 504) return 'unknown';
@@ -31,7 +33,31 @@ const lampFor: Record<Kind, LampState> = {
   failed: 'invalid',
   refused: 'invalid',
   unknown: 'unknown',
+  auth: 'invalid',
 };
+
+/** What to do next, from the first attempt that failed (the one to fix first). */
+function hintKey(result: TestResult | null): string {
+  if (!result || result.logState !== 'ready' || !result.log) return 'generic';
+  const first = sortedAttempts({ attempts: result.log.attempts }).find((a) => a.class);
+  if (!first) return result.log.attempts.length === 0 ? 'none' : 'generic';
+  switch (first.class) {
+    case 'auth':
+      return 'auth';
+    case 'rate_limited':
+    case 'quota_exhausted':
+      return 'limit';
+    case 'timeout':
+    case 'server':
+      return 'provider';
+    case 'model_not_found':
+    case 'bad_request':
+    case 'context_length':
+      return 'model';
+    default:
+      return 'generic';
+  }
+}
 
 function useDefaultChat() {
   const { client } = useConnection();
@@ -177,21 +203,7 @@ export function TestChatScreen() {
 
         {kind === 'served' && result && (
           <>
-            <p className="test-outcome__line">
-              {result.target ? (
-                <>
-                  {t('test.served.by')}{' '}
-                  <Mono className="test-outcome__target">{result.target}</Mono>
-                </>
-              ) : (
-                t('test.served.noTarget')
-              )}
-            </p>
-            <p className="test-outcome__line">
-              {result.fallbackReason
-                ? t('test.served.fallback', { reason: classLabel(t, result.fallbackReason) })
-                : t('test.served.direct')}
-            </p>
+            <ServedLine result={result} />
             <h3 className="test-sub">{t('test.reply')}</h3>
             {result.content ? (
               <p className="test-reply">{result.content}</p>
@@ -206,14 +218,14 @@ export function TestChatScreen() {
             <p className="test-outcome__line">
               {kind === 'failed' ? t('test.failed.body') : t('test.refused.hint')}
             </p>
-            {failedWith && (
-              <p className="test-outcome__line">
-                <Mono>{failedWith.type}</Mono> {failedWith.message}
-              </p>
+            {failedWith && <ServerText type={failedWith.type} message={failedWith.message} />}
+            {kind === 'failed' && (
+              <p className="test-hint">{t(`test.hint.${hintKey(result ?? null)}`)}</p>
             )}
-            {kind === 'failed' && <p className="test-hint">{t('test.failed.hint')}</p>}
           </>
         )}
+
+        {kind === 'auth' && <p className="test-outcome__line">{t('test.auth.hint')}</p>}
 
         {kind === 'unknown' && (
           <>
@@ -250,5 +262,61 @@ export function TestChatScreen() {
         )}
       </section>
     </div>
+  );
+}
+
+/**
+ * What the relay itself said. The type is shown in words when it is a known one; the relay's
+ * own sentence stays as it came (it may be English) and is marked as such.
+ */
+function ServerText({ type, message }: { type: string; message: string }) {
+  const { t } = useTranslation();
+  return (
+    <div className="test-server">
+      <p className="test-outcome__line">
+        {isKnownClass(type) && <strong>{classLabel(t, type)} </strong>}
+        <Mono>{type}</Mono>
+      </p>
+      {message && (
+        <p className="test-outcome__line">
+          <span className="test-server__label">{t('test.server')}</span>{' '}
+          <span data-server-text translate="no">
+            {message}
+          </span>
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Which target answered, and whether it was the first: read from the record, not guessed. */
+function ServedLine({ result }: { result: TestResult }) {
+  const { t } = useTranslation();
+  const target = result.target ?? result.log?.target;
+  const attempts = result.log ? sortedAttempts({ attempts: result.log.attempts }) : [];
+  const reason =
+    result.fallbackReason ??
+    (attempts.length > 1 ? attempts.find((a) => a.class)?.class : undefined);
+  return (
+    <>
+      <p className="test-outcome__line">
+        {target ? (
+          <>
+            {t('test.served.by')} <Mono className="test-outcome__target">{target}</Mono>
+          </>
+        ) : (
+          t('test.served.noTarget')
+        )}
+      </p>
+      {reason ? (
+        <p className="test-outcome__line">
+          {t('test.served.fallback', { reason: classLabel(t, reason) })}
+        </p>
+      ) : result.logState === 'ready' ? (
+        <p className="test-outcome__line">{t('test.served.direct')}</p>
+      ) : result.logState === 'loading' ? null : (
+        <p className="test-outcome__line">{t('test.served.unverified')}</p>
+      )}
+    </>
   );
 }

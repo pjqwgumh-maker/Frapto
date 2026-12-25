@@ -115,7 +115,10 @@ export interface AdminClient {
    * (not thrown) so the test screen can show a failed attempt and its
    * request id; a network failure still throws NetworkError.
    */
-  chat(req: { model: string; messages: { role: string; content: string }[] }): Promise<ChatResult>;
+  chat(
+    req: { model: string; messages: { role: string; content: string }[] },
+    o?: CallOptions,
+  ): Promise<ChatResult>;
 }
 
 export function createAdminClient(
@@ -288,10 +291,11 @@ export function createAdminClient(
       ),
     getLog: (id, o) => get(`${A}/logs/${enc(id)}`, undefined, o),
 
-    async chat(req) {
+    async chat(req, o) {
       const r = await http.request<unknown>('POST', '/v1/chat/completions', {
         body: req,
         anyStatus: true,
+        ...sig(o),
       });
       const out: ChatResult = {
         body: r.data,

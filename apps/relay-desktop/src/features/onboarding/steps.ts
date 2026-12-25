@@ -7,16 +7,20 @@ export const STEPS: readonly SetupStep[] = ['key', 'provider', 'route', 'test'];
 /**
  * Where first-run setup stands, read off the server's state. Nothing is stored in the
  * browser: a step is done when the thing it makes exists. `current` is the first step
- * not done, in order.
+ * not done, in order. A key is not required: providers for local models or the fake
+ * provider have none, and a hand-added provider may use no key, so the key step also
+ * counts as done once a provider exists, or when the user skipped it on purpose.
  */
 export function setupProgress(args: {
   keys: readonly Schemas['Key'][];
   providers: readonly Schemas['ProviderView'][];
   routes: readonly Schemas['Route'][];
   logs: readonly Schemas['RequestLog'][];
+  /** The user said the provider needs no key (memory only, never stored). */
+  keySkipped?: boolean;
 }): { current: SetupStep | 'done'; done: SetupStep[] } {
   const has: Record<SetupStep, boolean> = {
-    key: args.keys.length > 0,
+    key: args.keys.length > 0 || args.providers.length > 0 || args.keySkipped === true,
     provider: args.providers.length > 0,
     route: args.routes.length > 0,
     test: args.logs.length > 0,

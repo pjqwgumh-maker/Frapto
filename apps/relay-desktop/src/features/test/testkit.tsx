@@ -18,6 +18,7 @@ import {
   type BusListener,
   type ConnectionApi,
 } from '../../app/connection/useConnectionState';
+import { SetupStoreProvider } from '../onboarding/setupStore';
 import { EventsProvider } from '../../app/events/EventsProvider';
 import { health, log } from '../dashboard/testkit';
 import { mkKey } from '../keys/testkit';
@@ -76,7 +77,8 @@ export interface Seed {
   state?: ConnState;
   chat?: ChatResult | Error;
   logById?: Log | Error;
-  health?: ReturnType<typeof health>;
+  /** 'pending' never answers; an Error makes the read fail. */
+  health?: ReturnType<typeof health> | 'pending' | Error;
 }
 
 export interface Harness {
@@ -115,7 +117,11 @@ export function renderApp(ui: ReactNode, seed: Seed = {}): Harness & ReturnType<
     listRoutes: vi.fn(async () => ({ routes: state.routes, etag: '"r"' })),
     listLogs: vi.fn(async () => ({ requests: state.logs })),
     listModels: vi.fn(async () => ({ models: [] })),
-    healthDeep: vi.fn(async () => seed.health ?? health()),
+    healthDeep: vi.fn(async () => {
+      if (seed.health === 'pending') return new Promise<never>(() => undefined);
+      if (seed.health instanceof Error) throw seed.health;
+      return seed.health ?? health();
+    }),
     getConfig: vi.fn(async () => ({
       config:
         seed.defaultChat === undefined
@@ -158,9 +164,11 @@ export function renderApp(ui: ReactNode, seed: Seed = {}): Harness & ReturnType<
         <MemoryRouter initialEntries={['/']}>
           <Where out={loc} />
           <EventsProvider flushMs={5}>
-            <Routes>
-              <Route path="*" element={ui} />
-            </Routes>
+            <SetupStoreProvider>
+              <Routes>
+                <Route path="*" element={ui} />
+              </Routes>
+            </SetupStoreProvider>
           </EventsProvider>
         </MemoryRouter>
       </ConnectionContext.Provider>

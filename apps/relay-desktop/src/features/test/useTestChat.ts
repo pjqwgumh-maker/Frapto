@@ -29,7 +29,18 @@ export interface TestChat {
 /** The record is written as the request ends; it can lag the reply by a moment. */
 const LOG_TRIES = 3;
 const LOG_GAP_MS = 200;
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Resolves after `ms`, or at once when the signal aborts (the caller then sees `aborted`). */
+const wait = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
 
 function contentOf(body: unknown): string {
   const choices = (body as { choices?: { message?: { content?: unknown } }[] } | null)?.choices;
@@ -56,9 +67,12 @@ export function useTestChat(): TestChat {
   const [error, setError] = useState<AdminApiError | NetworkError | undefined>();
   const turn = useRef(0);
   const inFlight = useRef(false);
+  const abort = useRef<AbortController | null>(null);
   useEffect(
     () => () => {
-      turn.current += 1; // an unmounted screen drops late answers
+      // Leaving the screen cancels the request itself (and the record poll), not just its answer.
+      turn.current += 1;
+      abort.current?.abort();
     },
     [],
   );
@@ -68,11 +82,16 @@ export function useTestChat(): TestChat {
       if (!client || inFlight.current) return;
       inFlight.current = true;
       const mine = ++turn.current;
+      const ctl = new AbortController();
+      abort.current = ctl;
       setBusy(true);
       setError(undefined);
       setResult(null);
       try {
-        const r = await client.chat({ model: route, messages: [{ role: 'user', content: text }] });
+        const r = await client.chat(
+          { model: route, messages: [{ role: 'user', content: text }] },
+          { signal: ctl.signal },
+        );
         if (mine !== turn.current) return;
         const base: TestResult = {
           content: r.status >= 200 && r.status < 300 ? contentOf(r.body) : '',
@@ -92,7 +111,7 @@ export function useTestChat(): TestChat {
         if (base.logState !== 'loading') return;
         for (let i = 0; i < LOG_TRIES; i++) {
           try {
-            const log = await client.getLog(r.requestId);
+            const log = await client.getLog(r.requestId, { signal: ctl.signal });
             if (mine !== turn.current) return;
             setResult((cur) => (cur ? { ...cur, log, logState: 'ready' } : cur));
             return;
@@ -100,7 +119,7 @@ export function useTestChat(): TestChat {
             if (mine !== turn.current) return;
             const retry = e instanceof AdminApiError && e.status === 404 && i < LOG_TRIES - 1;
             if (!retry) break;
-            await wait(LOG_GAP_MS);
+            await wait(LOG_GAP_MS, ctl.signal);
             if (mine !== turn.current) return;
           }
         }

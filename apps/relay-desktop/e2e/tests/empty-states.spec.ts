@@ -2,20 +2,35 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { connect, prepare, ready, shotsDir, type Lang, type Theme } from '../support/app';
 import { healthDeep, mockRelay } from '../support/mockRelay';
 import { firstRunApi } from '../support/testChatData';
 
-/** Every screen that can be empty, with how to tell it has drawn. */
-const screens = [
-  ['dashboard', '/', 'dash'],
-  ['providers', '/#/providers', 'providers'],
-  ['keys', '/#/keys', 'keys'],
-  ['routes', '/#/routes', 'routes'],
-  ['test', '/#/test', 'test'],
-  ['logs', '/#/logs', 'logs'],
-] as const;
+const text: Record<Lang, Record<string, string>> = {
+  en: JSON.parse(
+    readFileSync(fileURLToPath(new URL('../../src/i18n/en.json', import.meta.url)), 'utf8'),
+  ),
+  ja: JSON.parse(
+    readFileSync(fileURLToPath(new URL('../../src/i18n/ja.json', import.meta.url)), 'utf8'),
+  ),
+};
+
+/**
+ * Every screen that can be empty, with the title key of each empty state it must draw.
+ * The check is per screen: the title has to be the one of that screen, so an empty state
+ * drawn by another screen (or by a stale one) cannot satisfy it.
+ */
+const screens: [string, string, string[]][] = [
+  ['dashboard', '/', ['dashboard.requests.empty.title', 'dashboard.keys.empty.title']],
+  ['providers', '/#/providers', ['providers.empty.title']],
+  ['keys', '/#/keys', ['keys.empty.title']],
+  ['routes', '/#/routes', ['routes.empty.title']],
+  ['test', '/#/test', ['test.empty.title']],
+  ['logs', '/#/logs', ['logs.empty.title']],
+];
 
 async function openEmpty(
   page: import('@playwright/test').Page,
@@ -46,17 +61,22 @@ async function openEmpty(
   await connect(page, o.lang);
 }
 
-for (const [name, path, cls] of screens) {
+for (const [name, path, titles] of screens) {
   test(`empty state: ${name} invites a next action`, async ({ page }) => {
     for (const [theme, lang] of [
       ['light', 'en'],
       ['dark', 'ja'],
     ] as const) {
       await openEmpty(page, { theme, lang }, path);
-      const empty = page.locator(`.${cls} .fr-empty, .fr-empty`).first();
-      await empty.waitFor();
-      // The next action: a button or a link inside the empty state.
-      expect(await empty.locator('button, a').count()).toBeGreaterThan(0);
+      for (const key of titles) {
+        const title = text[lang][key] as string;
+        const empty = page.locator('.fr-empty', {
+          has: page.getByRole('heading', { name: title, exact: true }),
+        });
+        await expect(empty).toHaveCount(1);
+        // The next action: a button or a link inside this very empty state.
+        expect(await empty.locator('button, a').count()).toBeGreaterThan(0);
+      }
       await ready(page);
       mkdirSync(shotsDir, { recursive: true });
       await page.screenshot({ path: join(shotsDir, `empty-${name}-${theme}-${lang}.png`) });

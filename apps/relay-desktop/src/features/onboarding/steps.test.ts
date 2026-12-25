@@ -29,10 +29,22 @@ const table: [string, Parameters<typeof setupProgress>[0], SetupStep | 'done', S
     ['key', 'provider', 'route', 'test'],
   ],
   [
-    'hand-edited: provider and route, no key, no log',
+    'hand-edited: provider and route, no key, no log (a keyless provider needs no key)',
     { keys: [], providers: p, routes: r, logs: [] },
-    'key',
-    ['provider', 'route'],
+    'test',
+    ['key', 'provider', 'route'],
+  ],
+  [
+    'a keyless provider alone',
+    { keys: [], providers: p, routes: [], logs: [] },
+    'route',
+    ['key', 'provider'],
+  ],
+  [
+    'key step skipped on purpose',
+    { keys: [], providers: [], routes: [], logs: [], keySkipped: true },
+    'provider',
+    ['key'],
   ],
 ];
 
