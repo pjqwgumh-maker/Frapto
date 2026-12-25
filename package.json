@@ -22,7 +22,7 @@
     "e2e": "pnpm --filter relay-desktop e2e",
     "check:pins": "node scripts/check-pins.mjs",
     "build:cli": "pnpm --filter frapto build",
-    "e2e:cli": "pnpm --filter frapto e2e && pnpm --filter @frapto/relay-client test:real"
+    "e2e:cli": "pnpm --filter frapto e2e && pnpm --filter @frapto/relay-client test:real && pnpm --filter @frapto/relay-testkit test:real"
   },
   "devDependencies": {
     "eslint": "10.17.0",

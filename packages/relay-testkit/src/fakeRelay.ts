@@ -3,7 +3,7 @@
 // A fake Relay for fast unit tests: the same HTTP surface the Frapto CLI uses
 // (health, chat completions with a Bearer token), driven by a script. It
 // copies the real relay's observable behaviour (401 body, SSE framing,
-// X-Frapto-* header names); realRelay.test.ts checks those against the real
+// X-Frapto-* header names); realRelay.real.test.ts checks those against the real
 // binary so the fake cannot drift unnoticed.
 
 import { randomBytes } from 'node:crypto';
