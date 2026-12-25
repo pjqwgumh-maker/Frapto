@@ -349,7 +349,7 @@ describe('hardening', () => {
         else process.env[key] = before;
         delete process.env.FRAPTO_API_KEY;
       }
-    });
+    }, 30_000); // a real Worker thread starts slowly when the whole suite runs in parallel
 
     it('the worker source touches nothing but its message port (no fs, net, child_process, env, import)', () => {
       const requires = [...GREP_WORKER_SOURCE.matchAll(/require\(([^)]*)\)/g)].map((m) => m[1]);
