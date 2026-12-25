@@ -308,3 +308,20 @@ test('a 1 MiB file stays responsive: a key press shows up quickly', async ({ pag
   expect(median).toBeLessThan(120);
   expect(worst).toBeLessThan(400);
 });
+
+test('typing, Enter, Backspace and undo work under the strict CSP', async ({ page }) => {
+  await open(page, { theme: 'light', lang: 'en' });
+  await content(page).click();
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('# abc');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('# def');
+  await page.keyboard.press('Backspace');
+  expect(await docText(page)).toContain('# abc\n# de');
+  await page.keyboard.press('ControlOrMeta+Z');
+  await page.keyboard.press('ControlOrMeta+Z');
+  expect(await docText(page)).not.toContain('# de');
+  expect(await violations(page)).toEqual([]);
+  expect(diagnostics(page, [TOKEN]).consoleProblems).toEqual([]);
+});
