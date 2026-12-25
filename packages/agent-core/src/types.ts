@@ -3,8 +3,10 @@
 // The vocabulary of the agent: tools, permissions, the events a turn emits and the state it works on.
 // Nothing in this file touches the screen, the network or the file system.
 //
-// `Workspace`, `CheckpointHook`, `ChildEnvPolicy`, `PathVerdict` and `SessionSink` are only declared here
-// (the loop needs their shape); Tasks 7, 10, 12 and 13 supply the implementations.
+// `WorkspaceLike`, `CheckpointHook`, `TurnCheckpoint`, `ChildEnvPolicy`, `PathVerdict` and `SessionSink` are only
+// declared here (the loop needs their shape); Tasks 7, 10, 12 and 13 supply the implementations. The names are
+// deliberately not `Workspace` / `Checkpointer`: those are the classes of Tasks 7 and 13, which satisfy these
+// interfaces. `SessionRecord` lives here and only here: Task 12 imports it, it does not declare it again.
 //
 // ---------------------------------------------------------------------------------------------------------
 // THE EVENT CONTRACT (`AgentEvent`) - what Tasks 12-15 (session log, `-p` printer, TUI) and the Phase 3b
@@ -16,24 +18,46 @@
 //                                      concatenate to `assistant_message.text`
 //     retrying?                        the model call broke and is made once more: DISCARD the text streamed
 //                                      since the last `relay_meta` / `turn_started`, it is not in the history
-//     assistant_message?               the whole text of the model call (same text as the deltas)
+//     assistant_message?               the whole text of the model call (same text as the deltas). Present
+//                                      whenever deltas were emitted and kept: when the call was cut short by an
+//                                      abort or an error it comes with `partial: true`, so a consumer can always
+//                                      close its streaming block on it. No text, no message.
 //     ( tool_proposed                  EVERY tool call the model made gets exactly one of these ...
-//       ( approval_requested?          ... only when a person has to decide
+//       ( approval_requested?          ... only when a person has to decide (`canRemember`: offer "always")
 //         approval_resolved? )         ... also for a policy `deny` (decision 'denied', no request before it)
 //       tool_completed )*              ... and exactly one of these, even when the call was never run
 //                                      (unknown tool, bad arguments, denied, rejected, skipped, cancelled)
 //   )*                                 a turn is a loop of model calls
-//   error?                             only for stopReason 'error'; `code` is machine-readable
+//   error?                             `code` is machine-readable (`LOOP_ERROR_CODES`). It comes with
+//                                      stopReason 'error'; the one exception is a session log that breaks
+//                                      while the turn is being closed, which turns the stop into 'error' too
 //   turn_completed                     ALWAYS the last event, exactly once, whatever happened
 //
-// Every string in an event is safe to show and to store: tool summaries and error texts have been through the
-// redactor, deltas / previews / error messages also through the terminal sanitiser. No event ever carries a
-// token or a key (the relay token never enters the loop at all). A consumer that wants to show a command or a
-// diff on an approval screen should still pass it through `createDisplay(...).approval()`, which escapes
-// hidden characters the redactor does not care about.
+// Tool call ids in events and in the history are unique for the whole session: when the model or the backend
+// reuses an id (providers that do not send ids restart at `call_0` in every message), the loop renames the
+// later call BEFORE anything is emitted or stored, so an event, a session record and a tool message always name
+// the same call by the same id. The id the model sent is not kept (the model is only ever shown the new one).
+//
+// Every string in an event is safe to show and to store. Free text (deltas, previews, error messages, `reason`)
+// has been through the terminal sanitiser and the redactor, in that order. The texts of an action (`summary`,
+// `paths`, `command`, `diff`) are for people to judge, so hidden and control characters are not removed but
+// SHOWN escaped (`\x1b`, `\u202e`, as `createDisplay(...).approval()` does) and counted in `hazards` (and
+// `nonAscii`) so a screen can print a banner. They are redacted and capped (`capText`, with an omission
+// marker), so a consumer must NOT escape them a second time. No event ever carries a token or a key (the relay
+// token never enters the loop at all). Tool call arguments are stored (history, session log) in a redacted
+// form that is still valid JSON; the tool itself gets the real values, which exist only in memory.
 //
 // Events are plain JSON-able data (no classes, functions or Dates), so the app-server can forward them as
-// notifications unchanged. A consumer that throws from `emit` does not break the turn (its error is dropped).
+// notifications unchanged. `emit` is called synchronously and nothing waits for the consumer: a consumer that
+// needs a queue (the app-server) owns it. A consumer that throws does not break the turn: the error goes to
+// `AgentDeps.onConsumerError` (if given) and is counted in `turn_completed.consumerErrors`.
+//
+// Time: `limits.turnWallClockMs` counts everything, including the time a person takes to answer an approval.
+//
+// A tool that was abandoned after an abort (it did not stop within the grace period) may still be running when
+// the next turn starts and may call the checkpoint (`beforeWrite`) after `beginTurn` of the NEXT turn: Task 13
+// must journal such a write under the turn that was current when the tool call started (`ToolContext` of that
+// call), not under "the latest turn".
 // ---------------------------------------------------------------------------------------------------------
 
 import type {
@@ -60,10 +84,20 @@ export type PathVerdict =
   | { ok: true; input: string; abs: string; real: string; inside: boolean; flags: PathFlag[] }
   | { ok: false; reason: 'protected' | 'invalid'; message: string };
 
-/** Task 7 implements this (`Workspace.open`). */
-export interface Workspace {
+/** What the loop needs of the workspace; Task 7's `Workspace` class satisfies it. */
+export interface WorkspaceLike {
   readonly root: string;
   resolve(input: string, access: 'read' | 'write'): Promise<PathVerdict>;
+}
+
+/**
+ * Called by the loop once per turn, after `turn_started` and before anything of the turn enters the history, so
+ * that the journal behind `/undo` knows which turn the writes belong to. A failure ends the turn with an
+ * `error` (`hook_failed`) and changes nothing: no write may happen that `/undo` could not revert.
+ * Task 13's `Checkpointer` implements this next to `CheckpointHook`.
+ */
+export interface TurnCheckpoint {
+  beginTurn(turn: number): void | Promise<void>;
 }
 
 /** Task 13 implements this (the journal behind `/undo`). */
@@ -132,7 +166,7 @@ export interface ToolOutput {
 }
 
 export interface ToolContext {
-  workspace: Workspace;
+  workspace: WorkspaceLike;
   /** Aborted when the turn is aborted or its wall-clock budget is spent. A tool must stop promptly. */
   signal: AbortSignal;
   cwd: string;
@@ -178,7 +212,7 @@ export interface PlannedCall {
   tool: Tool;
   args: unknown;
   summary: ActionSummary;
-  /** One verdict per `summary.paths` entry, resolved by the loop through `Workspace.resolve`. */
+  /** One verdict per `summary.paths` entry, resolved by the loop through `WorkspaceLike.resolve`. */
   verdicts: PathVerdict[];
 }
 
@@ -194,9 +228,14 @@ export interface Approver {
     req: {
       id: string;
       tool: string;
+      /** Escaped for display, redacted and capped: show as is (see the event contract at the top). */
       summary: ActionSummary;
       reason: string;
       canRemember: boolean;
+      /** Hidden or control characters that were escaped in `summary` and `reason`; > 0 deserves a banner. */
+      hazards: number;
+      /** Non-ASCII characters left as they are (homoglyph warning). */
+      nonAscii: number;
     },
     signal: AbortSignal,
   ): Promise<ApprovalDecision>;
@@ -218,7 +257,12 @@ export type AgentEvent =
   | { type: 'turn_started'; turn: number }
   | { type: 'relay_meta'; meta: RelayMeta }
   | { type: 'message_delta'; text: string }
-  | { type: 'assistant_message'; text: string }
+  | {
+      type: 'assistant_message';
+      text: string;
+      /** The model call was cut short (abort or error); the text is what had arrived. */
+      partial?: true;
+    }
   | { type: 'tool_proposed'; id: string; tool: string; summary: ActionSummary }
   | {
       type: 'approval_requested';
@@ -226,6 +270,10 @@ export type AgentEvent =
       tool: string;
       summary: ActionSummary;
       reason: string;
+      /** "Always allow" may be offered (the gate can remember this kind of call). */
+      canRemember: boolean;
+      hazards: number;
+      nonAscii: number;
     }
   | {
       type: 'approval_resolved';
@@ -246,18 +294,40 @@ export type AgentEvent =
       deniedCount: number;
       /** A short, safe explanation for the stop (limit reached, answer cut off, ...). */
       detail?: string;
+      /** How many times the consumer's `emit` threw during this turn. Absent when it never did. */
+      consumerErrors?: number;
     }
   | {
       type: 'error';
       message: string;
-      /**
-       * Machine-readable cause, so a consumer can localise: `stream_dropped`, `stream_idle`, `stream_first_byte`,
-       * `stream_invalid`, `stream_too_large`, `stream_incomplete`, `relay_http`, `relay_network`, `session_log`,
-       * `internal`. `outcomeUnknown` is true when the relay may already have received (and billed) the request.
-       */
-      code: string;
+      /** Machine-readable cause, so a consumer can localise. */
+      code: LoopErrorCode;
+      /** True when the relay may already have received (and billed) the request. */
       outcomeUnknown?: boolean;
     };
+
+/**
+ * Why an `error` event was emitted.
+ *  - stream_*: the answer stream of the model broke (`stream_incomplete`: it ended in an error or without `done`)
+ *  - relay_http / relay_network: the relay refused the request / could not be reached
+ *  - session_log: the session log could not be written; the turn stops and the session takes no further turns
+ *  - hook_failed: `AgentDeps.checkpoint.beginTurn` failed; the turn did not start
+ *  - internal: a bug or an unexpected exception in a dependency
+ */
+export const LOOP_ERROR_CODES = [
+  'stream_dropped',
+  'stream_idle',
+  'stream_first_byte',
+  'stream_invalid',
+  'stream_too_large',
+  'stream_incomplete',
+  'relay_http',
+  'relay_network',
+  'session_log',
+  'hook_failed',
+  'internal',
+] as const;
+export type LoopErrorCode = (typeof LOOP_ERROR_CODES)[number];
 
 export interface AgentState {
   /** The conversation without the system prompt. Always a valid message list between two calls of `runTurn`. */
@@ -285,4 +355,8 @@ export interface AgentDeps {
   approvalMode?: () => string;
   /** For timestamps in session records (tests). */
   now?: () => Date;
+  /** Task 13's journal: told which turn begins, before anything of the turn is stored. */
+  checkpoint?: TurnCheckpoint;
+  /** Told when the consumer's `emit` throws (the turn goes on). Must not throw itself; if it does, that is ignored. */
+  onConsumerError?: (error: unknown, event: AgentEvent) => void;
 }

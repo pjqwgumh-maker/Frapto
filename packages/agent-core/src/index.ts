@@ -5,9 +5,18 @@ export type { ApprovalText, Display, DisplayStream, DisplayStreamOptions } from 
 export { createRedactor } from './redact.js';
 export type { Redactor, SecretLike } from './redact.js';
 export { capText } from './terminal.js';
-export { estimateTokens, pickBoundary, runTurn, wrapToolResult } from './loop.js';
+export {
+  estimateTokens,
+  pickBoundary,
+  runTurn,
+  TOOL_RESULT_END_OPEN,
+  TOOL_RESULT_OPEN,
+  UNTRUSTED_DATA_RULE,
+  wrapToolResult,
+} from './loop.js';
 export { ToolRegistry } from './tools/registry.js';
-export { ToolArgError } from './types.js';
+export { validateArgs } from './tools/schema.js';
+export { LOOP_ERROR_CODES, ToolArgError } from './types.js';
 export type {
   ActionSummary,
   AgentDeps,
@@ -18,6 +27,7 @@ export type {
   CheckpointHook,
   ChildEnvPolicy,
   Decision,
+  LoopErrorCode,
   PathFlag,
   PathVerdict,
   PermissionGate,
@@ -29,5 +39,6 @@ export type {
   ToolContext,
   ToolKind,
   ToolOutput,
-  Workspace,
+  TurnCheckpoint,
+  WorkspaceLike,
 } from './types.js';

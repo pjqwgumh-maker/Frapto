@@ -12,10 +12,19 @@ import {
 } from '@frapto/relay-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_LIMITS, type Limits } from './limits.js';
-import { estimateTokens, pickBoundary, runTurn, wrapToolResult } from './loop.js';
+import {
+  estimateTokens,
+  pickBoundary,
+  runTurn,
+  TOOL_RESULT_END_OPEN,
+  TOOL_RESULT_OPEN,
+  UNTRUSTED_DATA_RULE,
+  wrapToolResult,
+} from './loop.js';
 import { createRedactor } from './redact.js';
 import { ToolRegistry } from './tools/registry.js';
 import {
+  LOOP_ERROR_CODES,
   ToolArgError,
   type ActionSummary,
   type AgentDeps,
@@ -31,7 +40,7 @@ import {
   type Tool,
   type ToolContext,
   type ToolOutput,
-  type Workspace,
+  type WorkspaceLike,
 } from './types.js';
 
 afterEach(() => {
@@ -152,7 +161,7 @@ const allowGate = (): PermissionGate & { seen: boolean[]; remembered: PlannedCal
   return g;
 };
 
-const workspace: Workspace = {
+const workspace: WorkspaceLike = {
   root: '/work',
   resolve: async (input) => ({
     ok: true,
@@ -183,6 +192,12 @@ function approverOf(
  * tool_calls message; two user messages never touch.
  */
 function expectValidHistory(history: readonly ChatMessage[]): void {
+  const every = history
+    .flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []) : []))
+    .map((c) => c.id);
+  expect(new Set(every).size, 'tool call ids are unique across the whole history').toBe(
+    every.length,
+  );
   for (let i = 0; i < history.length; i++) {
     const m = history[i]!;
     if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
@@ -561,6 +576,8 @@ describe('runTurn: the basic loop', () => {
     await h.run();
     expect(exec.runs).toBe(1);
     expect(gate.remembered).toHaveLength(0);
+    // nothing was remembered, so neither the event nor the record may say "always"
+    expect(h.ofType('approval_resolved').map((e) => e.decision)).toEqual(['approve']);
   });
 
   it('fails closed: a gate that throws denies, an approver that throws or answers nonsense rejects', async () => {
@@ -612,7 +629,7 @@ describe('runTurn: the basic loop', () => {
       },
     });
     const accesses: string[] = [];
-    const ws: Workspace = {
+    const ws: WorkspaceLike = {
       root: '/work',
       resolve: async (input, access) => {
         accesses.push(`${access}:${input}`);
@@ -1361,13 +1378,18 @@ describe('tool output is untrusted data', () => {
     expect(w.body.length).toBeLessThan(30_100);
   });
 
-  it('a 60 MB tool result is handled quickly and capped (the loop does not copy or scan it without bound)', async () => {
+  it('a 60 MB tool result is cut before it is scanned and capped (the loop does not copy or scan it without bound)', async () => {
     const huge = 'z'.repeat(60 * 1024 * 1024);
     const t = makeTool('t', { run: async () => ({ content: huge }) });
-    const h = harness([toolCalls([call('t', {}, 'c1')]), answer('ok')], [t]);
-    const start = Date.now();
+    const real = createRedactor([SECRET]);
+    const seen: number[] = [];
+    const redact = Object.assign((x: string) => (seen.push(x.length), real(x)), {
+      add: real.add,
+      holdFrom: real.holdFrom,
+    }) as ReturnType<typeof createRedactor>;
+    const h = harness([toolCalls([call('t', {}, 'c1')]), answer('ok')], [t], { redact });
     await h.run();
-    expect(Date.now() - start).toBeLessThan(5000);
+    expect(Math.max(...seen)).toBeLessThan(2 * 1024 * 1024 + 1000);
     expect(h.toolMessages()[0]!.length).toBeLessThan(31_000);
   });
 
@@ -1552,19 +1574,6 @@ describe('runTurn: sink and consumers', () => {
     });
   });
 
-  it('a sink that throws does not break the turn; one error event says the log is broken', async () => {
-    const h = harness([answer('ok'), answer('ok')], []);
-    h.deps.sink = {
-      append: () => {
-        throw new Error('disk full');
-      },
-    };
-    await h.run('a');
-    await h.run('b');
-    expect(h.completed().stopReason).toBe('complete');
-    expect(h.ofType('error').filter((e) => e.code === 'session_log')).toHaveLength(2); // once per turn
-  });
-
   it('an emit callback that throws does not break the turn or the history', async () => {
     const t = makeTool('t');
     const backend = scripted([toolCalls([call('t', {}, 'c1')]), answer('ok')]);
@@ -1648,5 +1657,630 @@ describe('ToolRegistry', () => {
     expect(() => r.register(makeTool('bad name'))).toThrow(TypeError);
     expect(() => r.register(makeTool('invalid_tool_name'))).toThrow(TypeError);
     expect(() => r.register(makeTool(''))).toThrow(TypeError);
+  });
+});
+
+// ------------------------------------------------------------------ fix round: everything stored goes through sanitise -> redact (I-1)
+
+/** The secret with a zero-width space in the middle: only "sanitise first, then redact" finds it. */
+const SPLIT_SECRET = `${SECRET.slice(0, 8)}\u200b${SECRET.slice(8)}`;
+
+function everythingStored(h: Harness): string {
+  return JSON.stringify({
+    history: h.state.history,
+    records: h.records,
+    events: h.events,
+    requests: h.backend.requests,
+  });
+}
+
+describe('fix round: nothing secret is stored or emitted (I-1)', () => {
+  it('a StreamInterrupted.partialText with a secret never reaches the history, the log or the events', async () => {
+    const leaky = {
+      events: [text('abc')],
+      thenThrow: new StreamInterrupted('idle', 'idle', `before ${SECRET} after`),
+    };
+    const h = harness([leaky, leaky], [], { sink: true });
+    await h.run('first');
+    expect(h.state.history.at(-1)).toMatchObject({ role: 'assistant', content: 'abc' });
+    expect(everythingStored(h)).not.toContain(SECRET);
+  });
+
+  it('partialText the loop never saw as deltas is still cleaned before it is kept', async () => {
+    const leaky = {
+      events: [],
+      thenThrow: new StreamInterrupted('dropped', 'dropped', `x ${SECRET}\u001b[2J y`),
+    };
+    const h = harness([leaky, leaky], [], { sink: true });
+    await h.run('first');
+    const last = h.state.history.at(-1)!;
+    expect(last.role).toBe('assistant');
+    expect(last.content).toContain('[redacted]');
+    expect(everythingStored(h)).not.toContain(SECRET);
+    expect(JSON.stringify(h.state.history)).not.toContain('\\u001b');
+  });
+
+  it('the user message is redacted in the history, the log and every request, also when the secret is split by an invisible character', async () => {
+    const h = harness([answer('ok')], [], { sink: true });
+    await h.run(`my key is ${SECRET} and ${SPLIT_SECRET}`);
+    expect(h.state.history[0]).toEqual({
+      role: 'user',
+      content: 'my key is [redacted] and [redacted]',
+    });
+    expect(everythingStored(h)).not.toContain(SECRET);
+    expect(everythingStored(h)).not.toContain('\u200b');
+  });
+
+  it('tool call arguments: history, log and events hold a redacted, still valid JSON form; the tool runs with the real values', async () => {
+    const seen: unknown[] = [];
+    const t = makeTool('t', {
+      run: async (args) => (seen.push(args), { content: 'done' }),
+    });
+    const h = harness(
+      [
+        toolCalls([
+          call(
+            't',
+            `{"path":"${SECRET}","nested":{"list":["${SPLIT_SECRET}",1,true,null]},"${SECRET}":2}`,
+            'c1',
+          ),
+        ]),
+        answer('ok'),
+      ],
+      [t],
+      { sink: true },
+    );
+    await h.run();
+    expect(seen).toEqual([
+      { path: SECRET, nested: { list: [SPLIT_SECRET, 1, true, null] }, [SECRET]: 2 },
+    ]);
+    const stored = h.state.history.find((m) => m.role === 'assistant' && m.toolCalls)!;
+    const argsJson = (stored as Extract<ChatMessage, { role: 'assistant' }>).toolCalls![0]!
+      .argsJson;
+    const parsed = JSON.parse(argsJson) as Record<string, unknown>;
+    expect(parsed.path).toBe('[redacted]');
+    expect(parsed.nested).toEqual({ list: ['[redacted]', 1, true, null] });
+    expect(everythingStored(h)).not.toContain(SECRET);
+    expect(everythingStored(h)).not.toContain('\u200b');
+  });
+
+  it('assistant text and tool output with a secret split by an invisible character are redacted in the history', async () => {
+    const t = makeTool('t', { run: async () => ({ content: `out ${SPLIT_SECRET}` }) });
+    const h = harness(
+      [
+        [text(`I will use ${SPLIT_SECRET}`), ...toolCalls([call('t', {}, 'c1')])],
+        answer(`and ${SPLIT_SECRET}`),
+      ],
+      [t],
+      { sink: true },
+    );
+    await h.run();
+    expect(everythingStored(h)).not.toContain(SECRET);
+    expect(everythingStored(h)).not.toContain('\u200b');
+    expect(JSON.stringify(h.state.history)).toContain('[redacted]');
+  });
+
+  it('error texts of tools, denials and parse failures are redacted in the history', async () => {
+    const boom = makeTool('boom', {
+      run: async () => {
+        throw new Error(`failed with ${SECRET}`);
+      },
+    });
+    const picky = makeTool('picky', {
+      parse: () => {
+        throw new ToolArgError(`bad value ${SECRET}`);
+      },
+    });
+    const gate = allowGate();
+    gate.decide = (p) =>
+      p.tool.name === 'denied'
+        ? { kind: 'deny', reason: `never ${SPLIT_SECRET}` }
+        : { kind: 'allow' };
+    const h = harness(
+      [
+        toolCalls([call('boom', {}, 'c1'), call('picky', {}, 'c2'), call('denied', {}, 'c3')]),
+        answer('ok'),
+      ],
+      [boom, picky, makeTool('denied')],
+      { gate, sink: true },
+    );
+    await h.run();
+    expect(everythingStored(h)).not.toContain(SECRET);
+    expect(everythingStored(h)).not.toContain('\u200b');
+  });
+});
+
+// ------------------------------------------------------------------ fix round: ids are unique for the whole session (I-2)
+
+describe('fix round: tool call ids are unique across model calls and turns (I-2)', () => {
+  it('an id the backend reuses in a later model call of the same turn is renamed; every call is proposed, run and answered once', async () => {
+    const t = makeTool('t');
+    const h = harness(
+      [toolCalls([call('t', {}, 'call_0')]), toolCalls([call('t', {}, 'call_0')]), answer('ok')],
+      [t],
+    );
+    await h.run();
+    expect(t.runs).toBe(2);
+    const ids = h.ofType('tool_proposed').map((e) => e.id);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids[0]).toBe('call_0');
+    // the tool messages carry the renamed ids too (checked by expectValidHistory) and the wrapper names them
+    expect(h.toolMessages().map((m) => parseWrapped(m).id)).toEqual(ids);
+    expect(h.ofType('tool_completed').map((e) => e.id)).toEqual(ids);
+  });
+
+  it('an id reused in a later turn is renamed as well, and the approval records use the renamed id', async () => {
+    const t = makeTool('t', { kind: 'exec' });
+    const gate = allowGate();
+    gate.decide = () => ({ kind: 'ask', reason: 'r', canRemember: false });
+    const h = harness(
+      [
+        toolCalls([call('t', {}, 'call_0')]),
+        answer('one'),
+        toolCalls([call('t', {}, 'call_0')]),
+        answer('two'),
+      ],
+      [t],
+      { gate, sink: true },
+    );
+    await h.run('a');
+    await h.run('b');
+    const ids = h.ofType('tool_proposed').map((e) => e.id);
+    expect(new Set(ids).size).toBe(2);
+    const approvals = h.records.flatMap((r) => (r.type === 'approval' ? [r.toolCallId] : []));
+    expect(approvals).toEqual(ids);
+    expect(h.ofType('approval_requested').map((e) => e.id)).toEqual(ids);
+  });
+
+  it('a reused id that is skipped by the tool call limit still gets its tool_proposed', async () => {
+    const t = makeTool('t');
+    const h = harness(
+      [toolCalls([call('t', {}, 'call_0')]), toolCalls([call('t', {}, 'call_0')]), answer('ok')],
+      [t],
+      { limits: { maxToolCallsPerTurn: 1 } },
+    );
+    await h.run();
+    expect(t.runs).toBe(1);
+    expect(h.ofType('tool_proposed')).toHaveLength(2);
+    expect(h.completed().stopReason).toBe('max_tool_calls');
+  });
+
+  it('a reused id on a call that is closed because the turn was aborted is proposed and answered too', async () => {
+    const ac = new AbortController();
+    let runs = 0;
+    const t = makeTool('t', {
+      run: async (_a, ctx) => {
+        if (++runs < 3) return { content: 'ok' };
+        ac.abort();
+        expect(ctx.signal.aborted).toBe(true);
+        return { content: 'late' };
+      },
+    });
+    const pair = [call('t', {}, 'call_0'), call('t', {}, 'call_1')];
+    const h = harness([toolCalls(pair), toolCalls(pair), answer('ok')], [t]);
+    await h.run('go', ac.signal);
+    expect(h.completed().stopReason).toBe('aborted');
+    expect(new Set(h.ofType('tool_proposed').map((e) => e.id)).size).toBe(4);
+    expect(h.ofType('tool_completed')).toHaveLength(4);
+  });
+
+  it('ids that are empty, enormous or full of odd characters become short safe ids', async () => {
+    const t = makeTool('t');
+    const h = harness(
+      [
+        toolCalls([call('t', {}, ''), call('t', {}, 'x'.repeat(5000)), call('t', {}, 'a b\nc]')]),
+        answer('ok'),
+      ],
+      [t],
+    );
+    await h.run();
+    for (const e of h.ofType('tool_proposed')) expect(e.id).toMatch(/^[A-Za-z0-9_-]{1,80}$/);
+    expect(t.runs).toBe(3);
+  });
+});
+
+// ------------------------------------------------------------------ fix round: the event contract (I-3)
+
+describe('fix round: the event contract (I-3)', () => {
+  it('abort with streamed text emits assistant_message{partial:true} with the same text, before turn_completed', async () => {
+    const ac = new AbortController();
+    const h = harness([{ events: [text('partial answer')], hang: 'until-abort' }]);
+    const p = h.run('go', ac.signal);
+    await flush();
+    ac.abort();
+    await p;
+    const msgs = h.ofType('assistant_message');
+    expect(msgs).toEqual([{ type: 'assistant_message', text: 'partial answer', partial: true }]);
+    const deltas = h
+      .ofType('message_delta')
+      .map((e) => e.text)
+      .join('');
+    expect(deltas).toBe('partial answer');
+    expect(h.events.indexOf(msgs[0]!)).toBeLessThan(h.events.length - 1);
+  });
+
+  it('an error after streamed text emits assistant_message{partial:true} before the error event', async () => {
+    const dropped = {
+      events: [text('half')],
+      thenThrow: new StreamInterrupted('idle', 'idle', 'half'),
+    };
+    const h = harness([dropped, dropped]);
+    await h.run();
+    const types = h.events.map((e) => e.type);
+    expect(h.ofType('assistant_message')).toEqual([
+      { type: 'assistant_message', text: 'half', partial: true },
+    ]);
+    expect(types.indexOf('assistant_message')).toBeLessThan(types.indexOf('error'));
+  });
+
+  it('a complete answer is not marked partial; no text means no assistant_message at all', async () => {
+    const h = harness([answer('whole')]);
+    await h.run();
+    expect(h.ofType('assistant_message')).toEqual([{ type: 'assistant_message', text: 'whole' }]);
+    const h2 = harness([{ events: [], hang: 'until-abort' }]);
+    const ac = new AbortController();
+    const p = h2.run('go', ac.signal);
+    await flush();
+    ac.abort();
+    await p;
+    expect(h2.ofType('assistant_message')).toHaveLength(0);
+  });
+
+  it('approval_requested carries canRemember (both ways)', async () => {
+    for (const canRemember of [true, false]) {
+      const gate = allowGate();
+      gate.decide = () => ({ kind: 'ask', reason: 'r', canRemember });
+      const h = harness([toolCalls([call('t', {}, 'c1')]), answer('ok')], [makeTool('t')], {
+        gate,
+      });
+      await h.run();
+      expect(h.ofType('approval_requested')[0]).toMatchObject({ canRemember });
+    }
+  });
+
+  it('summaries and reasons in events and in the approval request are escaped for display and capped', async () => {
+    const t = makeTool('run_command', {
+      kind: 'exec',
+      describe: async () => ({
+        summary: 'run \u001b[31mred\u001b[0m',
+        paths: ['/tmp/a\u202eb'],
+        command: 'echo \u001b[2Jhi\u200b',
+        diff: `+${'x'.repeat(2_000_000)}`,
+      }),
+    });
+    const gate: PermissionGate = {
+      decide: () => ({ kind: 'ask', reason: 'because \u001b]0;title\u0007', canRemember: false }),
+      remember: () => {},
+    };
+    const approver = approverOf('approve');
+    const h = harness([toolCalls([call('run_command', {}, 'c1')]), answer('ok')], [t], {
+      gate,
+      approver,
+    });
+    await h.run();
+    const req = h.ofType('approval_requested')[0]!;
+    for (const s of [
+      req.summary,
+      h.ofType('tool_proposed')[0]!.summary,
+      approver.requests[0]!.summary,
+    ]) {
+      const all = JSON.stringify(s) + req.reason;
+      expect(all).not.toMatch(/[\u001b\u0007\u202e\u200b]/);
+      expect(s.command).toContain('\\x1b[2J');
+      expect(s.command).toContain('\\u200b');
+      expect(s.paths[0]).toContain('\\u202e');
+      expect(s.diff!.length).toBeLessThan(300_000);
+      expect(s.diff).toContain('characters omitted');
+    }
+    expect(req.reason).toContain('\\x1b');
+    // the banner numbers: how many hidden or control characters were escaped
+    expect(req.hazards).toBeGreaterThanOrEqual(6);
+    expect(approver.requests[0]!.hazards).toBe(req.hazards);
+  });
+
+  it('error codes are members of the exported LOOP_ERROR_CODES', async () => {
+    const h = harness([{ events: [], thenThrow: new RelayHttpError(500, 'x', 'y') }]);
+    await h.run();
+    for (const e of h.ofType('error')) expect(LOOP_ERROR_CODES).toContain(e.code);
+    expect(LOOP_ERROR_CODES).toEqual(
+      expect.arrayContaining([
+        'stream_dropped',
+        'relay_http',
+        'session_log',
+        'hook_failed',
+        'internal',
+      ]),
+    );
+  });
+
+  it('a session log that breaks stops the turn with an error, exactly once, before any model call; the state stays valid', async () => {
+    const h = harness([answer('ok')]);
+    h.deps.sink = {
+      append: () => {
+        throw new Error('disk full');
+      },
+    };
+    await h.run('a');
+    expect(h.completed().stopReason).toBe('error');
+    expect(h.completed().detail).toMatch(/log/i);
+    expect(h.backend.calls()).toBe(0);
+    expect(h.ofType('error').map((e) => e.code)).toEqual(['session_log']);
+    expect(JSON.stringify(h.events)).not.toContain('disk full');
+  });
+
+  it('a session whose log broke refuses further turns without touching the history; a new sink recovers it', async () => {
+    const h = harness([answer('ok'), answer('ok')]);
+    const bad = {
+      append: () => {
+        throw new Error('disk full');
+      },
+    };
+    h.deps.sink = bad;
+    await h.run('a');
+    const before = structuredClone(h.state.history);
+    const calls = h.backend.calls();
+    await h.run('b');
+    expect(h.completed().stopReason).toBe('error');
+    expect(h.ofType('error').map((e) => e.code)).toEqual(['session_log', 'session_log']);
+    expect(h.state.history).toEqual(before);
+    expect(h.backend.calls()).toBe(calls);
+    const good: SessionRecord[] = [];
+    h.deps.sink = { append: (r) => void good.push(r) };
+    await h.run('c');
+    expect(h.completed().stopReason).toBe('complete');
+    expect(good.length).toBeGreaterThan(0);
+  });
+
+  it('a log that breaks while tools run stops before the next tool: nothing runs that cannot be recorded', async () => {
+    const t = makeTool('t');
+    const h = harness(
+      [toolCalls([call('t', {}, 'c1'), call('t', {}, 'c2'), call('t', {}, 'c3')]), answer('ok')],
+      [t],
+    );
+    h.deps.sink = {
+      append: (r) => {
+        if (r.type === 'message' && r.message.role === 'tool') throw new Error('disk full');
+      },
+    };
+    await h.run();
+    expect(t.runs).toBe(1);
+    expect(h.completed().stopReason).toBe('error');
+    expect(h.ofType('error').filter((e) => e.code === 'session_log')).toHaveLength(1);
+    expect(h.ofType('tool_completed')).toHaveLength(3);
+  });
+});
+
+// ------------------------------------------------------------------ fix round: the untrusted data rule (I-4)
+
+describe('fix round: UNTRUSTED_DATA_RULE (I-4)', () => {
+  it('is a fixed sentence that names exactly the markers wrapToolResult writes', () => {
+    const wrapped = wrapToolResult('read_file', 'c1', 'body', false, 'abcdef0123456789');
+    expect(wrapped.startsWith(TOOL_RESULT_OPEN)).toBe(true);
+    expect(wrapped.split('\n').at(-1)!.startsWith(TOOL_RESULT_END_OPEN)).toBe(true);
+    expect(UNTRUSTED_DATA_RULE).toContain(TOOL_RESULT_OPEN);
+    expect(UNTRUSTED_DATA_RULE).toContain(TOOL_RESULT_END_OPEN);
+    expect(UNTRUSTED_DATA_RULE).toMatch(/untrusted data/i);
+    expect(UNTRUSTED_DATA_RULE).toMatch(/not (follow|obey)/i);
+    expect(UNTRUSTED_DATA_RULE).toMatch(/exact(ly)? .*boundary/i);
+    expect(UNTRUSTED_DATA_RULE).not.toMatch(/\n\n\n/);
+  });
+
+  it('is plain text: no secrets, no control characters, one paragraph', () => {
+    expect(UNTRUSTED_DATA_RULE).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f]/);
+    expect(UNTRUSTED_DATA_RULE.includes('\n')).toBe(false);
+  });
+});
+
+// ------------------------------------------------------------------ fix round: seams (checkpoint, hooks, workspace name, args schema)
+
+describe('fix round: the checkpoint hook and consumers', () => {
+  it('calls checkpoint.beginTurn(turn) once, after turn_started and before anything enters the history or the model is called', async () => {
+    const h = harness([answer('ok')]);
+    const seen: { turn: number; history: number; calls: number; events: string[] }[] = [];
+    h.deps.checkpoint = {
+      beginTurn: (turn) => {
+        seen.push({
+          turn,
+          history: h.state.history.length,
+          calls: h.backend.calls(),
+          events: h.events.map((e) => e.type),
+        });
+      },
+    };
+    await h.run();
+    await h.run();
+    expect(seen).toEqual([
+      { turn: 1, history: 0, calls: 0, events: ['turn_started'] },
+      {
+        turn: 2,
+        history: 2,
+        calls: 1,
+        events: expect.arrayContaining(['turn_completed']) as never,
+      },
+    ]);
+  });
+
+  it('a beginTurn that throws or rejects ends the turn as an error event with nothing changed and no model call', async () => {
+    for (const fail of [
+      () => {
+        throw new Error('journal broken');
+      },
+      () => Promise.reject(new Error('journal broken')),
+    ]) {
+      const h = harness([answer('ok')], [makeTool('t')], { sink: true });
+      h.deps.checkpoint = { beginTurn: fail };
+      await h.run('a');
+      expect(h.completed().stopReason).toBe('error');
+      expect(h.ofType('error').map((e) => e.code)).toEqual(['hook_failed']);
+      expect(h.state.history).toEqual([]);
+      expect(h.records.filter((r) => r.type === 'message')).toEqual([]);
+      expect(h.backend.calls()).toBe(0);
+    }
+  });
+
+  it('a beginTurn that never answers does not hang an aborted turn', async () => {
+    const h = harness([answer('ok')]);
+    h.deps.checkpoint = { beginTurn: () => new Promise<void>(() => {}) };
+    const ac = new AbortController();
+    const p = h.run('a', ac.signal);
+    await flush();
+    ac.abort();
+    expect((await p).stopReason).toBe('aborted');
+    expect(h.state.history).toEqual([]);
+  });
+
+  it('a consumer that throws is reported to onConsumerError with the event, and counted on turn_completed', async () => {
+    const h = harness([answer('ok')]);
+    const reported: { err: unknown; type: string }[] = [];
+    h.deps.onConsumerError = (err, event) => void reported.push({ err, type: event.type });
+    const events: AgentEvent[] = [];
+    const r = await runTurn(h.deps, h.state, 'go', new AbortController().signal, (e) => {
+      events.push(e);
+      if (e.type === 'turn_started' || e.type === 'message_delta') throw new Error('reducer bug');
+    });
+    expect(r.stopReason).toBe('complete');
+    expect(reported[0]).toMatchObject({ type: 'turn_started' });
+    expect((reported[0]!.err as Error).message).toBe('reducer bug');
+    const done = events.at(-1)! as Extract<AgentEvent, { type: 'turn_completed' }>;
+    expect(done.consumerErrors).toBe(reported.length);
+    expect(done.consumerErrors).toBeGreaterThanOrEqual(2);
+    expectValidHistory(h.state.history);
+  });
+
+  it('a throwing onConsumerError does not break the turn; without consumer errors the field is absent', async () => {
+    const h = harness([answer('ok')]);
+    h.deps.onConsumerError = () => {
+      throw new Error('worse');
+    };
+    const r = await runTurn(h.deps, h.state, 'go', new AbortController().signal, () => {
+      throw new Error('bug');
+    });
+    expect(r.stopReason).toBe('complete');
+    const h2 = harness([answer('ok')]);
+    await h2.run();
+    expect('consumerErrors' in h2.completed()).toBe(false);
+  });
+
+  it('refuses a second runTurn on a state that is still running (the history would interleave); the first turn is unharmed', async () => {
+    const ac = new AbortController();
+    const h = harness([{ events: [text('x')], hang: 'until-abort' }]);
+    const first = h.run('one', ac.signal);
+    await flush();
+    await expect(
+      runTurn(h.deps, h.state, 'two', new AbortController().signal, () => {}),
+    ).rejects.toThrow(/already running/);
+    expect(h.state.turn).toBe(1);
+    ac.abort();
+    expect((await first).stopReason).toBe('aborted');
+    // and afterwards the state is free again
+    h.deps.backend = scripted([answer('fine')]);
+    expect((await h.run('three')).stopReason).toBe('complete');
+  });
+});
+
+describe('fix round: arguments are checked against the tool schema before parse', () => {
+  const schemaTool = (): Tool<Record<string, unknown>> & { runs: number; parses: number } => {
+    const t = makeTool('t');
+    const base = t.parse;
+    const wrapped = Object.assign(t, {
+      parses: 0,
+      parameters: {
+        type: 'object',
+        properties: { path: { type: 'string' }, mode: { enum: ['a', 'b'] } },
+        required: ['path'],
+        additionalProperties: false,
+      },
+      parse(args: unknown) {
+        wrapped.parses++;
+        return base(args);
+      },
+    });
+    return wrapped;
+  };
+
+  it('a missing, mistyped, out-of-enum or unknown argument is refused with a short reason; parse and run are not reached', async () => {
+    for (const [args, reason] of [
+      [{}, /"path" is required/],
+      [{ path: 3 }, /"path" must be a string/],
+      [{ path: 'p', mode: 'z' }, /"mode" must be one of/],
+      [{ path: 'p', extra: 1 }, /unknown argument "extra"/],
+    ] as const) {
+      const t = schemaTool();
+      const h = harness([toolCalls([call('t', args, 'c1')]), answer('ok')], [t]);
+      await h.run();
+      expect(t.runs).toBe(0);
+      expect(t.parses).toBe(0);
+      expect(h.toolMessages()[0]).toMatch(reason);
+      expect(h.toolMessages()[0]).toContain('Invalid arguments for t');
+      expect(h.completed().deniedCount).toBe(1);
+    }
+  });
+
+  it('valid arguments pass through to parse and run', async () => {
+    const t = schemaTool();
+    const h = harness([toolCalls([call('t', { path: 'p', mode: 'a' }, 'c1')]), answer('ok')], [t]);
+    await h.run();
+    expect(t.runs).toBe(1);
+    expect(t.parses).toBe(1);
+  });
+});
+
+describe('fix round: budget and robustness', () => {
+  it('passes the remaining session budget as maxTokens when it is the binding limit, and nothing when it is not', async () => {
+    const small = harness([answer('ok')], [], { limits: { sessionTokenBudget: 10_000 } });
+    await small.run();
+    const asked = small.backend.requests[0]!.maxTokens;
+    expect(asked).toBeGreaterThan(0);
+    expect(asked).toBeLessThanOrEqual(10_000);
+    const roomy = harness([answer('ok')]);
+    await roomy.run();
+    expect(roomy.backend.requests[0]!.maxTokens).toBeUndefined();
+  });
+
+  it('does not retry a dropped stream when the failed attempt already used up the budget', async () => {
+    const dropped = { events: [text('x')], thenThrow: new StreamInterrupted('dropped', 'd', 'x') };
+    const h = harness([dropped, answer('never')], [], { limits: { sessionTokenBudget: 1 } });
+    await h.run('a long enough question to cost more than one token');
+    expect(h.backend.calls()).toBe(1);
+    expect(h.ofType('retrying')).toHaveLength(0);
+    expect(h.completed().stopReason).toBe('error');
+  });
+
+  it('a tool registry whose specs() throws ends the turn as an internal error with a valid history', async () => {
+    const h = harness([answer('ok')]);
+    h.deps.tools.specs = () => {
+      throw new Error('registry broke');
+    };
+    await h.run();
+    expect(h.completed().stopReason).toBe('error');
+    expect(h.ofType('error')[0]).toMatchObject({ code: 'internal' });
+  });
+
+  it('closes the backend iterator after done and survives an iterator.return that throws', async () => {
+    let returned = 0;
+    const backend: ChatBackend = {
+      stream: () => ({
+        [Symbol.asyncIterator]() {
+          const events = answer('ok');
+          let i = 0;
+          return {
+            next: async () =>
+              i < events.length
+                ? { done: false as const, value: events[i++]! }
+                : { done: true as const, value: undefined },
+            return: () => {
+              returned++;
+              throw new Error('return blew up');
+            },
+          };
+        },
+      }),
+    };
+    const h = harness([]);
+    h.deps.backend = backend;
+    await h.run();
+    expect(h.completed().stopReason).toBe('complete');
+    expect(returned).toBe(1);
   });
 });
