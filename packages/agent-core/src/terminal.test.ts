@@ -340,11 +340,10 @@ describe('sanitizeForTerminal: long and pathological inputs run in linear time',
 });
 
 /**
- * Independent decoder for escapeForDisplay. A backslash that is followed by
- * `x`, `u` or another backslash is doubled by the encoder; every other
- * backslash is left alone.
+ * Independent decoder for the strict form of escapeForDisplay (JSON / C
+ * string semantics): every backslash in the output starts an escape.
  */
-function decodeDisplay(s: string): string {
+function decodeStrict(s: string): string {
   let out = '';
   for (let i = 0; i < s.length;) {
     const c = s[i]!;
@@ -368,50 +367,76 @@ function decodeDisplay(s: string): string {
       out += String.fromCharCode(parseInt(s.slice(i + 2, i + 6), 16));
       i += 6;
     } else {
-      out += '\\';
-      i++;
+      throw new Error(`stray backslash at ${i} in ${JSON.stringify(s)}`);
     }
   }
   return out;
 }
 
-describe('escapeForDisplay', () => {
-  it('makes ESC and U+202E visible and loses nothing', () => {
-    expect(escapeForDisplay(`${ESC}[31mrm -rf /${ESC}[0m`)).toBe('\\x1b[31mrm -rf /\\x1b[0m');
-    expect(escapeForDisplay('a\u202eb')).toBe('a\\u202eb');
-    expect(decodeDisplay(escapeForDisplay(`${ESC}]0;t${BEL}a\u202eb`))).toBe(
-      `${ESC}]0;t${BEL}a\u202eb`,
-    );
+describe('escapeForDisplay: verbatim mode', () => {
+  it('returns text with no hazardous character exactly as it is, backslashes included', () => {
+    const cmds = [
+      'printf "\\x41\\n"',
+      'echo -e "\\x1b]0;pwn"',
+      'C:\\Users\\xavier\\f',
+      'a\\\\n and \\u00e9',
+      "git commit -m 'msg' && sed -e 's/\\./x/'",
+      'line1\n\tline2',
+      '',
+    ];
+    for (const c of cmds) {
+      expect(escapeForDisplay(c)).toEqual({ text: c, hazards: 0, nonAscii: 0 });
+    }
   });
 
-  it('escapes other C0, DEL and C1 controls as \\xNN and keeps newline and tab', () => {
-    expect(escapeForDisplay('a\x00b\x07c\x7fd\r\ne\u0085f\u009bg')).toBe(
-      'a\\x00b\\x07c\\x7fd\\x0d\ne\\x85f\\x9bg',
-    );
-    expect(escapeForDisplay('line1\n\tline2')).toBe('line1\n\tline2');
+  it('shows printf "\\x41" without any doubling, so \\x1b in the display means literal text', () => {
+    const r = escapeForDisplay('printf "\\x41\\x1b[31m"');
+    expect(r.text).toBe('printf "\\x41\\x1b[31m"');
+    expect(r.hazards).toBe(0);
   });
 
-  it('makes zero-width characters, tag characters and line separators visible', () => {
-    expect(escapeForDisplay('r\u200bm')).toBe('r\\u200bm');
-    expect(escapeForDisplay('a\ufeffb\u2060c\u200dd')).toBe('a\\ufeffb\\u2060c\\u200dd');
-    expect(escapeForDisplay(`a${String.fromCodePoint(0xe0041)}b`)).toBe('a\\u{e0041}b');
-    expect(escapeForDisplay('a\u2028b\u2029c')).toBe('a\\u2028b\\u2029c');
+  it('counts non-ASCII characters (homoglyph warning) without escaping them', () => {
+    const r = escapeForDisplay('echo \u0430dmin 日本語 😀');
+    expect(r.text).toBe('echo \u0430dmin 日本語 😀');
+    expect(r.hazards).toBe(0);
+    expect(r.nonAscii).toBe(1 + 3 + 1);
+  });
+});
+
+describe('escapeForDisplay: strict mode', () => {
+  it('escapes ESC and U+202E, doubles every backslash and reports the hazard count', () => {
+    const r = escapeForDisplay(`${ESC}[31mrm \\x41 -rf /${ESC}[0m`);
+    expect(r.text).toBe('\\x1b[31mrm \\\\x41 -rf /\\x1b[0m');
+    expect(r.hazards).toBe(2);
+    expect(escapeForDisplay('a\u202eb\\n')).toEqual({
+      text: 'a\\u202eb\\\\n',
+      hazards: 1,
+      nonAscii: 0,
+    });
   });
 
-  it('leaves printable ASCII, backslashes before other letters and international text alone', () => {
-    const s = 'git commit -m "msg" && printf "a\\nb" | sed -e \'s/\\./x/\' 日本語 😀 é';
-    expect(escapeForDisplay(s)).toBe(s);
+  it('a real ESC and the literal text \\x1b read differently', () => {
+    const real = escapeForDisplay(`echo ${ESC}[31m`).text; // echo \x1b[31m
+    const literal = escapeForDisplay(`echo \\x1b[31m\u200b`).text; // strict mode because of the ZWSP
+    expect(real).toBe('echo \\x1b[31m');
+    expect(literal).toBe('echo \\\\x1b[31m\\u200b');
   });
 
-  it('does not let literal backslash-x1b text pass for a real ESC', () => {
-    const literal = 'echo \\x1b[31m';
-    const real = `echo ${ESC}[31m`;
-    expect(escapeForDisplay(literal)).not.toBe(escapeForDisplay(real));
-    expect(decodeDisplay(escapeForDisplay(literal))).toBe(literal);
-    expect(decodeDisplay(escapeForDisplay(real))).toBe(real);
+  it('escapes other C0, DEL and C1 controls as \\xNN (CR is \\x0d) and keeps newline and tab', () => {
+    const r = escapeForDisplay('a\x00b\x07c\x7fd\r\ne\u0085f\u009bg\n\t');
+    expect(r.text).toBe('a\\x00b\\x07c\\x7fd\\x0d\ne\\x85f\\x9bg\n\t');
+    expect(r.hazards).toBe(6);
   });
 
-  it('round-trips random strings, including backslash-heavy ones', () => {
+  it('makes zero-width, tag, line-separator and lone-surrogate characters visible', () => {
+    expect(escapeForDisplay('r\u200bm').text).toBe('r\\u200bm');
+    expect(escapeForDisplay('a\ufeffb\u2060c\u200dd').text).toBe('a\\ufeffb\\u2060c\\u200dd');
+    expect(escapeForDisplay(`a${String.fromCodePoint(0xe0041)}b`).text).toBe('a\\u{e0041}b');
+    expect(escapeForDisplay('a\u2028b\u2029c').text).toBe('a\\u2028b\\u2029c');
+    expect(escapeForDisplay('a\ud800b').text).toBe('a\\ud800b');
+  });
+
+  it('round-trips random strings through an independent strict decoder', () => {
     const rnd = prng(0xfeed);
     const alphabet = [
       ESC,
@@ -441,23 +466,116 @@ describe('escapeForDisplay', () => {
       '\ud800',
       '\u2028',
       ' ',
+      '\u00a0',
+      '\u3164',
+      '\u206a',
     ];
     for (let i = 0; i < 1000; i++) {
       const len = Math.floor(rnd() * 40);
       let s = '';
       for (let j = 0; j < len; j++) s += alphabet[Math.floor(rnd() * alphabet.length)];
-      const enc = escapeForDisplay(s);
-      expect(decodeDisplay(enc), JSON.stringify(s)).toBe(s);
+      const r = escapeForDisplay(s);
+      if (r.hazards === 0) {
+        expect(r.text, JSON.stringify(s)).toBe(s);
+      } else {
+        expect(decodeStrict(r.text), JSON.stringify(s)).toBe(s);
+      }
       // what the user sees contains nothing a terminal could act on
-      expect(sanitizeForTerminal(enc.replace(/\r/g, '')), JSON.stringify(s)).toBe(
-        enc.replace(/\r/g, ''),
-      );
+      expect(sanitizeForTerminal(r.text), JSON.stringify(s)).toBe(r.text);
     }
   });
 
   it('stays under 50 ms for 100k characters of mixed content', () => {
     const s = `${ESC}[31m\u202e\\x\\\\a`.repeat(10_000);
     expect(bestMs(() => escapeForDisplay(s))).toBeLessThan(50);
+  });
+});
+
+/** Characters that hide, reorder or imitate other characters (review I-5). */
+const HIDDEN_TABLE: Record<string, string> = {
+  'deprecated format controls': '\u206a\u206b\u206c\u206d\u206e\u206f',
+  'Hangul fillers': '\u115f\u1160\u3164\uffa0',
+  'Braille blank': '\u2800',
+  'combining grapheme joiner': '\u034f',
+  'Khmer inherent vowels': '\u17b4\u17b5',
+  'interlinear annotation and object replacement': '\ufff9\ufffa\ufffb\ufffc',
+  'musical formatting': String.fromCodePoint(0x1d173, 0x1d17a),
+  'Mongolian variation selectors': '\u180b\u180c\u180d',
+  'variation selectors 1-14': '\ufe00\ufe05\ufe0d',
+  'soft hyphen': '\u00ad',
+  'invisible operators': '\u2061\u2062\u2063\u2064',
+  'line and paragraph separators': '\u2028\u2029',
+  'variation selector supplement': String.fromCodePoint(0xe0100, 0xe01ef),
+};
+/** Look-alike spaces: kept by sanitize (Japanese text uses U+3000), escaped on the approval screen. */
+const SPACES = '\u00a0\u1680\u2000\u2003\u200a\u202f\u205f\u3000';
+
+describe('invisible and look-alike characters (review I-5)', () => {
+  for (const [name, chars] of Object.entries(HIDDEN_TABLE)) {
+    it(`sanitize strips ${name}`, () => {
+      for (const c of [...chars]) {
+        expect(sanitizeForTerminal(`a${c}b`), JSON.stringify(c)).toBe('ab');
+      }
+    });
+    it(`escapeForDisplay shows ${name}`, () => {
+      for (const c of [...chars]) {
+        const r = escapeForDisplay(`rm${c}-rf`);
+        expect(r.hazards, JSON.stringify(c)).toBe(1);
+        expect(r.text, JSON.stringify(c)).not.toContain(c);
+        expect(r.text).toMatch(/^rm\\(x|u)\{?[0-9a-f]+\}?-rf$/);
+      }
+    });
+  }
+
+  it('keeps variation selectors 15 and 16 in sanitized prose (emoji presentation)', () => {
+    expect(sanitizeForTerminal('❤\ufe0f ☺\ufe0e')).toBe('❤\ufe0f ☺\ufe0e');
+  });
+
+  it('keeps look-alike spaces in sanitized prose but escapes them on the approval screen', () => {
+    expect(sanitizeForTerminal(`a${SPACES}b`)).toBe(`a${SPACES}b`);
+    for (const c of SPACES) {
+      const r = escapeForDisplay(`foo${c}bar`);
+      expect(r.hazards, JSON.stringify(c)).toBe(1);
+      expect(r.text).toMatch(/^foo\\[xu][0-9a-f]+bar$/);
+    }
+    expect(escapeForDisplay('foo bar').hazards).toBe(0);
+  });
+
+  it('agrees with a Unicode-property oracle on every BMP code point', () => {
+    // The oracle is written from the Unicode properties, not from the implementation's list.
+    const oracle =
+      /^[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u115f\u1160\u3164\uffa0\u2800\ufff9-\ufffc]$/u;
+    for (let cp = 0xa0; cp <= 0xffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      const c = String.fromCharCode(cp);
+      const expectStripped = oracle.test(c) && cp !== 0xfe0e && cp !== 0xfe0f;
+      const got = sanitizeForTerminal(`a${c}b`) === 'ab';
+      if (got !== expectStripped)
+        throw new Error(`U+${cp.toString(16)}: stripped=${got}, oracle=${expectStripped}`);
+    }
+  });
+
+  it('sanitize never lets a character the oracle calls invisible survive (random strings)', () => {
+    const rnd = prng(0xabcdef);
+    const oracle = /[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Cc}]/u;
+    for (let i = 0; i < 1000; i++) {
+      let s = '';
+      for (let j = 0; j < 30; j++) {
+        const r = rnd();
+        s +=
+          r < 0.5
+            ? String.fromCharCode(0x20 + Math.floor(rnd() * 90))
+            : String.fromCodePoint(Math.floor(rnd() * 0x30000));
+      }
+      const out = sanitizeForTerminal(s)
+        .replace(/[\ufe0e\ufe0f\t\n\r]/g, '')
+        .replace(/\p{Cs}/gu, '');
+      expect(oracle.test(out), JSON.stringify(s)).toBe(false);
+    }
+  });
+
+  it('sanitize maps U+2028 and U+2029 away instead of letting a terminal break lines on them', () => {
+    expect(sanitizeForTerminal('a\u2028b\u2029c')).toBe('abc');
   });
 });
 

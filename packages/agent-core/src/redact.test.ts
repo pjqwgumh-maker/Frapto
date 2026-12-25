@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
+import { Secret } from '@frapto/api-client';
 import { createRedactor } from './redact.js';
 
 const R = '[redacted]';
@@ -45,9 +46,9 @@ describe('createRedactor: registered values', () => {
     expect(redact(asUrl)).toBe(`?p=${R}&q=1`);
   });
 
-  it('redacts every occurrence (touching hits become one mark)', () => {
+  it('redacts every occurrence; touching hits keep their own marks', () => {
     const redact = createRedactor(['sEcReT-value']);
-    expect(redact('sEcReT-valuesEcReT-value and sEcReT-value')).toBe(`${R} and ${R}`);
+    expect(redact('sEcReT-valuesEcReT-value and sEcReT-value')).toBe(`${R}${R} and ${R}`);
   });
 
   it('handles a value that contains regex metacharacters literally', () => {
@@ -88,9 +89,53 @@ describe('createRedactor: registered values', () => {
     expect(createRedactor(['wxyz'])('a wxyz b')).toBe(`a ${R} b`);
   });
 
-  it('ignores non-string and duplicate entries without throwing', () => {
-    const redact = createRedactor(['dup-secret-1', 'dup-secret-1', undefined as unknown as string]);
-    expect(redact('dup-secret-1')).toBe(R);
+  it('accepts duplicates and Secret-like objects with reveal()', () => {
+    const secret = { reveal: () => 'registered-secret-123' };
+    const redact = createRedactor(['dup-secret-1', 'dup-secret-1', secret]);
+    expect(redact('dup-secret-1 and registered-secret-123')).toBe(`${R} and ${R}`);
+  });
+
+  it('works with the real Secret class from api-client', () => {
+    const redact = createRedactor([new Secret('real-secret-class-value')]);
+    expect(redact('x real-secret-class-value y')).toBe(`x ${R} y`);
+  });
+
+  it('throws a TypeError on anything that is not a string or a Secret-like (no silent skip)', () => {
+    const bad: unknown[] = [
+      undefined,
+      null,
+      42,
+      {},
+      { reveal: 'x' },
+      { reveal: () => 7 },
+      ['a'],
+      Symbol('s'),
+    ];
+    for (const b of bad) {
+      expect(() => createRedactor([b as string]), String(typeof b)).toThrow(TypeError);
+    }
+    const redact = createRedactor([]);
+    expect(() => redact.add(undefined as unknown as string)).toThrow(TypeError);
+  });
+
+  it('does not put the rejected value into the error message', () => {
+    try {
+      createRedactor([{ reveal: () => 123 } as never]);
+    } catch (e) {
+      expect(String(e)).not.toContain('123');
+    }
+  });
+
+  it('registers a secret later with add() (token rotation) for plain and Secret values', () => {
+    const redact = createRedactor(['first-secret-value']);
+    const rotated = 'rotated-secret-value';
+    expect(redact(`k=${rotated}`)).toBe(`k=${rotated}`); // not known yet
+    redact.add(rotated);
+    expect(redact(`k=${rotated} old=first-secret-value`)).toBe(`k=${R} old=${R}`);
+    redact.add(new Secret('third-secret-value'));
+    expect(redact('third-secret-value')).toBe(R);
+    redact.add('ab'); // too short: ignored, not an error
+    expect(redact('ab')).toBe('ab');
   });
 
   it('is not affected by later mutation of the input array', () => {
@@ -237,6 +282,101 @@ describe('createRedactor: adversarial inputs', () => {
       const out = redact(`${w}${relayToken}${w}`);
       expect(out).not.toContain('frl_');
       expect(out).not.toContain(relayToken.slice(4, 14));
+    }
+  });
+});
+
+describe('createRedactor: more encodings of a registered value', () => {
+  const secret = 'Zq9Xw8Er7Ty6Ui5Op4Aa3Ss2Dd1Ff0Gg-secret';
+  const redact = createRedactor([secret]);
+
+  it('redacts base64 (standard, url-safe, unpadded) inside a larger encoded blob', () => {
+    const std = Buffer.from(secret).toString('base64');
+    expect(redact(`Authorization: Basic ${std}`)).not.toContain(std.slice(4, 30));
+    const url = std.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    expect(redact(`t=${url}`)).not.toContain(url.slice(4, 30));
+    // the secret preceded by 1 and 2 bytes of other data: different alignment
+    for (const pre of ['a', 'ab', 'abc']) {
+      const blob = Buffer.from(`${pre}${secret}tail!`).toString('base64');
+      const out = redact(`blob ${blob} end`);
+      expect(out, pre).toContain(R);
+      expect(out, pre).not.toContain(blob.slice(5, 25));
+    }
+  });
+
+  it('redacts hex', () => {
+    const hex = Buffer.from(secret).toString('hex');
+    expect(redact(`h=${hex}!`)).toBe(`h=${R}!`);
+  });
+
+  it('redacts the form-encoded and CRLF forms', () => {
+    const r2 = createRedactor(['multi word secret value\nsecond line here']);
+    expect(r2('a=multi+word+secret+value%0Asecond+line+here')).not.toContain('multi+word');
+    expect(r2('multi word secret value\r\nsecond line here')).toBe(R);
+  });
+
+  it('does not register base64 or hex of values shorter than eight characters', () => {
+    const r = createRedactor(['abcd1']);
+    const b64 = Buffer.from('abcd1').toString('base64');
+    expect(r(`x ${b64} y`)).toBe(`x ${b64} y`);
+  });
+});
+
+describe('createRedactor: review minors', () => {
+  it('a registered value inside the marker word does not corrupt it and stays idempotent', () => {
+    const redact = createRedactor(['acte', 'hunter2-not-a-pattern']);
+    const once = redact('see hunter2-not-a-pattern and acte');
+    expect(redact(once)).toBe(once);
+    expect(once).not.toContain('[red[');
+  });
+
+  it('redacts a private key whose label is long (attacker-chosen header)', () => {
+    const label = 'A'.repeat(150) + ' ';
+    const key = `-----BEGIN ${label}PRIVATE KEY-----\nSECRETBODY\n-----END ${label}PRIVATE KEY-----`;
+    expect(createRedactor([])(`x ${key} y`)).toBe(`x ${R} y`);
+  });
+
+  it('redacts GitHub, AWS, Slack and JWT shaped credentials and leaves lookalikes alone', () => {
+    const r = createRedactor([]);
+    const ghp = 'ghp_' + 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789';
+    const pat = 'github_pat_' + '11ABCDEFG0abcdefghijkl_mnopqrstuvwxyz0123456789';
+    const aws = 'AKIA' + 'IOSFODNN7EXAMPLE';
+    const slack = 'xoxb-' + '123456789012-abcdefABCDEF';
+    const jwt =
+      'eyJhbGciOiJIUzI1NiJ9' +
+      '.eyJzdWIiOiIxMjM0NTY3ODkwIn0' +
+      '.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+    for (const t of [ghp, pat, aws, slack, jwt]) {
+      expect(r(`v=${t};`), t.slice(0, 6)).toBe(`v=${R};`);
+    }
+    for (const ok of [
+      'ghp_short',
+      'AKIAshort',
+      'xoxb',
+      'eyJ',
+      'github_pat_',
+      'My AKIA keys',
+      'a.b.c',
+    ]) {
+      expect(r(ok), ok).toBe(ok);
+    }
+  });
+
+  it('stays linear on the new patterns', () => {
+    const r = createRedactor([]);
+    for (const unit of [
+      'ghp_',
+      'github_pat_',
+      'AKIA',
+      'xoxb-',
+      'eyJ',
+      'eyJaaaaaaaa.eyJaaaaaaaa.',
+    ]) {
+      const input = unit.repeat(100_000 / unit.length);
+      expect(
+        bestMs(() => r(input)),
+        unit,
+      ).toBeLessThan(50);
     }
   });
 });

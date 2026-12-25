@@ -1,16 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /** What a secret is replaced with. */
-const MARK = '[redacted]';
+export const REDACTED = '[redacted]';
+const MARK = REDACTED;
 
 /** Registered values shorter than this are ignored (they would mangle ordinary text). */
 const MIN_SECRET_LENGTH = 4;
+/** Base64 and hex forms are registered only for values at least this long. */
+const MIN_ENCODED_SOURCE_LENGTH = 8;
+
+/** A secret as a string, or an object that reveals one (the `Secret` class of `@frapto/api-client`). */
+export type SecretLike = string | { reveal(): string };
+
+/** The function `createRedactor` returns. */
+export interface Redactor {
+  (text: string): string;
+  /**
+   * Registers one more secret (a rotated token). Strings and Secret-likes
+   * only: anything else throws a TypeError. Values under four characters are
+   * ignored.
+   */
+  add(secret: SecretLike): void;
+  /**
+   * For streaming display. Given `text` and a proposed cut `p`, returns the
+   * largest `p2 <= p` such that no registered value (or an encoded form of
+   * one) overlaps `p2` or could still be completed across the end of `text`.
+   */
+  holdFrom(text: string, p: number): number;
+}
 
 /*
  * Known token shapes. Every pattern is a literal prefix followed by ONE
  * quantified character class (no nesting, no alternation inside a repeat), so
  * the matcher is linear in the input. Private key blocks are not a regex: see
- * redactPrivateKeys.
+ * scanKeys.
  */
 const PATTERNS: readonly (readonly [RegExp, string])[] = [
   // Relay tokens and keys: "frl_" + base62; keys may also carry "-" and "_".
@@ -22,21 +45,35 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/(?<![A-Za-z0-9])gsk_[A-Za-z0-9_-]{16,}/g, MARK],
   // Google API keys (39 characters in practice; 20 or more in total is enough here).
   [/(?<![A-Za-z0-9])AIza[A-Za-z0-9_-]{16,}/g, MARK],
+  // GitHub tokens, AWS access key ids, Slack tokens, JSON web tokens.
+  [/(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{30,}/g, MARK],
+  [/(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}/g, MARK],
+  [/(?<![A-Za-z0-9])A[KS]IA[0-9A-Z]{16}(?![A-Za-z0-9])/g, MARK],
+  [/(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g, MARK],
+  [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, MARK],
   // HTTP bearer credentials. The scheme word is kept so logs stay readable.
   [/\b(Bearer)[ \t]+[A-Za-z0-9._~+/=-]{16,}/gi, `$1 ${MARK}`],
 ];
 
-const KEY_BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g;
-const KEY_END = /^-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/;
+const KEY_BEGIN = /-----BEGIN [A-Z0-9 ]{0,200}PRIVATE KEY(?: BLOCK)?-----/g;
+const KEY_END = /^-----END [A-Z0-9 ]{0,200}PRIVATE KEY(?: BLOCK)?-----/;
+const KEY_END_WINDOW = 300;
 
 /**
  * Replaces every PEM / PGP private key block, BEGIN through END, with one
  * mark. A block with no END (truncated tool output) is cut from BEGIN to the
- * end of the text: part of a key is still a leak. Linear: the scan for END
- * only moves forward, and an unterminated block consumes the rest.
+ * end of the text: part of a key is still a leak, and `openAt` says where it
+ * began (-1 when every block is closed). Linear: the scan for END only moves
+ * forward, and an unterminated block consumes the rest.
  */
-function redactPrivateKeys(text: string): string {
-  if (!text.includes('PRIVATE KEY')) return text;
+function scanKeys(text: string): {
+  out: string;
+  openAt: number;
+  closedEnd: number;
+  spans: [number, number][];
+} {
+  const spans: [number, number][] = [];
+  if (!text.includes('PRIVATE KEY')) return { out: text, openAt: -1, closedEnd: 0, spans };
   let out = '';
   let pos = 0;
   KEY_BEGIN.lastIndex = 0;
@@ -49,33 +86,114 @@ function redactPrivateKeys(text: string): string {
     for (;;) {
       const at = text.indexOf('-----END ', from);
       if (at === -1) break;
-      const m = KEY_END.exec(text.slice(at, at + 80));
+      const m = KEY_END.exec(text.slice(at, at + KEY_END_WINDOW));
       if (m !== null) {
         end = at + m[0].length;
         break;
       }
       from = at + 1;
     }
-    if (end === -1) return out; // unterminated: everything after BEGIN is gone
+    if (end === -1) return { out, openAt: begin.index, closedEnd: pos, spans }; // unterminated: everything after BEGIN is gone
+    spans.push([begin.index, end]);
     pos = end;
     KEY_BEGIN.lastIndex = end;
   }
-  return out + text.slice(pos);
+  return { out: out + text.slice(pos), openAt: -1, closedEnd: pos, spans };
 }
 
-/** The forms a registered value takes once it has passed through JSON or a URL. */
+/**
+ * Where private key blocks stand in `text`: `openAt` is the BEGIN of a block
+ * that has no END yet (-1 if none), `closedEnd` is the end of the last closed
+ * block (0 if none) and `spans` lists the closed blocks.
+ */
+export function keyBlockState(text: string): {
+  openAt: number;
+  closedEnd: number;
+  spans: readonly (readonly [number, number])[];
+} {
+  const { openAt, closedEnd, spans } = scanKeys(text);
+  return { openAt, closedEnd, spans };
+}
+
+const HEADER_CHARS = /^[-A-Z0-9 ]$/;
+
+/**
+ * Index where a private key header that may still be arriving begins (the
+ * text ends in `-----BEGIN PRIV`, or in a bare `-----`), looking only at
+ * text from `from` on; -1 if there is none.
+ */
+export function partialKeyHeaderAt(text: string, from: number): number {
+  let start = text.length;
+  while (
+    start > from &&
+    text.length - start < KEY_END_WINDOW &&
+    HEADER_CHARS.test(text[start - 1]!)
+  )
+    start--;
+  if (start === text.length) return -1;
+  const dashes = text.indexOf('-----', start);
+  return dashes === -1 ? -1 : dashes;
+}
+
+/** Throws unless `s` is a string or a Secret-like; the message never contains the value. */
+function revealSecret(s: unknown): string {
+  if (typeof s === 'string') return s;
+  if (
+    typeof s === 'object' &&
+    s !== null &&
+    typeof (s as { reveal?: unknown }).reveal === 'function'
+  ) {
+    const v: unknown = (s as { reveal(): unknown }).reveal();
+    if (typeof v === 'string') return v;
+    throw new TypeError('createRedactor: reveal() must return a string');
+  }
+  throw new TypeError(
+    `createRedactor: a secret must be a string or an object with reveal(), got ${typeof s}`,
+  );
+}
+
+/** Base64 (standard and URL-safe) forms of `bytes` that survive being embedded at any alignment. */
+function base64Forms(bytes: Buffer): string[] {
+  const forms: string[] = [];
+  const skipStart = [0, 2, 3]; // leading characters that depend on the bytes before
+  for (let offset = 0; offset < 3; offset++) {
+    const encoded = Buffer.concat([Buffer.alloc(offset), bytes])
+      .toString('base64')
+      .replace(/=+$/, '');
+    const trailingPartial = (offset + bytes.length) % 3 !== 0; // last character depends on the bytes after
+    const body = encoded.slice(skipStart[offset], trailingPartial ? encoded.length - 1 : undefined);
+    if (body.length >= MIN_ENCODED_SOURCE_LENGTH) {
+      forms.push(body, body.replace(/\+/g, '-').replace(/\//g, '_'));
+    }
+  }
+  return forms;
+}
+
+/** The forms a registered value takes once it has passed through JSON, a URL, base64, hex or CRLF line ends. */
 function variantsOf(value: string): string[] {
   const forms = new Set<string>();
-  for (const v of [value, value.trim()]) {
+  const bases = new Set([value, value.trim()]);
+  for (const b of [...bases]) if (b.includes('\n')) bases.add(b.replace(/\r?\n/g, '\r\n'));
+  for (const v of bases) {
     if (v.length < MIN_SECRET_LENGTH) continue;
     forms.add(v);
     forms.add(JSON.stringify(v).slice(1, -1));
-    forms.add(encodeURIComponent(v));
+    const uri = encodeURIComponent(v);
+    forms.add(uri);
+    forms.add(uri.replace(/%20/g, '+'));
+    if (v.length >= MIN_ENCODED_SOURCE_LENGTH) {
+      const bytes = Buffer.from(v, 'utf8');
+      forms.add(bytes.toString('hex'));
+      for (const f of base64Forms(bytes)) forms.add(f);
+    }
   }
-  return [...forms].filter((f) => f.length >= MIN_SECRET_LENGTH);
+  // A form that is part of the mark, or contains it, would make redaction non-idempotent.
+  return [...forms].filter(
+    (f) => f.length >= MIN_SECRET_LENGTH && !MARK.includes(f) && !f.includes(MARK),
+  );
 }
 
-/** Replaces known values by exact match; overlapping or touching hits become one mark. */
+/** Replaces known values by exact match; overlapping hits become one mark, touching hits keep their own. */
 function redactKnown(text: string, needles: readonly string[]): string {
   const spans: [number, number][] = [];
   for (const needle of needles) {
@@ -99,7 +217,7 @@ function redactKnown(text: string, needles: readonly string[]): string {
   };
   for (let i = 1; i < spans.length; i++) {
     const [s, e] = spans[i]!;
-    if (s <= curEnd) {
+    if (s < curEnd) {
       if (e > curEnd) curEnd = e;
     } else {
       flush();
@@ -113,26 +231,77 @@ function redactKnown(text: string, needles: readonly string[]): string {
 
 /**
  * Builds a function that masks secrets in a string: every registered value
- * (and its JSON-escaped, URL-encoded and trimmed forms), then known token
- * shapes (`frl_` / `frk_` keys, `sk-`, `gsk_`, `AIza` keys, `Bearer`
- * credentials) and private key blocks.
+ * (and its JSON-escaped, URL-encoded, base64, hex, trimmed and CRLF forms),
+ * then known token shapes (`frl_` / `frk_` keys, `sk-`, `gsk_`, `AIza`,
+ * GitHub, AWS, Slack, JWT, `Bearer` credentials) and private key blocks.
+ *
+ * `secrets` holds strings or Secret-likes (`{ reveal(): string }`, the
+ * `Secret` class of `@frapto/api-client`); anything else throws a TypeError
+ * (a mistake there must not become a silent leak). Values of fewer than four
+ * characters are ignored. Later secrets (a rotated token) go in with `add()`.
  *
  * Known values go first so a registered secret is removed whole even when it
- * holds characters outside a pattern's alphabet. Values of fewer than four
- * characters are not registered. The function works on one complete string:
- * a secret split across two calls is not seen, so callers must redact the
- * whole text before it is written or shown (not each streamed fragment).
+ * holds characters outside a pattern's alphabet.
+ *
+ * Order of use. To DISPLAY text, sanitise first and redact second
+ * (display.ts does this): redacting first lets a token broken up by a
+ * zero-width character or an escape sequence through, and sanitising then
+ * welds it back together. Text that is only stored or sent to the model
+ * needs `redact` alone. Redact before `capText`, never after.
+ *
+ * The function works on one complete string. A secret split across two calls
+ * is not seen: for streamed text use `createDisplayStream` (display.ts).
  */
-export function createRedactor(secrets: readonly string[]): (text: string) => string {
-  const needles = [
-    ...new Set(
-      secrets.filter((s): s is string => typeof s === 'string').flatMap((s) => variantsOf(s)),
-    ),
-  ];
-  return (text: string): string => {
-    let out = redactKnown(text, needles);
-    out = redactPrivateKeys(out);
+export function createRedactor(secrets: readonly SecretLike[]): Redactor {
+  const needles = new Set<string>();
+  const add = (secret: SecretLike): void => {
+    for (const v of variantsOf(revealSecret(secret))) needles.add(v);
+  };
+  for (const s of secrets) add(s);
+
+  const redact = (text: string): string => {
+    let out = redactKnown(text, [...needles]);
+    out = scanKeys(out).out;
     for (const [re, replacement] of PATTERNS) out = out.replace(re, replacement);
     return out;
   };
+
+  const holdFrom = (text: string, proposed: number): number => {
+    let p = Math.min(proposed, text.length);
+    // 1. The longest suffix of `text` that is a proper prefix of a needle may still be completed.
+    for (const needle of needles) {
+      const max = Math.min(needle.length - 1, text.length);
+      for (let k = max; k > 0 && text.length - k < p; k--) {
+        if (text.endsWith(needle.slice(0, k))) {
+          p = text.length - k;
+          break;
+        }
+      }
+    }
+    // 2. A whole needle that straddles the cut must stay together (overlaps pull each other in).
+    for (let moved = true; moved;) {
+      moved = false;
+      for (const needle of needles) {
+        for (
+          let at = text.indexOf(needle, Math.max(0, p - needle.length + 1));
+          at !== -1 && at < p;
+        ) {
+          if (at + needle.length > p) {
+            p = at;
+            moved = true;
+            break;
+          }
+          at = text.indexOf(needle, at + 1);
+        }
+      }
+    }
+    // Never cut a surrogate pair.
+    if (p > 0 && p < text.length) {
+      const c = text.charCodeAt(p);
+      if (c >= 0xdc00 && c <= 0xdfff) p--;
+    }
+    return p;
+  };
+
+  return Object.assign(redact, { add, holdFrom });
 }
