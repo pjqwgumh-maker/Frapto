@@ -25,8 +25,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-#[cfg(unix)]
-use relay_link::poll_until;
 use relay_link::{
     check_health, connect_step, connection_from_env, decide_attach, discovery_path, inherit_env,
     is_owned, poll_until, read_discovery, tray_labels, wait_for_relay, Attach, ConnectKind,
