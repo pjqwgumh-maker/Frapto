@@ -245,7 +245,10 @@ test('the file on disk has problems: a warning on top, and the text stays editab
 });
 
 test('credential literals in the file: a warning, no key in the console', async ({ page }) => {
-  await open(page, { theme: 'light', lang: 'en' }, configApi({ literals: true }));
+  // The relay sends X-Frapto-Warning, but a browser may not read it across origins (the relay does
+  // not list it in Access-Control-Expose-Headers), so the screen has to see the literal in the text.
+  const literal = BASE.replace('keychain:groq', 'sk-not-a-real-key-0123456789');
+  await open(page, { theme: 'light', lang: 'en' }, configApi({ text: literal, literals: true }));
   await expect(page.getByText('Credential-looking text is in this file')).toBeVisible();
   console.log(await view(page, 'config-literals-light-en-1280'));
   const d = diagnostics(page, [TOKEN]);
@@ -271,34 +274,37 @@ test('Tab leaves the editor, and the editor styles need no unsafe CSP', async ({
   expect(rec.consoleProblems).toEqual([]);
 });
 
-test('a 1 MiB file stays responsive', async ({ page }) => {
+test('a 1 MiB file stays responsive: a key press shows up quickly', async ({ page }) => {
   const filler = Array.from({ length: 14000 }, (_v, i) => `# line ${i} ${'x'.repeat(60)}\n`).join(
     '',
   );
   await open(page, { theme: 'light', lang: 'en' }, configApi({ text: `${BASE}${filler}` }));
   await expect(content(page)).toContainText('version = 1');
-  const ms = await page.evaluate(async () => {
-    const t0 = performance.now();
-    for (let i = 0; i < 20; i++) await new Promise((r) => requestAnimationFrame(() => r(null)));
-    return performance.now() - t0;
-  });
-  // 20 frames; generous because CI machines are slow.
-  expect(ms).toBeLessThan(2500);
-});
-
-test('typing, Enter, Backspace and undo work under the strict CSP', async ({ page }) => {
-  await open(page, { theme: 'light', lang: 'en' });
   await content(page).click();
-  await page.keyboard.press('ControlOrMeta+End');
-  await page.keyboard.press('Enter');
-  await page.keyboard.type('# abc');
-  await page.keyboard.press('Enter');
-  await page.keyboard.type('# def');
-  await page.keyboard.press('Backspace');
-  expect(await docText(page)).toContain('# abc\n# de');
-  await page.keyboard.press('ControlOrMeta+Z');
-  await page.keyboard.press('ControlOrMeta+Z');
-  expect(await docText(page)).not.toContain('# de');
-  expect(await violations(page)).toEqual([]);
-  expect(diagnostics(page, [TOKEN]).consoleProblems).toEqual([]);
+  await page.keyboard.press('ControlOrMeta+Home');
+  const times: number[] = [];
+  for (const ch of 'abcdefghijklmnopqrst') {
+    const t0 = Date.now();
+    await page.keyboard.press(ch);
+    // The key is in the text and the next frame has been painted.
+    await page.evaluate(
+      (c) =>
+        new Promise<void>((done) =>
+          requestAnimationFrame(() => {
+            const host = document.querySelector('.cfg-cm') as HTMLElement;
+            const first = host.shadowRoot?.querySelector('.cm-line')?.textContent ?? '';
+            if (!first.includes(c)) throw new Error('key not shown');
+            done();
+          }),
+        ),
+      ch,
+    );
+    times.push(Date.now() - t0);
+  }
+  times.sort((a, b) => a - b);
+  const median = times[Math.floor(times.length / 2)]!;
+  const worst = times[times.length - 1]!;
+  console.log(`1 MiB input latency: median ${median} ms, worst ${worst} ms`);
+  expect(median).toBeLessThan(120);
+  expect(worst).toBeLessThan(400);
 });

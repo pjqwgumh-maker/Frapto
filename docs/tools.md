@@ -2,29 +2,29 @@
 
 Besides chat, Relay routes three kinds of tool requests through the same keys, routes, fallback and health tracking:
 
-| What | Endpoint | CLI |
-|---|---|---|
-| Web search | `POST /frapto/v1/search` | `frapto-relay search` |
-| Image generation | `POST /v1/images/generations` (OpenAI-compatible) | `frapto-relay image` |
-| Video cost estimate (bills nothing) | `POST /frapto/v1/videos:estimate` | `frapto-relay video --dry-run` |
-| Video generation (async job) | `POST /frapto/v1/videos`, `GET /frapto/v1/jobs`, `GET /frapto/v1/jobs/{id}`, `POST /frapto/v1/jobs/{id}:cancel` | `frapto-relay video`, `frapto-relay job` |
-| Generated files | `GET /frapto/v1/files/{id}` | (downloaded by the commands above) |
+| What                                | Endpoint                                                                                                        | CLI                                      |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| Web search                          | `POST /frapto/v1/search`                                                                                        | `frapto-relay search`                    |
+| Image generation                    | `POST /v1/images/generations` (OpenAI-compatible)                                                               | `frapto-relay image`                     |
+| Video cost estimate (bills nothing) | `POST /frapto/v1/videos:estimate`                                                                               | `frapto-relay video --dry-run`           |
+| Video generation (async job)        | `POST /frapto/v1/videos`, `GET /frapto/v1/jobs`, `GET /frapto/v1/jobs/{id}`, `POST /frapto/v1/jobs/{id}:cancel` | `frapto-relay video`, `frapto-relay job` |
+| Generated files                     | `GET /frapto/v1/files/{id}`                                                                                     | (downloaded by the commands above)       |
 
 Every endpoint needs the Relay token (`Authorization: Bearer <token>`). Nothing is sent anywhere but the provider you route to. Search queries, prompts and keys are never written to the log or the database, and upstream (signed) URLs never appear in a response.
 
 Supported provider types and their default `base_url`:
 
-| Category | Type | Default base_url |
-|---|---|---|
-| search | `tavily` | `https://api.tavily.com` |
-| search | `brave` | `https://api.search.brave.com` |
-| search | `serper` | `https://google.serper.dev` |
-| image | `openai-image` | `https://api.openai.com` |
-| image | `bfl` | `https://api.bfl.ai` |
-| image | `stability` | `https://api.stability.ai` |
-| image | `imagen` | `https://generativelanguage.googleapis.com` |
-| video | `luma` | `https://api.lumalabs.ai` |
-| video | `veo` | `https://generativelanguage.googleapis.com` |
+| Category | Type           | Default base_url                            |
+| -------- | -------------- | ------------------------------------------- |
+| search   | `tavily`       | `https://api.tavily.com`                    |
+| search   | `brave`        | `https://api.search.brave.com`              |
+| search   | `serper`       | `https://google.serper.dev`                 |
+| image    | `openai-image` | `https://api.openai.com`                    |
+| image    | `bfl`          | `https://api.bfl.ai`                        |
+| image    | `stability`    | `https://api.stability.ai`                  |
+| image    | `imagen`       | `https://generativelanguage.googleapis.com` |
+| video    | `luma`         | `https://api.lumalabs.ai`                   |
+| video    | `veo`          | `https://generativelanguage.googleapis.com` |
 
 The category follows from the type. A route has a `category` too, and its targets must be providers of that category.
 
@@ -97,6 +97,7 @@ daily_budget_usd = 5.0       # search + image + video, per UTC day (0 = no limit
 The `fake` provider type can stand in for each category. This config is the one the test suite runs the commands below against, so they work exactly as written.
 
 <!-- e2e:config -->
+
 ```toml
 version = 1
 

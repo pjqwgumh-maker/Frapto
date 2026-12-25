@@ -77,7 +77,10 @@ function jsonIndex(text: string): Map<string, number> {
   const map = new Map<string, number>();
   let i = 0;
   let line = 1;
+  // Every step moves forward and the total is capped, so no text can stall the walk.
+  let budget = text.length * 4 + 64;
   const adv = () => {
+    if (--budget < 0) throw new Error('budget');
     if (text[i] === '\n') line++;
     i++;
   };
@@ -106,6 +109,7 @@ function jsonIndex(text: string): Map<string, number> {
       adv();
       ws();
       while (i < text.length && text[i] !== '}') {
+        const before = i;
         ws();
         const k = str();
         ws();
@@ -114,6 +118,7 @@ function jsonIndex(text: string): Map<string, number> {
         ws();
         if (text[i] === ',') adv();
         ws();
+        if (i === before) adv();
       }
       adv();
     } else if (c === '[') {
@@ -121,10 +126,12 @@ function jsonIndex(text: string): Map<string, number> {
       ws();
       let n = 0;
       while (i < text.length && text[i] !== ']') {
+        const before = i;
         value([...path, n++]);
         ws();
         if (text[i] === ',') adv();
         ws();
+        if (i === before) adv();
       }
       adv();
     } else if (c === '"') str();

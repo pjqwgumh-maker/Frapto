@@ -18,14 +18,15 @@ export interface Item {
 export function toItems(
   list: readonly Problem[],
   severity: Item['severity'],
-  text: string,
+  /** The text the paths are looked up in; null when they describe another version (no lines then). */
+  text: string | null,
   mode: EditorMode,
 ): Item[] {
   return list.map((p) => ({
     severity,
     message: p.message,
     path: p.path,
-    line: p.path ? lineForPath(text, mode, p.path) : undefined,
+    line: p.path && text !== null ? lineForPath(text, mode, p.path) : undefined,
   }));
 }
 

@@ -3,6 +3,7 @@
 Decisions made during implementation and minor findings deferred to Phase 1b. Source: implementation ledger.
 
 ## Rulings
+
 - Ruling: none needed — scan clean.
 - Ruling: fast route with 3 targets in testdata is correct — spec §4.5 example has 3 targets — none.
 - Task 5: Ruling: controller clarification "fallback on any Set error" contradicted spec §4.6 — fallback only when keychain unavailable — cost if wrong: users on locked keychains get an error instead of silent plaintext.
@@ -15,6 +16,7 @@ Decisions made during implementation and minor findings deferred to Phase 1b. So
 - Final: fix wave 1 (4 addressed; commits 26c5fd0..92d7a85). Parked: non-stream path may expose transportError text — Ruling: 503 lists only target/class, 400 forwards only status-bearing upstream messages; revisit in 1b.
 
 ## Deferred minors
+
 - Deferred minors (final wave): go.mod `go 1.24.7` vs CI "1.24" → use go-version-file; CI push trigger dup; pin golangci-lint version.
 - Deferred minors: TestEnsure should assert dirs exist + 0700.
 - Deferred minors: schema keys description truncated by comma; Headers may hold plaintext secrets (decide: allow secret refs in header values, 1b); map-iteration error order nondeterministic; defaults/aliases category cross-check.
@@ -29,9 +31,11 @@ Decisions made during implementation and minor findings deferred to Phase 1b. So
 - Task 11: minor (deferred): adapter timeouts don't hot-reload (document "restart needed" in quickstart); chat client no connect timeout; dropped SSE parse errors; chat --json help text.
 
 ## Not done
+
 - Plan Task 12 Step 4 (manual acceptance with real Groq/Gemini keys) was not run: no keys in the build environment.
 
 ## Resolved in Phase 1b (Task 11)
+
 - [x] Bearer scheme case-insensitive (RFC 7235) — one shared check for requireToken, deep health and /v1/messages.
 - [x] allowed_hosts entry without a port matches that host on any port.
 - [x] Stream 429 with a stalled error body keeps status 429 and Retry-After.
@@ -42,4 +46,4 @@ Decisions made during implementation and minor findings deferred to Phase 1b. So
 - [x] Provider.Headers values may be keychain:/env:/file: references (resolved per request by the router); plaintext Authorization / x-api-key / x-goog-api-key is a validation error.
 - [x] Watch tests wait for a ready hook instead of sleeping.
 - [x] openai-compat transportError message is generic (no upstream URL).
-Still open from the lists above: everything not marked here.
+      Still open from the lists above: everything not marked here.

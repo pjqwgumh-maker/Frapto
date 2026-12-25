@@ -9,6 +9,7 @@
 **Architecture:** 層は 3 つ。(1) `packages/api-client`: OpenAPI から `openapi-typescript` で生成した型 + 薄い型付き `fetch` + 再接続つき WebSocket クライアント（UI 非依存・トークンは閉包の中だけ）。(2) `packages/ui`: デザイントークン（CSS 変数 → Tailwind v4 の `@theme`）、同梱フォント、ランプ・ストリップ・ボタン・フォームなどのプリミティブ（UI デザイン計画の語彙）。(3) `apps/relay-desktop`: Vite アプリ。画面は `features/*` に 1 画面 1 ディレクトリ。状態はサーバー（Admin API + `/events`）が正で、TanStack Query のキャッシュを WebSocket のイベントで無効化する。UI にビジネスロジックを置かない（spec §6.1）。接続情報（URL + トークン）の取得は `ConnectionSource` で抽象化し、Tauri では Rust が `relay.json` を読んで渡し、Web モード（開発・E2E）では利用者が URL とトークンを入力する（メモリのみ。永続化しない）。`src-tauri/` は薄い殻（プロセス管理・トレイ・`relay.json` 読み取りのみ）で、純ロジックは tauri 非依存の `relay-link` クレートに分け、こちらは本環境でも `cargo test` できる。
 
 **Tech Stack（2026-12-20 に `npm view` / crates.io インデックスで存在確認済み。すべて完全固定、`^` を使わない）:**
+
 - 実行時: `react@19.3.1` `react-dom@19.3.1` `react-router-dom@7.18.8` `@tanstack/react-query@5.108.9` `i18next@27.2.15` `react-i18next@18.0.4` `@dnd-kit/core@6.3.1` `@dnd-kit/sortable@10.0.0` `@dnd-kit/utilities@3.2.2` `@codemirror/state@6.7.6` `@codemirror/view@6.44.3` `@codemirror/lang-json@6.0.2` `@codemirror/language@<pnpm view で取得し固定>` `@codemirror/legacy-modes@6.5.5`（TOML 構文）`smol-toml@1.9.1`（TOML の構文確認用。保存は生バイト列）`@fontsource-variable/schibsted-grotesk@5.3.1` `@fontsource-variable/martian-mono@5.3.1`（どちらも **OFL-1.1**）`@tauri-apps/api@2.13.0`
 - ビルド・テスト: `vite@8.4.4` `@vitejs/plugin-react@6.3.1` `tailwindcss@4.3.5` `@tailwindcss/vite@4.3.5` `vitest@5.1.2` `jsdom@31.3.0` `@testing-library/react@16.3.3` `@testing-library/user-event@14.6.15` `@testing-library/jest-dom@8.0.0` `@testing-library/dom`（react の peer。`pnpm view` で最新 10.x を固定）`@playwright/test@1.63.0`（**Chromium リビジョン 1243 = `/opt/pw-browsers/chromium-1243`**。1.63.0 の `browsers.json` で確認済み。これより新しいとブラウザが見つからない）`@axe-core/playwright@4.14.1` `axe-core@4.14.1` `openapi-typescript@7.13.0` `typescript@5.9.3`（【計画時の判断】`openapi-typescript` の peer が `typescript ^5` のため、npm の最新 7.x ではなく 5.9.3 に固定）`eslint@10.17.0` `typescript-eslint@8.76.0` `prettier@3.10.3` `@tauri-apps/cli@2.13.1`。`msw` は入れない（API のモックは `fetch` 注入で足りる。依存を増やさない）。Node は `.nvmrc` = 22（`vite@8` が `^20.19 || >=22.12`、`vitest@5` が `^22.12`）、パッケージマネージャーは `pnpm@10.28.0`（`packageManager` で固定）。
 - Rust（`src-tauri/`。**ビルド不可、`relay-link` のみ `cargo test` 可**）: `tauri =2.13.1`、`tauri-build =2.8.1`、`tauri-plugin-shell =2.6.0`（Rust 側からの sidecar 起動だけに使う）、`serde`・`serde_json`（`relay-link` 用、`cargo add` で取得できる最新 1.x を `=` で固定）、`ureq =2.12.1`（ヘルスチェック用、`default-features = false`）。`Cargo.lock` は `relay-link` を含むワークスペースでこの環境で生成してコミットする。tauri 本体の依存解決は CI の初回で確定するので、CI が `Cargo.lock` を更新したら取り込む（Task 14）。
@@ -96,11 +97,13 @@ docs/relay-desktop.md                                                           
 ### Task 1: モノレポの土台（pnpm ワークスペース・ツールチェーン・CI・NOTICE の骨格）
 
 **Files:**
+
 - Create: `package.json`, `pnpm-workspace.yaml`, `.npmrc`, `.nvmrc`, `tsconfig.base.json`, `eslint.config.js`, `.prettierrc`, `.github/workflows/desktop.yml`, `NOTICE`, `scripts/check-notice.mjs`, 各パッケージの `package.json` / `tsconfig.json` の最小の骨格（`packages/api-client`、`packages/ui`、`apps/relay-desktop`）
 - Modify: `.gitignore`（`node_modules/`、`apps/relay-desktop/dist/`、`apps/relay-desktop/e2e/__shots__/`、`apps/relay-desktop/test-results/`、`apps/relay-desktop/src-tauri/target/`）, `CLAUDE.md`（JS のコマンドと「Current plan」を本計画へ）
 - Test: `scripts/check-notice.test.mjs`（`node --test`）
 
 **Interfaces:**
+
 - Produces（以降のタスクが使うルートのスクリプト）: `pnpm -r typecheck`（`tsc --noEmit`）、`pnpm -r test`（Vitest）、`pnpm lint`（ESLint + Prettier check）、`pnpm gen:api`（`scripts/gen-api-types.mjs` を実行して `schema.d.ts` を再生成）、`pnpm --filter relay-desktop build` / `e2e` / `dev`、`pnpm check:notice`。パッケージ名: `@frapto/api-client`、`@frapto/ui`、`relay-desktop`（private）。
 - `scripts/check-notice.mjs`: `node scripts/check-notice.mjs <dist-css-glob>` が出力 CSS の `@font-face` の `font-family` 一覧を取り出し、`NOTICE` に各 family 名が含まれなければ終了コード 1。
 
@@ -115,12 +118,15 @@ docs/relay-desktop.md                                                           
 ### Task 2: `@frapto/api-client`（生成型 + 型付き fetch）
 
 **Files:**
+
 - Create: `scripts/gen-api-types.mjs`, `packages/api-client/src/{generated/schema.d.ts,connection.ts,errors.ts,http.ts,client.ts,index.ts}`
 - Test: `packages/api-client/src/{http,client,connection}.test.ts`
 
 **Interfaces:**
+
 - Consumes: `spec/admin-api.openapi.yaml`（`paths` / `components` を生成。`operationId` 一覧は生成物で確認）、`openapi-typescript@7.13.0`
 - Produces:
+
   ```ts
   // connection.ts
   export interface ConnectionInfo { baseUrl: string; token: Secret; mode?: string; owned?: boolean }
@@ -158,6 +164,7 @@ docs/relay-desktop.md                                                           
   }
   export function createAdminClient(src: ConnectionSource, opts?: { fetch?: typeof fetch; timeoutMs?: number }): AdminClient   // 既定 timeoutMs 15000
   ```
+
   `putConfig` / `putConfigToml` / `putRoute` は `etag` が**必須の引数**（型で If-Match の付け忘れを不可能にする）。`ETag` は応答ヘッダーから読む。401 を受けたら `src.refresh()` を 1 回だけ試し、同じ要求を 1 回だけ再送する。
   `scripts/gen-api-types.mjs`: `openapi-typescript spec/admin-api.openapi.yaml -o packages/api-client/src/generated/schema.d.ts`（先頭に `// Generated. Do not edit.` と SPDX）。
 
@@ -176,13 +183,16 @@ docs/relay-desktop.md                                                           
 ### Task 3: `@frapto/api-client` の WebSocket イベントクライアント（再接続・再同期）
 
 **Files:**
+
 - Create: `packages/api-client/src/events.ts`, `packages/api-client/src/testing/fake-websocket.ts`（テスト用。公開しない）
 - Modify: `packages/api-client/src/index.ts`
 - Test: `packages/api-client/src/events.test.ts`
 
 **Interfaces:**
+
 - Consumes: Task 2 の `ConnectionSource` / `AdminClient.health()`、`docs/admin-api.md` §8（フレーム形式 `{seq,type,ts,data}`、初回 `hello`、再送なし、close 1013 / 1008 / 1001、`?types=`、クライアントはデータフレームを送らない）
 - Produces:
+
   ```ts
   export type EventType = 'request.completed' | 'key.state_changed' | 'breaker.changed' | 'config.reloaded' | 'job.updated'
   export type RelayEvent = { seq: number; ts: string } & (  // Schemas['EventRequestCompleted'] 等からの判別共用体
@@ -214,13 +224,16 @@ docs/relay-desktop.md                                                           
 **UI タスク**: 共通 UI 手順を実行する（`frontend-design:frontend-design` を起動）。
 
 **Files:**
+
 - Create: `packages/ui/src/{tokens.css,fonts.css,theme.ts,index.ts}`, `packages/ui/src/icons/*.tsx`（ラック 8 個: dashboard / providers / routes / models / test / logs / usage / settings、コード端子、ランプ用の形）, `packages/ui/src/components/{Lamp,Strip,Tick,Button,Field,Dialog,Banner,EmptyState,Cord}.tsx`, `packages/ui/src/gallery/Gallery.tsx`, `licenses/OFL-1.1-*.txt`
 - Modify: `NOTICE`（フォント 2 つ: 名前・著作権表示・OFL-1.1・同梱ファイルの場所）
 - Test: `packages/ui/src/**/*.test.tsx`, `apps/relay-desktop/e2e/tests/ui-gallery.spec.ts`（Task 15 のハーネスができるまでは `packages/ui` の簡易 Playwright 設定で撮る）
 
 **Interfaces:**
+
 - Consumes: UI デザイン計画 §2（色・書体・形）。値: Enamel `#E8ECEA`、Panel `#F5F7F5`、Bakelite `#1D2326`、Brass `#B58A3C`、Lamp green `#2F9A6E`、Lamp red `#C0452F`、Cord blue `#3C5BA9`。ダークは「同じ名前、別の値」（Bakelite を地、Enamel を文字。Brass / Lamp のダーク値は**実装者がコントラスト計算で決め、`tokens.css` に根拠をコメントする**: 本文 4.5:1、UI 部品 3:1）。スケール 12 / 14 / 16 / 20 / 28、本文 14px・行間 1.6、角丸 3px、影なし。
 - Produces:
+
   ```ts
   export type LampState = 'ok' | 'cooling' | 'invalid' | 'disabled' | 'down' | 'degraded' | 'unknown'
   // <Lamp state label? size?> — 形（● ◐ × ○ …）+ ラベル（既定は i18n 済みの文字列を props で受ける。ui は i18n を持たない）。label は必須 prop。
@@ -238,6 +251,7 @@ docs/relay-desktop.md                                                           
   export function cordPath(from: Point, to: Point): string   // 純関数。from.x < to.x、水平接線のベジェ
   export function setTheme(t: 'light'|'dark'|'system'): void; // <html data-theme> を切り替える
   ```
+
   フォントは `fonts.css` が `@fontsource-variable/schibsted-grotesk` と `@fontsource-variable/martian-mono` の `wght.css` を `@import` し、`--font-ui` / `--font-mono` を定義。Tailwind v4 は `@theme inline` にトークン（色・フォント・スケール）を写す。`Mono` ユーティリティ（`font-mono` + `tabular-nums`）は数値と識別子専用。
 
 - [ ] **Step 1: 失敗するテストを書く**
@@ -261,27 +275,37 @@ docs/relay-desktop.md                                                           
 **UI タスク**: 共通 UI 手順を実行する。
 
 **Files:**
+
 - Create: `apps/relay-desktop/{index.html,vite.config.ts,csp.ts,tsconfig.json}`, `src/{main.tsx,App.tsx}`, `src/i18n/{index.ts,ja.json,en.json}`, `src/app/shell/{Shell,Rack,AssistantSlot,Theme}.tsx`, `src/app/router/routes.tsx`, `src/app/connection/{ConnectionProvider,manualSource,tauriSource,useConnectionState}.ts(x)`, `src/app/queries/{queryClient,keys,useAdmin}.ts`, `src/app/events/{EventsProvider,invalidate}.ts(x)`, `src/features/connect/{ConnectScreen,RelayMissing,AuthFailed}.tsx`
 - Test: `apps/relay-desktop/src/**/*.test.tsx`, `src/csp.test.ts`, `src/i18n/i18n.test.ts`
 
 **Interfaces:**
+
 - Consumes: Task 2〜3 の `createAdminClient` / `openEventStream` / `ConnectionSource`、Task 4 の `Rack` / `Banner` / `Lamp` など
 - Produces:
+
   ```ts
   // 接続の状態機械（純関数 reducer + フック）
   export type ConnState =
-    | { kind: 'discovering' } | { kind: 'relay_missing' } | { kind: 'auth_failed' }
+    | { kind: 'discovering' }
+    | { kind: 'relay_missing' }
+    | { kind: 'auth_failed' }
     | { kind: 'online'; info: ConnectionInfo; stream: StreamStatus }
-    | { kind: 'lost'; since: number; lastGood: ConnectionInfo }      // 接続断。データは保持して「古い」と表示
-  export function useConnection(): { state: ConnState; client: AdminClient | null; retry(): void; connectManually(url: string, token: string): void }
-  export function useIsStale(): boolean   // lost / reconnecting のとき true。変更系ボタンはこれで無効化する
+    | { kind: 'lost'; since: number; lastGood: ConnectionInfo }; // 接続断。データは保持して「古い」と表示
+  export function useConnection(): {
+    state: ConnState;
+    client: AdminClient | null;
+    retry(): void;
+    connectManually(url: string, token: string): void;
+  };
+  export function useIsStale(): boolean; // lost / reconnecting のとき true。変更系ボタンはこれで無効化する
   // tauriSource: window.__TAURI_INTERNALS__ がある時だけ使う。invoke('relay_connection') → {base_url, token, mode, owned}。`refresh()` は invoke('relay_reconnect')（Task 14 の Rust 側コマンド）
   // manualSource: メモリのみ。URL は http(s)://127.0.0.1|localhost|[::1] のみ受け付ける（それ以外は拒否して理由を表示）
   // イベント → キャッシュ無効化（純関数の表）
-  export function invalidationsFor(e: RelayEvent): QueryKey[]
+  export function invalidationsFor(e: RelayEvent): QueryKey[];
   // ラック: 項目 = dashboard | providers | routes | models* | test | logs | usage* | settings（*は枠のみ・無効表示）
   // ルートパス（HashRouter）: #/ #/providers #/keys #/routes #/test #/logs #/settings
-  export const csp: string   // csp.ts
+  export const csp: string; // csp.ts
   ```
   - レイアウトは UI デザイン計画 §3（左ラック 64px・展開で文字、中央、右アシスタント枠。既定は折りたたみ。900px 未満はオーバーレイ）。ラックの各項目の下端に**そのセクションの状態ランプ**（プロバイダー: `healthDeep` の最悪状態、キー: 無効 / invalid の有無、ログ: 直近の失敗率）を置く。現在地は Brass の縦線。`prefers-reduced-motion` を尊重。
   - 接続断: `lost` のとき画面上部に `Banner tone="warn"`（「Relay との接続が切れています。最後に取得した内容を表示しています。」+ 再試行ボタン）、本文は `aria-busy` ではなく「古い」ことを `data-stale` で示して薄く表示、変更系ボタンは `useIsStale()` で無効。`relay_missing` は全画面の案内（Tauri: 「Relay を起動する」ボタン → invoke、Web: 手動接続フォーム）。`auth_failed` は「トークンが無効です」+ 再読み込み / 手動入力。
@@ -307,18 +331,24 @@ docs/relay-desktop.md                                                           
 **UI タスク**: 共通 UI 手順を実行する。
 
 **Files:**
+
 - Create: `apps/relay-desktop/src/features/dashboard/{DashboardScreen,TickStrip,KeyLampTable,useRecentRequests,useHealth,lampBoot}.ts(x)`
 - Modify: `src/app/router/routes.tsx`, `src/i18n/{ja,en}.json`
 - Test: `src/features/dashboard/*.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `client.listLogs({limit: 120})`、`client.healthDeep()`（`providers[].keys[]`: `id` `name` `state` `failures` `until` `last_error_class`、`routes[]`、`jobs`、`config.in_sync`）、イベント `request.completed` / `key.state_changed` / `breaker.changed` / `config.reloaded`、Task 4 の `Tick` / `Lamp` / `Strip`
 - Produces:
+
   ```ts
-  export const TICK_CAP = 120                      // 帯の最大目盛数
-  export function tickKind(r: Schemas['RequestLog']): 'ok' | 'fallback' | 'failed'   // status>=400 → failed; attempts.length>1 && 成功 → fallback
-  export function mergeRecent(prev: Schemas['RequestLog'][], incoming: Schemas['RequestLog']): Schemas['RequestLog'][]   // id で重複排除、received_at 降順、TICK_CAP で切る
-  export function worstProviderState(h: Schemas['HealthDeep']): LampState
+  export const TICK_CAP = 120; // 帯の最大目盛数
+  export function tickKind(r: Schemas['RequestLog']): 'ok' | 'fallback' | 'failed'; // status>=400 → failed; attempts.length>1 && 成功 → fallback
+  export function mergeRecent(
+    prev: Schemas['RequestLog'][],
+    incoming: Schemas['RequestLog'],
+  ): Schemas['RequestLog'][]; // id で重複排除、received_at 降順、TICK_CAP で切る
+  export function worstProviderState(h: Schemas['HealthDeep']): LampState;
   ```
   - 画面: 見出し代わりの大きな数字は使わない。上段に**直近のリクエストの帯**（1 リクエスト = 1 目盛、左が古く右が新しい。目盛にフォーカスすると詳細（ルート・ターゲット・遅延・フォールバック理由）がパネルに出る。Enter で `#/logs/<id>` へ）、下段に**キーのランプ表**（プロバイダー行の下にキー行。`Lamp` + キー名（Mono）+ 失敗回数 + クールダウンの残り（`until` から相対表示、1 秒ごとに更新しない: 次の `key.state_changed` で更新され、表示は分単位）+ `last_error_class`）。ルートの breaker 状態は 1 行の要約。設定が `in_sync=false` のときは「手編集した設定が無効です。実行中の設定が使われています」を表示。
   - 起動時に一度だけ、実状態に従ってランプが順に点灯する（約 600ms、`lampBoot`）。`prefers-reduced-motion` では即時。新しい `request.completed` は目盛の追加のみ（スライドインは 150ms、reduced-motion で無し）。
@@ -342,23 +372,34 @@ docs/relay-desktop.md                                                           
 **UI タスク**: 共通 UI 手順を実行する。
 
 **Files:**
+
 - Create: `apps/relay-desktop/src/features/keys/{KeysScreen,AddKeyDialog,KeyRow,useKeys,secretForm}.ts(x)`
 - Modify: `src/app/router/routes.tsx`（`#/keys`。ラックでは「プロバイダー」の下位項目として同じセクションに入れる）、`src/i18n/*.json`
 - Test: `src/features/keys/*.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `client.listKeys` / `createKey` / `testKey` / `enableKey` / `disableKey` / `deleteKey`、`Schemas['Key']`、`AdminApiError`（409 `already_exists` / `in_use`（`references`）/ `not_stored_by_relay`、422、504 `keychain_timeout`）
 - Produces:
+
   ```ts
   // secretForm.ts — 秘密入力の唯一の窓口。値を保持するのは `submit` の呼び出し中だけ
   export function useSecretSubmit(): {
-    inputRef: RefObject<HTMLInputElement>           // 非制御。React の state に値を載せない
-    submit(opts: { name: string; replace?: boolean }): Promise<{ ok: true; key: Schemas['Key'] } | { ok: false; error: AdminApiError | NetworkError }>
-      // 入力欄から値を読み → client.createKey → finally で inputRef.current.value = '' にして、読み取った変数も破棄する
-    clear(): void
-  }
-  export type AssistantSafeKey = Pick<Schemas['Key'], 'id'|'name'|'scheme'|'disabled'|'orphan'> & { state: LampState }   // masked / ref を持たない（Phase 2b 用）
-  export function toAssistantSafeKey(k: Schemas['Key']): AssistantSafeKey
+    inputRef: RefObject<HTMLInputElement>; // 非制御。React の state に値を載せない
+    submit(opts: {
+      name: string;
+      replace?: boolean;
+    }): Promise<
+      { ok: true; key: Schemas['Key'] } | { ok: false; error: AdminApiError | NetworkError }
+    >;
+    // 入力欄から値を読み → client.createKey → finally で inputRef.current.value = '' にして、読み取った変数も破棄する
+    clear(): void;
+  };
+  export type AssistantSafeKey = Pick<
+    Schemas['Key'],
+    'id' | 'name' | 'scheme' | 'disabled' | 'orphan'
+  > & { state: LampState }; // masked / ref を持たない（Phase 2b 用）
+  export function toAssistantSafeKey(k: Schemas['Key']): AssistantSafeKey;
   ```
   - 画面: ストリップの一覧（名前（Mono）、`scheme`、`backend`（keychain / file）、`masked`（`…abcd`、無い場合は「未解決」）、使用中のプロバイダー、`Lamp`（有効 / 無効 / 孤立）、操作: 「接続を確かめる」（`:test`、結果は `ProbeResult.class` をラベル + 形で）、「無効にする」/「有効にする」、「削除」（保存したキーのみ。`env:` / `file:` は削除不可の説明）。`orphan` は「どのプロバイダーも使っていません」。
   - 追加ダイアログ: 名前（`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` をクライアントでも検証、ただし**サーバー側の `problems` を正とする**）、値（`type=password`、貼り付け可、表示 / 非表示の切り替えは**付けない**）、「キーを保存して接続を確かめる」。`backend:"file"` が返ったら「OS のキーチェーンが使えないため、権限 0600 のファイルに保存しました」の注意を出す。409 `already_exists` は「置き換える」確認 → `replace:true`。504 は「保存は完了している場合があります。一覧を更新して確認してください」+ 一覧再取得。**値が画面・スクリーンショット・エラーに出ない**。
@@ -381,20 +422,31 @@ docs/relay-desktop.md                                                           
 **UI タスク**: 共通 UI 手順を実行する。
 
 **Files:**
+
 - Create: `apps/relay-desktop/src/features/providers/{ProvidersScreen,ProviderForm,providerTypes,ProviderRow,useProviders}.ts(x)`
 - Modify: `src/app/router/routes.tsx`、`src/i18n/*.json`
 - Test: `src/features/providers/*.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `client.listProviders` / `getProvider` / `createProvider` / `putProvider` / `deleteProvider` / `testProvider`、`client.listKeys()`（キー選択肢。`name` と `scheme` のみ使い `masked` は使わない）、`spec/config.schema.json` の `Provider`（`type` の enum: `openai-compat` `anthropic` `gemini` `tavily` `brave` `serper` `openai-image` `bfl` `stability` `imagen` `luma` `veo` `fake`、`base_url`、`keys`、`headers`、`fake`）、`AdminApiError`（`in_use` の `routes` / `aliases`、422 `problems[].path`）
 - Produces:
+
   ```ts
   // providerTypes.ts — 種類ごとの必要項目だけを出すフォーム定義（UI デザイン計画: 「種類を選ぶと必要項目だけのフォーム」）
-  export interface ProviderTypeDef { type: ProviderType; category: 'chat'|'search'|'image'|'video'; labelKey: string; baseUrl: 'required'|'optional'|'none'; keys: 'one'|'many'; helpKey: string; devOnly?: boolean }
-  export const PROVIDER_TYPES: ProviderTypeDef[]    // chat は openai-compat / anthropic / gemini。fake は devOnly（`import.meta.env.VITE_FRAPTO_E2E === '1'` のときだけ表示。本番ビルドには出ない）
+  export interface ProviderTypeDef {
+    type: ProviderType;
+    category: 'chat' | 'search' | 'image' | 'video';
+    labelKey: string;
+    baseUrl: 'required' | 'optional' | 'none';
+    keys: 'one' | 'many';
+    helpKey: string;
+    devOnly?: boolean;
+  }
+  export const PROVIDER_TYPES: ProviderTypeDef[]; // chat は openai-compat / anthropic / gemini。fake は devOnly（`import.meta.env.VITE_FRAPTO_E2E === '1'` のときだけ表示。本番ビルドには出ない）
   // search / image / video の種類は一覧で読み取り表示し、編集は「設定エディタで編集」（#/settings）へ誘導する【計画時の判断】
-  export function toRequest(form: ProviderFormValues): Schemas['ProviderRequest']   // keys は ref 文字列（keychain:<name> 等）のみ。平文は型で作れない
-  export function problemsToFields(ps: Problem[]): Record<string, string>   // "keys[0]" 等のパスをフォーム項目へ
+  export function toRequest(form: ProviderFormValues): Schemas['ProviderRequest']; // keys は ref 文字列（keychain:<name> 等）のみ。平文は型で作れない
+  export function problemsToFields(ps: Problem[]): Record<string, string>; // "keys[0]" 等のパスをフォーム項目へ
   ```
   - 画面: ストリップ行（id（Mono）、種類、base_url、キー名の列、`status` ランプ（`healthDeep().providers[]`）、操作: 「接続を確かめる」「編集」「削除」）。追加 / 編集フォーム: 種類 → 必要項目のみ（`id`: `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`、`base_url`、キーはドロップダウンで既存のキーを選ぶ。選択肢に「新しいキーを追加…」があり Task 7 のダイアログを開く。**キー値を入力する欄はこのフォームには無い**）。ボタン「プロバイダーを保存して接続を確かめる」: `createProvider` → `testProvider` → 結果をその場に表示（`ok` / `class` / `latency_ms` / キーごと）。テストに失敗しても保存は残り、直し方（`auth` →「キーの値を確認して、もう一度保存してください」など、クラスごとの文言表）を示す。削除は `409 in_use` で参照しているルート / エイリアスの一覧を表示。`PUT` は `If-Match` 任意だが、取得時の `etag` があれば付ける。412 は Task 10 と同じ `PreconditionConflict` ダイアログ（本タスクで `src/app/conflict/PreconditionConflict.tsx` を作り、Task 10 / 11 が再利用する）。
   - `PreconditionConflict`: `props { mine: unknown; theirs: unknown; render: (v) => ReactNode; onKeepMine(): void; onTakeTheirs(): void }`（「サーバーの最新」と「自分の変更」を並べる。どちらも選ばずに閉じられる）。
@@ -417,18 +469,29 @@ docs/relay-desktop.md                                                           
 **UI タスク（主役。UI デザイン計画 §3「主役」。最も凝る）**: 共通 UI 手順を実行する。実装前に、コードの曲線・端子・入口の見た目を 2 案スケッチして（実装者の判断で選ぶ。両案を commit 本文に記録）から作る。
 
 **Files:**
+
 - Create: `apps/relay-desktop/src/features/routes/{RoutesScreen,Patchbay,Inlet,TargetJack,CordLayer,layout,useRoutes,SimulateSlot}.ts(x)`
 - Modify: `src/app/router/routes.tsx`（`#/routes`、`#/routes/:name`）、`src/i18n/*.json`
 - Test: `src/features/routes/*.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `client.listRoutes()`（`Route {name, category, strategy, targets[{model, provider?, max_daily_usd?}]}` + `warnings`）、`client.healthDeep().routes[]`（ターゲットごとの breaker 状態・利用可能なキー数）、`Cord` / `cordPath` / `Lamp` / `Strip`（Task 4）
 - Produces:
+
   ```ts
   // layout.ts — 純関数。DOM 計測を入力にして SVG の端点を決める
-  export interface Anchor { id: string; x: number; y: number }
-  export function computeCords(inlets: Anchor[], jacks: Anchor[], links: { inlet: string; jack: string; order: number }[]): { id: string; d: string; order: number; labelAt: Point }[]
-  export function jackStateOf(target: Schemas['TargetHealth'] | undefined): LampState   // closed → ok、open/half_open → cooling、キー無し → down、全キー無効 → disabled
+  export interface Anchor {
+    id: string;
+    x: number;
+    y: number;
+  }
+  export function computeCords(
+    inlets: Anchor[],
+    jacks: Anchor[],
+    links: { inlet: string; jack: string; order: number }[],
+  ): { id: string; d: string; order: number; labelAt: Point }[];
+  export function jackStateOf(target: Schemas['TargetHealth'] | undefined): LampState; // closed → ok、open/half_open → cooling、キー無し → down、全キー無効 → disabled
   // Patchbay: <Patchbay route={Route} health={RouteHealth} readOnly? onChange?(targets) />  （Task 10 が onChange と並べ替えを足す）
   // SimulateSlot: 空の枠（Phase 2b）。ボタンは出さない
   ```
@@ -452,28 +515,40 @@ docs/relay-desktop.md                                                           
 **UI タスク**: 共通 UI 手順を実行する。
 
 **Files:**
+
 - Create: `apps/relay-desktop/src/features/routes/{useRouteEditor,RouteEditorBar,AddTargetDialog,CreateRouteDialog,reorder,saveRoute}.ts(x)`
 - Modify: `src/features/routes/{Patchbay,TargetJack,RoutesScreen}.tsx`
 - Test: `src/features/routes/{reorder,saveRoute,useRouteEditor}.test.ts(x)`
 
 **Interfaces:**
+
 - Consumes: Task 9 の `Patchbay`、Task 8 の `PreconditionConflict`、`@dnd-kit/core`（`PointerSensor`、`KeyboardSensor`、`closestCenter`）・`@dnd-kit/sortable`（`SortableContext`、`verticalListSortingStrategy`、`sortableKeyboardCoordinates`）、`client.putRoute(name, req, etag)` / `createRoute` / `deleteRoute`、`client.getConfig()`（現在の `etag` を得る。`/routes/{name}` の PUT の If-Match に使う ETag の取り方は OpenAPI の `IfMatchOptional` に従う）、`client.listProviders()`（追加候補）
 - Produces:
+
   ```ts
-  export function reorder<T>(items: T[], from: number, to: number): T[]            // 純関数。範囲外は元のまま
-  export function targetsEqual(a: Target[], b: Target[]): boolean
-  export type EditorState = { base: Route; baseEtag: string; draft: Target[]; dirty: boolean; status: 'idle'|'saving'|'conflict'|'error' }
+  export function reorder<T>(items: T[], from: number, to: number): T[]; // 純関数。範囲外は元のまま
+  export function targetsEqual(a: Target[], b: Target[]): boolean;
+  export type EditorState = {
+    base: Route;
+    baseEtag: string;
+    draft: Target[];
+    dirty: boolean;
+    status: 'idle' | 'saving' | 'conflict' | 'error';
+  };
   export function useRouteEditor(name: string): {
-    state: EditorState
-    move(from: number, to: number): void; add(t: Target): void; remove(index: number): void; discard(): void
-    save(): Promise<'saved' | 'conflict' | 'error'>
-    resolveKeepMine(): Promise<void>      // 最新を取り直し、自分の draft を最新の base に載せ直して再度 PUT（新しい ETag で）
-    resolveTakeTheirs(): void             // draft を捨てて最新へ
-  }
+    state: EditorState;
+    move(from: number, to: number): void;
+    add(t: Target): void;
+    remove(index: number): void;
+    discard(): void;
+    save(): Promise<'saved' | 'conflict' | 'error'>;
+    resolveKeepMine(): Promise<void>; // 最新を取り直し、自分の draft を最新の base に載せ直して再度 PUT（新しい ETag で）
+    resolveTakeTheirs(): void; // draft を捨てて最新へ
+  };
   ```
   - 並べ替えは**ポインター（ドラッグ）とキーボード（ターゲットにフォーカス → Space で持ち上げ → ↑↓ → Space で置く / Esc で戻す）の両方**。dnd-kit の `announcements` を i18n で日本語・英語にし、ライブ領域で「2 番目から 1 番目へ移動しました」を読み上げる。並べ替えるとコードが張り替わり番号が振り直される（150〜250ms の遷移、reduced-motion で即時）。補助ボタン「1 つ上へ / 1 つ下へ」（`aria-label` 付き）も用意する（ドラッグが困難な人向け。キーボードの代替）。
   - 保存: 「ルートの順序を保存」ボタン（draft が dirty のときだけ有効）。`PUT /routes/{name}` に取得時の `ETag` を `If-Match` で付ける。412 → `PreconditionConflict`（mine = 自分の順序、theirs = サーバーの最新の順序をパッチ盤の小型表示で並べる）。「自分の変更を最新に重ねて保存」「最新を採用して自分の変更を捨てる」「閉じる」。422 の `problems`（存在しないプロバイダーなど）はターゲット行に表示。保存後は `config.reloaded`（`source:"api"`）を待たずに楽観的に確定せず、PUT の応答の ETag で `base` を更新（イベントでの再取得は無害）。
-  - 追加: 「ターゲットを追加」ダイアログ（プロバイダー → モデル。モデルは `/models` から取れれば候補、取れなければ自由入力）。作成: 「ルートを作成」（名前 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`、最初のターゲット）。削除: 確認 +  `409 in_use`（`error.references.defaults` / `aliases`）を表示。
+  - 追加: 「ターゲットを追加」ダイアログ（プロバイダー → モデル。モデルは `/models` から取れれば候補、取れなければ自由入力）。作成: 「ルートを作成」（名前 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`、最初のターゲット）。削除: 確認 + `409 in_use`（`error.references.defaults` / `aliases`）を表示。
   - 離脱時（dirty でルート切替・ページ遷移）は確認する（`beforeunload` は使わない。ルーターのブロッカー）。
 
 - [ ] **Step 1: 失敗するテストを書く**
@@ -494,23 +569,34 @@ docs/relay-desktop.md                                                           
 **UI タスク**: 共通 UI 手順を実行する。
 
 **Files:**
+
 - Create: `apps/relay-desktop/src/features/config/{ConfigScreen,Editor,DiffView,useConfigEditor,tomlCheck}.ts(x)`
 - Modify: `src/app/router/routes.tsx`（`#/settings`）、`src/i18n/*.json`
 - Test: `src/features/config/*.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `client.getConfig()` / `getConfigToml()` / `putConfig(etag, config)` / `putConfigToml(etag, text)` / `validateConfig(proposal)` / `diffConfig(proposal)`、CodeMirror（`@codemirror/state` `view` `lang-json` `language` `legacy-modes` の `toml`）、`smol-toml`（構文確認のみ）、`PreconditionConflict`
 - Produces:
+
   ```ts
-  export type EditorMode = 'toml' | 'json'
-  export function tomlToProposal(text: string): { ok: true; config: Schemas['Config'] } | { ok: false; line?: number; column?: number; message: string }   // smol-toml で JSON にして :validate / :diff の `{config}` に。保存は生テキスト（コメントを保つ）
+  export type EditorMode = 'toml' | 'json';
+  export function tomlToProposal(
+    text: string,
+  ):
+    | { ok: true; config: Schemas['Config'] }
+    | { ok: false; line?: number; column?: number; message: string }; // smol-toml で JSON にして :validate / :diff の `{config}` に。保存は生テキスト（コメントを保つ）
   export function useConfigEditor(): {
-    mode; setMode(m); text: string; setText(t): void; etag: string
-    verdict: { valid: boolean; problems: Problem[]; warnings: Problem[] } | null   // 入力停止 400ms 後に :validate（デバウンス、競合する応答は捨てる）
-    changes: Schemas['Change'][] | null         // :diff の changes
-    save(): Promise<'saved'|'conflict'|'invalid'|'error'>
-    revert(): void
-  }
+    mode;
+    setMode(m);
+    text: string;
+    setText(t): void;
+    etag: string;
+    verdict: { valid: boolean; problems: Problem[]; warnings: Problem[] } | null; // 入力停止 400ms 後に :validate（デバウンス、競合する応答は捨てる）
+    changes: Schemas['Change'][] | null; // :diff の changes
+    save(): Promise<'saved' | 'conflict' | 'invalid' | 'error'>;
+    revert(): void;
+  };
   ```
   - 画面: 左に CodeMirror（TOML 既定、JSON 切替。切替は現在の内容を保ったまま変換: TOML → JSON は `smol-toml` + 整形、JSON → TOML への変換は**行わず**、JSON 編集は JSON のまま保存する。**JSON 保存はコメントを失う**ことを保存ボタンの横で明示し、TOML で保存する場合はコメントが保たれる旨を表示。`docs/admin-api.md` §4）、右（900px 未満は下）に検証結果（`problems` の行リンク → エディタの該当行へ）・警告・**差分**（`changes`: `Path` / `Op` / `Before` → `After` を、追加 / 変更 / 削除を形（＋ ～ −）とラベルで）。「検証する」は自動、「変更を保存」は `valid` のときだけ有効で、押すと差分の確認 → `PUT`（`If-Match` 必須）。412 は `PreconditionConflict`（mine = 自分のテキスト、theirs = サーバーの最新のテキストを行 diff で）。422 は問題を表示。`config_has_unknown_keys`（409）は JSON 保存不可で TOML を勧める文言。`GET /config` の `valid:false`（手編集が壊れている）は上部に警告し、生 TOML を編集して直せる。
   - **平文キーの混入を防ぐ**: テキスト中に `sk-` 等の秘密に見える値があっても UI は何もしない（サーバーが 422 で拒否する）が、サーバーの `problems` を**そのまま**表示し、クライアントが入力内容を引用するメッセージを作らない。差分表示は `changes` をそのまま出す（サーバーが値を伏せる）。`?view=assistant` はこの画面では使わない（PUT するための完全な文書が必要）。
@@ -534,17 +620,21 @@ docs/relay-desktop.md                                                           
 **UI タスク**: 共通 UI 手順を実行する。
 
 **Files:**
+
 - Create: `apps/relay-desktop/src/features/logs/{LogsScreen,LogRow,LogDetail,AttemptTrace,useLogs,logFilters}.ts(x)`
 - Modify: `src/app/router/routes.tsx`（`#/logs`、`#/logs/:id`）、`src/i18n/*.json`
 - Test: `src/features/logs/*.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `client.listLogs({route, since, errors, limit})`、`client.getLog(id)`（`attempts[{seq, target, key_name, class?, duration_ms}]`）、`request.completed` イベント、`mergeRecent`（Task 6）、`Cord` の最小の直線版を使った `AttemptTrace`
 - Produces:
+
   ```ts
-  export const LOG_PAGE = 100; export const LOG_MAX = 2000        // メモリ上の上限（それ以上は古いものから捨て、「さらに古いログは絞り込みで」と表示）
-  export function applyFilters(rows: RequestLog[], f: LogFilters): RequestLog[]   // route / errors / 検索は route・target・id の部分一致のみ（本文は無い）
-  export function attemptSummary(r: RequestLog): string   // "bad/m rate_limited → good/m ok" 形式の短い要約（i18n 前の部品を返し、表示側で整形）
+  export const LOG_PAGE = 100;
+  export const LOG_MAX = 2000; // メモリ上の上限（それ以上は古いものから捨て、「さらに古いログは絞り込みで」と表示）
+  export function applyFilters(rows: RequestLog[], f: LogFilters): RequestLog[]; // route / errors / 検索は route・target・id の部分一致のみ（本文は無い）
+  export function attemptSummary(r: RequestLog): string; // "bad/m rate_limited → good/m ok" 形式の短い要約（i18n 前の部品を返し、表示側で整形）
   // AttemptTrace: <AttemptTrace attempts={Attempt[]} /> — 1 本のコードをたどる縦のトレース。各試行に target（Mono）・key_name・class ラベル + 形・duration_ms。失敗は × と理由ラベルで次へ進む
   ```
   - 一覧: ストリップ行（時刻、ルート、最終ターゲット、ステータス、遅延、フォールバックの印）。新しい `request.completed` が先頭に入る（`aria-live` の要約のみ）。スクロール位置を読んでいる最中は自動で動かさず「新しい N 件」ボタン。仮想化は入れず、`LOG_MAX` + CSS `content-visibility: auto` で足りる範囲に収める【計画時の判断】。行をクリック / Enter で右（900px 未満は全画面）に詳細（`AttemptTrace`、トークン数、コスト、`usage_estimated`）。**本文（プロンプト）は存在しない**ので表示しない。
@@ -567,17 +657,37 @@ docs/relay-desktop.md                                                           
 **UI タスク**: 共通 UI 手順を実行する。
 
 **Files:**
+
 - Create: `apps/relay-desktop/src/features/test/{TestChatScreen,useTestChat}.ts(x)`, `src/features/onboarding/{FirstRun,steps,useSetupProgress}.ts(x)`
 - Modify: `src/features/dashboard/DashboardScreen.tsx`（プロバイダー 0 件のとき `FirstRun` を出す）、各画面の `EmptyState` 文言、`src/i18n/*.json`
 - Test: `src/features/test/*.test.tsx`, `src/features/onboarding/*.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `client.chat({model, messages})`（`X-Frapto-Request-Id` / `X-Frapto-Target` / `X-Frapto-Fallback-Reason`）、`client.getLog(requestId)`（試行の経過）、`listRoutes()`、`AttemptTrace`（Task 12）。【計画時の判断】テストチャットは spec §13 Phase 2 の完了条件（キー登録 → ルート作成 → **テストチャット** → フォールバックの確認）に必要なので、利用者の指定したスコープ一覧に無かったが本計画に含める。ストリーミングはせず（非ストリーミングの 1 往復）、画像・ツール・履歴は持たない。
 - Produces:
+
   ```ts
-  export function useTestChat(): { send(route: string, text: string): Promise<void>; result: null | { content: string; status: number; requestId: string; target?: string; fallbackReason?: string; log?: RequestLog }; busy: boolean; error?: AdminApiError | NetworkError }
-  export type SetupStep = 'key' | 'provider' | 'route' | 'test'
-  export function setupProgress(args: { keys: Key[]; providers: Provider[]; routes: Route[]; logs: RequestLog[] }): { current: SetupStep | 'done'; done: SetupStep[] }   // サーバー状態から導出。ローカルに進捗を保存しない
+  export function useTestChat(): {
+    send(route: string, text: string): Promise<void>;
+    result: null | {
+      content: string;
+      status: number;
+      requestId: string;
+      target?: string;
+      fallbackReason?: string;
+      log?: RequestLog;
+    };
+    busy: boolean;
+    error?: AdminApiError | NetworkError;
+  };
+  export type SetupStep = 'key' | 'provider' | 'route' | 'test';
+  export function setupProgress(args: {
+    keys: Key[];
+    providers: Provider[];
+    routes: Route[];
+    logs: RequestLog[];
+  }): { current: SetupStep | 'done'; done: SetupStep[] }; // サーバー状態から導出。ローカルに進捗を保存しない
   ```
   - テストチャット: ルート選択（`defaults.chat` が既定）、メッセージ入力（既定の短い文）、「テストチャットを送る」。結果: 応答本文、ヘッダーから「どのターゲットで成功したか」「なぜフォールバックしたか」、続けて `getLog` の `AttemptTrace`（1 本のコードをたどり、失敗した試行に理由ラベルを付けて次へ進む）。ルートが無い場合は作成へ誘導。503（全滅）は `attempts` を見せて直し方を書く。**メッセージ本文はログ・Query キーに入れない**（入力は送信後に入力欄に残すが、キャッシュには載せない）。
   - オンボーディング: プロバイダー 0 件 / ルート 0 件 / キー 0 件のとき、ダッシュボードの代わりに 4 ステップ（キーを追加 → プロバイダーを追加 → ルートを作る → テストチャットを送る）。各ステップは既存のダイアログ（Task 7、8、10）を開く。進捗は `setupProgress` で導出（ブラウザ側に保存しない）。完了したら閉じて通常のダッシュボード。一度でも設定があれば出さない（手編集済みの設定を持つ利用者に出さない）。
@@ -597,13 +707,16 @@ docs/relay-desktop.md                                                           
 ### Task 14: Tauri 2 の殻（`relay-link` クレート・sidecar の起動 / アタッチ・CSP・capabilities）【UNVERIFIED】
 
 **Files:**
+
 - Create: `apps/relay-desktop/src-tauri/{Cargo.toml,build.rs,tauri.conf.json,capabilities/default.json,src/main.rs,src/lib.rs}`, `apps/relay-desktop/src-tauri/relay-link/{Cargo.toml,src/lib.rs}`, `apps/relay-desktop/src-tauri/Cargo.lock`（`relay-link` を含むワークスペースで生成）, `docs/relay-desktop.md`
 - Modify: `.github/workflows/desktop.yml`（`tauri` ジョブの `if` を外す）、`apps/relay-desktop/src/app/connection/tauriSource.ts`（invoke 名の確定）、`apps/relay-desktop/src/csp.test.ts`（`tauri.conf.json` との一致）
 - Test: `relay-link` の `cargo test`（**この環境で実行できる**）、`csp.test.ts`、CI の `tauri` ジョブ（検証は CI）
 
 **Interfaces:**
+
 - Consumes: spec §4.1（ディレクトリ）、§4.2（`relay.json`: `version` `pid` `base_url` `token` `relay_version` `mode` `started_at`、環境変数 `FRAPTO_RELAY_URL` / `FRAPTO_RELAY_TOKEN` が最優先、`FRAPTO_HOME`）、§6.1（アタッチ優先・無ければ sidecar 起動・ウィンドウを閉じても Relay は止めずトレイ常駐・「終了」で自分が起動した Relay だけ停止）。**実装前に Go 側の `relay/internal/discovery/` と `relay/internal/paths/`（実際のパッケージ名は `grep -rn "relay.json" relay/internal` で確認）を読み、パス解決とスキーマを一致させる。**
 - Produces（`relay-link`: tauri 非依存の純ロジック。ここは TDD で書き、本環境で `cargo test` する）:
+
   ```rust
   pub struct Discovery { pub version: u32, pub pid: u32, pub base_url: String, pub token: Token, pub relay_version: String, pub mode: String, pub started_at: String }
   pub struct Token(String);   // Debug / Display は "[redacted]"。`reveal(&self) -> &str`
@@ -614,6 +727,7 @@ docs/relay-desktop.md                                                           
   pub enum Attach { Attached(Discovery), NoRelay }
   pub fn decide_attach(d: Option<Discovery>, health_ok: bool) -> Attach
   ```
+
   Tauri 側のコマンド（`src/lib.rs`。**ビルド不可**）: `relay_connection() -> {base_url, token, mode, owned}`（環境変数 → `relay.json` → 無ければ sidecar を `frapto-relay serve` で起動して `relay.json` の出現を最大 10 秒待つ → 以降 `owned = true`）、`relay_reconnect()`（`relay.json` を再読込。トークン回転後用）、`relay_start()`、`relay_quit()`（`owned` のときだけ子プロセスを終了）。トレイ: 「表示」「終了」のみ（Phase 2b で自動起動を足す）。ウィンドウの閉じるボタン → 隠すだけ。sidecar は `tauri-plugin-shell` の `sidecar("frapto-relay")` を **Rust 側からのみ**起動し、**WebView には shell プラグインの権限を一切与えない**。
   `capabilities/default.json`: `core:default` と、自作コマンドの許可（`relay_connection` など）だけ。`fs`・`shell`・`http`・`opener`・`dialog` のプラグイン権限なし（トークンは Rust → invoke で渡すので WebView にファイルアクセスは不要）。`tauri.conf.json`: `app.security.csp` = `csp.ts` と同一、`assetProtocol` 無効、`dangerousDisableAssetCspModification` を使わない、`bundle.externalBin: ["binaries/frapto-relay"]`、`bundle.targets` は Phase 配布（§14）に合わせ `all`、`productName: "Frapto Relay"`。`binaries/` に置くバイナリのビルドは `scripts/prepare-sidecar.mjs`（`go build -o apps/relay-desktop/src-tauri/binaries/frapto-relay-<target-triple>[.exe] ./relay/cmd/frapto-relay`、`rustc -vV` の host triple を使う。Windows は `.exe`）。
 
@@ -630,20 +744,33 @@ docs/relay-desktop.md                                                           
 ### Task 15: E2E ハーネス（実 Relay バイナリ + fake プロバイダー）と通しフロー
 
 **Files:**
+
 - Create: `apps/relay-desktop/playwright.config.ts`, `apps/relay-desktop/e2e/support/{relay.ts,fixtures.ts,shoot.ts,csp.ts,secrets.ts}`, `apps/relay-desktop/e2e/tests/{flow.spec.ts,connection.spec.ts,secrets.spec.ts,patchbay.spec.ts,config.spec.ts}`
 - Modify: `apps/relay-desktop/vite.config.ts`（`VITE_FRAPTO_E2E=1` でビルドした preview を `127.0.0.1:4173` で配る）、`.github/workflows/desktop.yml`（e2e ジョブ）
 - Test: 上記 Playwright スペック
 
 **Interfaces:**
+
 - Consumes: `relay/test/e2e/e2e_test.go` の `startRelay` と同じ手順（ビルド → `FRAPTO_HOME` → `serve` → `run/relay.json` の出現を待つ）、`docs/admin-api.md` の設定例、Admin API（Task 12 の Go E2E と同じ前提）
 - Produces:
+
   ```ts
   // e2e/support/relay.ts
-  export interface RunningRelay { baseUrl: string; token: string; home: string; stdout(): string; stderr(): string
-    restart(): Promise<void>; kill(): Promise<void>; rotateToken(): Promise<void>      // `frapto-relay token rotate`（SIGHUP）
-    editConfigFile(text: string): Promise<void>                                          // 手編集の再現
+  export interface RunningRelay {
+    baseUrl: string;
+    token: string;
+    home: string;
+    stdout(): string;
+    stderr(): string;
+    restart(): Promise<void>;
+    kill(): Promise<void>;
+    rotateToken(): Promise<void>; // `frapto-relay token rotate`（SIGHUP）
+    editConfigFile(text: string): Promise<void>; // 手編集の再現
   }
-  export async function startRelay(opts: { config: string; env?: Record<string,string> }): Promise<RunningRelay>   // ワーカー内で go build を 1 回だけ（globalSetup）
+  export async function startRelay(opts: {
+    config: string;
+    env?: Record<string, string>;
+  }): Promise<RunningRelay>; // ワーカー内で go build を 1 回だけ（globalSetup）
   // e2e/support/fixtures.ts: test.extend<{ relay: RunningRelay; connected: Page }> — `connected` は UI の手動接続フォームに URL とトークンを入力して接続済みの Page
   // e2e/support/csp.ts: ページの 'securitypolicyviolation' と pageerror / console.error を収集し、あれば afterEach で失敗
   // e2e/support/secrets.ts: 以降の全スペックの afterEach に入れる走査（下記）
@@ -668,10 +795,12 @@ docs/relay-desktop.md                                                           
 **UI タスク**: 共通 UI 手順の最終版。**全画面 × 4 組（`light|dark` × `ja|en`）× 3 幅（900 / 1280 / 1600）= 画面ごとに 12 枚**を、実 Relay（Task 15 のハーネス）の実データ（フォールバック履歴・休止中のキー・競合・空状態）で撮り、一枚ずつ `Read` で見て批評する。
 
 **Files:**
+
 - Create: `apps/relay-desktop/e2e/tests/{matrix.spec.ts,a11y.spec.ts,keyboard.spec.ts}`, `docs/relay-desktop.md`（開発・ビルド・E2E の実行方法、CSP の理由、未検証の範囲、セキュリティ前提）, `docs/superpowers/plans/2026-12-20-relay-phase-2a-2-desktop-ui-followups.md`
 - Modify: `NOTICE`（最終確認）, `docs/quickstart.md`（Relay Desktop へのリンクを 1 行）, `CLAUDE.md`（JS のコマンド、「Current plan」を本計画へ）, `README.md`（必要なら 1 行）
 
 **Interfaces:**
+
 - Consumes: Task 4〜15 のすべて
 - Produces: `shoot(page, name, matrix)` の完成形（`e2e/support/shoot.ts`）、レビュー記録（followups）
 

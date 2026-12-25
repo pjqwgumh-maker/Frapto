@@ -117,6 +117,12 @@ const sameLines = (a: readonly string[], b: readonly string[]) =>
  * Regions only one side changed are taken from that side; regions both
  * changed are a conflict unless they changed to the same thing.
  */
+/** Joins lines with the line ending of `like` (CRLF files stay CRLF), optionally ending with one. */
+export function joinLike(lines: readonly string[], like: string, trailing: boolean): string {
+  const eol = like.includes('\r\n') ? '\r\n' : '\n';
+  return lines.join(eol) + (trailing ? eol : '');
+}
+
 export function merge3(
   base: readonly string[],
   mine: readonly string[],
@@ -155,6 +161,17 @@ export function merge3(
         continue;
       }
       return { ok: false };
+    }
+    if (
+      prev &&
+      prev.side !== e.side &&
+      prev.aStart === prev.aEnd &&
+      e.aStart === e.aEnd &&
+      e.aStart === prev.aStart &&
+      sameLines(prev.lines, e.lines)
+    ) {
+      // Both sides inserted the very same lines at the very same place: once is enough.
+      continue;
     }
     if (
       prev &&

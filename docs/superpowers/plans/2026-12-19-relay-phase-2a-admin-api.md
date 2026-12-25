@@ -75,11 +75,13 @@ docs/admin-api.md                      # curl 例（新規）
 ### Task 1: 設定文書層（JSON タグ・`config.Manager`・原子的な書き込み・重複リロードの排除）
 
 **Files:**
+
 - Create: `relay/internal/config/manager.go`, `relay/internal/config/edit.go`
 - Modify: `relay/internal/config/types.go`（`json` タグ、`Duration.IsZero`、`Server.AllowedOrigins`）, `relay/internal/config/load.go`（`AllowedOrigins` の検証）, `relay/internal/config/watch.go`（`watch` がリロード関数を受け取る。公開の `Watch` はそのまま残す）, `relay/internal/cli/provider.go`（`editConfig` を `config.EditFile` に移す）, `relay/internal/cli/serve.go`（`config.Watch` → `Manager.Run`）, `spec/config.schema.json`（`allowed_origins` が増えるので再生成）
 - Test: `relay/internal/config/{types,edit,manager}_test.go`, 既存の `relay/internal/cli/*_test.go`（CLI の挙動は変えない）
 
 **Interfaces:**
+
 - Consumes: 既存の `config.Parse` / `Load` / `ApplyDefaults` / `Validate` / `Store`、`gofrs/flock`、CLI の `editConfig` の仕様（flock 5 秒、`config.toml.bak`、拒否時のメッセージ `change rejected, config left unchanged:`）
 - Produces:
   ```go
@@ -136,11 +138,13 @@ docs/admin-api.md                      # curl 例（新規）
 ### Task 2: JSON Patch・設定の差分・提案の評価（純関数）
 
 **Files:**
+
 - Create: `relay/internal/jsonpatch/jsonpatch.go`, `relay/internal/config/propose.go`, `relay/internal/config/diff.go`, `relay/internal/config/lint.go`
 - Modify: `relay/internal/config/load.go`（`ValidateStrict`）
 - Test: `relay/internal/jsonpatch/jsonpatch_test.go`, `relay/internal/config/{propose,diff,lint}_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 1 の JSON タグ付き `Config`、`config.Parse` / `Validate`
 - Produces:
   ```go
@@ -180,11 +184,13 @@ docs/admin-api.md                      # curl 例（新規）
 ### Task 3: Admin の土台（スコープ・CORS・共通ヘルパー）と `/config` の 4 エンドポイント
 
 **Files:**
+
 - Create: `relay/internal/server/admin_config.go`
 - Modify: `relay/internal/server/server.go`（`Options` に `Config *config.Manager`・`Authenticate`・`StartedAt`・`Mode`、`adminGroup`、`Principal`）, `relay/internal/server/middleware.go`（Origin の設定追加、CORS ヘッダー）, `relay/internal/server/admin.go`（既存ハンドラーを `adminGroup` に移す。`adminRoutes` は group を受け取る）, `relay/internal/cli/serve.go`（Options に Manager を渡す）
 - Test: `relay/internal/server/admin_config_test.go`, `relay/internal/server/middleware_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 1 `config.Manager`（`Read` / `Update` / `ReplaceRaw` / `ActiveETag`）、Task 2 `config.Evaluate` / `Lint` / `SplitErrors` / `ValidateStrict`
 - Produces:
   ```go
@@ -221,13 +227,16 @@ docs/admin-api.md                      # curl 例（新規）
 ### Task 4: プロバイダー CRUD と疎通テスト（`internal/probe`）
 
 **Files:**
+
 - Create: `relay/internal/probe/probe.go`, `relay/internal/server/admin_providers.go`
 - Modify: `relay/internal/secrets/secrets.go`（`Has`）, `relay/internal/cli/doctor.go`（`checkProviderKeys` を probe に移す。出力文言は変えない）, `relay/internal/server/server.go`（`Options.Probe`, `Options.Secrets`）, `relay/internal/cli/serve.go`
 - Test: `relay/internal/probe/probe_test.go`, `relay/internal/server/admin_providers_test.go`, `relay/internal/cli/doctor_test.go`（回帰）
 
 **Interfaces:**
+
 - Consumes: Task 3 の `adminGroup` / `decodeJSON` / `config.Manager.Update`、`chat.Registry`（`ModelLister`）、`chat.ResolveHeaders`、`builtin.NewRegistry`、既存の doctor の判定（chat は `ListModels`、tool は鍵の解決のみで上流を叩かない）
 - Produces:
+
   ```go
   // secrets
   func (r *Resolver) Has(ref Ref) bool        // keychain: 索引（List）に名前がある / env: 空でない / file: 読める。キーチェーン本体は叩かない
@@ -260,11 +269,13 @@ docs/admin-api.md                      # curl 例（新規）
 ### Task 5: キーの操作面（無効化の永続化・Tracker・ルーターの強制経路・secrets の補助）
 
 **Files:**
+
 - Create: `relay/internal/store/keystate.go`
 - Modify: `relay/internal/store/migrate.go`（migration 4）, `relay/internal/secrets/secrets.go`（`Backend` / `APIMask` / `ForceFile`）, `relay/internal/health/cooldown.go`（disabled / LastError / ResetKey / Detail）, `relay/internal/health/breaker.go`（`Detail`）, `relay/internal/router/plan.go`・`try.go`・`simulate.go`, `relay/internal/cli/serve.go`（起動時に `ListDisabledKeys` を Tracker に流し込む、`FRAPTO_SECRETS_BACKEND`）
 - Test: `relay/internal/{store,secrets,health,router}/*_test.go`, `relay/internal/cli/serve_*_test.go`
 
 **Interfaces:**
+
 - Consumes: 既存の `Tracker`（`KeyID = providerID + "/" + ref`、`providerID` に `/` は無い）、`buildPlan` / `tryLoop`、`secrets.Resolver`
 - Produces:
   ```go
@@ -308,13 +319,16 @@ docs/admin-api.md                      # curl 例（新規）
 ### Task 6: `/keys` エンドポイント
 
 **Files:**
+
 - Create: `relay/internal/server/admin_keys.go`
 - Modify: `relay/internal/server/server.go`（`Options` を使う）
 - Test: `relay/internal/server/admin_keys_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 3 の `adminGroup` / `decodeJSON`、Task 4 の `probe.Prober.Key` / `Resolver.Has`、Task 5 の `Tracker`（`Detail` / `SetDisabled` / `ResetKey`）・`store.SetKeyDisabled`・`Resolver.Backend` / `APIMask`、`secrets.Resolver.Store` / `Delete` / `List` / `Resolve`
 - Produces:
+
   ```go
   // ID: "key_" + hex(sha256(ref))[:16]。ref は keychain:name / env:VAR / file:/path。一覧は「保存済みの keychain 名」∪「設定のプロバイダーが参照している全 ref」
   type keyUse struct { ProviderID, State string; Until *time.Time; LastErrorClass string }   // State: ok | cooling | invalid | disabled
@@ -345,11 +359,13 @@ docs/admin-api.md                      # curl 例（新規）
 ### Task 7: ルート CRUD
 
 **Files:**
+
 - Create: `relay/internal/server/admin_routes.go`
 - Modify: `relay/internal/server/admin.go`（simulate を新ファイルへ移すだけで挙動は同じ）
 - Test: `relay/internal/server/admin_routes_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 3 の `config.Manager.Update`・`Evaluate` の検証部・`Lint`、既存の `Router.Simulate`
 - Produces:
   - `GET /admin/v1/routes` → `{"routes":[config.Route の JSON]}`、`GET /admin/v1/routes/{name}`、`POST /admin/v1/routes`（作成、`201` + `Location`、重複 409）、`PUT /admin/v1/routes/{name}`（名前の変更は 400。ターゲットの並べ替え・追加・削除・`max_daily_usd` の変更はこれ）、`DELETE /admin/v1/routes/{name}`（`defaults.*` か `aliases` が参照していれば 409 `in_use` + `references`）。既存の `POST /admin/v1/routes/{name}:simulate` はそのまま。
@@ -368,13 +384,16 @@ docs/admin-api.md                      # curl 例（新規）
 ### Task 8: `/health` の詳細（ターゲット・キーごとの状態）
 
 **Files:**
+
 - Create: `relay/internal/server/admin_health.go`
 - Modify: `relay/internal/server/admin.go`（`deepHealth` を新ファイルへ。既存の `targets` / `keys` のマップは**そのまま残す**）, `relay/internal/server/server.go`（`StartedAt` / `Mode`）, `relay/internal/cli/serve.go`
 - Test: `relay/internal/server/admin_health_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 5 の `Tracker.Detail` / `Breaker.Detail`、Task 3 の `Config.ActiveETag`、`Hub.Subscribers`（Task 9 以前は nil 許容）、既存の `Breaker.Snapshot`
 - Produces（`GET /admin/v1/health?deep=true` に**追加**するフィールド。既存の `status` / `version` / `targets` / `keys` は変えない = 後方互換）:
+
   ```go
   type healthDeep struct {
       // 既存: Status, Version, Targets map[string]string, Keys map[string]keyHealth
@@ -406,13 +425,16 @@ docs/admin-api.md                      # curl 例（新規）
 ### Task 9: イベントハブと `/admin/v1/events`（WebSocket）、`request.completed`・`config.reloaded`
 
 **Files:**
+
 - Create: `relay/internal/events/hub.go`, `relay/internal/server/admin_events.go`, `relay/internal/server/events_bridge.go`
 - Modify: `relay/internal/store/recorder.go`（`SetObserver`）, `relay/internal/server/server.go`（`Options.Events`、`EventBridge`）, `relay/internal/server/admin.go`（`toRequestJSON` を `requestJSONOf` として公開関数化）, `relay/internal/cli/serve.go`（ハブ・ブリッジの生成と配線、トークン再読み込み時の `CloseAll`、終了時の `Close`）, `relay/go.mod` / `go.sum`（`github.com/coder/websocket v1.8.13`）
 - Test: `relay/internal/events/hub_test.go`, `relay/internal/server/admin_events_test.go`, `relay/internal/store/recorder_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 1 の `Manager.OnReload`、Task 3 の `adminGroup` / `checkOrigin`、既存の `Recorder`（writer goroutine）、`requestJSON`
 - Produces:
+
   ```go
   // events
   type Type string
@@ -457,13 +479,16 @@ docs/admin-api.md                      # curl 例（新規）
 ### Task 10: `job.updated`・`key.state_changed`・`breaker.changed`（ブリッジとモニター）と serve の最終配線
 
 **Files:**
+
 - Create: `relay/internal/server/health_monitor.go`
 - Modify: `relay/internal/server/events_bridge.go`（`JobUpdated` とポンプ）, `relay/internal/server/jobs.go`（`jobJSON` をメソッドから関数 `jobToJSON(m *media.Store, j store.JobRecord) jobJSON` に。メソッドは薄いラッパーとして残す）, `relay/internal/cli/serve.go`（`jobs.Options.OnUpdate`、モニターの起動、`Poke`）, `relay/internal/server/admin_keys.go`（`:enable` / `:disable` 後に `monitor.Poke()`）
 - Test: `relay/internal/server/events_bridge_test.go`, `relay/internal/server/health_monitor_test.go`, `relay/internal/cli/serve_events_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 9 の `Hub` / `EventBridge`、1c の `jobs.Options.OnUpdate func(store.JobRecord)`（`Manager.put` から**呼び出し元のポーラー goroutine で同期的に**呼ばれる）、Task 5 の `Tracker.Detail` / `Breaker.Snapshot`
 - Produces:
+
   ```go
   // events_bridge.go
   func (b *EventBridge) JobUpdated(j store.JobRecord)      // 非ブロッキング。pending[job_id] に最新だけ置く（下記の規則）
@@ -495,11 +520,13 @@ docs/admin-api.md                      # curl 例（新規）
 ### Task 11: OpenAPI 契約と契約テスト
 
 **Files:**
+
 - Create: `spec/admin-api.openapi.yaml`, `relay/internal/server/contract_test.go`
 - Modify: `relay/go.mod`（`go.yaml.in/yaml/v3` を間接 → 直接へ。`go mod tidy`）, `.github/workflows/relay.yml`（変更なし。契約テストは `go test ./...` に含まれることをコメントで確認するだけ）
 - Test: `relay/internal/server/contract_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 3〜10 のすべてのエンドポイントと既存のもの（`health` / `logs` / `logs/{id}` / `usage` / `models` / `models:sync` / `routes/{name}:simulate`）、`spec/config.schema.json`
 - Produces: `spec/admin-api.openapi.yaml`（OpenAPI 3.1、手書き）。内容: `servers`（`http://127.0.0.1:4141`）、`components.securitySchemes.bearer`（http bearer、スコープ `admin` を `security: [{bearer: [admin]}]` で全操作に付ける。`GET /health` の deep なしだけ `security: []`）、`components.schemas`（`Error` / `Problem` / `Key` / `KeyUse` / `Provider` / `Route` / `Verdict` / `ProbeResult` / `Event*` / `Job` / `RequestLog` / `Usage` / `Health` …。**設定文書は `$ref: "./config.schema.json"`**）、全パス・メソッド・ステータス（Global Constraints の表）・`ETag` / `If-Match` ヘッダー、`/events` は `x-websocket`（サブプロトコル `frapto.v1` / `frapto.token.<token>` とイベントの `oneOf`）として記述。`operationId` は一意。各レスポンスに `example` を付ける。
 - 契約テスト（`spec/` の相対パスは `../../../spec/…`）:
@@ -522,13 +549,15 @@ docs/admin-api.md                      # curl 例（新規）
 ### Task 12: `docs/admin-api.md`・E2E・Admin API だけの通しフロー（Phase 2 の完了条件）
 
 **Files:**
+
 - Create: `docs/admin-api.md`, `relay/test/e2e/admin_test.go`
 - Modify: `docs/quickstart.md`（Admin API へのリンクを 1 行）, `docs/perf.md`（Phase 2a-1 の A/B を 1 行）, `CLAUDE.md`（「Current plan」を本計画へ）
 - Test: `relay/test/e2e/admin_test.go`（`//go:build e2e`）
 
 **Interfaces:**
+
 - Consumes: `startRelay(t, cfg, env...)`（既存。`FRAPTO_SECRETS_BACKEND=file` を渡す）、`relay` / `call` / `decode`（既存のヘルパー）、`docsConfigRe` / `docsBashRe`（既存）、Task 3〜10 のすべて、`coder/websocket` のクライアント
-- `docs/admin-api.md`: 認証（`relay.json` のトークンを `$(jq -r .token relay.json)` で参照し値を例に書かない）、エラー形式、ETag / If-Match の流れ、設定の読み書き（JSON と TOML、コメントを失う件）、validate / diff（AI の提案フロー: patch → validate → diff → 人間が承認 → PUT。AI にキー値と `masked` を渡さないこと）、プロバイダー・キー・ルートの CRUD、`:test`、`/health?deep=true`、`/events`（`websocat` と JS の例。トークンはサブプロトコル、URL に入れない）、CORS と `allowed_origins`、スコープ、`FRAPTO_SECRETS_BACKEND`、既知の制限。冒頭に `<!-- e2e:config -->` の TOML ブロック（fake のみ）と、上から順に実行できる ```bash``` ブロック。
+- `docs/admin-api.md`: 認証（`relay.json` のトークンを `$(jq -r .token relay.json)` で参照し値を例に書かない）、エラー形式、ETag / If-Match の流れ、設定の読み書き（JSON と TOML、コメントを失う件）、validate / diff（AI の提案フロー: patch → validate → diff → 人間が承認 → PUT。AI にキー値と `masked` を渡さないこと）、プロバイダー・キー・ルートの CRUD、`:test`、`/health?deep=true`、`/events`（`websocat` と JS の例。トークンはサブプロトコル、URL に入れない）、CORS と `allowed_origins`、スコープ、`FRAPTO_SECRETS_BACKEND`、既知の制限。冒頭に `<!-- e2e:config -->` の TOML ブロック（fake のみ）と、上から順に実行できる `bash` ブロック。
 - E2E（すべて `net/http` と WebSocket のクライアントだけを使う。CLI も GUI も使わない）:
   - `TestE2EAdminOnlyFlow`: **(1)** 空に近い設定（`version = 1`、`listen = "127.0.0.1:0"`、fake の 2 つのプロバイダーはまだ無い）で起動し、WebSocket を `/events` に接続（サブプロトコルのトークン）→ **(2)** `POST /keys`（`name: "demo"`、値 `sk-e2e-demo-VALUE-0123456789`）→ **(3)** `POST /providers`（`{id:"bad", type:"fake", keys:["keychain:demo"], fake:{script:["429"], models:["m"]}}` と `{id:"good", type:"fake", keys:["keychain:demo"], fake:{script:["ok"], models:["m"]}}`）→ **(4)** `POST /providers/good:test` が OK → **(5)** `POST /routes`（`main`: `bad/m` → `good/m`）→ **(6)** `GET /config` の ETag で `PUT /config`（`defaults.chat = "main"`）。古い ETag の再 PUT は 412、If-Match なしは 428 → **(7)** `POST /v1/chat/completions`（`model: "main"`）が 200、`X-Frapto-Request-Id` と `X-Frapto-Fallback-Reason: bad:rate_limited` → **(8)** WebSocket に `request.completed`（その ID）が届き、直後の `GET /admin/v1/logs/{id}` の `attempts` が 2 件（`bad/m` が `rate_limited`、`good/m` が成功）、`key_name` が `demo` → **(9)** WebSocket に `key.state_changed`（`bad` の `demo` が cooling）が 3 秒以内に届く → **(10)** `POST /keys/{id}:disable` 後に再度チャットすると、`key_disabled` の試行が記録され 503（キーが 1 つしかないため）、`:enable` で復帰 → **(11)** `GET /health?deep=true` の `providers[].status` が期待どおり。
   - `TestE2ENoKeyValueAnywhere`: 上のフローで得た**すべての HTTP 応答本文・WebSocket フレーム・relay の標準出力 / 標準エラー・`relay.db`・`config.toml`・`config.toml.bak`** に、キーの値が含まれない。`secrets.toml`（`FRAPTO_SECRETS_BACKEND=file` のため値はここにある）は 0600 であることだけ確認して走査から除く。

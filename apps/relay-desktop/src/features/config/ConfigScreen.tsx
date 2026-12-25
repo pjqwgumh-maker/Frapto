@@ -15,7 +15,7 @@ import './config.css';
 
 /** Settings: the relay's config file as text, with checks and a diff before anything is written. */
 export function ConfigScreen() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const ed = useConfigEditor();
   const stale = useIsStale();
   const editor = useRef<EditorHandle>(null);
@@ -42,7 +42,8 @@ export function ConfigScreen() {
     const out: Item[] = [];
     if (ed.syntax) {
       const m = ed.syntax.message;
-      const reason = m === 'syntax' ? '' : m;
+      const reasonKey = `config.reason.${m}`;
+      const reason = i18n.exists(reasonKey) ? t(reasonKey) : '';
       const head =
         m === 'empty'
           ? t('config.problem.empty')
@@ -71,13 +72,10 @@ export function ConfigScreen() {
     () => toItems(ed.verdict?.warnings ?? [], 'warning', ed.text, ed.mode),
     [ed.verdict, ed.text, ed.mode],
   );
+  // These describe the file on disk, not the text in the editor: no lines to point at.
   const diskProblems = useMemo(
-    () =>
-      toItems(ed.file?.problems ?? [], 'error', ed.text, ed.mode).map((i) => ({
-        ...i,
-        line: undefined,
-      })),
-    [ed.file, ed.text, ed.mode],
+    () => toItems(ed.file?.problems ?? [], 'error', null, ed.mode),
+    [ed.file, ed.mode],
   );
 
   if (!ed.ready) {

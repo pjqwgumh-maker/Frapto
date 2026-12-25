@@ -15,6 +15,7 @@ The plan's checklist ("手動受け入れチェックリスト", end of
 implementing, to check at the same time:
 
 **Search (Tavily / Brave / Serper)**
+
 - Brave bad token: 401 or 422 `SUBSCRIPTION_TOKEN_INVALID`? 422 currently maps
   to `bad_request`, not `auth`.
 - 403 maps to `auth` and invalidates the key: confirm no provider uses 403 for
@@ -23,6 +24,7 @@ implementing, to check at the same time:
   `rate_limited`, so a wrong guess is safe but may retry too eagerly).
 
 **Images (OpenAI / BFL / Stability / Imagen)**
+
 - Request shapes: OpenAI `quality` values per model and `response_format`
   handling for gpt-image-1; BFL body and `x-key` on submit and poll; Stability
   multipart fields; Imagen `sampleCount` limit.
@@ -40,6 +42,7 @@ implementing, to check at the same time:
 - Whether `billing_hard_limit_reached` arrives as 400 (mapped to quota).
 
 **Video (Luma / Veo)**
+
 - Luma: request body, default model and durations, poll `state` names,
   `failure_reason`, asset URL host, moderation shape (a moderated Luma job is
   currently class `server`), 403 with a credits message (maps to `auth`).
@@ -53,6 +56,7 @@ implementing, to check at the same time:
   generation (check each provider's console).
 
 **Cross-cutting**
+
 - `max_cost_usd_per_job` below the real price returns 402 and leaves nothing in
   the provider console.
 - `usage` totals vs provider billing (catalog price sanity; prices carry an

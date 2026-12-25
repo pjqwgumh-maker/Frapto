@@ -83,10 +83,12 @@ docs/quickstart.md
 ### Task 1: リポジトリの土台と `version` コマンド
 
 **Files:**
+
 - Create: `LICENSE`, `README.md`（既存の 1 行を置き換え）, `.github/workflows/relay.yml`, `relay/go.mod`, `relay/cmd/frapto-relay/main.go`, `relay/internal/version/version.go`, `relay/internal/cli/root.go`, `relay/internal/cli/version.go`
 - Test: `relay/internal/cli/version_test.go`
 
 **Interfaces:**
+
 - Produces: `cli.NewRootCmd() *cobra.Command`（後続タスクはここにサブコマンドを `AddCommand` する）。`version.Version string`（デフォルト `"0.0.0-dev"`）。
 
 - [ ] **Step 1: 失敗するテストを書く**
@@ -112,11 +114,14 @@ func TestVersionCommandPrintsVersion(t *testing.T) {
 ### Task 2: OS 別のディレクトリ解決
 
 **Files:**
+
 - Create: `relay/internal/paths/paths.go`
 - Test: `relay/internal/paths/paths_test.go`
 
 **Interfaces:**
+
 - Produces:
+
   ```go
   type Dirs struct{ Config, Data, Run string }
   func Resolve() (Dirs, error)                         // 実行中の OS と環境変数から決める
@@ -144,10 +149,12 @@ func TestVersionCommandPrintsVersion(t *testing.T) {
 ### Task 3: 設定の型・読み込み・検証・JSON Schema
 
 **Files:**
+
 - Create: `relay/internal/config/types.go`, `load.go`, `schema.go`, `relay/internal/config/cmd/genschema/main.go`, `spec/config.schema.json`
 - Test: `relay/internal/config/load_test.go`, `relay/internal/config/testdata/*.toml`
 
 **Interfaces:**
+
 - Produces:
   ```go
   type Config struct {
@@ -198,10 +205,12 @@ func TestVersionCommandPrintsVersion(t *testing.T) {
 ### Task 4: 現行設定の保持とホットリロード
 
 **Files:**
+
 - Create: `relay/internal/config/store.go`, `relay/internal/config/watch.go`
 - Test: `relay/internal/config/watch_test.go`
 
 **Interfaces:**
+
 - Consumes: `config.Load`
 - Produces:
   ```go
@@ -227,10 +236,12 @@ func TestVersionCommandPrintsVersion(t *testing.T) {
 ### Task 5: 秘密情報の参照解決
 
 **Files:**
+
 - Create: `relay/internal/secrets/secrets.go`, `keychain.go`, `file.go`
 - Test: `relay/internal/secrets/secrets_test.go`
 
 **Interfaces:**
+
 - Produces:
   ```go
   const KeychainService = "frapto"
@@ -263,10 +274,12 @@ func TestVersionCommandPrintsVersion(t *testing.T) {
 ### Task 6: IR・アダプターのインターフェース・openai-compat アダプター
 
 **Files:**
+
 - Create: `relay/internal/ir/chat.go`, `relay/internal/ir/stream.go`, `relay/internal/adapters/chat/adapter.go`, `registry.go`, `openaicompat/openaicompat.go`, `classify.go`, `sse.go`
 - Test: `relay/internal/ir/chat_test.go`, `relay/internal/adapters/chat/openaicompat/openaicompat_test.go`, `classify_test.go`
 
 **Interfaces:**
+
 - Consumes: `config.Provider`, `config.Policy`, `secrets.Secret`
 - Produces:
   ```go
@@ -341,10 +354,12 @@ func TestVersionCommandPrintsVersion(t *testing.T) {
 ### Task 7: キー単位のクールダウン
 
 **Files:**
+
 - Create: `relay/internal/health/cooldown.go`
 - Test: `relay/internal/health/cooldown_test.go`
 
 **Interfaces:**
+
 - Consumes: `config.Policy`, `chat.ErrClass`
 - Produces:
   ```go
@@ -378,10 +393,12 @@ func TestVersionCommandPrintsVersion(t *testing.T) {
 ### Task 8: fake アダプターとルーター（モデル解決・試行ループ）
 
 **Files:**
+
 - Create: `relay/internal/adapters/chat/fake/fake.go`, `relay/internal/router/resolve.go`, `plan.go`, `router.go`
 - Test: `relay/internal/adapters/chat/fake/fake_test.go`, `relay/internal/router/resolve_test.go`, `router_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 3〜7 のすべて
 - Produces:
   ```go
@@ -455,10 +472,12 @@ func TestVersionCommandPrintsVersion(t *testing.T) {
 ### Task 9: HTTP サーバー（認証・Host 検証・チャット・モデル一覧）
 
 **Files:**
+
 - Create: `relay/internal/server/server.go`, `middleware.go`, `chat.go`, `models.go`, `health.go`, `sse.go`
 - Test: `relay/internal/server/server_test.go`, `chat_test.go`
 
 **Interfaces:**
+
 - Consumes: `router.Router`, `router.Result`, `router.AllFailedError`, `config.Store`
 - Produces:
   ```go
@@ -498,10 +517,12 @@ func TestVersionCommandPrintsVersion(t *testing.T) {
 ### Task 10: ディスカバリ・ロック・トークン・ポート選択
 
 **Files:**
+
 - Create: `relay/internal/discovery/discovery.go`, `lock.go`, `token.go`, `listen.go`
 - Test: `relay/internal/discovery/discovery_test.go`
 
 **Interfaces:**
+
 - Consumes: `paths.Dirs`
 - Produces:
   ```go
@@ -541,10 +562,12 @@ func TestVersionCommandPrintsVersion(t *testing.T) {
 ### Task 11: CLI コマンド（serve / status / key / chat / config）
 
 **Files:**
+
 - Create: `relay/internal/cli/serve.go`, `status.go`, `key.go`, `chat.go`, `config.go`
 - Test: `relay/internal/cli/cli_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 1〜10 のすべて
 - Produces（コマンド体系は spec §5.11 の 1a 分。すべて `--json` 対応）:
   - `serve [--listen ADDR] [--config PATH]`: Dirs.Ensure → 設定ファイルが無ければ最小構成（`version = 1` のみ）を作成 → AcquireLock → Listen → トークン生成 → `discovery.Write`（mode `daemon`）→ Watch 開始 → `http.Server` を起動。SIGINT / SIGTERM で graceful shutdown（10 秒）を行い、`relay.json` を削除してロックを解放する。起動時に `relay.json` が残っていて pid が死んでいれば、そのまま上書きする。
@@ -572,10 +595,12 @@ func TestVersionCommandPrintsVersion(t *testing.T) {
 ### Task 12: E2E テスト・クイックスタート・受け入れ確認
 
 **Files:**
+
 - Create: `relay/test/e2e/e2e_test.go`, `docs/quickstart.md`
 - Modify: `README.md`（クイックスタートへのリンクを追加）
 
 **Interfaces:**
+
 - Consumes: ビルドしたバイナリ `frapto-relay`
 
 - [ ] **Step 1: E2E テストを書く** — ビルドタグ `e2e`。`go build -o $TMP/frapto-relay ./cmd/frapto-relay` → `FRAPTO_HOME` を一時ディレクトリにして、fake プロバイダー a=`["429"]`、b=`["ok"]` の設定を置く → `serve` をサブプロセスで起動 → `relay.json` が現れるまで待つ（最大 5 秒）→ 公式の `github.com/openai/openai-go` クライアントで、base_url を Relay に、api_key をトークンにして、ストリーミングのチャットを送る → 内容が `fake response from m` で、レスポンスヘッダーの `X-Frapto-Target` が `b/m` → SIGTERM → 3 秒以内に終了し、`relay.json` が消えていること。（公式 SDK で動くことが、「OpenAI 互換」の受け入れ基準になる）

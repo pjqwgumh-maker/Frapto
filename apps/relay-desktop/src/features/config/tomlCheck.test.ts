@@ -72,3 +72,15 @@ describe('tomlToJsonText', () => {
     expect(tomlToJsonText('a = ').ok).toBe(false);
   });
 });
+
+describe('tomlToProposal: numbers and reasons', () => {
+  it('names an integer beyond 2^53 as such, with its line, instead of a bare "syntax"', () => {
+    const r = tomlToProposal('version = 1\nbig = 9007199254740993\n');
+    expect(r).toMatchObject({ ok: false, message: 'integer_range', line: 2 });
+  });
+  it('gives the parser reasons as codes, which the screen words in its own language', () => {
+    expect(tomlToProposal('this is not toml')).toMatchObject({ ok: false, message: 'illegal_key' });
+    expect(tomlToProposal('a = "x')).toMatchObject({ ok: false, message: 'unfinished_string' });
+    expect(tomlToProposal('a = 1\na = 2')).toMatchObject({ ok: false, message: 'redefined' });
+  });
+});

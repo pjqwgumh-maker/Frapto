@@ -62,11 +62,13 @@ scripts/install.sh
 ### Task 1: エラー分類の全表と設定の拡張
 
 **Files:**
+
 - Create: `relay/internal/adapters/chat/errclass.go`
 - Modify: `relay/internal/adapters/chat/adapter.go`, `relay/internal/config/types.go`, `relay/internal/config/load.go`, `relay/internal/adapters/chat/openaicompat/classify.go`, `relay/internal/health/cooldown.go`, `spec/config.schema.json`
 - Test: `relay/internal/adapters/chat/errclass_test.go`, 既存の classify / cooldown / config テストに追加
 
 **Interfaces:**
+
 - Produces:
   ```go
   const ClassQuotaExhausted ErrClass = "quota_exhausted"
@@ -92,11 +94,13 @@ scripts/install.sh
 ### Task 2: Anthropic ネイティブアダプター
 
 **Files:**
+
 - Create: `relay/internal/adapters/chat/anthropic/{anthropic,convert,stream,classify}.go`, `testdata/*.json`
 - Modify: `relay/internal/adapters/builtin/builtin.go`
 - Test: `relay/internal/adapters/chat/anthropic/*_test.go`
 
 **Interfaces:**
+
 - Consumes: `ir.ChatRequest`、`ir.ChatResponse`、`ir.ChunkStream`、`chat.Adapter`、`chat.UpstreamError`、`config.Policy`
 - Produces:
   ```go
@@ -135,11 +139,13 @@ scripts/install.sh
 ### Task 3: Gemini ネイティブアダプター
 
 **Files:**
+
 - Create: `relay/internal/adapters/chat/gemini/{gemini,convert,stream,classify,schema}.go`, `testdata/*.json`
 - Modify: `relay/internal/adapters/builtin/builtin.go`
 - Test: `relay/internal/adapters/chat/gemini/*_test.go`
 
 **Interfaces:**
+
 - Produces:
   ```go
   const ProviderType = "gemini"
@@ -172,11 +178,13 @@ scripts/install.sh
 ### Task 4: サーキットブレーカーとルーターへの組み込み
 
 **Files:**
+
 - Create: `relay/internal/health/breaker.go`
 - Modify: `relay/internal/router/router.go`, `relay/internal/router/plan.go`, `relay/internal/cli/serve.go`
 - Test: `relay/internal/health/breaker_test.go`, `relay/internal/router/router_test.go`
 
 **Interfaces:**
+
 - Produces:
   ```go
   type BreakerState string   // "closed" | "open" | "half_open"
@@ -204,11 +212,13 @@ scripts/install.sh
 ### Task 5: SQLite ストアと記録
 
 **Files:**
+
 - Create: `relay/internal/store/{store,migrate,recorder,usage}.go`
 - Modify: `relay/internal/router/router.go`（Result に記録用の情報を足す場合のみ）, `relay/internal/server/chat.go`, `relay/internal/cli/serve.go`
 - Test: `relay/internal/store/*_test.go`
 
 **Interfaces:**
+
 - Produces:
   ```go
   func Open(path string) (*Store, error)     // WAL、busy_timeout 5000、マイグレーション適用
@@ -245,11 +255,13 @@ scripts/install.sh
 ### Task 6: モデルカタログ、同期、能力フィルター
 
 **Files:**
+
 - Create: `relay/internal/catalog/{catalog.go,catalog.json,sync.go}`
 - Modify: `relay/internal/adapters/chat/adapter.go`（`ModelLister` インターフェースの追加）, 各アダプター（`ListModels` の実装）, `relay/internal/router/plan.go`, `relay/internal/store/migrate.go`, `relay/internal/server/models.go`, `relay/internal/cli/serve.go`
 - Test: `relay/internal/catalog/*_test.go`, `relay/internal/router/plan_test.go`
 
 **Interfaces:**
+
 - Produces:
   ```go
   type ModelInfo struct {
@@ -286,11 +298,13 @@ scripts/install.sh
 ### Task 7: `/v1/messages`（Anthropic 互換の入口）
 
 **Files:**
+
 - Create: `relay/internal/server/messages.go`, `relay/internal/server/messages_stream.go`
 - Modify: `relay/internal/server/server.go`
 - Test: `relay/internal/server/messages_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 2 の `anthropic.ToAnthropic` / `FromAnthropic` の逆変換が必要になる。`anthropic` パッケージに次を追加する:
   ```go
   func RequestToIR(body []byte) (ir.ChatRequest, error)          // Messages API 本文 → OpenAI 形式
@@ -318,11 +332,13 @@ scripts/install.sh
 ### Task 8: Admin API（読み取り中心）
 
 **Files:**
+
 - Create: `relay/internal/server/admin.go`
 - Modify: `relay/internal/server/server.go`, `relay/internal/server/health.go`
 - Test: `relay/internal/server/admin_test.go`
 
 **Interfaces:**
+
 - `Options` に `Store *store.Store`、`Breaker *health.Breaker`、`Tracker *health.Tracker`、`Syncer *catalog.Syncer` を追加（nil 可。nil のエンドポイントは 503 `not_available`）。
 - エンドポイント（すべて Bearer 必須。`GET /admin/v1/health` の無認証版は 1a のまま）:
   - `GET /admin/v1/health?deep=true`（認証あり）: `{"status","version","targets":{"<target>":"closed|open|half_open"},"keys":{"<provider>/<keyName>":{"state","until"}}}`。キーの値は含めない。
@@ -344,10 +360,12 @@ scripts/install.sh
 ### Task 9: 残りの CLI コマンド
 
 **Files:**
+
 - Create: `relay/internal/cli/{route,models,logs,usage,provider,doctor,service,lifecycle}.go`
 - Test: `relay/internal/cli/*_test.go`
 
 **Interfaces:**（spec §5.11。すべて `--json` 対応。起動中の Relay がある場合は Admin API、ない場合は設定ファイル・DB を直接読む）
+
 - `provider add <type> [--id ID] [--base-url URL] [--key NAME]` / `provider list` / `provider rm <id>`: Relay が停止中なら `config.lock` を取って `config.toml` を書き換える。起動中なら書き換え後にホットリロードされる（同じくファイルを書く。Relay は唯一の書き手という原則は、1b では「CLI はロックを取って書き、Relay は監視して読む」と解釈する【計画時の判断】）。書き込みは一時ファイル → rename。書いた後に `config.Load` で検証し、失敗したら元に戻す。
 - `route list` / `route show <name>` / `route set <name> <model>...`（ターゲットを置き換え。ルートが無ければ作る）/ `route simulate <name>`（Admin API が必要。停止中ならエラー）
 - `models sync`（Admin API）/ `models list [--provider P] [--capability tools|vision]`
@@ -369,11 +387,13 @@ scripts/install.sh
 ### Task 10: リリース設定（GoReleaser）とインストーラー
 
 **Files:**
+
 - Create: `.goreleaser.yaml`, `.github/workflows/release.yml`, `scripts/install.sh`
 - Modify: `README.md`, `docs/quickstart.md`
 - Test: `scripts/install_test.sh`（シェルの簡易テスト）、`goreleaser check`
 
 **Interfaces:**
+
 - GoReleaser v2: `builds` は `relay/cmd/frapto-relay`、`CGO_ENABLED=0`、linux / darwin / windows × amd64 / arm64、`-ldflags "-s -w -X github.com/pjqwgumh-maker/frapto/relay/internal/version.Version={{.Version}}"`。`archives` は tar.gz（Windows は zip）、`checksum` は `checksums.txt`（SHA256）。`signs` は cosign の keyless 署名（`cosign sign-blob`、GitHub Actions の OIDC を使う）。`brews`（tap リポジトリ `pjqwgumh-maker/homebrew-tap`）と `scoops`（`pjqwgumh-maker/scoop-bucket`）は定義するが、`skip_upload: auto`（タップのリポジトリが無い間は失敗しないように）。`nfpms` で `.deb` / `.rpm`。
 - release.yml: `v*` タグの push で起動。`permissions: contents: write, id-token: write`。`goreleaser release --clean`。
 - `scripts/install.sh`: OS / アーキテクチャを判定し、GitHub Releases の最新版をダウンロードして、`checksums.txt` で SHA256 を検証してから `~/.local/bin`（または `$FRAPTO_INSTALL_DIR`）に置く。検証に失敗したら何も置かずに終了コード 1。`curl -fsSL` を使う。
@@ -390,11 +410,13 @@ scripts/install.sh
 ### Task 11: Phase 1a 持ち越し事項の整理と E2E の拡充
 
 **Files:**
+
 - Modify: 持ち越し事項（`docs/superpowers/plans/2026-12-18-relay-phase-1a-followups.md`）で、本計画の対象とした項目に対応するファイル
 - Modify: `relay/test/e2e/e2e_test.go`
 - Modify: `docs/superpowers/plans/2026-12-18-relay-phase-1a-followups.md`（対応済みに印を付ける）
 
 **対象とする持ち越し事項**（それ以外は残す）:
+
 1. Bearer の大文字小文字を区別しない（RFC 7235）。
 2. `allowed_hosts` にポートなしのホスト名を書いた場合も一致させる。
 3. ストリームの 429 で本文が遅れた場合も `Retry-After` を保持する。
@@ -407,6 +429,7 @@ scripts/install.sh
 10. 非ストリームの `transportError` のメッセージに上流 URL が入る問題（クライアントへは汎用メッセージにする）。
 
 **E2E の追加:**
+
 - `TestE2EAnthropicMessages`: 公式の `github.com/anthropics/anthropic-sdk-go`（go 1.24 対応版）で `/v1/messages` にストリームで送り、fake プロバイダー経由で応答を受け取る。
 - `TestE2EAdminDeepHealth`: deep health にキーの値が含まれない。
 

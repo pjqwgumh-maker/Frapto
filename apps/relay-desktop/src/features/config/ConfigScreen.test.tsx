@@ -2,6 +2,8 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import i18n from '../../i18n';
 import { ConfigScreen } from './ConfigScreen';
@@ -109,5 +111,85 @@ describe('ConfigScreen', () => {
     });
     await waitFor(() => expect(h.server.writes).toHaveLength(1));
     expect(h.server.writes[0]?.ifMatch).toBe('"e1"');
+  });
+});
+
+describe('ConfigScreen: the draft and the way out', () => {
+  function Swap() {
+    const [shown, setShown] = useState(true);
+    return (
+      <>
+        <button type="button" onClick={() => setShown((v) => !v)}>
+          swap the screen
+        </button>
+        <Link to="/routes">go to routes</Link>
+        {shown ? <ConfigScreen /> : <p>the gate is showing something else</p>}
+      </>
+    );
+  }
+  const mountSwap = () =>
+    renderConfig(
+      <ConfigStoreProvider>
+        <Swap />
+      </ConfigStoreProvider>,
+    );
+
+  it('keeps the unsaved text when the screen goes away and comes back (the connection gate)', async () => {
+    mountSwap();
+    await screen.findByRole('button', { name: 'Save changes' });
+    await typeText('# unsaved note');
+    await waitFor(() => expect(screen.getByText(/Unsaved changes/)).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: 'swap the screen' }));
+    expect(screen.getByText('the gate is showing something else')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'swap the screen' }));
+    await screen.findByRole('button', { name: 'Save changes' });
+    const content = shell(document.body).querySelector('.cm-content') as HTMLElement;
+    expect(content.textContent).toContain('# unsaved note');
+    expect(screen.getByText(/Unsaved changes/)).toBeInTheDocument();
+  });
+
+  it('asks before leaving with unsaved text, and staying keeps it', async () => {
+    mountSwap();
+    await screen.findByRole('button', { name: 'Save changes' });
+    await typeText('# unsaved note');
+    await waitFor(() => expect(screen.getByText(/Unsaved changes/)).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('link', { name: 'go to routes' }));
+    const dlg = await screen.findByRole('dialog', { name: 'Leave without saving the config?' });
+    await userEvent.click(within(dlg).getByRole('button', { name: 'Keep editing' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Discard changes' })).toBeEnabled();
+  });
+
+  it('leaving anyway drops the draft', async () => {
+    mountSwap();
+    await screen.findByRole('button', { name: 'Save changes' });
+    await typeText('# unsaved note');
+    await waitFor(() => expect(screen.getByText(/Unsaved changes/)).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('link', { name: 'go to routes' }));
+    const dlg = await screen.findByRole('dialog', { name: 'Leave without saving the config?' });
+    await userEvent.click(within(dlg).getByRole('button', { name: 'Leave and discard' }));
+    await waitFor(() => expect(screen.queryByTestId('config-screen')).toBeNull());
+  });
+
+  it('does not ask when there is nothing unsaved', async () => {
+    mountSwap();
+    await screen.findByRole('button', { name: 'Save changes' });
+    await userEvent.click(screen.getByRole('link', { name: 'go to routes' }));
+    await waitFor(() => expect(screen.queryByTestId('config-screen')).toBeNull());
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('words the parser reason in the language of the screen', async () => {
+    await i18n.changeLanguage('ja');
+    mountSwap();
+    await screen.findByRole('button', { name: '変更を保存' });
+    await typeText('\nthis is not toml');
+    await waitFor(
+      () => expect(screen.getByText(/キーに使えない文字があります/)).toBeInTheDocument(),
+      {
+        timeout: 3000,
+      },
+    );
+    expect(screen.queryByText(/illegal character/)).toBeNull();
   });
 });

@@ -11,6 +11,7 @@ The Admin API lives under `/admin/v1` on the same loopback address as the OpenAI
 Save this as your `config.toml` and start `frapto-relay serve`. The flow below runs from the directory that holds `relay.json` (the Relay's run directory; `serve` writes it and removes it on exit). It uses the built-in `fake` provider type, which needs no account and no network, so you can run every command as is.
 
 <!-- e2e:config -->
+
 ```toml
 version = 1
 
@@ -185,13 +186,13 @@ api "$BASE/admin/v1/health?deep=true" | jq -e '.config.in_sync' > /dev/null
 
 `GET /admin/v1/events` upgrades to a WebSocket and sends one JSON text frame per event: `{"seq":N,"type":"...","ts":"...","data":{...}}`. The first frame is `hello`. Types:
 
-| Type | When | `data` |
-|---|---|---|
-| `request.completed` | a request's log row was written | the same object as `GET /logs/{id}` |
-| `key.state_changed` | a key's state at one provider changed | `key_id`, `provider_id`, `name`, `from`, `to`, `until?`, `last_error_class?` |
-| `breaker.changed` | a target's circuit breaker changed | `target`, `from`, `to`, `open_until?` |
-| `config.reloaded` | the active configuration was replaced, or a reload failed | `ok`, `source` (`api` or `file`), `etag`, `problems?` |
-| `job.updated` | a video job's state or progress changed | the same object as `GET /frapto/v1/jobs/{id}` |
+| Type                | When                                                      | `data`                                                                       |
+| ------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `request.completed` | a request's log row was written                           | the same object as `GET /logs/{id}`                                          |
+| `key.state_changed` | a key's state at one provider changed                     | `key_id`, `provider_id`, `name`, `from`, `to`, `until?`, `last_error_class?` |
+| `breaker.changed`   | a target's circuit breaker changed                        | `target`, `from`, `to`, `open_until?`                                        |
+| `config.reloaded`   | the active configuration was replaced, or a reload failed | `ok`, `source` (`api` or `file`), `etag`, `problems?`                        |
+| `job.updated`       | a video job's state or progress changed                   | the same object as `GET /frapto/v1/jobs/{id}`                                |
 
 Add `?types=request.completed,config.reloaded` to receive only some types.
 
@@ -205,8 +206,14 @@ websocat --protocol frapto.v1 --protocol "frapto.token.$(jq -r .token relay.json
 
 ```js
 // In a page or the Tauri WebView (the Origin must be allowed, see below).
-const ws = new WebSocket(`ws://127.0.0.1:4141/admin/v1/events`, ["frapto.v1", `frapto.token.${token}`]);
-ws.onmessage = (e) => { const ev = JSON.parse(e.data); console.log(ev.type, ev.data); };
+const ws = new WebSocket(`ws://127.0.0.1:4141/admin/v1/events`, [
+  'frapto.v1',
+  `frapto.token.${token}`,
+]);
+ws.onmessage = (e) => {
+  const ev = JSON.parse(e.data);
+  console.log(ev.type, ev.data);
+};
 ```
 
 Behaviour to design for:

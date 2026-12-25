@@ -191,6 +191,19 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(p, r
     const host = hostRef.current;
     if (!host) return;
     const parent = mountPoint(host);
+    const step = (v: EditorView, redo: boolean) => {
+      const cur = v.state.doc.toString();
+      const t = redo ? history.current.forward(cur) : history.current.back(cur);
+      if (t === undefined) return;
+      const head = Math.min(v.state.selection.main.head, t.length);
+      v.dispatch({
+        changes: { from: 0, to: v.state.doc.length, insert: t },
+        selection: { anchor: head },
+        annotations: external.of(true),
+      });
+      last.current = t;
+      onChange.current(t);
+    };
     const view = new EditorView({
       parent,
       state: EditorState.create({
@@ -224,20 +237,19 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(p, r
             keydown(e, v) {
               const mod = e.ctrlKey || e.metaKey;
               if (!mod || e.altKey) return false;
+              // Keys pressed while an IME composes belong to the IME.
+              if (e.isComposing || v.composing) return false;
               const key = e.key.toLowerCase();
-              const redo = (key === 'z' && e.shiftKey) || key === 'y';
               if (key !== 'z' && key !== 'y') return false;
-              const cur = v.state.doc.toString();
-              const t = redo ? history.current.forward(cur) : history.current.back(cur);
-              if (t === undefined) return true;
-              const head = Math.min(v.state.selection.main.head, t.length);
-              v.dispatch({
-                changes: { from: 0, to: v.state.doc.length, insert: t },
-                selection: { anchor: head },
-                annotations: external.of(true),
-              });
-              last.current = t;
-              onChange.current(t);
+              step(v, (key === 'z' && e.shiftKey) || key === 'y');
+              e.preventDefault();
+              return true;
+            },
+            // Undo from the browser's or the OS's own menu goes the same way.
+            beforeinput(e, v) {
+              if (e.inputType !== 'historyUndo' && e.inputType !== 'historyRedo') return false;
+              if (e.isComposing || v.composing) return false;
+              step(v, e.inputType === 'historyRedo');
               e.preventDefault();
               return true;
             },

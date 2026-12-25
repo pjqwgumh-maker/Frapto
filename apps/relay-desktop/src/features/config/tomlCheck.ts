@@ -10,9 +10,30 @@ export type ProposalResult =
       ok: false;
       line?: number;
       column?: number;
-      /** 'empty' | 'not_object' | a short reason from the parser. Never a piece of the input. */
+      /** 'empty' | 'not_object' | 'syntax' | a reason code (see REASONS). Never a piece of the input. */
       message: string;
     };
+
+/** The parser's short reasons, as codes the screen words in the language of the UI. */
+const REASONS: [RegExp, string][] = [
+  [/illegal character in key/, 'illegal_key'],
+  [/invalid value/, 'invalid_value'],
+  [/unfinished string/, 'unfinished_string'],
+  [/unfinished array/, 'unfinished_array'],
+  [/unfinished table/, 'unfinished_table'],
+  [/cannot find end of key|unexpected end of key|incomplete key/, 'incomplete_key'],
+  [/expected end of table array/, 'bad_table_header'],
+  [/redefine/, 'redefined'],
+  [/end-of-line/, 'need_eol'],
+  [/unfinished numeric|illegal character in numeric|illegal underscore|leading zero/, 'bad_number'],
+  [/escape sequence/, 'bad_escape'],
+  [/invalid date/, 'bad_date'],
+  [/expected comma/, 'expected_comma'],
+  [/losslessly/, 'integer_range'],
+];
+function reasonCode(reason: string): string {
+  return REASONS.find(([re]) => re.test(reason))?.[1] ?? 'syntax';
+}
 
 /**
  * TOML is read only to see that it parses and to hand the server a JSON
@@ -29,7 +50,7 @@ export function tomlToProposal(text: string): ProposalResult {
   } catch (e) {
     if (e instanceof TomlError) {
       const reason = (e.message.split('\n')[0] ?? '').replace(/^Invalid TOML document:\s*/, '');
-      return { ok: false, line: e.line, column: e.column, message: reason || 'syntax' };
+      return { ok: false, line: e.line, column: e.column, message: reasonCode(reason) };
     }
     return { ok: false, message: 'syntax' };
   }
@@ -137,13 +158,16 @@ export function jsonToProposal(text: string): ProposalResult {
   return { ok: true, config: v as Config };
 }
 
+/** A config as the JSON text the editor shows. */
+export const configToJsonText = (config: unknown): string => `${JSON.stringify(config, null, 2)}\n`;
+
 /** TOML to indented JSON for the mode switch. JSON never goes back to TOML. */
 export function tomlToJsonText(
   text: string,
 ): { ok: true; text: string } | Extract<ProposalResult, { ok: false }> {
   const r = tomlToProposal(text);
   if (!r.ok) return r;
-  return { ok: true, text: `${JSON.stringify(r.config, null, 2)}\n` };
+  return { ok: true, text: configToJsonText(r.config) };
 }
 
 export type EditorMode = 'toml' | 'json';

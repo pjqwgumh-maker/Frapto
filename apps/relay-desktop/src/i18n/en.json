@@ -544,5 +544,19 @@
   "config.leave.close": "Close",
   "config.confirm.textOnly": "No setting changes. Only comments or formatting differ from the saved file.",
   "config.conflict.theirs": "The server's file",
-  "config.conflict.mine": "Your text"
+  "config.conflict.mine": "Your text",
+  "config.reason.illegal_key": "a character that cannot be in a key",
+  "config.reason.invalid_value": "the value is not valid here",
+  "config.reason.unfinished_string": "a string is not closed",
+  "config.reason.unfinished_array": "an array is not closed",
+  "config.reason.unfinished_table": "an inline table is not closed",
+  "config.reason.incomplete_key": "a key or table name is not finished",
+  "config.reason.bad_table_header": "a table header is not closed correctly",
+  "config.reason.redefined": "this name or value is already defined",
+  "config.reason.need_eol": "each setting must end its line",
+  "config.reason.bad_number": "a number is not written correctly",
+  "config.reason.bad_escape": "an escape sequence in a string is not known",
+  "config.reason.bad_date": "a date is not valid",
+  "config.reason.expected_comma": "a comma or closing bracket is missing",
+  "config.reason.integer_range": "an integer is too large to be kept exactly (more than 2^53)"
 }

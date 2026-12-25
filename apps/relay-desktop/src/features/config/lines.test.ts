@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { diffRows, hunks, merge3, splitLines } from './lines';
+import { diffRows, hunks, joinLike, merge3, splitLines } from './lines';
 
 const L = (s: string) => splitLines(s);
 
@@ -68,5 +68,19 @@ describe('merge3', () => {
     const mine = L('a\nb\nm\nc\nd\ne');
     const theirs = L('t\na\nb\nc\nd\ne');
     expect(merge3(base, mine, theirs)).toEqual({ ok: true, lines: L('t\na\nb\nm\nc\nd\ne') });
+  });
+});
+
+describe('merge3 details', () => {
+  const L = (s: string) => splitLines(s);
+  it('an insertion made identically on both sides appears once', () => {
+    const r = merge3(L('a\nb\n'), L('a\nX\nb\n'), L('a\nX\nb\nz\n'));
+    expect(r).toEqual({ ok: true, lines: L('a\nX\nb\nz\n') });
+    const r2 = merge3(L('a\nb\n'), L('a\nX\nb\nm\n'), L('a\nX\nb\n'));
+    expect(r2).toEqual({ ok: true, lines: L('a\nX\nb\nm\n') });
+  });
+  it('joinLike keeps the line ending of the file it was read from', () => {
+    expect(joinLike(['a', 'b'], 'x\r\ny\r\n', true)).toBe('a\r\nb\r\n');
+    expect(joinLike(['a', 'b'], 'x\ny\n', false)).toBe('a\nb');
   });
 });

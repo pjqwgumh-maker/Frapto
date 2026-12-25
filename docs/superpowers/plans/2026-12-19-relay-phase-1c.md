@@ -73,11 +73,13 @@ docs/tools.md                          # curl 例（docs サイト用、Task 10�
 ### Task 1: 設定の拡張とツールアダプターの共通 IF
 
 **Files:**
+
 - Create: `relay/internal/adapters/tool/tool.go`, `relay/internal/adapters/tool/registry.go`
 - Modify: `relay/internal/config/types.go`, `relay/internal/config/load.go`, `spec/config.schema.json`
 - Test: `relay/internal/adapters/tool/tool_test.go`, `relay/internal/config/load_test.go`
 
 **Interfaces:**
+
 - Produces:
   ```go
   // config
@@ -120,11 +122,13 @@ docs/tools.md                          # curl 例（docs サイト用、Task 10�
 ### Task 2: フェイクアダプター（全カテゴリ）とツール価格カタログ
 
 **Files:**
+
 - Create: `relay/internal/adapters/tool/fake/{search,image,video}.go`
 - Modify: `relay/internal/adapters/builtin/builtin.go`（`NewToolRegistry(p config.Policy) *tool.Registry` を追加）, `relay/internal/catalog/catalog.json`, `relay/internal/catalog/catalog.go`, `relay/internal/config/types.go`（`FakeSpec`）
 - Test: `relay/internal/adapters/tool/fake/*_test.go`, `relay/internal/catalog/catalog_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 1 の IF。既存の `FakeSpec.Script` の書式と「最後の項目を繰り返す」規則。
 - Produces:
   ```go
@@ -152,11 +156,13 @@ docs/tools.md                          # curl 例（docs サイト用、Task 10�
 ### Task 3: SQLite の `jobs` テーブルと media ストア
 
 **Files:**
+
 - Create: `relay/internal/store/jobs.go`, `relay/internal/media/media.go`
 - Modify: `relay/internal/store/migrate.go`, `relay/internal/store/recorder.go`
 - Test: `relay/internal/store/jobs_test.go`, `relay/internal/media/media_test.go`
 
 **Interfaces:**
+
 - Produces:
   ```go
   type JobRecord struct {
@@ -190,10 +196,12 @@ docs/tools.md                          # curl 例（docs サイト用、Task 10�
 ### Task 4: コスト推定・日次予算・予約
 
 **Files:**
+
 - Create: `relay/internal/cost/cost.go`
 - Test: `relay/internal/cost/cost_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 2 `Catalog.ToolPrice`、Task 3 `Store.SpentToday` / `AddToolUsage`
 - Produces:
   ```go
@@ -225,11 +233,13 @@ docs/tools.md                          # curl 例（docs サイト用、Task 10�
 ### Task 5: ルーターの汎用試行ループとツールのルーティング
 
 **Files:**
+
 - Create: `relay/internal/router/try.go`, `relay/internal/router/tools.go`
 - Modify: `relay/internal/router/router.go`（`Do` の試行部分を `try` に寄せる。挙動は変えない）, `relay/internal/router/resolve.go`
 - Test: `relay/internal/router/tools_test.go`、既存の router テストはすべて無変更で通ること
 
 **Interfaces:**
+
 - Consumes: Task 1 `tool.Registry`、Task 4 `cost.Ledger`、既存 `Tracker` / `Breaker` / `buildPlan` / `Attempt` / `AllFailedError`
 - Produces:
   ```go
@@ -259,11 +269,13 @@ docs/tools.md                          # curl 例（docs サイト用、Task 10�
 ### Task 6: `/frapto/v1/search`・`/v1/images/generations`・`/frapto/v1/files/{id}`
 
 **Files:**
+
 - Create: `relay/internal/server/search.go`, `relay/internal/server/images.go`, `relay/internal/server/files.go`
 - Modify: `relay/internal/server/server.go`（`Options` に `Tools`, `Media *media.Store`, `Jobs` を追加）, `relay/internal/server/record.go`, `relay/cmd/frapto-relay/main.go` / `relay/internal/cli/serve.go`（配線）
 - Test: `relay/internal/server/search_test.go`, `images_test.go`, `files_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 5 `Router.Search` / `Router.Image` / `CostRefusedError`、Task 3 `media.Store`
 - 検索のリクエスト・レスポンスは spec §5.9 のとおり。`max_results` 既定 5、1〜20 に制限。`query` 空は 400。`include_content=false` のとき `content` は `null`。`frapto` に `{ "target", "attempts", "route", "cost_usd" }`。
 - 画像（OpenAI 互換）: 入力 `model`, `prompt`, `n`（既定 1、1〜10）, `size`, `quality`, `response_format`（`url` 既定 / `b64_json`）, 拡張 `max_cost_usd`。応答 `{ "created", "data": [{ "url": "/frapto/v1/files/file_…" } | { "b64_json": … }], "frapto": { "target", "attempts", "adjusted", "cost_usd" } }`。`url` でも `b64_json` でも media に保存する。全体のデッドラインは `Policy.ImageWait`。
@@ -282,11 +294,13 @@ docs/tools.md                          # curl 例（docs サイト用、Task 10�
 ### Task 7: 動画ジョブマネージャーと `/frapto/v1/videos`・`/frapto/v1/jobs/{id}`
 
 **Files:**
+
 - Create: `relay/internal/jobs/manager.go`, `relay/internal/jobs/poll.go`, `relay/internal/server/videos.go`, `relay/internal/server/jobs.go`
 - Modify: `relay/internal/server/server.go`, `relay/internal/server/admin.go`（`/events` に `job.updated`）, `relay/internal/cli/serve.go`
 - Test: `relay/internal/jobs/manager_test.go`, `relay/internal/server/videos_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 5 `Router.SubmitVideo` / `KeyUse`、Task 3 `PutJob` / `ListJobs` / `PruneJobs`、`media.Store`、Task 4 `Reservation`
 - Produces:
   ```go
@@ -324,11 +338,13 @@ docs/tools.md                          # curl 例（docs サイト用、Task 10�
 ### Task 8: Search アダプター（Tavily / Brave / Serper）
 
 **Files:**
+
 - Create: `relay/internal/adapters/tool/search/{tavily,brave,serper}/{adapter.go,adapter_test.go,testdata/*.json}`
 - Modify: `relay/internal/adapters/builtin/builtin.go`
 - Test: 各 `adapter_test.go`（httptest スタブ + 録画したレスポンス形式のゴールデン）
 
 **Interfaces:**
+
 - Consumes: Task 1 `SearchAdapter`, `DoJSON`, `Scrub`
 - 変換（各社の公開 API ドキュメントで実装時に確認すること。形がずれていたらゴールデンを直して判断をコミットに残す）:
   - Tavily: `POST /search`、`Authorization: Bearer <key>`、本文 `{query, max_results, include_raw_content, days(recency_days), topic:"news" (recency_days>0 のとき) }` → `results[].{title,url,content→snippet,raw_content→content,published_date}`。
@@ -347,11 +363,13 @@ docs/tools.md                          # curl 例（docs サイト用、Task 10�
 ### Task 9: 画像アダプター（OpenAI / BFL / Stability / Imagen）
 
 **Files:**
+
 - Create: `relay/internal/adapters/tool/image/{openai,bfl,stability,imagen}/{adapter.go,adapter_test.go,testdata/*}`
 - Modify: `relay/internal/adapters/builtin/builtin.go`
 - Test: 各 `adapter_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 1 `ImageAdapter`, `DoJSON`, `Scrub`
 - 共通: サイズは各社の対応表の中で、要求面積とアスペクト比が最も近い値に丸め、`Adjusted["size"]` に入れる。`n` を一度に出せない社は `n` 回呼ぶ（途中で失敗したら、成功分を捨ててエラーを返す。部分課金はログに `warn` で出す）。
   - OpenAI: `POST /v1/images/generations`、`Authorization: Bearer`、`{model, prompt, n, size, quality}` → `data[].b64_json`。サイズ `1024x1024|1536x1024|1024x1536`。
@@ -371,11 +389,13 @@ docs/tools.md                          # curl 例（docs サイト用、Task 10�
 ### Task 10: 動画アダプター（Luma / Veo）
 
 **Files:**
+
 - Create: `relay/internal/adapters/tool/video/{luma,veo}/{adapter.go,adapter_test.go,testdata/*.json}`
 - Modify: `relay/internal/adapters/builtin/builtin.go`
 - Test: 各 `adapter_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 1 `VideoAdapter`
 - **選定理由（Runway / Kling ではなく Luma と Veo）**:
   - Veo は Gemini API 経由なので、1b で既にある `gemini` のキー・`x-goog-api-key`・分類の知見（`RESOURCE_EXHAUSTED` 等）をそのまま使え、利用者が新しい契約をせずに試せる可能性が最も高い。上流は Google の長時間オペレーション（LRO）形式。
@@ -399,11 +419,13 @@ docs/tools.md                          # curl 例（docs サイト用、Task 10�
 ### Task 11: CLI コマンド・E2E・curl ドキュメント
 
 **Files:**
+
 - Create: `relay/internal/cli/{search,image,video,job}.go`, `relay/e2e/tools_test.go`, `docs/tools.md`
 - Modify: `relay/internal/cli/root.go`, `relay/internal/cli/provider.go`（新 type の `provider add`）, `relay/internal/cli/usage.go`（ツールの利用額）, `relay/internal/cli/doctor.go`（ツールプロバイダーのキー解決だけ確認。上流は叩かない）
 - Test: `relay/internal/cli/commands_test.go`, `relay/e2e/tools_test.go`
 
 **Interfaces:**
+
 - Consumes: Task 6 / 7 の HTTP API（CLI はディスカバリファイルのトークンで Relay を叩く既存の方式）
 - コマンド:
   ```

@@ -544,5 +544,19 @@
   "config.leave.close": "閉じる",
   "config.confirm.textOnly": "設定の値は変わりません。保存済みのファイルとの違いはコメントや書式だけです。",
   "config.conflict.theirs": "サーバーのファイル",
-  "config.conflict.mine": "あなたのテキスト"
+  "config.conflict.mine": "あなたのテキスト",
+  "config.reason.illegal_key": "キーに使えない文字があります",
+  "config.reason.invalid_value": "ここでは使えない値です",
+  "config.reason.unfinished_string": "文字列が閉じていません",
+  "config.reason.unfinished_array": "配列が閉じていません",
+  "config.reason.unfinished_table": "インラインテーブルが閉じていません",
+  "config.reason.incomplete_key": "キーまたはテーブル名が途中で終わっています",
+  "config.reason.bad_table_header": "テーブルの見出しが正しく閉じていません",
+  "config.reason.redefined": "この名前または値はすでに定義されています",
+  "config.reason.need_eol": "1 つの設定は 1 行で終えてください",
+  "config.reason.bad_number": "数値の書き方が正しくありません",
+  "config.reason.bad_escape": "文字列のエスケープが不明です",
+  "config.reason.bad_date": "日付が正しくありません",
+  "config.reason.expected_comma": "カンマまたは閉じ括弧がありません",
+  "config.reason.integer_range": "整数が大きすぎて正確に保てません（2^53 超）"
 }

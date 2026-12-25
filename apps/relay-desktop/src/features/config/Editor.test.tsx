@@ -113,6 +113,45 @@ describe('Editor', () => {
     await waitFor(() => expect(view().state.doc.toString()).toBe('xversion = 1\n'));
   });
 
+  it('leaves undo and redo alone while an IME composition is going on', async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    const box = textbox();
+    box.focus();
+    view().dispatch({ changes: { from: 0, insert: 'x' }, userEvent: 'input.type' });
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+    const press = (init: KeyboardEventInit) => {
+      const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      box.dispatchEvent(e);
+      return e;
+    };
+    const during = press({ key: 'z', ctrlKey: true, isComposing: true });
+    expect(during.defaultPrevented).toBe(false);
+    expect(view().state.doc.toString()).toBe('xversion = 1\n');
+    const redoDuring = press({ key: 'y', ctrlKey: true, isComposing: true });
+    expect(redoDuring.defaultPrevented).toBe(false);
+    // Outside a composition the same key does undo.
+    press({ key: 'z', ctrlKey: true });
+    await waitFor(() => expect(view().state.doc.toString()).toBe('version = 1\n'));
+  });
+
+  it('answers the browser menu undo (beforeinput historyUndo) with its own undo', async () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    const box = textbox();
+    box.focus();
+    view().dispatch({ changes: { from: 0, insert: 'x' }, userEvent: 'input.type' });
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+    const e = new InputEvent('beforeinput', {
+      inputType: 'historyUndo',
+      bubbles: true,
+      cancelable: true,
+    });
+    box.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+    await waitFor(() => expect(view().state.doc.toString()).toBe('version = 1\n'));
+  });
+
   it('marks the lines it is told to, with a shape and a class', async () => {
     const { rerender } = render(
       <Editor value={'a = 1\nb = 2\n'} mode="toml" label="x" onChange={() => undefined} />,

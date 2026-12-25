@@ -10,9 +10,12 @@ import {
   type ConfigBase,
   type ConfigDraft,
 } from './configStore';
-import { merge3, splitLines } from './lines';
+import { hasCredentialLiterals } from './literals';
+import { joinLike, merge3, splitLines } from './lines';
+import { mergeConfig } from './mergeConfig';
 import { lineForPath } from './locate';
 import {
+  configToJsonText,
   jsonToProposal,
   tomlToJsonText,
   tomlToProposal,
@@ -60,6 +63,23 @@ function canonical(v: unknown): string {
       .join(',')}}`;
   }
   return JSON.stringify(v);
+}
+
+/** Is the file's text what `mine` says? For JSON, the same data in any order. */
+function sameAsFile(mode: EditorMode, mine: string, file: string): boolean {
+  if (mode === 'toml') return file === mine;
+  const f = tomlToProposal(file);
+  const m = jsonToProposal(mine);
+  return f.ok && m.ok && canonical(f.config) === canonical(m.config);
+}
+
+/** My JSON edits laid onto the server's file, by data; not ok when the same value was changed on both sides. */
+function mergeJson(baseToml: string, mineJson: string, theirsToml: string) {
+  const b = tomlToProposal(baseToml);
+  const m = jsonToProposal(mineJson);
+  const t = tomlToProposal(theirsToml);
+  if (!b.ok || !m.ok || !t.ok) return { ok: false as const };
+  return mergeConfig(b.config, m.config, t.config);
 }
 
 type Check =
@@ -199,13 +219,15 @@ export function useConfigEditor() {
     };
   }, [client, ready, text, mode, baseEtag]);
 
-  const fresh = check !== null && check.for === text && check.mode === mode;
+  // A check speaks only for the text, format and file version it was made for.
+  const fresh =
+    check !== null && check.for === text && check.mode === mode && check.base === (baseEtag ?? '');
   const checking = ready && !fresh;
-  const answered = check?.kind === 'answered' ? check : null;
+  const answered = fresh && check?.kind === 'answered' ? check : null;
   const verdict: Verdict | null = answered?.verdict ?? null;
   const changes: Change[] | null = answered?.changes ?? null;
-  const syntax: Syntax | null = check?.kind === 'syntax' ? check.syntax : null;
-  const hasMarker = check?.kind === 'marker' || (ready && hasRedactionMarker(text));
+  const syntax: Syntax | null = fresh && check?.kind === 'syntax' ? check.syntax : null;
+  const hasMarker = useMemo(() => ready && hasRedactionMarker(text), [ready, text]);
   const checkFailed = fresh && check?.kind === 'failed';
 
   const busy = st.status === 'saving' || st.resolving;
@@ -307,11 +329,7 @@ export function useConfigEditor() {
         unknownOutcome: false,
       };
       if (sentMode === 'toml') {
-        patch((d) => ({
-          ...reset,
-          base: { text: sent, etag, hasLiterals: d.base?.hasLiterals ?? false },
-          toml: null,
-        }));
+        patch({ ...reset, base: { text: sent, etag, hasLiterals: false }, toml: null });
       } else {
         // The relay re-encoded the file: what is on disk now has to be read again.
         patch((d) => ({
@@ -369,14 +387,7 @@ export function useConfigEditor() {
         // The answer was lost (504, network): the write may have landed. Look before saying anything.
         try {
           const now = await client.getConfigToml();
-          const same =
-            sentMode === 'toml'
-              ? now.text === sent
-              : (() => {
-                  const c = tomlToProposal(now.text);
-                  return c.ok && canonical(c.config) === canonical(p.config);
-                })();
-          if (same) {
+          if (sameAsFile(sentMode, sent, now.text)) {
             afterSave(now.etag, now.text, sentMode);
             return 'saved';
           }
@@ -404,10 +415,9 @@ export function useConfigEditor() {
     let theirs = st.conflict.text;
     let canMerge = true;
     if (mode === 'json') {
-      // JSON edits are laid next to the server's file as JSON; they are replaced, not merged.
       const c = tomlToJsonText(st.conflict.text);
       theirs = c.ok ? c.text : st.conflict.text;
-      canMerge = false;
+      canMerge = mergeJson(base.text, text, st.conflict.text).ok;
     } else {
       canMerge = merge3(splitLines(base.text), splitLines(text), splitLines(st.conflict.text)).ok;
     }
@@ -429,7 +439,7 @@ export function useConfigEditor() {
         // My edits laid onto the newest file; when the same lines were changed on both sides, my text stands.
         const merged = merge3(splitLines(b.text), splitLines(mine), splitLines(theirs.text));
         const out = merged.ok
-          ? `${merged.lines.join('\n')}${theirs.text.endsWith('\n') || mine.endsWith('\n') ? '\n' : ''}`
+          ? joinLike(merged.lines, theirs.text, theirs.text.endsWith('\n') || mine.endsWith('\n'))
           : mine;
         patch({
           base: next,
@@ -442,9 +452,17 @@ export function useConfigEditor() {
         });
       } else {
         const o = tomlToJsonText(theirs.text);
+        // My JSON edits laid onto the server's file as data; where both sides changed the same value, my JSON stands.
+        const merged = mergeJson(b.text, mine, theirs.text);
         patch((d) => ({
           base: next,
-          json: d.json ? { ...d.json, origin: o.ok ? o.text : null } : d.json,
+          json: d.json
+            ? {
+                ...d.json,
+                text: merged.ok ? configToJsonText(merged.value) : d.json.text,
+                origin: o.ok ? o.text : null,
+              }
+            : d.json,
           status: 'idle',
           conflict: null,
           refused: [],
@@ -460,12 +478,39 @@ export function useConfigEditor() {
     }
   }, [client, qc, patch]);
 
+  /**
+   * Looks at the file again. With nothing unsaved that is just reading it; with a draft it
+   * never re-pins quietly: a file that moved becomes the conflict, a file that already
+   * holds the draft means the save did land.
+   */
+  const reload = useCallback(async (): Promise<void> => {
+    setLoadFailed(false);
+    const { base: b, text: mine, mode: m, st: cur } = latest.current;
+    if (!client || !b || !configDraftIsDirty(cur)) return load();
+    try {
+      const r = await client.getConfigToml();
+      if (sameAsFile(m, mine, r.text)) return afterSave(r.etag, r.text, m);
+      if (r.etag === b.etag) {
+        patch({ status: 'idle', error: null, unknownOutcome: false });
+        return;
+      }
+      patch({
+        status: 'conflict',
+        conflict: { text: r.text, etag: r.etag },
+        unknownOutcome: false,
+        error: null,
+      });
+    } catch {
+      // Still cannot look: the banner stays as it was.
+    }
+  }, [client, load, afterSave, patch]);
+
   const resolveTakeTheirs = useCallback((): void => {
     const c = latest.current.st.conflict;
     if (!c) return;
     const o = tomlToJsonText(c.text);
     patch((d) => ({
-      base: { text: c.text, etag: c.etag, hasLiterals: d.base?.hasLiterals ?? false },
+      base: { text: c.text, etag: c.etag, hasLiterals: false },
       toml: null,
       json: d.mode === 'json' && o.ok ? { text: o.text, seed: o.text, origin: o.text } : d.json,
       mode: d.mode === 'json' && !o.ok ? 'toml' : d.mode,
@@ -478,15 +523,19 @@ export function useConfigEditor() {
     void qc.invalidateQueries({ queryKey: qk.config });
   }, [qc, patch]);
 
+  // The relay's header says so when the browser may read it; the text says so regardless.
+  const baseText = base?.text;
+  const hasLiterals = useMemo(
+    () => base !== null && (base.hasLiterals || hasCredentialLiterals(baseText ?? '')),
+    [base, baseText],
+  );
+
   const file = disk.data && base && disk.data.etag === base.etag ? disk.data : null;
 
   return {
     ready,
     loadFailed,
-    reload: () => {
-      setLoadFailed(false);
-      void load();
-    },
+    reload,
     mode,
     setMode,
     text,
@@ -496,7 +545,7 @@ export function useConfigEditor() {
     jsonEdited,
     /** Saving as JSON writes the file again from data: TOML comments and key order are lost. */
     losesComments: mode === 'json',
-    hasLiterals: base?.hasLiterals ?? false,
+    hasLiterals,
     serverMoved,
     /** The file on disk as the relay reads it (null while it is a different version from the one shown). */
     file: file ? { valid: file.valid, problems: file.problems, warnings: file.warnings } : null,
