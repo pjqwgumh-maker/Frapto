@@ -1,0 +1,350 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * Settings: the config file as a sheet of text on the panel, with a check
+ * column beside it. Quiet strips, no shadows; Brass is used for focus only.
+ * Syntax colours come from the lamp and cord tokens, never from Brass.
+ */
+.cfg {
+  display: grid;
+  gap: 14px;
+  max-inline-size: 1180px;
+  min-inline-size: 0;
+}
+.cfg-intro,
+.cfg-note,
+.cfg-hint,
+.cfg-format-note {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-muted);
+}
+.cfg-intro {
+  max-inline-size: var(--measure);
+}
+.cfg-format-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The bar: format switch, state of the draft, actions ----------------------- */
+.cfg-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 8px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-inline-start-width: 4px;
+  border-radius: var(--radius);
+}
+.cfg-bar[data-dirty='true'] {
+  border-inline-start-color: var(--ink);
+}
+.cfg-modes {
+  display: inline-flex;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.cfg-mode {
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  min-block-size: 36px;
+  min-inline-size: 64px;
+  padding: 0 14px;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.cfg-mode + .cfg-mode {
+  border-inline-start: 1px solid var(--control-border);
+}
+.cfg-mode[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+.cfg-mode:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.cfg-mode:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: -4px;
+}
+.cfg-bar__status {
+  flex: 1 1 14rem;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+}
+.cfg-bar__actions {
+  display: flex;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+/* Work area: editor | check column ------------------------------------------ */
+.cfg-work {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(18rem, 2fr);
+  gap: 16px;
+  align-items: start;
+}
+.cfg-editor {
+  display: grid;
+  gap: 6px;
+  min-inline-size: 0;
+}
+.cfg-cm {
+  block-size: min(68vh, 44rem);
+  min-block-size: 18rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--ink);
+  overflow: hidden;
+}
+.cfg-side {
+  display: grid;
+  gap: 14px;
+  min-inline-size: 0;
+}
+@media (max-width: 900px) {
+  .cfg-work {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cfg-cm {
+    block-size: 24rem;
+  }
+}
+
+.cfg-verdict {
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: var(--fs-sm);
+}
+.cfg-block {
+  display: grid;
+  gap: 8px;
+}
+.cfg-block__title {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--fs-base);
+  line-height: var(--leading-tight);
+}
+.cfg-block__count {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+
+/* Problems -------------------------------------------------------------------- */
+.cfg-problems,
+.cfg-diff__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.cfg-problem {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--lamp-red);
+  border-radius: var(--radius);
+  font-size: var(--fs-sm);
+}
+.cfg-problem[data-severity='warning'] {
+  border-inline-start-color: var(--ink-muted);
+}
+.cfg-problem > svg {
+  margin-block-start: 2px;
+  color: var(--lamp-red);
+}
+.cfg-problem[data-severity='warning'] > svg {
+  color: var(--ink);
+}
+.cfg-problem__msg,
+.cfg-problem__path {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cfg-problem__sev {
+  font-weight: 700;
+}
+.cfg-problem__path {
+  margin-block-start: 2px;
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+.cfg-problem__go {
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  min-block-size: 28px;
+  padding: 0 8px;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cfg-problem__go:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+/* Diff of settings ----------------------------------------------------------- */
+.cfg-diff__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: var(--fs-sm);
+}
+.cfg-diff__glyph {
+  margin-block-start: 1px;
+  color: var(--ink);
+}
+.cfg-diff__row[data-shape='add'] .cfg-diff__glyph {
+  color: var(--lamp-green);
+}
+.cfg-diff__row[data-shape='remove'] .cfg-diff__glyph {
+  color: var(--lamp-red);
+}
+.cfg-diff__row[data-shape='change'] .cfg-diff__glyph {
+  color: var(--cord-blue);
+}
+.cfg-diff__main {
+  min-inline-size: 0;
+  display: grid;
+  gap: 2px;
+}
+.cfg-diff__main p {
+  margin: 0;
+}
+.cfg-diff__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.cfg-diff__label {
+  font-weight: 700;
+}
+.cfg-diff__path,
+.cfg-diff__value .fr-mono {
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+.cfg-diff__value {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.cfg-diff__tag {
+  flex: none;
+  min-inline-size: 3.5em;
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+.cfg-diff__value--before .fr-mono {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  color: var(--ink-muted);
+}
+.cfg-diff__more {
+  margin: 6px 0 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+}
+
+/* Dialogs --------------------------------------------------------------------- */
+.cfg-dialog {
+  display: grid;
+  gap: 12px;
+  inline-size: min(40rem, 100%);
+}
+.cfg-dialog__note {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+.cfg-dialog__diff {
+  max-block-size: 50vh;
+  overflow: auto;
+}
+.cfg-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Line diff in the conflict dialog -------------------------------------------- */
+.cfg-ct {
+  min-inline-size: 0;
+}
+.cfg-ct__lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-block-size: 30vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+.cfg-ct__row {
+  display: grid;
+  grid-template-columns: 3.2em 1.4em max-content;
+  min-inline-size: 100%;
+  align-items: baseline;
+}
+.cfg-ct__row[data-differs='true'] {
+  background: color-mix(in srgb, var(--ink) 9%, var(--panel));
+}
+.cfg-ct__no {
+  padding-inline: 6px;
+  text-align: end;
+  color: var(--ink-muted);
+}
+.cfg-ct__mark {
+  display: inline-flex;
+  justify-content: center;
+  color: var(--ink);
+}
+.cfg-ct__text {
+  font: inherit;
+  /* Lines stay lines: a long one scrolls sideways so both sides line up row for row. */
+  white-space: pre;
+}
+.cfg-ct__fold {
+  padding: 2px 8px;
+  color: var(--ink-muted);
+  font-family: var(--font-body, inherit);
+  font-style: italic;
+  border-block: 1px dashed var(--line);
+}

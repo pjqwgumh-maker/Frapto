@@ -103,11 +103,24 @@ export interface MockCall {
   headers: Record<string, string>;
 }
 
+/** `text` answers a non-JSON body (raw TOML) with its own content type and headers. */
+export interface MockAnswer {
+  status: number;
+  body?: unknown;
+  text?: string;
+  headers?: Record<string, string>;
+}
+
 export interface MockData {
   health?: unknown;
   logs?: unknown[];
   /** Answers any other Admin API call; returning undefined falls through to 404. */
-  handle?: (c: MockCall) => { status: number; body?: unknown } | undefined;
+  handle?: (c: MockCall) => MockAnswer | undefined;
+}
+
+/** JSON stays parsed; anything else (raw TOML) is passed on as the string it is. */
+function parseBody(raw: string, contentType: string): unknown {
+  return contentType.includes('json') ? (JSON.parse(raw) as unknown) : raw;
 }
 
 export async function mockRelay(page: Page, data: MockData = {}): Promise<MockRelay> {
@@ -119,6 +132,7 @@ export async function mockRelay(page: Page, data: MockData = {}): Promise<MockRe
     'access-control-allow-origin': 'http://127.0.0.1:4173',
     'access-control-allow-headers': 'authorization, content-type, if-match, accept',
     'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'access-control-expose-headers': 'etag, x-frapto-warning',
   };
   const json = (route: Route, status: number, body: unknown) =>
     route.fulfill({
@@ -158,13 +172,23 @@ export async function mockRelay(page: Page, data: MockData = {}): Promise<MockRe
       const answer = data.handle({
         method: req.method(),
         path: u.pathname,
-        body: raw ? (JSON.parse(raw) as unknown) : undefined,
+        body: raw ? parseBody(raw, req.headers()['content-type'] ?? '') : undefined,
         headers: req.headers(),
       });
       if (answer) {
-        return answer.status === 204
-          ? route.fulfill({ status: 204, headers: cors })
-          : json(route, answer.status, answer.body ?? {});
+        if (answer.text !== undefined) {
+          return route.fulfill({
+            status: answer.status,
+            headers: { ...cors, 'content-type': 'application/toml', ...answer.headers },
+            body: answer.text,
+          });
+        }
+        if (answer.status === 204) return route.fulfill({ status: 204, headers: cors });
+        return route.fulfill({
+          status: answer.status,
+          headers: { ...cors, 'content-type': 'application/json', ...answer.headers },
+          body: JSON.stringify(answer.body ?? {}),
+        });
       }
     }
     return json(route, 404, { error: { type: 'not_found', message: 'not found' } });

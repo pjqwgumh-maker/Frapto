@@ -71,8 +71,41 @@ describe('config', () => {
         headers: { ETag: '"t"', 'Content-Type': 'application/toml' },
       }),
     ]);
-    expect(await b.client.getConfigToml()).toEqual({ text: '# c\nversion = 1\n', etag: '"t"' });
+    expect(await b.client.getConfigToml()).toEqual({
+      text: '# c\nversion = 1\n',
+      etag: '"t"',
+      hasLiterals: false,
+    });
     expect(b.calls[0]!.headers['accept']).toBe('application/toml');
+  });
+
+  it('getConfigToml reports X-Frapto-Warning as a flag and never keeps its text', async () => {
+    const a = mk([
+      new Response('version = 1\n', {
+        status: 200,
+        headers: {
+          ETag: '"t"',
+          'Content-Type': 'application/toml',
+          'X-Frapto-Warning': 'the file holds credential literals',
+        },
+      }),
+    ]);
+    const r = await a.client.getConfigToml();
+    expect(r.hasLiterals).toBe(true);
+    expect(JSON.stringify(r)).not.toContain('credential literals');
+  });
+
+  it('validateConfig and diffConfig pass an abort signal to the request', async () => {
+    const ctl = new AbortController();
+    const a = mk([json(200, { valid: true, problems: [], warnings: [], base_etag: '"x"' })]);
+    ctl.abort();
+    await expect(
+      a.client.validateConfig({ config: { version: 1 } }, { signal: ctl.signal }),
+    ).rejects.toBeDefined();
+    const b = mk([json(200, { valid: true, problems: [], warnings: [], base_etag: '"x"' })]);
+    await expect(
+      b.client.diffConfig({ config: { version: 1 } }, { signal: ctl.signal }),
+    ).rejects.toBeDefined();
   });
 });
 

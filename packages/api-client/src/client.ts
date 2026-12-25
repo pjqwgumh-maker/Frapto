@@ -45,7 +45,11 @@ export interface AdminClient {
     problems: Problem[];
     warnings: Problem[];
   }>;
-  getConfigToml(o?: CallOptions): Promise<{ text: string; etag: string }>;
+  /**
+   * The file's exact bytes. `hasLiterals` is true when the relay flagged the file with
+   * `X-Frapto-Warning` (credential literals in it); the header's text is not kept.
+   */
+  getConfigToml(o?: CallOptions): Promise<{ text: string; etag: string; hasLiterals: boolean }>;
   putConfig(
     etag: string,
     config: Schemas['Config'],
@@ -56,11 +60,11 @@ export interface AdminClient {
   ): Promise<{ etag: string; changed: boolean; warnings: Problem[] }>;
   validateConfig(
     p: Schemas['Proposal'],
-    opts?: { view?: 'assistant' },
+    opts?: { view?: 'assistant' } & CallOptions,
   ): Promise<Schemas['ValidateResponse']>;
   diffConfig(
     p: Schemas['Proposal'],
-    opts?: { view?: 'assistant' },
+    opts?: { view?: 'assistant' } & CallOptions,
   ): Promise<Schemas['DiffResponse']>;
 
   listProviders(o?: CallOptions): Promise<Schemas['ProviderList']>;
@@ -197,7 +201,11 @@ export function createAdminClient(
         as: 'text',
         ...sig(o),
       });
-      return { text: r.data, etag: etagOf(r.headers) };
+      return {
+        text: r.data,
+        etag: etagOf(r.headers),
+        hasLiterals: r.headers.has('X-Frapto-Warning'),
+      };
     },
     putConfig: (etag, config) => put(`${A}/config`, etag, { body: config }),
     putConfigToml: (etag, text) =>
@@ -207,6 +215,7 @@ export function createAdminClient(
         await http.request<Schemas['ValidateResponse']>('POST', `${A}/config:validate`, {
           body: p,
           ...(o?.view ? { query: { view: o.view } } : {}),
+          ...sig(o),
         })
       ).data,
     diffConfig: async (p, o) =>
@@ -214,6 +223,7 @@ export function createAdminClient(
         await http.request<Schemas['DiffResponse']>('POST', `${A}/config:diff`, {
           body: p,
           ...(o?.view ? { query: { view: o.view } } : {}),
+          ...sig(o),
         })
       ).data,
 

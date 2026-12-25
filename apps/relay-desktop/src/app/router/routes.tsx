@@ -6,6 +6,7 @@ import { Shell } from '../shell/Shell';
 import { DashboardScreen } from '../../features/dashboard/DashboardScreen';
 import { ProvidersScreen } from '../../features/providers/ProvidersScreen';
 import { RoutesScreen } from '../../features/routes/RoutesScreen';
+import { ConfigScreen } from '../../features/config/ConfigScreen';
 import { KeysScreen } from '../../features/keys/KeysScreen';
 import { screens } from './meta';
 
@@ -28,6 +29,8 @@ export function AppRoutes() {
             <Route key={s.path} path="keys" element={<KeysScreen />} />
           ) : s.path === '/routes' ? (
             <Route key={s.path} path="routes" element={<RoutesScreen />} />
+          ) : s.path === '/settings' ? (
+            <Route key={s.path} path="settings" element={<ConfigScreen />} />
           ) : (
             <Route key={s.path} path={s.path.slice(1)} element={<Pending />} />
           ),
