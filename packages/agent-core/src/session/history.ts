@@ -142,24 +142,30 @@ function messageTokens(m: ChatMessage): number {
 }
 
 /**
- * The newest turns of `history` that fit in `maxTokens` (estimated: see `estimateTokens`). A turn starts at a
- * user message, so a tool call and its results are never separated, and the latest turn is kept even when it is
- * over the budget on its own (it cannot be cut without breaking it). `dropped` is the number of messages cut.
+ * The newest turns of `history` that fit in `maxTokens` minus `reservedTokens` (estimated: see `estimateTokens`;
+ * the reserve is what the request carries besides the history: the system prompt and the tool specs). A turn
+ * starts at a user message, so a tool call and its results are never separated, and the latest turn is kept even
+ * when it is over the budget on its own (it cannot be cut without breaking it): `overBudget` says so, because
+ * the request will then be too big. `dropped` is the number of messages cut. A budget that is not a number
+ * keeps only the latest turn.
  */
 export function trimHistory(
   history: readonly ChatMessage[],
   maxTokens: number,
-): { history: ChatMessage[]; dropped: number } {
+  reservedTokens = 0,
+): { history: ChatMessage[]; dropped: number; overBudget: boolean } {
   const starts: number[] = [];
   history.forEach((m, i) => {
     if (m.role === 'user') starts.push(i);
   });
-  if (starts.length === 0) return { history: [...history], dropped: 0 };
+  if (starts.length === 0) return { history: [...history], dropped: 0, overBudget: false };
   const sizes = history.map(messageTokens);
-  const budget = Number.isNaN(maxTokens) ? 0 : maxTokens;
+  const raw = maxTokens - (reservedTokens > 0 ? reservedTokens : 0);
+  const budget = Number.isNaN(raw) || Number.isNaN(reservedTokens) ? 0 : raw;
   let total = 0;
   let from = starts[starts.length - 1]!;
   for (let i = history.length - 1; i >= from; i--) total += sizes[i]!;
+  const overBudget = total > budget;
   for (let k = starts.length - 2; k >= 0; k--) {
     const start = starts[k]!;
     let add = 0;
@@ -168,5 +174,5 @@ export function trimHistory(
     total += add;
     from = start;
   }
-  return { history: history.slice(from), dropped: from };
+  return { history: history.slice(from), dropped: from, overBudget };
 }

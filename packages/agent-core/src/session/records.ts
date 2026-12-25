@@ -82,14 +82,22 @@ function redactDeep(v: unknown, redact: Redact): unknown {
   return v;
 }
 
-/** Arguments as stored: a JSON object, redacted. Anything else (not JSON, too large) is `{}`. */
+const OMITTED_KEY = '_frapto_omitted';
+const omitted = (why: string): string => JSON.stringify({ [OMITTED_KEY]: why });
+
+/**
+ * Arguments as stored: a JSON object, redacted. Arguments that cannot be stored (not JSON, too large) become an
+ * explicit marker object, so that the resumed model, and a person reading the file, can see that something was
+ * left out and does not take the call for one with no arguments.
+ */
 function cleanArgs(argsJson: unknown, redact: Redact | undefined): string {
-  if (typeof argsJson !== 'string' || argsJson.length > MAX_FIELD_CHARS) return '{}';
+  if (typeof argsJson !== 'string') return omitted('the arguments were not a valid JSON object');
+  if (argsJson.length > MAX_FIELD_CHARS) return omitted('the arguments were too large to store');
   const parsed = parseToolArguments(argsJson);
-  if (!parsed.ok) return '{}';
+  if (!parsed.ok) return omitted('the arguments were not a valid JSON object');
   const value = redact === undefined ? parsed.value : redactDeep(parsed.value, redact);
   const out = JSON.stringify(value);
-  return out.length > MAX_FIELD_CHARS ? '{}' : out;
+  return out.length > MAX_FIELD_CHARS ? omitted('the arguments were too large to store') : out;
 }
 
 function writeCalls(raw: unknown, redact: Redact): ToolCall[] {
@@ -195,7 +203,13 @@ export function prepareRecord(rec: unknown, redact: Redact, now: () => Date): Se
 // ------------------------------------------------------------------------------------------------ reading
 
 export type Parsed =
-  | { kind: 'ok'; rec: Exclude<SessionRecord, { type: 'header' }>; notes: string[] }
+  | {
+      kind: 'ok';
+      rec: Exclude<SessionRecord, { type: 'header' }>;
+      notes: string[];
+      /** Tool calls of this record that were left out because their id or name cannot be real. */
+      droppedCalls?: number;
+    }
   | { kind: 'header'; value: Record<string, unknown> }
   | { kind: 'unknown' }
   | { kind: 'invalid'; why: string };
@@ -220,17 +234,28 @@ function readText(v: unknown, redact: Redact | undefined): string {
   return t;
 }
 
-function readCalls(raw: unknown): ToolCall[] | undefined {
+function readCalls(raw: unknown): { calls: ToolCall[]; dropped: number } | undefined {
   if (!Array.isArray(raw)) return undefined;
-  const out: ToolCall[] = [];
+  const calls: ToolCall[] = [];
+  let dropped = 0;
   for (const c of raw as unknown[]) {
-    if (!isRecord(c)) continue;
+    if (!isRecord(c)) {
+      dropped++;
+      continue;
+    }
     const { id, name, argsJson } = c;
-    if (typeof id !== 'string' || !CALL_ID_RE.test(id)) continue;
-    if (typeof name !== 'string' || !TOOL_NAME_RE.test(name)) continue;
-    out.push({ id, name, argsJson: cleanArgs(argsJson, undefined) });
+    if (
+      typeof id !== 'string' ||
+      !CALL_ID_RE.test(id) ||
+      typeof name !== 'string' ||
+      !TOOL_NAME_RE.test(name)
+    ) {
+      dropped++;
+      continue;
+    }
+    calls.push({ id, name, argsJson: cleanArgs(argsJson, undefined) });
   }
-  return out;
+  return { calls, dropped };
 }
 
 /** One line of the file as a record, or why it is not one. Never throws. */
@@ -252,6 +277,7 @@ export function parseRecord(line: string, redact?: Redact): Parsed {
       if (!isTurn(turn) || !isRecord(m)) return { kind: 'invalid', why: 'malformed message' };
       const ts = typeof raw['ts'] === 'string' ? cleanMeta(raw['ts'], undefined).slice(0, 40) : '';
       const notes: string[] = [];
+      let droppedCalls = 0;
       let message: ChatMessage;
       if (m['role'] === 'user') {
         if (typeof m['content'] !== 'string') return { kind: 'invalid', why: 'malformed message' };
@@ -260,11 +286,12 @@ export function parseRecord(line: string, redact?: Redact): Parsed {
         const content = m['content'];
         if (content !== null && typeof content !== 'string')
           return { kind: 'invalid', why: 'malformed message' };
-        const calls = readCalls(m['toolCalls']);
+        const read = readCalls(m['toolCalls']);
+        droppedCalls = read?.dropped ?? 0;
         message = {
           role: 'assistant',
           content: content === null ? null : readText(content, redact),
-          ...(calls !== undefined && calls.length > 0 ? { toolCalls: calls } : {}),
+          ...(read !== undefined && read.calls.length > 0 ? { toolCalls: read.calls } : {}),
         };
       } else if (m['role'] === 'tool') {
         const id = m['toolCallId'];
@@ -281,7 +308,12 @@ export function parseRecord(line: string, redact?: Redact): Parsed {
       } else {
         return { kind: 'invalid', why: 'refused role' };
       }
-      return { kind: 'ok', rec: { type: 'message', turn, ts, message }, notes };
+      return {
+        kind: 'ok',
+        rec: { type: 'message', turn, ts, message },
+        notes,
+        ...(droppedCalls > 0 ? { droppedCalls } : {}),
+      };
     }
     case 'undo':
       if (!isTurn(turn)) return { kind: 'invalid', why: 'malformed undo' };

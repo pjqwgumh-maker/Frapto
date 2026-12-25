@@ -122,6 +122,48 @@ describe('trimHistory', () => {
   });
 
   it('an empty history stays empty', () => {
-    expect(trimHistory([], 10)).toEqual({ history: [], dropped: 0 });
+    expect(trimHistory([], 10)).toEqual({ history: [], dropped: 0, overBudget: false });
+  });
+
+  describe('exact cut points', () => {
+    // every message is 4 (framing) + 10 (40 characters) = 14 tokens; a turn is 28
+    const small = (n: number): ChatMessage[] => [u(`${n}`.padEnd(40, 'x')), a('y'.repeat(40))];
+    const three = [...small(1), ...small(2), ...small(3)];
+    const turnsAt = (budget: number, reserved?: number): number =>
+      trimHistory(three, budget, reserved).history.filter((m) => m.role === 'user').length;
+
+    it('keeps exactly the turns that fit', () => {
+      expect(turnsAt(84)).toBe(3);
+      expect(turnsAt(83)).toBe(2);
+      expect(turnsAt(56)).toBe(2);
+      expect(turnsAt(55)).toBe(1);
+      expect(turnsAt(28)).toBe(1);
+      expect(turnsAt(0)).toBe(1);
+      expect(turnsAt(10_000)).toBe(3);
+    });
+
+    it('a budget that is not a usable number keeps only the latest turn; infinity keeps everything', () => {
+      expect(turnsAt(Number.NaN)).toBe(1);
+      expect(turnsAt(-100)).toBe(1);
+      expect(turnsAt(Number.NEGATIVE_INFINITY)).toBe(1);
+      expect(turnsAt(Number.POSITIVE_INFINITY)).toBe(3);
+      expect(turnsAt(84, Number.NaN)).toBe(1);
+    });
+
+    it('the reserved tokens (system prompt, tool specs) come off the budget', () => {
+      expect(turnsAt(84, 28)).toBe(2);
+      expect(turnsAt(84, 29)).toBe(1);
+      expect(turnsAt(1000, 1000)).toBe(1);
+      expect(turnsAt(1000, 2000)).toBe(1);
+      expect(turnsAt(84, 0)).toBe(3);
+    });
+
+    it('says when the latest turn alone does not fit', () => {
+      expect(trimHistory(three, 28).overBudget).toBe(false);
+      expect(trimHistory(three, 27).overBudget).toBe(true);
+      expect(trimHistory(three, 84, 60).overBudget).toBe(true);
+      expect(trimHistory(three, Number.NaN).overBudget).toBe(true);
+      expect(trimHistory([], 0).overBudget).toBe(false);
+    });
   });
 });

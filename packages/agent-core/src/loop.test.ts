@@ -1018,6 +1018,15 @@ describe('runTurn: limits and budgets', () => {
     expect(estimateTokens('日本abcd')).toBe(3);
   });
 
+  it('estimateTokens: characters outside the BMP (emoji, rare CJK) cost at least a token each, counted by code point', () => {
+    expect(estimateTokens('😀'.repeat(40))).toBe(80);
+    expect(estimateTokens('𠀀'.repeat(40))).toBe(80); // CJK extension B
+    expect(estimateTokens('😀')).toBe(2);
+    expect(estimateTokens('abcd😀')).toBe(3);
+    // a lone surrogate (damaged text) is one unit, like any other character
+    expect(estimateTokens('\ud800')).toBe(1);
+  });
+
   it('wall-clock budget: a model call that never answers ends the turn as budget, with a valid history', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const h = harness([{ events: [text('start')], hang: 'ignore-abort' }], [], {

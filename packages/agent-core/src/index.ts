@@ -100,5 +100,9 @@ export type {
 } from './session/store.js';
 export { repairHistory, trimHistory, INTERRUPTED_TEXT } from './session/history.js';
 export { loadInstructions, instructionsTrustKey, MAX_INSTRUCTION_BYTES } from './instructions.js';
-export type { InstructionsResult } from './instructions.js';
+export type {
+  InstructionsResult,
+  ProjectInstructionFile,
+  ProjectInstructionsOffer,
+} from './instructions.js';
 export { buildSystemPrompt } from './prompt.js';

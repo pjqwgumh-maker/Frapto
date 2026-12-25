@@ -19,20 +19,21 @@
 // points inside the project: a link into `.git/` or to a credentials file would turn "read AGENTS.md" into
 // "read anything".
 //
-// WHETHER project files are used at all is the caller's decision: `projectTrust` is asked (once, with a digest of
-// the files' bytes) and anything but `true` leaves the project files out. Task 14 wires it to the trust store
-// (`trusted-projects.json`) under `instructionsTrustKey(root)`; `-p` has nobody to ask and passes a gate that
-// answers from the store only. Without a gate the files are loaded (the plan's interface); a caller that is
-// not interactive and has no store should pass `() => false`.
+// WHETHER project files are used at all is the caller's decision, and the default is NO: `projectTrust` is a
+// required parameter, is asked once (with what is being trusted: label, size, an escaped preview and a digest of
+// the files' bytes and names) and anything but `true` (a throw, a missing gate, a string) leaves the project
+// files out. Task 14 wires it to the trust store under `instructionsTrustKey(root)`; `-p` has nobody to ask and
+// passes a gate that answers from the store only.
 
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
-import { sanitizeForTerminal } from './terminal.js';
+import { escapeForDisplay, sanitizeForTerminal } from './terminal.js';
 
 /** Each file is read up to this many bytes. */
 export const MAX_INSTRUCTION_BYTES = 32 * 1024;
+const PREVIEW_CHARS = 600;
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const NONBLOCK = constants.O_NONBLOCK ?? 0;
@@ -44,6 +45,25 @@ const NONBLOCK = constants.O_NONBLOCK ?? 0;
  */
 export function instructionsTrustKey(root: string): string {
   return `${root}\u0000frapto-instructions`;
+}
+
+/** One project file as it is shown to the person who decides whether to trust it. */
+export interface ProjectInstructionFile {
+  label: string;
+  /** Bytes read (at most 32 KiB). */
+  bytes: number;
+  /** The file is longer than that and was cut. */
+  truncated: boolean;
+  /** The start of the file, escaped so that hidden characters show as what they are, redacted, at most 600 characters. */
+  preview: string;
+  /** How many control, escape, bidirectional or invisible characters the preview shows as escapes. */
+  hidden: number;
+}
+
+export interface ProjectInstructionsOffer {
+  /** SHA-256 over the labels and the raw bytes of the project files: it changes when any of them does. */
+  sha256: string;
+  files: ProjectInstructionFile[];
 }
 
 export interface InstructionsResult {
@@ -68,7 +88,13 @@ interface Source {
 type Read =
   | { kind: 'missing' }
   | { kind: 'skip'; why: string }
-  | { kind: 'ok'; text: string; truncated: boolean; sha256: string };
+  | {
+      kind: 'ok';
+      text: string;
+      truncated: boolean;
+      sha256: string;
+      file: Omit<ProjectInstructionFile, 'label'>;
+    };
 
 async function readSource(
   path: string,
@@ -117,11 +143,21 @@ async function readSource(
     if (truncated) {
       text += `\n[truncated: only the first ${MAX_INSTRUCTION_BYTES / 1024} KiB of this file was read]`;
     }
+    // what a person is shown before trusting the file: the raw start, with hidden characters made visible
+    let head = bytes.subarray(0, 1200).toString('utf8');
+    if (bytes.length > 1200 && head.endsWith('\ufffd')) head = head.slice(0, -1);
+    const shown = escapeForDisplay(redact === undefined ? head : redact(head));
+    const points = [...shown.text];
+    const preview =
+      points.length > PREVIEW_CHARS
+        ? `${points.slice(0, PREVIEW_CHARS - 1).join('')}…`
+        : shown.text;
     return {
       kind: 'ok',
       text,
       truncated,
       sha256: createHash('sha256').update(bytes).digest('hex'),
+      file: { bytes: bytes.length, truncated, preview, hidden: shown.hazards },
     };
   } catch {
     return { kind: 'skip', why: 'cannot be read' };
@@ -135,8 +171,11 @@ export async function loadInstructions(o: {
   configDir: string;
   /** The session's redactor; applied to every file. */
   redact?: (s: string) => string;
-  /** Asked once when project files exist; anything but `true` (or a throw) leaves them out. */
-  projectTrust?: (project: { sha256: string; files: string[] }) => boolean | Promise<boolean>;
+  /**
+   * REQUIRED. Asked once when project files exist; anything but `true` (or a throw) leaves them out. Whoever
+   * calls this decides, with the trust store or a person, whether this repository may speak to the model.
+   */
+  projectTrust: (offer: ProjectInstructionsOffer) => boolean | Promise<boolean>;
 }): Promise<InstructionsResult> {
   const order: Source[] = [
     { label: 'user:FRAPTO.md', path: join(o.configDir, 'FRAPTO.md'), project: false },
@@ -144,7 +183,13 @@ export async function loadInstructions(o: {
     { label: 'project:AGENTS.md', path: join(o.root, 'AGENTS.md'), project: true },
   ];
   const skipped: string[] = [];
-  const found: { src: Source; text: string; truncated: boolean; sha256: string }[] = [];
+  const found: {
+    src: Source;
+    text: string;
+    truncated: boolean;
+    sha256: string;
+    file: Omit<ProjectInstructionFile, 'label'>;
+  }[] = [];
   for (const src of order) {
     const r = await readSource(src.path, o.redact);
     if (r.kind === 'skip') skipped.push(`${src.label} ${r.why}; it was not used`);
@@ -158,23 +203,22 @@ export async function loadInstructions(o: {
     const h = createHash('sha256');
     for (const f of project) h.update(`${f.src.label}\u0000${f.sha256}\n`);
     projectDigest = h.digest('hex');
-    if (o.projectTrust !== undefined) {
-      let ok = false;
+    let ok = false;
+    // a caller without a gate (plain JavaScript, a cast) gets "no"
+    if (typeof o.projectTrust === 'function') {
       try {
         ok =
           (await o.projectTrust({
             sha256: projectDigest,
-            files: project.map((f) => f.src.label),
+            files: project.map((f) => ({ label: f.src.label, ...f.file })),
           })) === true;
       } catch {
         ok = false;
       }
-      if (!ok) {
-        use = found.filter((f) => !f.src.project);
-        skipped.push(
-          'the project instruction files were not used: this project is not trusted yet',
-        );
-      }
+    }
+    if (!ok) {
+      use = found.filter((f) => !f.src.project);
+      skipped.push('the project instruction files were not used: this project is not trusted yet');
     }
   }
 

@@ -54,7 +54,7 @@ import {
   type Usage,
 } from '@frapto/relay-client';
 import { createDisplay, type Display } from './display.js';
-import { CHARS_PER_TOKEN, TOKENS_PER_CJK_CHAR } from './limits.js';
+import { CHARS_PER_TOKEN, TOKENS_PER_ASTRAL_CHAR, TOKENS_PER_CJK_CHAR } from './limits.js';
 import { capText } from './terminal.js';
 import {
   ToolArgError,
@@ -77,11 +77,26 @@ import {
 const CJK =
   /[\u1100-\u11ff\u3000-\u303f\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/g;
 
-/** Tokens in a text when no count is available: one per CJK character, one per four other characters. */
+const CJK_ONE = new RegExp(CJK.source);
+
+/**
+ * Tokens in a text when no count is available: one per CJK character, two per character outside the BMP (emoji
+ * and rare ideographs cost one to three tokens each; counted by code point, not by UTF-16 unit), one per four
+ * other characters. It errs on the high side: it is used to decide what to leave out of a request.
+ */
 export function estimateTokens(text: string): number {
   if (text === '') return 0;
-  const cjk = text.match(CJK)?.length ?? 0;
-  return cjk * TOKENS_PER_CJK_CHAR + Math.ceil((text.length - cjk) / CHARS_PER_TOKEN);
+  let cjk = 0;
+  let astral = 0;
+  let other = 0;
+  for (const ch of text) {
+    if (ch.length > 1) astral++;
+    else if (CJK_ONE.test(ch)) cjk++;
+    else other++;
+  }
+  return (
+    cjk * TOKENS_PER_CJK_CHAR + astral * TOKENS_PER_ASTRAL_CHAR + Math.ceil(other / CHARS_PER_TOKEN)
+  );
 }
 
 function estimateRequest(messages: readonly ChatMessage[], tools: readonly ToolSpec[]): number {

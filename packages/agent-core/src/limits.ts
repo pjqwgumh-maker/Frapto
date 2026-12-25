@@ -11,6 +11,8 @@ export const SESSION_TOKEN_BUDGET = 2_000_000;
 export const TOKENS_PER_CJK_CHAR = 1;
 /** Estimate used when the backend reports no usage: four non-CJK characters per token. */
 export const CHARS_PER_TOKEN = 4;
+/** Characters outside the BMP (emoji, rare ideographs) cost one to three tokens; the estimate takes two. */
+export const TOKENS_PER_ASTRAL_CHAR = 2;
 
 /** Largest file `read_file` will open. */
 export const MAX_READ_BYTES = 1024 * 1024;

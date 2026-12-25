@@ -39,7 +39,6 @@ import {
   readSync,
   readdirSync,
   chmodSync,
-  unlinkSync,
   writeSync,
   type Stats,
 } from 'node:fs';
@@ -57,6 +56,7 @@ import {
   parseRecord,
   prepareRecord,
 } from './records.js';
+import { acquireLock, lockIsMine, releaseLock, type LockHandle } from './lock.js';
 import { projectHash } from './projectHash.js';
 
 export { SessionError } from './errors.js';
@@ -67,13 +67,11 @@ export { SESSION_ID_RE } from './records.js';
 export const MAX_SESSION_FILE_BYTES = 64 * 1024 * 1024;
 /** `listSessions` shows at most this many sessions, the most recently updated. */
 export const MAX_LISTED_SESSIONS = 1000;
-/** `listSessions` reads at most this much of a file to find its header and first question. */
-const LIST_HEAD_BYTES = 1024 * 1024;
 const PREVIEW_CHARS = 80;
 const MAX_WARNINGS = 20;
 const MAX_UNDO_RECORDS = 10_000;
+/** The head of a file that is read to find its header (and, for a listing, the first question). */
 const HEADER_READ_BYTES = 64 * 1024;
-const NEW_LOCK_GRACE_MS = 5_000;
 
 const POSIX = process.platform !== 'win32';
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
@@ -272,81 +270,10 @@ function headerOf(buf: Buffer, id: string, realRoot: string, complete: boolean):
 
 // ------------------------------------------------------------------------------------------------ locks
 
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return errno(e) === 'EPERM';
-  }
-}
-
-/** true: someone alive holds it; false: stale. */
-function lockHeldByLive(lockPath: string): boolean {
-  try {
-    const st = lstatSync(lockPath);
-    if (!st.isFile()) return false; // a link or something else: not a lock of ours, replace it
-    const fd = openSync(lockPath, constants.O_RDONLY | NOFOLLOW | NONBLOCK);
-    try {
-      const buf = Buffer.alloc(32);
-      const n = readSync(fd, buf, 0, 32, 0);
-      const text = buf.toString('utf8', 0, n).trim();
-      if (/^\d{1,10}$/.test(text)) return pidAlive(Number(text));
-      return Date.now() - st.mtimeMs < NEW_LOCK_GRACE_MS; // being written right now, or garbage
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return false;
-  }
-}
-
-function acquireLock(lockPath: string): void {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const fd = openSync(
-        lockPath,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW,
-        0o600,
-      );
-      try {
-        writeSync(fd, `${process.pid}\n`);
-      } finally {
-        closeSync(fd);
-      }
-      return;
-    } catch (e) {
-      if (errno(e) !== 'EEXIST') return fail('io', `cannot lock the session (${errno(e)})`);
-    }
-    if (lockHeldByLive(lockPath)) break;
-    try {
-      unlinkSync(lockPath);
-    } catch (e) {
-      if (errno(e) !== 'ENOENT') return fail('io', `cannot take over a stale lock (${errno(e)})`);
-    }
-  }
-  return fail(
-    'in_use',
-    'another frapto process is using this session. Close it first (or, if none is running, delete the ' +
-      `file ${lockPath.slice(lockPath.lastIndexOf('/') + 1)} in the sessions directory).`,
-  );
-}
-
-function releaseLock(lockPath: string): void {
-  try {
-    const fd = openSync(lockPath, constants.O_RDONLY | NOFOLLOW | NONBLOCK);
-    let mine = false;
-    try {
-      const buf = Buffer.alloc(32);
-      const n = readSync(fd, buf, 0, 32, 0);
-      mine = buf.toString('utf8', 0, n).trim() === String(process.pid);
-    } finally {
-      closeSync(fd);
-    }
-    if (mine) unlinkSync(lockPath);
-  } catch {
-    // already gone
-  }
+function lockOrThrow(lockPath: string): LockHandle {
+  const r = acquireLock(lockPath);
+  if (!r.ok) return fail(r.code, r.message);
+  return r.lock;
 }
 
 // ------------------------------------------------------------------------------------------------ the writer
@@ -362,6 +289,8 @@ export interface CreateOptions {
   now?: () => Date;
   /** Replaces `fs.writeSync` (tests: a disk that fills up). */
   writeSync?: WriteSync;
+  /** The file stops growing here (default and maximum: what `loadSession` accepts; lower in tests). */
+  maxFileBytes?: number;
 }
 
 export interface ResumeOptions {
@@ -371,34 +300,51 @@ export interface ResumeOptions {
   redact: Redact;
   now?: () => Date;
   writeSync?: WriteSync;
+  maxFileBytes?: number;
 }
+
+/** The limit of one session file: what the reader accepts, or less. */
+function fileLimit(wanted: number | undefined): number {
+  return typeof wanted === 'number' && Number.isFinite(wanted) && wanted > 0
+    ? Math.min(Math.floor(wanted), MAX_SESSION_FILE_BYTES)
+    : MAX_SESSION_FILE_BYTES;
+}
+
+const SIZE_MESSAGE =
+  'this session has reached the size limit of a session file and cannot be extended: start a new session to go on';
 
 const LS_FIX = (s: string): string => s.replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 
 export class SessionWriter implements SessionSink {
   readonly id: string;
   private fd: number;
-  private readonly lockPath: string;
+  private readonly lock: LockHandle;
   private readonly redact: Redact;
   private readonly now: () => Date;
   private readonly write: WriteSync;
   private broken = false;
   private closed = false;
+  private size: number;
+  private readonly maxBytes: number;
 
   private constructor(o: {
     id: string;
     fd: number;
-    lockPath: string;
+    lock: LockHandle;
     redact: Redact;
     now: () => Date;
     write: WriteSync;
+    size: number;
+    maxBytes: number | undefined;
   }) {
     this.id = o.id;
     this.fd = o.fd;
-    this.lockPath = o.lockPath;
+    this.lock = o.lock;
     this.redact = o.redact;
     this.now = o.now;
     this.write = o.write;
+    this.size = o.size;
+    this.maxBytes = fileLimit(o.maxBytes);
   }
 
   /** A new session: a fresh id, a new file (O_EXCL, 0600) and its header. */
@@ -411,7 +357,7 @@ export class SessionWriter implements SessionSink {
       const id = newId();
       const path = join(pd.dir, `${id}.jsonl`);
       const lockPath = join(pd.dir, `${id}.lock`);
-      acquireLock(lockPath);
+      const lock = lockOrThrow(lockPath);
       let fd: number;
       try {
         fd = openSync(
@@ -420,17 +366,19 @@ export class SessionWriter implements SessionSink {
           0o600,
         );
       } catch (e) {
-        releaseLock(lockPath);
+        releaseLock(lock);
         if (errno(e) === 'EEXIST') continue;
         return fail('io', `cannot create the session file (${errno(e)})`);
       }
       const w = new SessionWriter({
         id,
         fd,
-        lockPath,
+        lock,
         redact: o.redact,
         now,
         write: o.writeSync ?? writeSync,
+        size: 0,
+        maxBytes: o.maxFileBytes,
       });
       try {
         w.writeLine(
@@ -474,7 +422,7 @@ export class SessionWriter implements SessionSink {
     }
     if (!before.isFile())
       return fail('unsafe', 'the session file is a link or not a regular file; it is not used');
-    acquireLock(lockPath);
+    const lock = lockOrThrow(lockPath);
     let fd = -1;
     try {
       try {
@@ -489,8 +437,7 @@ export class SessionWriter implements SessionSink {
       checkStat(st, 'the session file');
       if (POSIX && st.nlink !== 1)
         return fail('unsafe', 'the session file has other hard links; it is not used');
-      if (st.size > MAX_SESSION_FILE_BYTES)
-        return fail('too_large', 'the session file is too large to open');
+      if (st.size > fileLimit(o.maxFileBytes)) return fail('too_large', SIZE_MESSAGE);
       if (POSIX && (st.mode & 0o077) !== 0) {
         try {
           fchmodSync(fd, 0o600);
@@ -504,10 +451,12 @@ export class SessionWriter implements SessionSink {
       const w = new SessionWriter({
         id,
         fd,
-        lockPath,
+        lock,
         redact: o.redact,
         now: o.now ?? ((): Date => new Date()),
         write: o.writeSync ?? writeSync,
+        size: st.size,
+        maxBytes: o.maxFileBytes,
       });
       fd = -1; // owned by the writer now
       try {
@@ -523,7 +472,7 @@ export class SessionWriter implements SessionSink {
       return w;
     } catch (e) {
       if (fd !== -1) closeSync(fd);
-      releaseLock(lockPath);
+      releaseLock(lock);
       throw e;
     }
   }
@@ -535,6 +484,14 @@ export class SessionWriter implements SessionSink {
   append(rec: SessionRecord): void {
     if (this.closed) fail('closed', 'the session log is closed');
     if (this.broken) fail('io', 'the session log is broken: an earlier write failed');
+    if (!lockIsMine(this.lock)) {
+      // somebody removed or replaced the lock: another process may be writing this session now
+      this.broken = true;
+      fail(
+        'in_use',
+        'the lock of this session was lost, so another frapto process may be using it; this session cannot go on',
+      );
+    }
     this.writeLine(this.encode(rec));
   }
 
@@ -562,7 +519,7 @@ export class SessionWriter implements SessionSink {
     } catch {
       // nothing to do
     }
-    releaseLock(this.lockPath);
+    releaseLock(this.lock);
   }
 
   private encode(rec: SessionRecord): string {
@@ -590,12 +547,17 @@ export class SessionWriter implements SessionSink {
   private writeBytes(buf: Buffer): void {
     if (buf.length > MAX_LINE_BYTES + 1)
       fail('too_large', 'a session record is too large to store');
+    if (this.size + buf.length > this.maxBytes) {
+      this.broken = true; // later, smaller records must not slip in behind the one that was refused
+      fail('too_large', SIZE_MESSAGE);
+    }
     try {
       let off = 0;
       while (off < buf.length) {
         const n = this.write(this.fd, buf.subarray(off));
         if (!(n > 0)) throw new Error('empty write');
         off += n;
+        this.size += n;
       }
     } catch (e) {
       this.broken = true;
@@ -681,7 +643,9 @@ function replay(
   redact: Redact | undefined,
 ): Omit<LoadedSession, 'warnings'> & { warnings: string[] } {
   const header = headerOf(buf, id, realRoot, true);
-  const items: { turn: number; message: ChatMessage }[] = [];
+  // messages in order; an undo marks the messages of its turn dead (by index, so replay stays linear)
+  const items: { message: ChatMessage; dead: boolean }[] = [];
+  const byTurn = new Map<number, number[]>();
   const notes = new Set<string>();
   let totalTokens = 0;
   let turn = 0;
@@ -689,6 +653,7 @@ function replay(
   let tooLong = 0;
   let refused = 0;
   let extraHeaders = 0;
+  let droppedCalls = 0;
   let undos = 0;
   let sawHeader = false;
   // what the last line of the file was, if it was bad and had no newline (a write cut short)
@@ -718,12 +683,16 @@ function replay(
       for (const n of p.notes) notes.add(n);
       const r = p.rec;
       if (r.turn > turn) turn = Math.min(r.turn, MAX_TURN);
+      droppedCalls += p.droppedCalls ?? 0;
       if (r.type === 'message') {
-        items.push({ turn: r.turn, message: r.message });
+        const at = items.push({ message: r.message, dead: false }) - 1;
+        const list = byTurn.get(r.turn);
+        if (list === undefined) byTurn.set(r.turn, [at]);
+        else list.push(at);
       } else if (r.type === 'undo') {
         if (++undos <= MAX_UNDO_RECORDS) {
-          for (let i = items.length - 1; i >= 0; i--)
-            if (items[i]!.turn === r.turn) items.splice(i, 1);
+          for (const i of byTurn.get(r.turn) ?? []) items[i]!.dead = true;
+          byTurn.delete(r.turn);
         }
       } else if (r.type === 'usage') {
         totalTokens = Math.min(1e12, totalTokens + r.promptTokens + r.completionTokens);
@@ -753,6 +722,10 @@ function replay(
     warnings.push(
       `${plural(refused, 'message', 'messages')} with a role that is never stored (such as system) were ignored`,
     );
+  if (droppedCalls > 0)
+    warnings.push(
+      `${plural(droppedCalls, 'tool call', 'tool calls')} with an unreadable id or name were ignored`,
+    );
   if (extraHeaders > 0)
     warnings.push(
       `${plural(extraHeaders, 'extra header', 'extra headers')} in the session file were ignored`,
@@ -763,7 +736,7 @@ function replay(
     );
   warnings.push(...notes);
 
-  const repaired = repairHistory(items.map((i) => i.message));
+  const repaired = repairHistory(items.filter((i) => !i.dead).map((i) => i.message));
   warnings.push(...repaired.warnings);
   return { id, header, history: repaired.history, turn, totalTokens, warnings };
 }
@@ -835,8 +808,13 @@ export async function loadSession(o: {
   id: string | 'latest';
   /** The session's redactor, applied to what is read (a secret learned since the file was written). */
   redact?: Redact;
-  /** When set, only the newest turns that fit this many (estimated) tokens are returned; see `trimHistory`. */
+  /**
+   * When set, only the newest turns that fit this many (estimated) tokens are returned; see `trimHistory`.
+   * This is the size of the whole request: pass what the request carries besides the history (the system prompt,
+   * the tool specs, room for the answer) as `reservedTokens`.
+   */
   maxHistoryTokens?: number;
+  reservedTokens?: number;
 }): Promise<LoadedSession> {
   const want = checkId(o.id, true);
   const pd = await projectDir(o.dataDir, o.root, { create: false, tighten: false });
@@ -850,11 +828,16 @@ export async function loadSession(o: {
   });
   const loaded = replay(data, id, pd.realRoot, o.redact);
   if (o.maxHistoryTokens !== undefined) {
-    const t = trimHistory(loaded.history, o.maxHistoryTokens);
+    const t = trimHistory(loaded.history, o.maxHistoryTokens, o.reservedTokens);
     if (t.dropped > 0) {
       loaded.history = t.history;
       loaded.warnings.push(
         `the oldest ${t.dropped} messages were left out so that the conversation fits the model's context`,
+      );
+    }
+    if (t.overBudget) {
+      loaded.warnings.push(
+        'the latest turn alone is larger than the context that was allowed for it; the model may refuse the request',
       );
     }
   }
@@ -882,10 +865,10 @@ export async function listSessions(o: {
   const out: { id: string; createdAt: string; preview: string }[] = [];
   for (const c of candidates(pd.dir).slice(0, MAX_LISTED_SESSIONS)) {
     try {
-      const { data } = await readFileChecked(join(pd.dir, `${c.id}.jsonl`), LIST_HEAD_BYTES, {
+      const { data } = await readFileChecked(join(pd.dir, `${c.id}.jsonl`), HEADER_READ_BYTES, {
         whole: false,
       });
-      const header = headerOf(data, c.id, pd.realRoot, data.length < LIST_HEAD_BYTES);
+      const header = headerOf(data, c.id, pd.realRoot, data.length < HEADER_READ_BYTES);
       let preview = '';
       let first = true;
       for (const span of lineSpans(data)) {
@@ -893,7 +876,7 @@ export async function listSessions(o: {
           first = false;
           continue;
         }
-        if (span.torn && data.length >= LIST_HEAD_BYTES) break;
+        if (span.torn && data.length >= HEADER_READ_BYTES) break;
         const p = parseRecord(data.toString('utf8', span.start, span.end));
         if (p.kind === 'ok' && p.rec.type === 'message' && p.rec.message.role === 'user') {
           preview = previewOf(p.rec.message.content);
