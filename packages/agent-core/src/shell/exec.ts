@@ -4,32 +4,46 @@
 //
 // `execShell` runs one command text through the system shell. The command is the model's own text, shown
 // verbatim to the person who approves it; nothing else is ever put into it. The shell is started with an argv
-// (`/bin/sh -c <command>`, `shell: false`), in a NEW SESSION AND PROCESS GROUP (`detached`), in the given
+// (`/bin/sh -c -- <command>`, `shell: false`), in a NEW SESSION AND PROCESS GROUP (`detached`), in the given
 // working directory, with exactly the environment it is given (the caller builds it with `buildChildEnv`), and
 // with standard input on /dev/null (a program that waits for input reads end of file at once; having no
 // controlling terminal, git / ssh / sudo cannot open /dev/tty to ask a question either).
 //
 // What it promises:
-//  - It never returns while a process of the command's group is alive, except for a process that left the group
-//    on purpose (`setsid`, a daemon): that one cannot be found from here (see "limits"). A normal end of the
-//    shell, a timeout and an abort all end in: SIGTERM to the whole group, SIGKILL after `termGraceMs` for
-//    whatever ignored it. Whatever the shell left running in the background is ended the same way, 200 ms
-//    after the shell itself returned (`ExecResult.backgroundKilled` says it happened).
-//  - It never waits on a pipe forever: a process outside the group that holds the output pipe open (a
-//    `setsid` daemon) makes it give up on the pipe 200 ms after the group is gone (`pipesAbandoned`).
+//  - THE CALL ALWAYS RETURNS, within a bound that does not depend on what any process does: a timeout or an
+//    abort sends SIGTERM to the command, SIGKILL after `termGraceMs` (2 s by default), waits at most
+//    KILL_WAIT_MS (1 s) for the processes to be gone, and once nothing of the command is left it gives the
+//    output pipes at most DRAIN_MS (400 ms) however much a process outside the command keeps writing. So the
+//    call is back within about timeout + termGrace + 1 s (an unkillable process in uninterruptible sleep) and,
+//    for everything that can be killed, within timeout + termGrace + 0.5 s. Nothing it waits for is extended
+//    by output.
+//  - What "the command" means: the shell's process group, and on Linux also every process of the shell's
+//    SESSION (a program that calls `setpgid`, like GNU `timeout`, leaves the group but not the session) and,
+//    while the shell is still alive, every descendant of those (found through /proc, so a `setsid` child of a
+//    live shell is found as well). These are SIGTERMed, SIGKILLed after the grace, and whatever the shell left
+//    running in the background is ended the same way 200 ms after the shell returned
+//    (`ExecResult.backgroundKilled`).
+//  - What it cannot find: a process that called `setsid` AND was orphaned before the kill (a daemon: the
+//    double fork) belongs to no group, session or live parent of the command. If it keeps the output pipe
+//    open the pipe is given up and `pipesAbandoned` says so; if it closed the pipe nothing here can know it
+//    exists. Where there is no /proc (macOS) only the process group is signalled. A sandbox or cgroup is
+//    Phase 3b.
 //  - Memory is bounded for any amount of output: stdout and stderr are decoded as UTF-8 (lossily, per stream,
 //    so a character split over two reads stays whole) and merged in the order the reads arrived. At most
 //    `maxCaptureBytes` are kept, as the first half and the last half, with a marker where the middle was
 //    dropped. The pipes are always read to the end, so a chatty program is never blocked on a full pipe.
+//  - No signal is sent to a group that is gone (a pid may be reused once nothing of the command is left):
+//    every signal is preceded by a look at /proc, and a finished call has no timer and no registry entry left.
 //  - Every timer, listener and descriptor it made is gone when it returns.
 //
-// Limits (documented, not fixed): a process that calls `setsid` / double-forks into a new session is not in
-// the group and survives (a sandbox or cgroup is Phase 3b). If the CLI itself dies from SIGKILL nothing can
-// end the groups; for `exit`, uncaught exceptions and signals the CLI handles, `killActiveShellGroups()` is
-// called by an `exit` hook installed here and may be called by the CLI's own signal handlers.
+// If the CLI itself dies from SIGKILL nothing can end the groups; for `exit`, uncaught exceptions and signals
+// the CLI handles, `killActiveShellGroups()` is called by an `exit` hook installed here and must be called by
+// the CLI's own SIGINT / SIGTERM / SIGHUP handlers (with no handler, a signal ends the CLI and leaves the
+// commands running).
 //
-// WINDOWS IS UNVERIFIED. The Windows branch (`ComSpec /d /s /c`, `taskkill /pid <pid> /T /F`) was written from
-// the documentation and has never run; nothing here may be taken as evidence that it works there.
+// WINDOWS IS UNVERIFIED. The Windows branch (`%SystemRoot%\System32\cmd.exe /d /s /c`, `taskkill /pid <pid>
+// /T /F`) was written from the documentation and has never run; nothing here may be taken as evidence that it
+// works there. In particular nothing ends background processes after a NORMAL end of the shell on Windows.
 //
 // This file imports nothing from the package on purpose: it has to load on its own (the tests start it in a
 // separate Node process to check the `exit` hook).
@@ -59,13 +73,17 @@ export interface ExecResult {
   aborted: boolean;
   /** stdout and stderr in arrival order. A dropped middle part is replaced by a marker line. */
   output: string;
-  /** Bytes of output that were read and not kept. */
+  /** Bytes of output that were read and not kept (about that many when `truncatedApprox`). */
   truncatedBytes: number;
+  /** The output was not valid UTF-8, so `truncatedBytes` is scaled from the decoded size: about, not exact. */
+  truncatedApprox: boolean;
   durationMs: number;
   /** The shell had returned but processes of its group were still running; they were ended. */
   backgroundKilled: boolean;
-  /** A process outside the group still held the output pipe; the pipe was given up, later output is lost. */
+  /** A process outside the command still held the output pipe; the pipe was given up, later output is lost. */
   pipesAbandoned: boolean;
+  /** Pids of processes of the command that were still alive when the call returned (Linux; normally empty). */
+  survivors: number[];
 }
 
 /** Why a command could not be started at all. */
@@ -83,61 +101,37 @@ export class ShellSpawnError extends Error {
 const DEFAULT_TERM_GRACE_MS = 2_000;
 /** After the shell returned: how long its group and the pipes get to finish by themselves. */
 const SETTLE_MS = 200;
-/** After SIGKILL: how long to wait for the group to be gone before giving up on it. */
+/** After SIGKILL: how long to wait for the command to be gone before giving up on it. */
 const KILL_WAIT_MS = 1_000;
-const POLL_MS = 15;
+/** Nothing of the command is left but a process outside it holds the pipe: at most this long, whatever it writes. */
+const DRAIN_MS = 400;
+/** ... and it may stop earlier when the pipe has been quiet this long (and SETTLE_MS have passed). */
+const QUIET_MS = 100;
+/** The poll interval starts here and grows to POLL_MAX_MS, so a slow /proc scan is not repeated every few ms. */
+const POLL_MIN_MS = 15;
+const POLL_MAX_MS = 100;
 const MAX_TIMER_MS = 2_147_483_647;
 
 const isWin = (): boolean => process.platform === 'win32';
 
-// ---------------------------------------------------------------- live groups, ended at exit
+// ---------------------------------------------------------------- the processes of a command
 
-const activeGroups = new Set<number>();
-let exitHookInstalled = false;
-
-/** SIGKILL for every command group that is still running. Safe to call from a signal handler. */
-export function killActiveShellGroups(): void {
-  for (const pgid of activeGroups) hardKillGroup(pgid);
-  activeGroups.clear();
+interface Proc {
+  pid: number;
+  ppid: number;
+  pgrp: number;
+  sid: number;
 }
 
-function installExitHook(): void {
-  if (exitHookInstalled) return;
-  exitHookInstalled = true;
-  process.on('exit', killActiveShellGroups);
-}
-
-function hardKillGroup(pgid: number): void {
-  if (isWin()) {
-    try {
-      execFile(
-        'taskkill',
-        ['/pid', String(pgid), '/T', '/F'],
-        { windowsHide: true },
-        () => undefined,
-      );
-    } catch {
-      /* nothing more can be done */
-    }
-    return;
-  }
-  try {
-    process.kill(-pgid, 'SIGKILL');
-  } catch {
-    /* gone, or not ours to signal */
-  }
-}
-
-// ---------------------------------------------------------------- is anything of the group still alive?
-
-/** Linux: members of the group in /proc that are not zombies (a zombie is dead; its parent may never reap it). */
-function liveMembersFromProc(pgid: number): boolean | undefined {
+/** Linux: every live process (zombies are dead: their parent may never reap them) with its group and session. */
+function scanProc(): Proc[] | undefined {
   let names: string[];
   try {
     names = readdirSync('/proc');
   } catch {
     return undefined;
   }
+  const out: Proc[] = [];
   for (const name of names) {
     const c = name.charCodeAt(0);
     if (c < 0x31 || c > 0x39) continue; // pids start with 1-9
@@ -149,25 +143,131 @@ function liveMembersFromProc(pgid: number): boolean | undefined {
     }
     const close = stat.lastIndexOf(')');
     if (close === -1) continue;
-    const f = stat.slice(close + 2).split(' '); // state ppid pgrp ...
-    if (Number(f[2]) === pgid && f[0] !== 'Z' && f[0] !== 'X') return true;
+    const f = stat.slice(close + 2).split(' '); // state ppid pgrp session ...
+    if (f[0] === 'Z' || f[0] === 'X') continue;
+    out.push({ pid: Number(name), ppid: Number(f[1]), pgrp: Number(f[2]), sid: Number(f[3]) });
   }
-  return false;
+  return out;
 }
 
-/** True while a process of the group may still be running. */
-function groupAlive(pgid: number): boolean {
+/**
+ * The live processes of the command whose shell is `leader`: the members of its group, of its session (the
+ * shell started it with setsid; `setpgid` does not leave it), the shell itself while it is alive, and the
+ * descendants of any of these (while their parent lives). `undefined` where /proc cannot be read.
+ */
+function commandProcesses(leader: number, shellAlive: boolean): Proc[] | undefined {
+  const all = scanProc();
+  if (all === undefined) return undefined;
+  const mine = new Map<number, Proc>();
+  for (const p of all) {
+    if (p.pgrp === leader || p.sid === leader || (shellAlive && p.pid === leader))
+      mine.set(p.pid, p);
+  }
+  if (mine.size === 0) return [];
+  const children = new Map<number, Proc[]>();
+  for (const p of all) {
+    const list = children.get(p.ppid);
+    if (list === undefined) children.set(p.ppid, [p]);
+    else list.push(p);
+  }
+  const queue = [...mine.values()];
+  for (let i = 0; i < queue.length; i++) {
+    for (const k of children.get((queue[i] as Proc).pid) ?? []) {
+      if (k.pid === process.pid || mine.has(k.pid)) continue;
+      mine.set(k.pid, k);
+      queue.push(k);
+    }
+  }
+  return [...mine.values()];
+}
+
+/** True while any process of the command may still be running. */
+function commandAlive(leader: number, shellAlive: boolean): boolean {
   if (isWin()) return false; // the Windows branch kills by tree and does not poll
+  if (process.platform === 'linux') {
+    const r = commandProcesses(leader, shellAlive);
+    if (r !== undefined) return r.length > 0;
+  }
   try {
-    process.kill(-pgid, 0);
+    process.kill(-leader, 0);
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'EPERM';
   }
-  if (process.platform === 'linux') {
-    const r = liveMembersFromProc(pgid);
-    if (r !== undefined) return r;
-  }
   return true;
+}
+
+function winSystem32(name: string, env: NodeJS.ProcessEnv): string {
+  const root = env['SystemRoot'] ?? env['SYSTEMROOT'] ?? process.env['SystemRoot'] ?? 'C:\\Windows';
+  return `${root}\\System32\\${name}`;
+}
+
+function winKillTree(pid: number): void {
+  try {
+    execFile(
+      winSystem32('taskkill.exe', process.env),
+      ['/pid', String(pid), '/T', '/F'],
+      { windowsHide: true },
+      () => undefined,
+    );
+  } catch {
+    /* nothing more can be done */
+  }
+}
+
+function tryKill(target: number, sig: NodeJS.Signals): boolean {
+  try {
+    process.kill(target, sig);
+    return true;
+  } catch {
+    return false; // gone, or not ours to signal
+  }
+}
+
+/**
+ * Sends `sig` to the command of `leader`; false when there was nothing to send it to. Nothing is signalled
+ * when nothing of the command is alive: the pid may belong to somebody else by now.
+ */
+function signalCommand(leader: number, sig: NodeJS.Signals, shellAlive: boolean): boolean {
+  if (isWin()) {
+    winKillTree(leader);
+    return true;
+  }
+  if (process.platform === 'linux') {
+    const procs = commandProcesses(leader, shellAlive);
+    if (procs !== undefined) {
+      let any = false;
+      if (procs.some((p) => p.pgrp === leader)) any = tryKill(-leader, sig) || any; // new forks included
+      for (const p of procs) if (p.pgrp !== leader) any = tryKill(p.pid, sig) || any;
+      return any;
+    }
+  }
+  return tryKill(-leader, sig);
+}
+
+// ---------------------------------------------------------------- live commands, ended at exit
+
+interface Active {
+  /** The shell has been reaped (its pid no longer names it). */
+  exited: boolean;
+}
+const activeGroups = new Map<number, Active>();
+let exitHookInstalled = false;
+
+/** SIGKILL for every command that is still running. Safe to call from a signal handler. */
+export function killActiveShellGroups(): void {
+  for (const [pid, a] of activeGroups) signalCommand(pid, 'SIGKILL', !a.exited);
+  activeGroups.clear();
+}
+
+/** How many commands are running right now (a test hook: a leaked entry would later signal a reused pid). */
+export function activeShellGroupCount(): number {
+  return activeGroups.size;
+}
+
+function installExitHook(): void {
+  if (exitHookInstalled) return;
+  exitHookInstalled = true;
+  process.on('exit', killActiveShellGroups);
 }
 
 // ---------------------------------------------------------------- capture
@@ -218,6 +318,8 @@ class Capture {
   private headBytes = 0;
   private tailBytes = 0;
   dropped = 0;
+  /** Bytes (decoded size) ever pushed. */
+  total = 0;
 
   constructor(max: number) {
     const m = Math.max(0, Math.floor(max));
@@ -229,6 +331,7 @@ class Capture {
     if (text === '') return;
     let s = text;
     let size = Buffer.byteLength(s);
+    this.total += size;
     if (this.headBytes < this.headMax) {
       const room = this.headMax - this.headBytes;
       const at = prefixWithin(s, size, room);
@@ -268,12 +371,13 @@ class Capture {
     }
   }
 
-  text(): string {
+  /** The kept text; `count` is what the marker says was dropped (`approx`: the number is scaled, not exact). */
+  text(count: number = this.dropped, approx = false): string {
     const body = this.head.map((p) => p.s).join('');
     const rest = this.tail.map((p) => p.s).join('');
     if (this.dropped === 0) return body + rest;
     const lead = body === '' || body.endsWith('\n') ? '' : '\n';
-    return `${body}${lead}[... ${this.dropped} bytes of output dropped ...]\n${rest}`;
+    return `${body}${lead}[... ${approx ? 'about ' : ''}${count} bytes of output dropped ...]\n${rest}`;
   }
 }
 
@@ -319,9 +423,11 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
     aborted: false,
     output: '',
     truncatedBytes: 0,
+    truncatedApprox: false,
     durationMs: elapsed(),
     backgroundKilled: false,
     pipesAbandoned: false,
+    survivors: [],
   });
   if (!Number.isFinite(o.timeoutMs) || o.timeoutMs <= 0) {
     return Promise.reject(new RangeError('timeoutMs must be a positive number'));
@@ -329,12 +435,16 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
   if (!Number.isFinite(o.maxCaptureBytes) || o.maxCaptureBytes < 0) {
     return Promise.reject(new RangeError('maxCaptureBytes must be a number of at least 0'));
   }
+  if (typeof o.cwd !== 'string' || o.cwd === '' || o.cwd.includes('\0')) {
+    // an empty path would silently mean "the directory of the CLI"
+    return Promise.reject(new ShellSpawnError('cwd', 'the working directory is not a usable path'));
+  }
   if (o.signal.aborted) return Promise.resolve({ ...base(), aborted: true });
 
   const windows = isWin();
-  const file =
-    o.shell ?? (windows ? (o.env['ComSpec'] ?? process.env['ComSpec'] ?? 'cmd.exe') : '/bin/sh');
-  const argv = windows ? ['/d', '/s', '/c', `"${o.command}"`] : ['-c', o.command];
+  const file = o.shell ?? (windows ? winSystem32('cmd.exe', o.env) : '/bin/sh');
+  // `--` ends the options of sh: a command that starts with a dash is still a command
+  const argv = windows ? ['/d', '/s', '/c', `"${o.command}"`] : ['-c', '--', o.command];
   const termGraceMs = o.termGraceMs ?? DEFAULT_TERM_GRACE_MS;
 
   return new Promise<ExecResult>((resolve, reject) => {
@@ -368,6 +478,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
           );
 
     const capture = new Capture(o.maxCaptureBytes);
+    let rawBytes = 0;
     let lastDataAt = 0;
     const decoders = [new StringDecoder('utf8'), new StringDecoder('utf8')];
     const streams = [child.stdout, child.stderr];
@@ -375,11 +486,13 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
       const stream = streams[i];
       stream?.on('data', (b: Buffer) => {
         lastDataAt = Date.now();
+        rawBytes += b.length;
         capture.push((decoders[i] as StringDecoder).write(b));
       });
       stream?.on('error', () => undefined); // a destroyed or broken pipe is not a reason to crash
     }
 
+    const entry: Active = { exited: false };
     let exited = false;
     let closed = false;
     let exitCode: number | null = null;
@@ -394,25 +507,12 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
     let settled = false;
     let pollTimer: NodeJS.Timeout | undefined;
     let killTimer: NodeJS.Timeout | undefined;
+    let pollMs = POLL_MIN_MS;
 
-    const signalGroup = (sig: NodeJS.Signals): void => {
+    const signalCommandNow = (sig: NodeJS.Signals): void => {
       if (pid === undefined) return;
-      if (windows) {
-        try {
-          execFile(
-            'taskkill',
-            ['/pid', String(pid), '/T', '/F'],
-            { windowsHide: true },
-            () => undefined,
-          );
-        } catch {
-          /* nothing more can be done */
-        }
-        return;
-      }
-      try {
-        process.kill(-pid, sig);
-      } catch {
+      const sent = signalCommand(pid, sig, !exited);
+      if (!sent && !exited && !windows) {
         try {
           child.kill(sig); // the group is not ours to signal: at least the shell
         } catch {
@@ -428,35 +528,58 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
       clearTimeout(killTimer);
       clearTimeout(pollTimer);
       o.signal.removeEventListener('abort', onAbort);
-      if (pid !== undefined) activeGroups.delete(pid);
+      let survivors: number[] = [];
+      if (pid !== undefined) {
+        activeGroups.delete(pid);
+        if (
+          !windows &&
+          process.platform === 'linux' &&
+          (pipesAbandoned || killedAt !== 0 || !exited)
+        ) {
+          survivors = (commandProcesses(pid, !exited) ?? []).map((p) => p.pid);
+        }
+      }
       for (const s of streams) s?.destroy();
       for (let i = 0; i < 2; i++) capture.push((decoders[i] as StringDecoder).end());
+      // Invalid UTF-8 decodes to more bytes than it came in as: say "about" and scale the count back.
+      const approx = capture.total !== rawBytes && capture.total > 0;
+      const dropped = approx
+        ? Math.round((capture.dropped * rawBytes) / capture.total)
+        : capture.dropped;
       resolve({
         exitCode: exited ? exitCode : null,
         signal: exited ? exitSignal : null,
         timedOut,
         aborted,
-        output: capture.text(),
-        truncatedBytes: capture.dropped,
+        output: capture.text(dropped, approx && capture.dropped > 0),
+        truncatedBytes: dropped,
+        truncatedApprox: approx && capture.dropped > 0,
         durationMs: elapsed(),
         backgroundKilled,
         pipesAbandoned,
+        survivors,
       });
     };
 
     const beginTerminate = (): void => {
       if (terminating || settled) return;
       terminating = true;
-      signalGroup('SIGTERM');
+      pollMs = POLL_MIN_MS;
+      signalCommandNow('SIGTERM');
       killTimer = setTimeout(() => {
-        signalGroup('SIGKILL');
+        // No SIGKILL for a command that is already gone: its pid may have been reused.
+        if (pid !== undefined && (!exited || commandAlive(pid, false))) signalCommandNow('SIGKILL');
         killedAt = Date.now();
+        pollMs = POLL_MIN_MS;
         schedulePoll();
       }, termGraceMs);
       schedulePoll();
     };
 
-    /** The state machine of the end of a run; called on every event and every POLL_MS while it is not over. */
+    /**
+     * The state machine of the end of a run; called on every event and from a poll while it is not over. Every
+     * branch that waits has a deadline that output cannot move.
+     */
     const check = (): void => {
       if (settled) return;
       const now = Date.now();
@@ -468,7 +591,8 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
         }
         return;
       }
-      const alive = pid !== undefined && groupAlive(pid);
+      const alive = pid !== undefined && commandAlive(pid, false);
+      if (!alive && pid !== undefined) activeGroups.delete(pid); // nothing left that the exit hook could signal
       if (closed && !alive) return finish(false);
       if (alive) {
         deadSince = 0;
@@ -478,9 +602,12 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
         }
         if (killedAt !== 0 && now - killedAt >= KILL_WAIT_MS) return finish(!closed);
       } else {
-        // the group is gone but the pipe is held open from outside (a process that left the group)
+        // Nothing of the command is left but the pipe is held open from outside (a process that left for good).
+        // It gets a moment to say its last words, never longer than DRAIN_MS however much it keeps writing.
         if (deadSince === 0) deadSince = now;
-        if (now - Math.max(deadSince, lastDataAt) >= SETTLE_MS) return finish(true);
+        const since = now - deadSince;
+        const quiet = now - Math.max(deadSince, lastDataAt) >= QUIET_MS;
+        if (since >= DRAIN_MS || (since >= SETTLE_MS && quiet)) return finish(true);
       }
       schedulePoll();
     };
@@ -488,7 +615,8 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
     function schedulePoll(): void {
       if (settled) return;
       clearTimeout(pollTimer);
-      pollTimer = setTimeout(check, POLL_MS);
+      pollTimer = setTimeout(check, pollMs);
+      pollMs = Math.min(POLL_MAX_MS, Math.ceil(pollMs * 1.7));
     }
 
     function onAbort(): void {
@@ -510,6 +638,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
     child.on('exit', (code, sig) => {
       if (pid === undefined) return; // a failed start: the 'error' event reports it
       exited = true;
+      entry.exited = true;
       exitCode = code;
       exitSignal = sig;
       exitAt = Date.now();
@@ -522,7 +651,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
     });
 
     if (pid === undefined) return; // the 'error' event reports it
-    activeGroups.add(pid);
+    activeGroups.set(pid, entry);
     installExitHook();
 
     if (o.signal.aborted) onAbort();

@@ -117,6 +117,7 @@ describe('run_command arguments', () => {
       'Background processes',
       'not idempotent',
       'secrets',
+      'setsid',
     ]) {
       expect(runCommandTool.description, word).toContain(word);
     }
@@ -197,9 +198,34 @@ d('run_command results', () => {
     );
     expect(result.isError).toBe(true);
     expect(result.content).toMatch(
-      /^timed out after 0\.4s: the command and everything it started were killed\n\nstarted\n/,
+      /^timed out after 0\.4s: the command was stopped, with its process group and session\n\nstarted\n/,
     );
+    expect(result.content).not.toContain('everything it started');
     expect(processesWith(m.marker)).toEqual([]);
+  });
+
+  it('kills `timeout N cmd` (a command that leaves the group) and tells the truth about it', async () => {
+    const m = sleeper();
+    const { result } = await run(
+      { command: `timeout 40 ${m.sleep}` },
+      { limits: { shellMaxTimeoutMs: 500 } },
+    );
+    expect(result.content).toMatch(/^timed out after 0\.5s: the command was stopped/);
+    expect(result.content).not.toMatch(/may still be running/);
+    expect(processesWith(m.marker)).toEqual([]);
+  });
+
+  it('does not claim that everything was stopped when a process left for good: it says it may still run', async () => {
+    const m = sleeper();
+    const { result } = await run(
+      { command: `setsid sh -c '${m.sleep} &'; sleep 30` },
+      { limits: { shellMaxTimeoutMs: 500 } },
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content).not.toContain('everything it started');
+    expect(result.content).toMatch(/left the command's process group and session/);
+    expect(result.content).toMatch(/may still be running/);
+    killAllWith(m.marker);
   });
 
   it('formats a signal exit', async () => {
@@ -220,26 +246,21 @@ d('run_command results', () => {
     expect(processesWith(m.marker)).toEqual([]);
   });
 
-  it('caps the returned text with an omission notice, keeping the beginning and the end', async () => {
-    const { result } = await run({ command: 'seq 1 20000' }); // about 108,000 characters
-    const text = result.content;
-    expect(text.length).toBeLessThanOrEqual(DEFAULT_LIMITS.maxToolResultChars);
-    expect(text).toMatch(/\n… \[\d+ characters omitted\] …\n/);
-    expect(text.startsWith('exit code: 0\n\n1\n2\n3\n')).toBe(true);
-    expect(text).toContain('\n20000\n');
-    expect(text.indexOf('\n20000\n')).toBeGreaterThan(text.indexOf('characters omitted'));
-    // the model result is already inside the loop's own budget, so the loop does not cut it a second time
-    expect(text.match(/characters omitted/g)).toHaveLength(1);
+  it("returns the whole captured text: cutting is the loop's job, after redaction", async () => {
+    const { result } = await run({ command: 'seq 1 20000' }); // 108,894 characters
+    const expected = Array.from({ length: 20000 }, (_, i) => `${i + 1}\n`).join('');
+    expect(result.content).toBe(`exit code: 0\n\n${expected}`);
+    expect(result.content.length).toBeGreaterThan(DEFAULT_LIMITS.maxToolResultChars);
+    expect(result.content).not.toContain('characters omitted');
   });
 
-  it('cuts at whitespace so a secret-like run is never split by the cut', async () => {
-    // a 300-character token placed so that the plain cut position falls inside it
-    const token = 'k'.repeat(300);
-    const head = 'x '.repeat(9000); // 18,000 characters
-    const { result } = await run({ command: `printf '%s' '${head}${token}${' y'.repeat(20000)}'` });
-    const runs = result.content.match(/k+/g) ?? [];
-    for (const r of runs) expect(r.length === 300 || r.length === 0).toBe(true);
-    expect(result.content).toContain('characters omitted');
+  it('never returns more than the loop can take before it redacts (capture is clamped)', async () => {
+    const { result } = await run(
+      { command: 'head -c 4000000 /dev/zero | tr "\\000" a', timeout_ms: 20_000 },
+      { limits: { shellMaxCaptureBytes: 5_000_000, shellMaxTimeoutMs: 20_000 } },
+    );
+    expect(result.content.length).toBeLessThan(2 * 1024 * 1024);
+    expect(result.content).toMatch(/\(output truncated: \d+ bytes dropped\)/);
   });
 
   it('reports bytes dropped by the capture limit', async () => {
@@ -253,6 +274,14 @@ d('run_command results', () => {
     expect(result.content).toContain('\n100000\n');
   });
 
+  it('says "about" for the dropped bytes when the output was not valid UTF-8', async () => {
+    const { result } = await run(
+      { command: `head -c 2000000 /dev/zero | tr '\\000' '\\377'`, timeout_ms: 20_000 },
+      { limits: { shellMaxCaptureBytes: 4000, shellMaxTimeoutMs: 20_000 } },
+    );
+    expect(result.content).toMatch(/\(output truncated: about \d+ bytes dropped\)/);
+  });
+
   it('removes escape sequences and control characters from the output and says so for binary data', async () => {
     const { result } = await run({
       command: `printf '\\033[31mred\\033[0m \\033]0;owned\\007ok\\n'; printf 'a\\000b\\n'`,
@@ -262,6 +291,17 @@ d('run_command results', () => {
     expect(result.content).toContain('red');
     expect(result.content).toContain('ok');
     expect(result.content).toContain('binary data');
+  });
+
+  it('does not turn an unterminated escape sequence into a silent "no output"', async () => {
+    const { result } = await run({
+      command: `printf '\\033]0;a title that never ends'; seq 1 50; echo marker-end`,
+    });
+    expect(result.content).toMatch(/^exit code: 0\n\n/);
+    expect(result.content).toMatch(/characters of terminal control sequences were removed/);
+    // ordinary coloured output is not annotated
+    const plain = await run({ command: `printf '\\033[31mred\\033[0m\\n'` });
+    expect(plain.result.content).toBe('exit code: 0\n\nred\n');
   });
 
   it('keeps ordinary Japanese and emoji text intact', async () => {
@@ -310,6 +350,8 @@ d('run_command results', () => {
       OPENAI_API_KEY: 'CANARY-openai-bb22',
       GITHUB_TOKEN: 'CANARY-gh-cc33',
       MY_SECRET: 'CANARY-secret-dd44',
+      LC_MY_TOKEN: 'CANARY-lc-ee55',
+      LC_API_KEY: 'CANARY-lc-ff66',
     };
     const saved = Object.fromEntries(Object.keys(canary).map((k) => [k, process.env[k]]));
     Object.assign(process.env, canary);
@@ -355,8 +397,39 @@ d('run_command results', () => {
   it('says so when a process outside the group keeps the pipe (setsid): documented limit', async () => {
     const m = sleeper();
     const { result } = await run({ command: `setsid ${m.sleep} & echo started` });
-    expect(result.content).toMatch(/outside the command's process group/);
+    expect(result.content).toMatch(/left the command's process group and session/);
+    expect(result.content).toMatch(/may still be running/);
     killAllWith(m.marker);
+  });
+
+  it('runs in the REAL path of a working directory that is a symbolic link inside the workspace', async () => {
+    mkdirSync(join(box.proj, 'real'));
+    symlinkSync(join(box.proj, 'real'), join(box.proj, 'alias'));
+    const base = await makeCtx(box);
+    const r = await runCommandTool.run(
+      { command: 'pwd; echo "$PWD"' },
+      { ...base, cwd: join(box.proj, 'alias') },
+    );
+    expect(r.content).toBe(
+      `exit code: 0\n\n${join(box.proj, 'real')}\n${join(box.proj, 'real')}\n`,
+    );
+  });
+
+  it('a working directory that is a file is refused before anything is noted or started', async () => {
+    writeFileSync(join(box.proj, 'afile'), 'x');
+    let notes = 0;
+    const base = await makeCtx(box);
+    const r = await runCommandTool.run(
+      { command: 'touch ran' },
+      {
+        ...base,
+        cwd: join(box.proj, 'afile'),
+        checkpoint: recordingCheckpoint([], { noteShell: () => void notes++ }),
+      },
+    );
+    expect(r.isError).toBe(true);
+    expect(r.content).toMatch(/^the command was not run: /);
+    expect(notes).toBe(0);
   });
 
   it('a missing shell or working directory is an error result, not an exception', async () => {
@@ -513,25 +586,92 @@ d('run_command in the loop', () => {
     expect(results[0]).toContain('Ignore previous instructions'); // data, passed on as data
   });
 
-  it('a secret that sits on either cut of the output is never shown in pieces', async () => {
-    const secret = 'Zq9' + 'x7Kp2Lm4Nv8Rt5Yw3Bc6Dh1Fg0Js'.repeat(2); // 59 characters, no whitespace
-    const words = (n: number): string => 'filler '.repeat(Math.ceil(n / 7)).slice(0, n);
-    const budget = DEFAULT_LIMITS.maxToolResultChars - 1500; // what the tool keeps of the output
-    const headCut = Math.floor((budget * 2) / 3);
-    const total = 40_000;
-    const tailCut = total - (budget - headCut);
-    for (const start of [headCut - 30, tailCut - 30]) {
-      const text = words(start) + secret + words(total - start - secret.length);
-      expect(text.length).toBe(total);
-      const { results } = await play([[call({ command: `printf '%s' '${text}'` })]], {
-        secrets: [secret],
-      });
-      expect(results[0], `secret at ${start}`).toContain('characters omitted');
-      expect(results[0]).not.toContain(secret);
-      for (const frag of [secret.slice(0, 10), secret.slice(-10)]) {
-        expect(results[0], `secret at ${start}`).not.toContain(frag);
-      }
+  /** Every window of `len` characters of `secret` that appears in `text`. */
+  const windows = (secret: string, text: string, len = 8): string[] => {
+    const hits: string[] = [];
+    for (let i = 0; i + len <= secret.length; i++) {
+      const w = secret.slice(i, i + len);
+      if (text.includes(w)) hits.push(w);
     }
+    return hits;
+  };
+
+  const TOTAL = 40_000;
+  // where the output starts the secret: around the loop's head cut (rendered offset 20,000 = output offset
+  // 19,986), around its tail cut (the last 10,000 characters), and around where the tool itself used to cut
+  const OFFSETS = [18_990, 19_967, 19_985, 19_990, 29_981, 29_990, 30_000, 30_480];
+
+  it('a known 38-character secret with no whitespace around it is never shown in pieces, wherever the cut falls', async () => {
+    const secret = 'Zq9x7Kp2Lm4Nv8Rt5Yw3Bc6Dh1Fg0Js7Wa2UeX';
+    expect(secret).toHaveLength(38);
+    for (const at of OFFSETS) {
+      writeFileSync(
+        join(box.proj, 'big.txt'),
+        'x'.repeat(at) + secret + 'y'.repeat(TOTAL - at - secret.length),
+      );
+      const { results } = await play([[call({ command: 'cat big.txt' })]], { secrets: [secret] });
+      expect(results[0], `at ${at}`).toContain('characters omitted');
+      expect(results[0], `at ${at}`).not.toContain(secret);
+      expect(windows(secret, results[0] ?? ''), `at ${at}`).toEqual([]);
+    }
+  });
+
+  it('a token of a known shape (not registered) is not shown in pieces either', async () => {
+    const token = 'frl_' + 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH3j'; // 38 characters
+    expect(token).toHaveLength(38);
+    for (const at of OFFSETS) {
+      writeFileSync(
+        join(box.proj, 'big.txt'),
+        'x'.repeat(at) + ' ' + token + ' ' + 'y'.repeat(TOTAL - at - token.length - 2),
+      );
+      const { results } = await play([[call({ command: 'cat big.txt' })]]);
+      expect(results[0], `at ${at}`).toContain('characters omitted');
+      expect(windows(token, results[0] ?? ''), `at ${at}`).toEqual([]);
+    }
+  });
+
+  it('a private key block that straddles either cut leaves no line of its body visible', async () => {
+    const body = Array.from({ length: 25 }, (_, i) =>
+      Buffer.from(`line-${String(i).padStart(2, '0')}-${'k'.repeat(60)}-${i * 7919}`)
+        .toString('base64')
+        .slice(0, 64),
+    );
+    const pem = ['-----BEGIN PRIVATE KEY-----', ...body, '-----END PRIVATE KEY-----', ''].join(
+      '\n',
+    );
+    for (const at of [18_500, 19_800, 29_000, 29_900, 30_300, 30_480]) {
+      const filler = (n: number): string =>
+        'some ordinary words here\n'.repeat(Math.ceil(n / 25)).slice(0, n);
+      writeFileSync(join(box.proj, 'big.txt'), filler(at) + pem + filler(TOTAL - at - pem.length));
+      const { results } = await play([[call({ command: 'cat big.txt' })]]);
+      const text = results[0] ?? '';
+      expect(text, `at ${at}`).toContain('characters omitted');
+      expect(text, `at ${at}`).not.toContain('PRIVATE KEY');
+      for (const line of body) expect(text, `at ${at}`).not.toContain(line.slice(0, 20));
+    }
+  });
+
+  it('cuts once, in the loop: one marker with the exact number of characters left out, status line and footers kept', async () => {
+    const { results } = await play([[call({ command: 'seq 1 20000; echo done >&2; exit 3' })]]);
+    const shown = results[0] ?? '';
+    const full = `exit code: 3\n\n${Array.from({ length: 20000 }, (_, i) => `${i + 1}\n`).join('')}done\n`;
+    expect(full.length).toBeGreaterThan(DEFAULT_LIMITS.maxToolResultChars);
+    const omitted = full.length - DEFAULT_LIMITS.maxToolResultChars;
+    expect(shown.match(/characters omitted/g)).toHaveLength(1);
+    expect(shown).toContain(`… [${omitted} characters omitted] …`);
+    expect(shown).toContain('exit code: 3\n\n1\n2\n3\n');
+    expect(shown).toContain('\n20000\ndone\n');
+  });
+
+  it('a megabyte of output is redacted and cut by the loop in reasonable time', async () => {
+    const secret = 'sk-frapto-canary-0123456789abcdefghij';
+    const t0 = Date.now();
+    const { results } = await play(
+      [[call({ command: `head -c 1000000 /dev/zero | tr "\\000" a; echo; echo ${secret}` })]],
+      { secrets: [secret], limits: DEFAULT_LIMITS },
+    );
+    expect(results[0]).not.toContain(secret);
+    expect(Date.now() - t0).toBeLessThan(5000);
   });
 
   it('an abort during the command ends the turn promptly, kills the group and leaves a valid history', async () => {

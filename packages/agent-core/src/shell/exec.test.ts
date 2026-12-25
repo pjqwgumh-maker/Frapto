@@ -4,11 +4,17 @@
 // small, every command that could outlive a failing test carries a unique marker (a sleep duration) so the
 // test can look for it in /proc and clean up after itself.
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { execShell, killActiveShellGroups, ShellSpawnError, type ExecOptions } from './exec.js';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  activeShellGroupCount,
+  execShell,
+  killActiveShellGroups,
+  ShellSpawnError,
+  type ExecOptions,
+} from './exec.js';
 import { killAllWith, openFdCount, processesWith, uniqueSleep, waitFor } from './testsupport.js';
 
 const posix = process.platform !== 'win32' && process.platform === 'linux';
@@ -172,7 +178,6 @@ d('execShell timeouts, aborts and process groups', () => {
     const r = await execShell(opts(`touch ${join(dir, 'ran')}`, { signal: ac.signal }));
     expect(r.aborted).toBe(true);
     expect(processesWith(join(dir, 'ran'))).toEqual([]);
-    const { existsSync } = await import('node:fs');
     expect(existsSync(join(dir, 'ran'))).toBe(false);
   });
 
@@ -284,6 +289,281 @@ d('execShell timeouts, aborts and process groups', () => {
     expect(outer.exitCode).toBe(0);
     // the driver's own group was ended by its exit hook (our own execShell would also have, so look at once)
     expect(await waitFor(() => processesWith(m.marker).length === 0, 2000)).toBe(true);
+  });
+});
+
+d('execShell always returns, whatever a process outside the group does (C1)', () => {
+  // A daemon that left the group AND keeps writing: it used to postpone the give-up forever.
+  const chatty = (m: string): string =>
+    `setsid sh -c 'while :; do echo tick-${m}; sleep 0.05; done' &`;
+  // The same, double-forked: orphaned at once, so no live parent leads to it.
+  const orphan = (m: string): string =>
+    `setsid sh -c '(while :; do echo tick-${m}; sleep 0.05; done) &';`;
+  const BOUND_MS = 400 + 150 + 600; // drain cap + grace + scheduling slack
+
+  it('plain exit: returns shortly after the shell, drops the pipe, says so', async () => {
+    const m = marker();
+    const t0 = Date.now();
+    const r = await execShell(opts(`${chatty(m.marker)} echo started`, { timeoutMs: 5000 }));
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(r.exitCode).toBe(0);
+    expect(r.pipesAbandoned).toBe(true);
+    expect(r.output).toContain('started\n');
+    expect(r.timedOut).toBe(false);
+    killAllWith(m.marker);
+  });
+
+  it('timeout: returns within timeout + grace + drain although the daemon never stops writing', async () => {
+    const m = marker();
+    const t0 = Date.now();
+    const r = await execShell(
+      opts(`${orphan(m.marker)} ${m.sleep}`, { timeoutMs: 400, termGraceMs: 150 }),
+    );
+    expect(r.timedOut).toBe(true);
+    expect(r.pipesAbandoned).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(400 + BOUND_MS + 800);
+    expect(processesWith(`sleep ${m.marker}`)).toEqual([]);
+    killAllWith(m.marker);
+  });
+
+  it('abort: returns promptly although the daemon never stops writing', async () => {
+    const m = marker();
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 300);
+    const t0 = Date.now();
+    const r = await execShell(
+      opts(`${orphan(m.marker)} ${m.sleep}`, { signal: ac.signal, timeoutMs: 20_000 }),
+    );
+    expect(r.aborted).toBe(true);
+    expect(r.pipesAbandoned).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(300 + BOUND_MS + 800);
+    killAllWith(m.marker);
+  });
+
+  it('a chatty setsid child of a shell that is still alive is found through its parent and ended', async () => {
+    const m = marker();
+    const r = await execShell(
+      opts(`${chatty(m.marker)} ${m.sleep}`, { timeoutMs: 400, termGraceMs: 150 }),
+    );
+    expect(r.timedOut).toBe(true);
+    expect(r.pipesAbandoned).toBe(false);
+    expect(processesWith(m.marker)).toEqual([]);
+  });
+
+  it('an endless writer outside the group (setsid yes) is bounded the same way', async () => {
+    const m = marker();
+    const t0 = Date.now();
+    const r = await execShell(
+      opts(`setsid yes ${m.marker} & echo started`, {
+        timeoutMs: 5000,
+        maxCaptureBytes: 64 * 1024,
+      }),
+    );
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(r.pipesAbandoned).toBe(true);
+    expect(r.output.length).toBeLessThan(64 * 1024 + 200);
+    killAllWith(m.marker);
+  });
+
+  it('the late SIGKILL is not sent to a group that is already gone (no recycled-pgid kill)', async () => {
+    // The shell exits at once and its group is empty; the daemon holds the pipe. The grace period is long: the
+    // SIGKILL timer must be gone (or harmless) when the call has returned, and the registry must be empty.
+    const m = marker();
+    const timers = (): number =>
+      process.getActiveResourcesInfo().filter((x) => x === 'Timeout').length;
+    const t0 = timers();
+    const r = await execShell(
+      opts(`${chatty(m.marker)} echo started`, { timeoutMs: 400, termGraceMs: 30_000 }),
+    );
+    expect(r.pipesAbandoned).toBe(true);
+    expect(activeShellGroupCount()).toBe(0);
+    expect(timers()).toBeLessThanOrEqual(t0);
+    killAllWith(m.marker);
+  });
+});
+
+d('execShell kills what stayed in the session, not only the group (I1)', () => {
+  it('GNU timeout (setpgid) and its child are killed by the timeout', async () => {
+    const m = marker();
+    const t0 = Date.now();
+    const r = await execShell(opts(`timeout 40 ${m.sleep}`, { timeoutMs: 500 }));
+    expect(r.timedOut).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(3000);
+    expect(r.pipesAbandoned).toBe(false);
+    expect(processesWith(m.marker)).toEqual([]);
+  });
+
+  it('abort kills them as well', async () => {
+    const m = marker();
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 300);
+    const r = await execShell(opts(`timeout 40 ${m.sleep}`, { signal: ac.signal }));
+    expect(r.aborted).toBe(true);
+    expect(processesWith(m.marker)).toEqual([]);
+  });
+
+  it('a background `timeout` that outlives the shell is ended like any background process', async () => {
+    const m = marker();
+    const t0 = Date.now();
+    const r = await execShell(opts(`timeout 40 ${m.sleep} & echo started`));
+    expect(r.output).toBe('started\n');
+    expect(r.backgroundKilled).toBe(true);
+    expect(r.pipesAbandoned).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(2500);
+    expect(processesWith(m.marker)).toEqual([]);
+  });
+
+  it('a setsid child of a shell that is still alive is found through its parent and killed', async () => {
+    const m = marker();
+    const r = await execShell(opts(`setsid ${m.sleep} & wait`, { timeoutMs: 400 }));
+    expect(r.timedOut).toBe(true);
+    expect(processesWith(m.marker)).toEqual([]);
+  });
+
+  it('a daemon that was orphaned before the kill cannot be found: it survives and the pipe is given up', async () => {
+    const m = marker();
+    const r = await execShell(opts(`setsid sh -c '${m.sleep} &' ; sleep 30`, { timeoutMs: 400 }));
+    expect(r.timedOut).toBe(true);
+    expect(r.pipesAbandoned).toBe(true);
+    expect(processesWith(m.marker).length).toBeGreaterThan(0);
+    killAllWith(m.marker);
+  });
+});
+
+d('execShell details', () => {
+  it('a command that starts with a dash is a command, not an option of sh', async () => {
+    const r = await execShell(opts('-n'));
+    // looked up as a program (127 not found, 126 when a PATH entry is unreadable for this user), not parsed as `sh -n`
+    expect([126, 127]).toContain(r.exitCode);
+    expect(r.output).toMatch(/not found|Permission denied/);
+    expect(r.output).not.toMatch(/requires an argument|Illegal option/);
+    const two = await execShell(opts('-e echo hi; true'));
+    expect(two.output).toMatch(/not found|Permission denied/);
+    expect(two.output).not.toMatch(/Illegal option/);
+  });
+
+  it('an empty working directory is refused (it would mean the directory of the CLI)', async () => {
+    const err = await execShell(opts('pwd', { cwd: '' })).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ShellSpawnError);
+    expect((err as ShellSpawnError).kind).toBe('cwd');
+  });
+
+  it('every run leaves the registry of live groups empty, whichever way it ended', async () => {
+    const m = marker();
+    expect(activeShellGroupCount()).toBe(0);
+    await execShell(opts('true'));
+    await execShell(opts(`${m.sleep} & echo bg`));
+    await execShell(opts(`${m.sleep}`, { timeoutMs: 200 }));
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 100);
+    await execShell(opts(`${m.sleep}`, { signal: ac.signal }));
+    await execShell(opts(`setsid ${m.sleep} & echo escaped`));
+    killAllWith(m.marker);
+    expect(activeShellGroupCount()).toBe(0);
+    const running = execShell(opts(`${m.sleep}`, { timeoutMs: 20_000 }));
+    expect(await waitFor(() => activeShellGroupCount() === 1)).toBe(true);
+    killActiveShellGroups();
+    await running;
+    expect(activeShellGroupCount()).toBe(0);
+  });
+
+  it('output that ends in the middle of a multi-byte character is flushed, not lost', async () => {
+    const r = await execShell(opts(`printf 'abc\\303'`));
+    expect(r.output).toBe('abc\ufffd');
+    const r2 = await execShell(opts(`printf 'x\\360\\237\\230'`));
+    expect(r2.output.startsWith('x')).toBe(true);
+    expect(r2.output.length).toBeGreaterThan(1);
+  });
+
+  it('the dropped-byte count is about the raw bytes for invalid UTF-8, exact for valid text', async () => {
+    const bad = await execShell(
+      opts(`head -c 3000000 /dev/zero | tr '\\000' '\\377'`, { maxCaptureBytes: 1000 }),
+    );
+    expect(bad.truncatedApprox).toBe(true);
+    expect(bad.truncatedBytes).toBeGreaterThan(2_900_000);
+    expect(bad.truncatedBytes).toBeLessThan(3_000_000);
+    expect(bad.output).toMatch(/\[\.\.\. about \d+ bytes of output dropped \.\.\.\]/);
+    const good = await execShell(opts('seq 1 100000', { maxCaptureBytes: 1000 }));
+    expect(good.truncatedApprox).toBe(false);
+    expect(good.output).toContain(`[... ${good.truncatedBytes} bytes of output dropped ...]`);
+  });
+
+  it('every timer it created (time limit, grace, poll) is cancelled by the time it returns', async () => {
+    const made: { delay: number; timer: NodeJS.Timeout & { _destroyed?: boolean } }[] = [];
+    const real = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: () => void,
+      delay?: number,
+    ) => {
+      const timer = real(fn, delay);
+      made.push({ delay: delay ?? 0, timer });
+      return timer;
+    }) as typeof setTimeout);
+    try {
+      const m = marker();
+      const ac = new AbortController();
+      real(() => ac.abort(), 100);
+      await execShell(
+        opts(`${m.sleep}`, { signal: ac.signal, termGraceMs: 30_000, timeoutMs: 60_000 }),
+      );
+      await execShell(opts('echo done', { termGraceMs: 31_000, timeoutMs: 61_000 }));
+      await execShell(
+        opts(`setsid ${m.sleep} & echo escaped`, { termGraceMs: 32_000, timeoutMs: 62_000 }),
+      );
+      killAllWith(m.marker);
+    } finally {
+      spy.mockRestore();
+    }
+    const long = made.filter((x) => x.delay >= 1000);
+    expect(long.length).toBeGreaterThanOrEqual(4); // three time limits and the grace timer of the abort
+    for (const x of long) expect(x.timer._destroyed, `timer of ${x.delay} ms`).toBe(true);
+  });
+
+  it('never signals a command that is already gone (its pid may belong to somebody else by now)', async () => {
+    const m = marker();
+    const sent: [number, string | number | undefined][] = [];
+    const real = process.kill.bind(process);
+    const spy = vi.spyOn(process, 'kill').mockImplementation(((
+      pid: number,
+      sig?: string | number,
+    ) => {
+      sent.push([pid, sig]);
+      return real(pid, sig as NodeJS.Signals);
+    }) as typeof process.kill);
+    try {
+      // the shell ends at once; a daemon outside the group keeps writing; the time limit and the grace period
+      // both run out while the call is still giving the pipe its last moments
+      const r = await execShell(
+        opts(
+          `setsid sh -c '(while :; do echo tick-${m.marker}; sleep 0.05; done) &'; echo started`,
+          {
+            timeoutMs: 100,
+            termGraceMs: 100,
+          },
+        ),
+      );
+      expect(r.pipesAbandoned).toBe(true);
+    } finally {
+      spy.mockRestore();
+      killAllWith(m.marker);
+    }
+    expect(sent.filter(([, sig]) => sig !== 0 && sig !== undefined)).toEqual([]);
+  });
+
+  it('cancelling the grace timer and closing the pipes happen before it returns', async () => {
+    const timers = (): number =>
+      process.getActiveResourcesInfo().filter((x) => x === 'Timeout').length;
+    const m = marker();
+    await execShell(opts('true')); // warm up
+    const t0 = timers();
+    const fds = openFdCount();
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 100);
+    await execShell(opts(`${m.sleep}`, { signal: ac.signal, termGraceMs: 30_000 }));
+    expect(timers()).toBeLessThanOrEqual(t0); // the SIGKILL timer (30 s) is gone
+    await execShell(opts(`setsid ${m.sleep} & echo escaped`));
+    expect(await waitFor(() => openFdCount() === fds, 1000)).toBe(true); // abandoned pipes are closed
+    killAllWith(m.marker);
   });
 });
 

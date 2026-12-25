@@ -4,6 +4,10 @@
 // `agent-core/src/shell/exec.ts` may start a process. Any other source file that imports `child_process`, asks
 // for `shell: true`, calls `exec(` / `execSync(` or reaches for another way to spawn fails this test. Test files
 // and `relay-testkit` (which starts the real relay binary with an argv) are not scanned.
+//
+// This is a LINT, not a security boundary: it reads text, so it can be fooled on purpose (a `//` inside a string
+// literal, `import('node:child' + '_process')`, `process.getBuiltinModule`). It catches the honest mistake; code
+// review and the permission engine are what stand against a hostile change.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';

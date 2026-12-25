@@ -61,13 +61,34 @@ const WINDOWS_NAMES = [
   'PROCESSOR_ARCHITECTURE',
 ];
 
+/**
+ * The locale categories C and glibc define, by name. NOT a `LC_*` pattern: `LC_` is a convention people use to
+ * smuggle variables through `ssh SendEnv LC_*`, and `LC_MY_TOKEN` must not pass on the strength of a prefix.
+ */
+const LOCALE_NAMES = [
+  'LC_ALL',
+  'LC_CTYPE',
+  'LC_NUMERIC',
+  'LC_TIME',
+  'LC_COLLATE',
+  'LC_MONETARY',
+  'LC_MESSAGES',
+  'LC_PAPER',
+  'LC_NAME',
+  'LC_ADDRESS',
+  'LC_TELEPHONE',
+  'LC_MEASUREMENT',
+  'LC_IDENTIFICATION',
+];
+
 const FRAPTO_PREFIX = /^FRAPTO_/i;
 const DEFAULT_PATH = '/usr/local/bin:/usr/bin:/bin';
 
 function safePath(path: string | undefined, platform: NodeJS.Platform): string | undefined {
   if (path === undefined) return undefined;
   if (platform === 'win32') {
-    const kept = path.split(';').filter((e) => e.trim() !== '' && e.trim() !== '.');
+    // only absolute entries (a drive letter or a UNC share); a relative one would resolve in the project
+    const kept = path.split(';').filter((e) => /^(?:[A-Za-z]:[\\/]|\\\\[^\\/])/.test(e));
     return kept.length > 0 ? kept.join(';') : undefined;
   }
   const kept = path.split(':').filter((e) => e.startsWith('/'));
@@ -91,6 +112,7 @@ export function buildChildEnv(
   const key = (n: string): string => (windows ? n.toUpperCase() : n);
   const allowed = new Set<string>();
   for (const n of BASE_NAMES) allowed.add(n);
+  for (const n of LOCALE_NAMES) allowed.add(n);
   if (windows) for (const n of WINDOWS_NAMES) allowed.add(n);
   const explicit = new Set<string>();
   for (const n of policy.passthrough) {
@@ -111,7 +133,7 @@ export function buildChildEnv(
     }
     if (FRAPTO_PREFIX.test(name)) continue;
     const k = key(name);
-    if (allowed.has(k) || /^LC_[A-Z_]+$/.test(k) || explicit.has(k)) {
+    if (allowed.has(k) || explicit.has(k)) {
       out[name] = value;
     }
   }
@@ -123,9 +145,23 @@ export function buildChildEnv(
     else out[pathName] = p;
   }
 
+  // The name as the parent spelled it (Windows names are case-insensitive: `Term` and `TERM` are one variable).
+  const spelled = (name: string): string | undefined =>
+    Object.keys(out).find((n) => key(n) === key(name));
+  const put = (name: string, value: string): void => {
+    const had = spelled(name);
+    if (had !== undefined && had !== name) delete out[had];
+    out[name] = value;
+  };
+  const drop = (name: string): void => {
+    const had = spelled(name);
+    if (had !== undefined) delete out[had];
+  };
+
   // Quiet, non-interactive defaults, unless the person passed the same name through on purpose.
   const setDefault = (name: string, value: string): void => {
-    if (!explicit.has(key(name)) || out[name] === undefined) out[name] = value;
+    const had = spelled(name);
+    if (!explicit.has(key(name)) || had === undefined) put(name, value);
   };
   setDefault('TERM', 'dumb');
   setDefault('NO_COLOR', '1');
@@ -133,11 +169,15 @@ export function buildChildEnv(
   setDefault('PAGER', 'cat');
 
   // UTF-8 output: the locale that decides the character set is LC_ALL, else LC_CTYPE, else LANG.
-  const effective = out['LC_ALL'] || out['LC_CTYPE'] || out['LANG'];
+  const value = (name: string): string | undefined => {
+    const had = spelled(name);
+    return had === undefined ? undefined : out[had];
+  };
+  const effective = value('LC_ALL') || value('LC_CTYPE') || value('LANG');
   if (!isUtf8Locale(effective)) {
-    delete out['LC_ALL'];
-    delete out['LC_CTYPE'];
-    out['LANG'] = platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
+    drop('LC_ALL');
+    drop('LC_CTYPE');
+    put('LANG', platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8');
   }
   return out;
 }

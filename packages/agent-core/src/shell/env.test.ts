@@ -172,6 +172,68 @@ describe('buildChildEnv', () => {
     expect(env).not.toHaveProperty('A=B');
   });
 
+  it('only the real locale categories pass: an LC_ name that looks like a secret is dropped (canaries)', () => {
+    const real = {
+      LC_ALL: 'de_DE.UTF-8',
+      LC_CTYPE: 'de_DE.UTF-8',
+      LC_NUMERIC: 'C',
+      LC_TIME: 'ja_JP.UTF-8',
+      LC_COLLATE: 'C',
+      LC_MONETARY: 'C',
+      LC_MESSAGES: 'C',
+      LC_PAPER: 'C',
+      LC_NAME: 'C',
+      LC_ADDRESS: 'C',
+      LC_TELEPHONE: 'C',
+      LC_MEASUREMENT: 'C',
+      LC_IDENTIFICATION: 'C',
+    };
+    const env = buildChildEnv(
+      {
+        PATH: '/bin',
+        ...real,
+        LC_MY_TOKEN: 'LEAK1',
+        LC_API_KEY: 'LEAK2',
+        LC_SECRET: 'LEAK3',
+        LC_ANYTHING: 'LEAK4',
+        LC_: 'LEAK5',
+        lc_time: 'LEAK6',
+      },
+      none,
+    );
+    for (const [k, v] of Object.entries(real)) expect(env[k], k).toBe(v);
+    for (const k of ['LC_MY_TOKEN', 'LC_API_KEY', 'LC_SECRET', 'LC_ANYTHING', 'LC_', 'lc_time']) {
+      expect(env, k).not.toHaveProperty(k);
+    }
+    expect(JSON.stringify(env)).not.toContain('LEAK');
+  });
+
+  it('Windows: a name differing only in case is replaced, never duplicated (UNVERIFIED: no Windows run)', () => {
+    const env = buildChildEnv(
+      { Path: 'C:\\Windows', Term: 'xterm', Lang: 'C', lc_all: 'C', No_Color: '0', Pager: 'less' },
+      { passthrough: ['No_Color'] },
+      'win32',
+    );
+    const upper = Object.keys(env).map((k) => k.toUpperCase());
+    expect(new Set(upper).size, JSON.stringify(Object.keys(env))).toBe(upper.length);
+    const get = (n: string): string | undefined =>
+      env[Object.keys(env).find((k) => k.toUpperCase() === n) ?? ''];
+    expect(get('TERM')).toBe('dumb');
+    expect(get('PAGER')).toBe('cat');
+    expect(get('NO_COLOR')).toBe('0'); // listed: the person's choice wins, whatever the spelling
+    expect(get('LANG')).toMatch(/UTF-8$/);
+    expect(get('LC_ALL')).toBeUndefined();
+  });
+
+  it('Windows: PATH keeps only absolute entries (UNVERIFIED: no Windows run)', () => {
+    const env = buildChildEnv(
+      { Path: 'C:\\Windows;tools;..\\bin;\\\\server\\share;D:/x;.;;relative\\path' },
+      none,
+      'win32',
+    );
+    expect(env['Path']).toBe('C:\\Windows;\\\\server\\share;D:/x');
+  });
+
   it('Windows names are matched without regard to case (UNVERIFIED: no Windows run)', () => {
     const env = buildChildEnv(
       {
@@ -209,6 +271,9 @@ describe.skipIf(process.platform === 'win32')(
       DB_PASSWORD: 'CANARY-db-pw-90ab',
       SERVICE_CREDENTIAL: 'CANARY-cred-33cc',
       ONLY_IF_LISTED_TOKEN: 'CANARY-listed-4411',
+      LC_MY_TOKEN: 'CANARY-lc-token-6a6a',
+      LC_API_KEY: 'CANARY-lc-key-7b7b',
+      LC_SECRET: 'CANARY-lc-secret-8c8c',
     };
     const saved: Record<string, string | undefined> = {};
     afterEach(() => {
