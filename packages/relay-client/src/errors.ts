@@ -50,3 +50,67 @@ export class RelayUnavailableError extends Error {
     this.searchedDir = extra.searchedDir;
   }
 }
+
+/** What a failed relay answer says about the attempts it made (relay/internal/server/chat.go: attemptInfo). */
+export interface RelayAttempt {
+  target: string;
+  class: string;
+}
+
+/**
+ * The relay answered a chat call with an error status. `type` is the relay's own (`all_targets_failed`,
+ * `bad_request`, `model_not_found`, `request_too_large`, `unauthorized`, ...), `message` is the server's
+ * text cut at 500 characters with control characters and the token removed. The class never has a
+ * `cause` and never holds the request, so it cannot quote the token.
+ */
+export class RelayHttpError extends Error {
+  readonly status: number;
+  readonly type: string;
+  readonly attempts: RelayAttempt[] | undefined;
+
+  constructor(status: number, type: string, message: string, attempts?: RelayAttempt[]) {
+    super(message);
+    this.name = 'RelayHttpError';
+    this.status = status;
+    this.type = type;
+    this.attempts = attempts;
+  }
+}
+
+/**
+ * A stream that ended without a completed answer: the connection broke, nothing arrived for too long, or
+ * what arrived was not a stream the client can trust (invalid data, over a size cap). Whatever tool calls
+ * were being assembled are gone (they are never handed out). The request reached the relay, so what the
+ * model or the relay already did is unknown: `outcomeUnknown` is always true here. `partialText` is the
+ * visible text received so far (capped at 1 MiB).
+ */
+export class StreamInterrupted extends Error {
+  readonly reason: 'dropped' | 'idle' | 'invalid_data' | 'too_large';
+  readonly partialText: string;
+  readonly outcomeUnknown = true as const;
+
+  constructor(reason: StreamInterrupted['reason'], message: string, partialText = '') {
+    super(message);
+    this.name = 'StreamInterrupted';
+    this.reason = reason;
+    this.partialText = partialText;
+  }
+}
+
+/**
+ * The request could not be exchanged with the relay at all (no answer headers). The message is fixed text:
+ * a transport error's own text can quote the URL. `outcomeUnknown` is false only when the connection was
+ * never made (refused, host unknown), so nothing can have reached the relay; after a reset or a timeout
+ * the relay may have received and started the request.
+ */
+export class RelayNetworkError extends Error {
+  readonly code: string | undefined;
+  readonly outcomeUnknown: boolean;
+
+  constructor(message: string, code: string | undefined, outcomeUnknown: boolean) {
+    super(message);
+    this.name = 'RelayNetworkError';
+    this.code = code;
+    this.outcomeUnknown = outcomeUnknown;
+  }
+}
