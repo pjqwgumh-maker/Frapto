@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 export { startFakeRelay, type FakeRelay } from './fakeRelay';
 export { startFakeUpstream, type FakeUpstream } from './fakeUpstream';
-export type { RecordedRequest, ScriptedReply } from './scripted';
+export { relayError } from './scripted';
+export type { RecordedRequest, RelayOnly, ScriptedReply, StreamOptions } from './scripted';
 export {
   buildRelay,
   freePort,

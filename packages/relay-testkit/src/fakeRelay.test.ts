@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startFakeRelay, type FakeRelay } from './fakeRelay';
@@ -45,7 +45,7 @@ describe('fakeRelay', () => {
         usage: { prompt: 11, completion: 7 },
       },
     ]);
-    const res = await chat(r, userHi);
+    const res = await chat(r, { ...userHi, stream_options: { include_usage: true } });
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('text/event-stream');
     const sse = await readSse(res);
@@ -189,17 +189,24 @@ describe('fakeRelay', () => {
     expect(chats[1]!.headers['content-type']).toBe('application/json');
   });
 
-  it('keeps a body that is not JSON as text', async () => {
+  it("answers a body that is not a JSON object with the relay's 400, and still records it", async () => {
     const r = await start();
     r.script([{ kind: 'text', text: 'a' }]);
-    await (
-      await fetch(`${r.baseUrl}/v1/chat/completions`, {
+    for (const body of ['not json', '', '[1,2]', '"str"']) {
+      const res = await fetch(`${r.baseUrl}/v1/chat/completions`, {
         method: 'POST',
         headers: { authorization: `Bearer ${r.token}` },
-        body: 'not json',
-      })
-    ).text();
-    expect(r.requests.at(-1)!.body).toBe('not json');
+        body,
+      });
+      expect(res.status).toBe(400);
+      expect(res.headers.get('x-frapto-request-id')).toMatch(/^req_[0-9A-Z]{26}$/);
+      expect(await res.json()).toEqual({
+        error: { type: 'invalid_request', message: 'request body is not valid JSON' },
+      });
+    }
+    expect(r.requests.slice(-4).map((q) => q.body)).toEqual(['not json', undefined, [1, 2], 'str']);
+    // None of them used up the script.
+    expect(textOf(await readSse(await chat(r, userHi)))).toBe('a');
   });
 
   it('consumes one scripted reply per call and repeats the last', async () => {
@@ -391,7 +398,7 @@ describe('fakeRelay', () => {
       expect(statSync(join(home, 'run')).mode & 0o777).toBe(0o700);
     }
     // No temp file is left next to it.
-    expect(existsSync(join(home, 'run', '.relay-tmp'))).toBe(false);
+    expect(readdirSync(join(home, 'run'))).toEqual(['relay.json']);
 
     // Options replace single fields; the token follows setToken.
     r.setToken('frl_' + 'z'.repeat(43));

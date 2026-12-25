@@ -46,9 +46,10 @@ function install(): void {
   installed = true;
   // 'exit' covers process.exit(), a normal end and an uncaught exception.
   process.on('exit', runCleanups);
-  // A signal's default action does not run 'exit' handlers. Clean up, then
-  // let the signal do what it would have done (die of it) unless someone
-  // else (a test runner) has a handler of their own.
+  // A signal's default action does not run 'exit' handlers. Clean up, remove
+  // this handler and re-raise the signal: the process then dies of it, unless
+  // another listener (a test runner) handles it. Signals are delivered to a
+  // process, not to a worker thread, so e2e must run in forks (not threads).
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
     const h = () => {
       runCleanups();
@@ -102,21 +103,68 @@ function readPid(path: string): number | undefined {
   }
 }
 
-/** True when `pid` is a relay started out of `dir` (so a recycled pid is never killed by mistake). */
-function isRelayOf(pid: number, dir: string): boolean {
+/** What the launcher records about the relay it started (`<root>/relay.pid`, JSON). */
+export interface RelayPidRecord {
+  pid: number;
+  /** The binary it was started from. */
+  bin: string;
+  /** `ps -o lstart=` at launch; recorded only where there is no /proc to check the environment. */
+  start?: string;
+}
+
+function readRelayRecord(path: string): RelayPidRecord | undefined {
+  let text: string;
   try {
-    const env = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0');
-    return env.includes(`FRAPTO_HOME=${join(dir, 'home')}`);
+    text = readFileSync(path, 'utf8');
   } catch {
-    /* no /proc (macOS): fall back to the command name */
+    return undefined;
   }
-  if (process.platform === 'win32') return false;
   try {
-    const args = execFileSync('ps', ['-p', String(pid), '-o', 'args='], { encoding: 'utf8' });
-    return args.includes('frapto-relay');
+    const j = JSON.parse(text) as Partial<RelayPidRecord>;
+    if (Number.isInteger(j.pid) && (j.pid as number) > 0) {
+      const r: RelayPidRecord = {
+        pid: j.pid as number,
+        bin: typeof j.bin === 'string' ? j.bin : '',
+      };
+      if (typeof j.start === 'string') r.start = j.start;
+      return r;
+    }
   } catch {
-    return false;
+    /* an old plain-pid file: handled below */
   }
+  const n = Number(text.trim());
+  // A bare pid carries no identity, so it can only ever be checked through /proc.
+  return Number.isInteger(n) && n > 0 ? { pid: n, bin: '' } : undefined;
+}
+
+function psField(pid: number, field: string): string | undefined {
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', `${field}=`], { encoding: 'utf8' }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True only when `rec.pid` is certainly the relay the launcher started out of
+ * `dir`. With /proc: its environment has FRAPTO_HOME=<dir>/home (decisive when
+ * readable). Without: the process start time and the binary in its arguments
+ * must both equal what the launcher recorded. When it cannot be verified the
+ * answer is no, so a recycled pid (a user's own relay, an editor) is never killed.
+ */
+export function isRelayOf(rec: RelayPidRecord, dir: string, procfs = true): boolean {
+  if (procfs) {
+    try {
+      const env = readFileSync(`/proc/${rec.pid}/environ`, 'utf8').split('\0');
+      return env.includes(`FRAPTO_HOME=${join(dir, 'home')}`);
+    } catch {
+      /* no /proc, or not ours to read: use the recorded start time */
+    }
+  }
+  if (process.platform === 'win32' || !rec.start || !rec.bin) return false;
+  const start = psField(rec.pid, 'lstart');
+  const args = psField(rec.pid, 'args');
+  return start === rec.start && args !== undefined && args.includes(rec.bin);
 }
 
 /**
@@ -125,7 +173,14 @@ function isRelayOf(pid: number, dir: string): boolean {
  * are older than an hour and whose owner is gone, after stopping the relay
  * still running out of them. Returns what it removed.
  */
-export function reapStaleTempDirs(o: { now?: number; root?: string } = {}): string[] {
+export function reapStaleTempDirs(
+  o: {
+    now?: number;
+    root?: string;
+    /** Tests only: false skips the /proc check and exercises the fallback. */
+    procfs?: boolean;
+  } = {},
+): string[] {
   const now = o.now ?? Date.now();
   const root = o.root ?? tmpdir();
   const reaped: string[] = [];
@@ -145,10 +200,10 @@ export function reapStaleTempDirs(o: { now?: number; root?: string } = {}): stri
       if (owner === undefined) continue;
       if (now - st.mtimeMs < MAX_AGE_MS) continue;
       if (alive(owner)) continue;
-      const relay = readPid(join(dir, RELAY_PID_FILE));
-      if (relay !== undefined && alive(relay) && isRelayOf(relay, dir)) {
+      const relay = readRelayRecord(join(dir, RELAY_PID_FILE));
+      if (relay && alive(relay.pid) && isRelayOf(relay, dir, o.procfs ?? true)) {
         try {
-          process.kill(relay, 'SIGKILL');
+          process.kill(relay.pid, 'SIGKILL');
         } catch {
           /* gone */
         }

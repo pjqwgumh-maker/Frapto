@@ -11,9 +11,9 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
-import { makeTempDir, reapStaleTempDirs, removeTempDir } from './tempdirs';
+import { RELAY_PID_FILE, makeTempDir, reapStaleTempDirs, removeTempDir } from './tempdirs';
 
 const MARKER = '.frapto-testkit-owner';
 const cleanup: string[] = [];
@@ -44,6 +44,12 @@ function stale(root: string, name: string, pid: number | string, ageMs: number):
 }
 
 const HOUR = 60 * 60 * 1000;
+
+/** Writing a file into a directory refreshes its mtime; make it old again. */
+function age(dir: string) {
+  const t = new Date(Date.now() - 3 * HOUR);
+  utimesSync(dir, t, t);
+}
 
 describe('makeTempDir', () => {
   it('creates a private directory under the OS temp dir, marked with our pid', () => {
@@ -99,5 +105,89 @@ describe('reapStaleTempDirs', () => {
     expect(reapStaleTempDirs({ root, now: Date.now() + 5 * HOUR })).toEqual([]);
     expect(existsSync(join(victim, 'precious'))).toBe(true);
     expect(existsSync(link)).toBe(true);
+  });
+});
+
+describe('reapStaleTempDirs never kills a process it did not start', () => {
+  const kids: ChildProcess[] = [];
+  afterEach(() => {
+    for (const k of kids.splice(0)) k.kill('SIGKILL');
+  });
+
+  /** A live process that is not a relay, with a stale directory whose pid file points at it. */
+  function unrelated(pidFile: (pid: number, dir: string) => string) {
+    const root = sandbox();
+    const kid = spawn('sleep', ['60'], { stdio: 'ignore' });
+    kids.push(kid);
+    const dir = stale(root, 'x-stale', deadPid(), 3 * HOUR);
+    writeFileSync(join(dir, RELAY_PID_FILE), pidFile(kid.pid!, dir));
+    age(dir);
+    return { root, dir, kid };
+  }
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const lstart = (pid: number) =>
+    execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8' }).trim();
+
+  for (const procfs of [true, false]) {
+    const via = procfs ? 'with /proc' : 'with the ps fallback';
+
+    it(`removes the directory but leaves a live unrelated process alone (${via}); legacy plain-pid file`, () => {
+      const { root, dir, kid } = unrelated((pid) => String(pid));
+      expect(reapStaleTempDirs({ root, procfs })).toEqual([dir]);
+      expect(alive(kid.pid!)).toBe(true);
+    });
+
+    it(`leaves it alone when the recorded start time does not match (${via})`, () => {
+      const { root, dir, kid } = unrelated((pid) =>
+        JSON.stringify({ pid, bin: 'sleep', start: 'Thu Jan  1 00:00:00 1970' }),
+      );
+      expect(reapStaleTempDirs({ root, procfs })).toEqual([dir]);
+      expect(alive(kid.pid!)).toBe(true);
+    });
+
+    it(`leaves it alone when it merely has "frapto-relay" in its arguments (${via})`, () => {
+      const root = sandbox();
+      const kid = spawn('sleep', ['60', 'frapto-relay'], { stdio: 'ignore' });
+      kids.push(kid);
+      const dir = stale(root, 'y-stale', deadPid(), 3 * HOUR);
+      writeFileSync(
+        join(dir, RELAY_PID_FILE),
+        JSON.stringify({ pid: kid.pid, bin: '/x/frapto-relay' }),
+      );
+      age(dir);
+      expect(reapStaleTempDirs({ root, procfs })).toEqual([dir]);
+      expect(alive(kid.pid!)).toBe(true);
+    });
+  }
+
+  it('the fallback does kill a process whose pid, start time and binary all match the record', async () => {
+    const { root, dir, kid } = unrelated((pid) =>
+      JSON.stringify({ pid, bin: 'sleep', start: lstart(pid) }),
+    );
+    expect(reapStaleTempDirs({ root, procfs: false })).toEqual([dir]);
+    await new Promise((r) => kid.once('exit', r));
+    expect(alive(kid.pid!)).toBe(false);
+  });
+
+  it('with /proc, a process is killed only if its environment says FRAPTO_HOME is this directory', async () => {
+    const root = sandbox();
+    const dir = stale(root, 'z-stale', deadPid(), 3 * HOUR);
+    const kid = spawn('sleep', ['60'], {
+      stdio: 'ignore',
+      env: { PATH: process.env['PATH'] ?? '', FRAPTO_HOME: join(dir, 'home') },
+    });
+    kids.push(kid);
+    writeFileSync(join(dir, RELAY_PID_FILE), JSON.stringify({ pid: kid.pid, bin: 'sleep' }));
+    age(dir);
+    expect(reapStaleTempDirs({ root })).toEqual([dir]);
+    await new Promise((r) => kid.once('exit', r));
+    expect(alive(kid.pid!)).toBe(false);
   });
 });

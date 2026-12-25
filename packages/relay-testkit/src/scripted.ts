@@ -7,19 +7,121 @@
 // after a failure in mid-stream one chunk with finish_reason "error" and
 // frapto.partial, and no [DONE].
 
+/** How a streamed reply is put on the wire. All off by default. */
+export interface StreamOptions {
+  /**
+   * Send this many data events (the role chunk counts as the first), then keep
+   * the connection open and silent until the client leaves, `releaseStalled()`
+   * is called, or the server stops. For testing aborts and interrupted streams.
+   */
+  stallAfterChunks?: number;
+  /** Write every event in pieces of this many bytes (may split a multibyte character), one tick apart. */
+  fragment?: number;
+  /** Wait this long before each event. */
+  chunkDelayMs?: number;
+}
+
+/** Only the fake relay uses these (a fake upstream ignores them). */
+export interface RelayOnly {
+  /** An earlier target failed: X-Frapto-Fallback-Reason "<provider>:<class>" and X-Frapto-Attempts 2. */
+  fallback?: { provider: string; class: string };
+}
+
+/**
+ * What a scripted server answers to one chat call.
+ *
+ * Errors: a real relay never forwards an upstream's status. A provider's 429,
+ * 5xx, 401 or timeout reaches the CLI as 503 `all_targets_failed` with
+ * `attempts[]`; only a 400 / content filter becomes 400 `bad_request`. So on
+ * the fake RELAY `http_error` accepts only the relay's own statuses
+ * (400, 404, 413, 502, 503; build them with `relayError`), and refuses the
+ * rest when scripted. On the fake UPSTREAM any status is fine: that is how a
+ * provider answers. Note the real relay may spend several scripted upstream
+ * replies on one client call (its own retries and fallbacks).
+ *
+ * `afterChunks` counts SSE data events, the role chunk included. The real
+ * relay answers only after the first upstream chunk, so on the fake relay
+ * `partial_error` needs afterChunks >= 1; `drop` with 0 closes the connection
+ * before any response (a relay that was killed).
+ */
 export type ScriptedReply =
-  | { kind: 'text'; text: string; chunks?: number; usage?: { prompt: number; completion: number } }
-  | {
+  | ({
+      kind: 'text';
+      text: string;
+      chunks?: number;
+      /** Sent as the final `choices: []` chunk only if the request has stream_options.include_usage (always on non-stream). */
+      usage?: { prompt: number; completion: number };
+    } & StreamOptions &
+      RelayOnly)
+  | ({
       kind: 'tool_calls';
       /** A string `args` is sent verbatim (so a test can send malformed JSON); anything else is JSON-encoded. */
       calls: { name: string; args: unknown; id?: string }[];
       text?: string;
       usage?: { prompt: number; completion: number };
-    }
+    } & StreamOptions &
+      RelayOnly)
   | { kind: 'http_error'; status: number; body: unknown }
   | { kind: 'drop'; afterChunks: number } // cut the connection (no [DONE])
-  | { kind: 'partial_error'; afterChunks: number; message: string } // the relay's finish_reason:"error" + frapto.partial chunk
-  | { kind: 'hang' }; // no answer until the client gives up
+  | { kind: 'partial_error'; afterChunks: number; message: string } // the relay's finish_reason:"error" + frapto.partial chunk (an upstream just breaks the stream)
+  | { kind: 'hang' } // no answer until the client gives up
+  | ({
+      /**
+       * Exactly these bytes as an event stream: a string is written verbatim
+       * (include the "data: " and the blank line yourself, or send a ": ping"
+       * comment, malformed JSON, a 2 MiB line, a tool call without `index`);
+       * an object becomes `data: <json>`. `[DONE]` only if `done`.
+       */
+      kind: 'raw';
+      events: (string | object)[];
+      done?: boolean;
+    } & StreamOptions);
+
+/** Error replies of the shapes the real relay produces (relay/internal/server/chat.go writeRouteError). */
+export type HttpErrorReply = Extract<ScriptedReply, { kind: 'http_error' }>;
+
+export const relayError = {
+  /** 503: every upstream attempt failed (429, 5xx, 401/403, timeout ...). `class` is the relay's: rate_limited, auth, server, timeout, ... */
+  allTargetsFailed(attempts: { target: string; class: string }[]): HttpErrorReply {
+    return {
+      kind: 'http_error',
+      status: 503,
+      body: {
+        error: {
+          type: 'all_targets_failed',
+          message:
+            attempts.length === 0
+              ? 'no target could be tried (no adapter for the provider type, or no key could be resolved)'
+              : 'all targets failed',
+          attempts,
+        },
+      },
+    };
+  },
+  /** 400: the upstream rejected the request (400 or a content filter); the message is the text of the upstream's error body (verbatim, as the provider sent it). */
+  badRequest(message = 'upstream rejected the request'): HttpErrorReply {
+    return { kind: 'http_error', status: 400, body: { error: { type: 'bad_request', message } } };
+  },
+  /** 404: the model field matches no route or provider. */
+  modelNotFound(): HttpErrorReply {
+    return {
+      kind: 'http_error',
+      status: 404,
+      body: { error: { type: 'model_not_found', message: 'unknown model or route' } },
+    };
+  },
+  /** 502: any other failure of the upstream request. */
+  upstreamError(): HttpErrorReply {
+    return {
+      kind: 'http_error',
+      status: 502,
+      body: { error: { type: 'upstream_error', message: 'upstream request failed' } },
+    };
+  },
+};
+
+/** The statuses a real relay answers with from its chat handler (besides the 401 of its auth check). */
+export const RELAY_ERROR_STATUSES: readonly number[] = [400, 404, 413, 502, 503];
 
 export interface RecordedRequest {
   method: string;
@@ -28,6 +130,14 @@ export interface RecordedRequest {
   headers: Record<string, string>;
   /** Parsed JSON, or the raw text when the body is not JSON. */
   body: unknown;
+  /**
+   * True once the connection closed before the response was finished and the
+   * server had not cut it itself: the client (or the relay in front of an
+   * upstream) gave up. Not enumerable, so it never shows in a `toEqual`.
+   */
+  readonly aborted: boolean;
+  /** Resolves when the connection of this request closes, for either side. Not enumerable. */
+  readonly closed: Promise<void>;
 }
 
 export type Usage = { prompt: number; completion: number };
@@ -85,6 +195,7 @@ function argString(args: unknown): string {
 export function streamChunks(
   reply: Extract<ScriptedReply, { kind: 'text' | 'tool_calls' }>,
   c: Ctx,
+  includeUsage: boolean,
 ): unknown[] {
   const out: unknown[] = [chunk(c, { role: 'assistant', content: '' })];
   const text = reply.kind === 'text' ? reply.text : (reply.text ?? '');
@@ -110,7 +221,7 @@ export function streamChunks(
     });
   }
   out.push(chunk(c, {}, reply.kind === 'tool_calls' ? 'tool_calls' : 'stop'));
-  if (reply.usage) {
+  if (reply.usage && includeUsage) {
     out.push({
       id: c.id,
       object: 'chat.completion.chunk',

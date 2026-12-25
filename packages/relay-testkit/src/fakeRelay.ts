@@ -9,8 +9,13 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { json, startScriptedServer } from './scriptedServer';
-import type { RecordedRequest, ScriptedReply } from './scripted';
+import { json, newRequestId, startScriptedServer } from './scriptedServer';
+import {
+  RELAY_ERROR_STATUSES,
+  relayError,
+  type RecordedRequest,
+  type ScriptedReply,
+} from './scripted';
 
 export interface FakeRelay {
   baseUrl: string;
@@ -18,6 +23,8 @@ export interface FakeRelay {
   requests: RecordedRequest[];
   /** One reply is consumed per chat call; the last one repeats. Scripting again starts over. */
   script(replies: ScriptedReply[]): void;
+  /** Lets every stream held by `stallAfterChunks` carry on. */
+  releaseStalled(): void;
   /** Replaces the token the server accepts (a rotation). Open calls are not affected. */
   setToken(t: string): void;
   /** Writes `<home>/run/relay.json` as the real relay does and returns its path. */
@@ -44,17 +51,35 @@ function bearer(headers: Record<string, string>): string | undefined {
   return h.slice(i + 1);
 }
 
-export async function startFakeRelay(o: { token?: string } = {}): Promise<FakeRelay> {
+/** Model fields the real relay always knows (relay/internal/router/resolve.go): the default route. */
+const DEFAULT_MODELS = ['', 'frapto/auto'];
+
+/**
+ * `models`: when given, any other `model` answers 404 `model_not_found`, as
+ * the relay does for a name that is no route or provider/model. Default:
+ * every model is accepted.
+ */
+export async function startFakeRelay(
+  o: { token?: string; models?: string[] } = {},
+): Promise<FakeRelay> {
   let token = o.token ?? relayShapedToken();
-  let n = 0;
+  const known = o.models ? new Set([...DEFAULT_MODELS, ...o.models]) : undefined;
   const server = await startScriptedServer({
-    resultHeaders: () => ({
-      'x-frapto-request-id': `req-${(++n).toString(36)}`,
-      'x-frapto-route': 'main',
-      'x-frapto-target': 'fake/model',
-      'x-frapto-attempts': '1',
+    answerHeaders: () => ({ 'x-frapto-request-id': newRequestId() }),
+    resultHeaders: (reply) => {
+      const fb = (reply.kind === 'text' || reply.kind === 'tool_calls') && reply.fallback;
+      return {
+        'x-frapto-route': 'main',
+        'x-frapto-target': 'fake/model',
+        'x-frapto-attempts': fb ? '2' : '1',
+        ...(fb ? { 'x-frapto-fallback-reason': `${fb.provider}:${fb.class}` } : {}),
+      };
+    },
+    frapto: (reply) => ({
+      route: 'main',
+      target: 'fake/model',
+      attempts: (reply.kind === 'text' || reply.kind === 'tool_calls') && reply.fallback ? 2 : 1,
     }),
-    frapto: () => ({ route: 'main', target: 'fake/model', attempts: 1 }),
     streamErrorChunk: true,
     guardChat: (req) => {
       const t = bearer(req.headers);
@@ -64,6 +89,46 @@ export async function startFakeRelay(o: { token?: string } = {}): Promise<FakeRe
         status: 401,
         body: { error: { type: 'unauthorized', message: 'missing or invalid token' } },
       };
+    },
+    validateChat: (req) => {
+      const b = req.body;
+      if (typeof b !== 'object' || b === null || Array.isArray(b)) {
+        return {
+          status: 400,
+          body: { error: { type: 'invalid_request', message: 'request body is not valid JSON' } },
+        };
+      }
+      const model = (b as Record<string, unknown>)['model'];
+      if (known && typeof model === 'string' && !known.has(model)) {
+        return { status: 404, body: relayError.modelNotFound().body };
+      }
+      return undefined;
+    },
+    validateScript: (replies) => {
+      for (const r of replies) {
+        if (r.kind === 'http_error' && !RELAY_ERROR_STATUSES.includes(r.status)) {
+          throw new Error(
+            `the real relay never answers ${r.status} to a chat call (it turns upstream 429/5xx into 503 all_targets_failed): build the reply with relayError.*`,
+          );
+        }
+        if (
+          r.kind === 'partial_error' &&
+          !(Number.isInteger(r.afterChunks) && r.afterChunks >= 1)
+        ) {
+          throw new Error(
+            'partial_error needs an integer afterChunks >= 1: the relay answers only after the first upstream chunk (before that it is a JSON 503, see relayError.allTargetsFailed)',
+          );
+        }
+        if (
+          (r.kind === 'text' || r.kind === 'tool_calls') &&
+          r.stallAfterChunks !== undefined &&
+          !(Number.isInteger(r.stallAfterChunks) && r.stallAfterChunks >= 1)
+        ) {
+          throw new Error(
+            'stallAfterChunks needs an integer >= 1 on the relay (use { kind: "hang" } to stall before any byte)',
+          );
+        }
+      }
     },
     route: (req, res) => {
       if (req.method === 'GET' && req.path === '/admin/v1/health') {
@@ -82,6 +147,7 @@ export async function startFakeRelay(o: { token?: string } = {}): Promise<FakeRe
     },
     requests: server.requests,
     script: server.script,
+    releaseStalled: server.releaseStalled,
     setToken(t) {
       token = t;
     },

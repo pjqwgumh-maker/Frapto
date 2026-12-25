@@ -13,11 +13,16 @@ export interface FakeUpstream {
   baseUrl: string;
   requests: RecordedRequest[];
   /**
-   * One reply is consumed per chat call; the last one repeats. An upstream
+   * One reply is consumed per chat call; the last one repeats. A real relay
+   * in front of it may spend several replies on ONE client call (it retries
+   * and falls back by itself), so a single `{http_error 500}` followed by
+   * `{text}` can be eaten by the relay and never reach the CLI. An upstream
    * cannot write the relay's own stream-error chunk, so `partial_error`
    * breaks the stream like `drop` and the relay reports the failure.
    */
   script(replies: ScriptedReply[]): void;
+  /** Lets every stream held by `stallAfterChunks` carry on. */
+  releaseStalled(): void;
   stop(): Promise<void>;
 }
 
@@ -35,6 +40,7 @@ export async function startFakeUpstream(): Promise<FakeUpstream> {
     baseUrl: `http://127.0.0.1:${server.port}/v1`,
     requests: server.requests,
     script: server.script,
+    releaseStalled: server.releaseStalled,
     stop: server.stop,
   };
 }

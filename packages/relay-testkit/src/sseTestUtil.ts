@@ -29,10 +29,13 @@ export interface SseResult {
   error?: unknown;
   /** The raw text received, for exact-format assertions. */
   raw: string;
+  /** Network reads that delivered data, and how many of them did not end on an event boundary. */
+  reads: number;
+  splitReads: number;
 }
 
 export async function readSse(res: Response): Promise<SseResult> {
-  const out: SseResult = { events: [], sawDone: false, raw: '' };
+  const out: SseResult = { events: [], sawDone: false, raw: '', reads: 0, splitReads: 0 };
   if (!res.body) return out;
   const reader = res.body.getReader();
   const dec = new TextDecoder();
@@ -40,7 +43,10 @@ export async function readSse(res: Response): Promise<SseResult> {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      out.raw += dec.decode(value, { stream: true });
+      out.reads++;
+      const text = dec.decode(value, { stream: true });
+      if (!text.endsWith('\n\n')) out.splitReads++;
+      out.raw += text;
     }
   } catch (e) {
     out.error = e;

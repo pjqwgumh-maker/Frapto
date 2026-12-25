@@ -8,7 +8,8 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { startFakeRelay } from './fakeRelay';
 import { startFakeUpstream, type FakeUpstream } from './fakeUpstream';
 import { buildRelay, startRealRelay, upstreamRelayConfig, type RunningRelay } from './realRelay';
-import { makeTempDir, reapStaleTempDirs, removeTempDir } from './tempdirs';
+import { relayError } from './scripted';
+import { RELAY_PID_FILE, makeTempDir, reapStaleTempDirs, removeTempDir } from './tempdirs';
 import { jsonOf, readSse, textOf, toolArgs, toolFragments } from './sseTestUtil';
 
 const IS_LINUX = process.platform === 'linux';
@@ -181,6 +182,138 @@ describe('startRealRelay with a fake upstream', () => {
   }, 30_000);
 });
 
+describe('fidelity of relayError against the real relay', () => {
+  it('matches what the real relay answers for upstream failures, unknown models and bad bodies', async () => {
+    const { relay, up } = await startPair();
+    const ID = /^req_[0-9A-Z]{26}$/;
+
+    // An upstream 429 / 500 is never passed through: 503 all_targets_failed with the attempts.
+    for (const [status, klass] of [
+      [429, 'rate_limited'],
+      [500, 'server'],
+    ] as const) {
+      up.script([{ kind: 'http_error', status, body: { error: { message: 'x' } } }]);
+      const res = await chat(relay, hello);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('x-frapto-request-id')).toMatch(ID);
+      const body = await jsonOf<{ error: { attempts: { target: string; class: string }[] } }>(res);
+      const attempts = body.error.attempts;
+      expect(attempts.length).toBeGreaterThan(0);
+      for (const a of attempts) expect(a).toEqual({ target: 'up/m', class: klass });
+      expect(body).toEqual(relayError.allTargetsFailed(attempts).body);
+    }
+
+    // Upstream 400: the relay's own bad_request carrying the upstream's text.
+    const upstreamBody = { error: { message: 'bad input', type: 'x' } };
+    up.script([{ kind: 'http_error', status: 400, body: upstreamBody }]);
+    const bad = await chat(relay, hello);
+    expect(bad.status).toBe(400);
+    // The message is the upstream's body text, verbatim.
+    expect(await bad.json()).toEqual(relayError.badRequest(JSON.stringify(upstreamBody)).body);
+
+    // Unknown model, with a request id.
+    const nf = await chat(relay, { ...hello, model: 'nope' });
+    expect(nf.status).toBe(404);
+    expect(nf.headers.get('x-frapto-request-id')).toMatch(ID);
+    expect(await nf.json()).toEqual(relayError.modelNotFound().body);
+
+    // A body that is not JSON, and the 401 (which carries no request id).
+    const notJson = await fetch(`${relay.baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${relay.token}` },
+      body: 'not json',
+    });
+    const fake = await startFakeRelay();
+    try {
+      const mine = await fetch(`${fake.baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${fake.token}` },
+        body: 'not json',
+      });
+      expect(notJson.status).toBe(400);
+      expect(mine.status).toBe(400);
+      expect(await mine.json()).toEqual(await notJson.json());
+      const unauth = await chat(relay, hello, 'frl_' + 'q'.repeat(43));
+      await unauth.text();
+      expect(unauth.headers.get('x-frapto-request-id')).toBeNull();
+    } finally {
+      await fake.stop();
+    }
+  }, 30_000);
+
+  it('a failure before the first upstream chunk is a JSON 503, never a 200 stream with an error chunk', async () => {
+    const { relay, up } = await startPair();
+    up.script([{ kind: 'drop', afterChunks: 0 }]);
+    const res = await chat(relay, hello);
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { error: { type: string } }).error.type).toBe(
+      'all_targets_failed',
+    );
+  }, 30_000);
+
+  it('sends the usage chunk only when the request asks for it, as the relay passes it through', async () => {
+    const { relay, up } = await startPair();
+    up.script([{ kind: 'text', text: 'abc', usage: { prompt: 5, completion: 3 } }]);
+    const without = await readSse(await chat(relay, hello));
+    expect(without.events.some((e) => e.usage)).toBe(false);
+    const wanted = await readSse(
+      await chat(relay, { ...hello, stream_options: { include_usage: true } }),
+    );
+    expect(wanted.events.at(-1)!.usage).toMatchObject({ prompt_tokens: 5, completion_tokens: 3 });
+    // The request the relay forwarded kept the option.
+    const forwarded = up.requests.filter((r) => r.path === '/v1/chat/completions').at(-1)!;
+    expect((forwarded.body as { stream_options?: unknown }).stream_options).toEqual({
+      include_usage: true,
+    });
+  }, 30_000);
+
+  it('a client that leaves while the upstream stalls cancels the upstream request (observable)', async () => {
+    const { relay, up } = await startPair();
+    up.script([{ kind: 'text', text: 'abcdef', chunks: 6, stallAfterChunks: 2 }]);
+    const ac = new AbortController();
+    const res = await fetch(`${relay.baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${relay.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(hello),
+      signal: ac.signal,
+    });
+    const reader = res.body!.getReader();
+    await reader.read();
+    ac.abort();
+    const rec = up.requests.filter((r) => r.path === '/v1/chat/completions').at(-1)!;
+    await Promise.race([
+      rec.closed,
+      new Promise((_, rej) =>
+        setTimeout(() => rej(new Error('upstream never saw the cancel')), 5000),
+      ),
+    ]);
+    expect(rec.aborted).toBe(true);
+  }, 30_000);
+
+  it('does not forward an upstream comment line (": ping") to the client', async () => {
+    const { relay, up } = await startPair();
+    up.script([
+      {
+        kind: 'raw',
+        events: [
+          ': ping\n\n',
+          {
+            choices: [
+              { index: 0, delta: { role: 'assistant', content: 'a' }, finish_reason: null },
+            ],
+          },
+          ': ping\n\n',
+          { choices: [{ index: 0, delta: { content: 'b' }, finish_reason: 'stop' }] },
+        ],
+        done: true,
+      },
+    ]);
+    const sse = await readSse(await chat(relay, hello));
+    expect(textOf(sse)).toBe('ab');
+    expect(sse.raw).not.toContain('ping');
+  }, 30_000);
+});
+
 describe('startRealRelay lifecycle', () => {
   it('realRelay rotateToken changes the token and relay.json', async () => {
     const { relay } = await startPair();
@@ -234,7 +367,10 @@ describe('startRealRelay lifecycle', () => {
     const { relay } = await startPair();
     expect(relay.configPath).toBe(join(relay.home, 'config', 'config.toml'));
     expect(relay.discoveryPath).toBe(join(relay.home, 'run', 'relay.json'));
-    expect(readFileSync(relay.configPath, 'utf8')).toContain(`127.0.0.1:${relay.port}`);
+    expect(relay.port).toBeGreaterThan(0);
+    expect(new URL(relay.baseUrl).port).toBe(String(relay.port));
+    // The relay picks its own port (listen = :0), so there is no free-port race.
+    expect(readFileSync(relay.configPath, 'utf8')).toContain('listen = "127.0.0.1:0"');
     await until('relay log', () => relay.stdout().length + relay.stderr().length > 0);
     // The relay's own logs never carry the token.
     expect(relay.stdout() + relay.stderr()).not.toContain(relay.token);
@@ -273,6 +409,56 @@ describe('startRealRelay lifecycle', () => {
         else process.env[k] = v;
       }
     }
+  }, 30_000);
+
+  it('writes a pid record the reaper can verify (pid, binary, and a start time where there is no /proc)', async () => {
+    const { relay } = await startPair();
+    const rec = JSON.parse(readFileSync(join(dirname(relay.home), RELAY_PID_FILE), 'utf8')) as {
+      pid: number;
+      bin: string;
+      start?: string;
+    };
+    expect(rec.pid).toBe(pidOf(relay));
+    expect(rec.bin).toBe(bin);
+    if (!IS_LINUX) expect(rec.start).toBeTruthy();
+    await relay.kill();
+    await relay.restart();
+    const again = JSON.parse(readFileSync(join(dirname(relay.home), RELAY_PID_FILE), 'utf8'));
+    expect(again.pid).toBe(pidOf(relay));
+    expect(again.pid).not.toBe(rec.pid);
+  }, 30_000);
+
+  it('a binary that cannot be started fails at once with the cause, not after a 10 s timeout', async () => {
+    const prev = process.env['FRAPTO_E2E_RELAY_BIN'];
+    process.env['FRAPTO_E2E_RELAY_BIN'] = join(tmpdir(), 'frapto-testkit-no-such-binary');
+    const before = testkitDirs();
+    try {
+      const t0 = Date.now();
+      const err = await startRealRelay({
+        config: (p) => upstreamRelayConfig(p, 'http://127.0.0.1:9/v1'),
+      }).then(
+        () => undefined,
+        (e: Error) => e,
+      );
+      expect(err?.message).toMatch(/ENOENT|could not start/);
+      expect(Date.now() - t0).toBeLessThan(3000);
+      expect(testkitDirs()).toEqual(before);
+    } finally {
+      if (prev === undefined) delete process.env['FRAPTO_E2E_RELAY_BIN'];
+      else process.env['FRAPTO_E2E_RELAY_BIN'] = prev;
+    }
+  }, 30_000);
+
+  it('a config function that throws leaves no directory behind', async () => {
+    const before = testkitDirs();
+    await expect(
+      startRealRelay({
+        config: () => {
+          throw new Error('bad config');
+        },
+      }),
+    ).rejects.toThrow('bad config');
+    expect(testkitDirs()).toEqual(before);
   }, 30_000);
 
   it('a config the relay rejects fails the start with its output and leaves no directory or process', async () => {

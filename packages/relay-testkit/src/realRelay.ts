@@ -7,11 +7,17 @@
 // apps/relay-desktop/e2e/support/relay.ts and globalSetup.ts, copied rather
 // than imported because that harness is not changed by this plan.
 
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
-import { RELAY_PID_FILE, makeTempDir, onProcessEnd, removeTempDir } from './tempdirs';
+import {
+  RELAY_PID_FILE,
+  makeTempDir,
+  onProcessEnd,
+  removeTempDir,
+  type RelayPidRecord,
+} from './tempdirs';
 
 export interface RunningRelay {
   baseUrl: string;
@@ -88,7 +94,7 @@ export function buildRelay(): Promise<string> {
   return built;
 }
 
-/** A free loopback port (there is a small window before the relay binds it; the same as the desktop harness). */
+/** A free loopback port. There is a window before the caller binds it, so the launcher does not use it: it lets the relay pick (`listen = "127.0.0.1:0"`). */
 export function freePort(): Promise<number> {
   return new Promise((resolvePort, reject) => {
     const s = createServer();
@@ -104,7 +110,8 @@ export function freePort(): Promise<number> {
 /**
  * config.toml text: `version = 1`, the listener, one `openai-compat` provider
  * "up" (no keys) pointing at `upstreamBaseUrl`, the route "main" (up/m) and
- * `[defaults] chat = "main"`.
+ * `[defaults] chat = "main"`. `startRealRelay` passes port 0 (the relay picks
+ * a free port itself, which removes the pick-then-bind race).
  */
 export function upstreamRelayConfig(port: number, upstreamBaseUrl: string): string {
   return `version = 1
@@ -147,8 +154,10 @@ function readDiscovery(path: string): Discovery | undefined {
 /**
  * Starts the real relay under a fresh FRAPTO_HOME (file secrets backend, no
  * keychain, nothing of this machine's environment). `config` is the whole
- * config.toml text, or a function of the free port picked for the listener
- * (see `upstreamRelayConfig`). `env` is added to the relay's environment (for
+ * config.toml text, or a function of the listener's port (see
+ * `upstreamRelayConfig`): 0 at the first start, so the relay chooses a free
+ * port; after that the file is rewritten with the real port for `restart()`,
+ * which keeps it. A text config is used as it is. `env` is added to the relay's environment (for
  * example a provider key `keys = ["env:NAME"]` refers to).
  */
 export async function startRealRelay(o: {
@@ -156,14 +165,17 @@ export async function startRealRelay(o: {
   env?: Record<string, string>;
 }): Promise<RunningRelay> {
   const bin = await buildRelay();
-  const port = await freePort();
   const root = makeTempDir('frapto-testkit-relay-');
   const home = join(root, 'home');
-  mkdirSync(join(home, 'config'), { recursive: true, mode: 0o700 });
   const configPath = join(home, 'config', 'config.toml');
-  writeFileSync(configPath, typeof o.config === 'function' ? o.config(port) : o.config, {
-    mode: 0o600,
-  });
+  const configText = (port: number) => (typeof o.config === 'function' ? o.config(port) : o.config);
+  try {
+    mkdirSync(join(home, 'config'), { recursive: true, mode: 0o700 });
+    writeFileSync(configPath, configText(0), { mode: 0o600 });
+  } catch (e) {
+    removeTempDir(root); // nothing may stay behind when the setup itself fails
+    throw e;
+  }
   const discoveryPath = join(home, 'run', 'relay.json');
   // An allow-list, not the whole environment: no provider keys or FRAPTO_*
   // settings of the machine running the tests can reach the relay.
@@ -197,7 +209,7 @@ export async function startRealRelay(o: {
     baseUrl: '',
     token: '',
     home,
-    port,
+    port: 0,
     configPath,
     discoveryPath,
     stdout: () => out,
@@ -211,6 +223,10 @@ export async function startRealRelay(o: {
     },
     async restart() {
       await r.kill();
+      // Same port as before: a function config is written again with the real one.
+      if (typeof o.config === 'function') {
+        writeFileSync(configPath, configText(r.port), { mode: 0o600 });
+      }
       await launch();
     },
     async rotateToken() {
@@ -244,8 +260,23 @@ export async function startRealRelay(o: {
     const stale = readDiscovery(discoveryPath)?.token;
     const p = spawn(bin, ['serve'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     proc = p;
-    // For the reaper: the pid of the relay, written before anything can go wrong.
-    if (p.pid !== undefined) writeFileSync(join(root, RELAY_PID_FILE), String(p.pid));
+    let spawnError: Error | undefined;
+    p.once('error', (e) => (spawnError = e)); // ENOENT / EACCES: no 'exit' code to look at
+    // For the reaper: what identifies this relay, written before anything can go wrong.
+    if (p.pid !== undefined) {
+      const rec: RelayPidRecord = { pid: p.pid, bin };
+      // Where /proc cannot tell the reaper whose process this is, the start time does.
+      if (process.platform !== 'win32' && !existsSync('/proc/self/environ')) {
+        try {
+          rec.start = execFileSync('ps', ['-p', String(p.pid), '-o', 'lstart='], {
+            encoding: 'utf8',
+          }).trim();
+        } catch {
+          /* unverifiable: the reaper will not kill it */
+        }
+      }
+      writeFileSync(join(root, RELAY_PID_FILE), JSON.stringify(rec));
+    }
     p.stdout?.on('data', (b: Buffer) => (out += b.toString()));
     p.stderr?.on('data', (b: Buffer) => (err += b.toString()));
     exited = new Promise<void>((resolveExit) => {
@@ -253,6 +284,7 @@ export async function startRealRelay(o: {
       p.once('error', () => resolveExit());
     });
     const d = await until('relay.json', 10_000, () => {
+      if (spawnError) throw new Error(`could not start the relay: ${scrub(spawnError.message)}`);
       if (p.exitCode !== null || p.signalCode !== null) {
         throw new Error(
           `relay exited early (${p.exitCode ?? p.signalCode}): ${scrub((err || out).trim())}`,
@@ -263,6 +295,7 @@ export async function startRealRelay(o: {
     });
     r.baseUrl = d.base_url.replace(/\/$/, '');
     r.token = d.token;
+    r.port = Number(new URL(r.baseUrl).port);
     await until('health', 10_000, async () => {
       try {
         const res = await fetch(`${r.baseUrl}/admin/v1/health`);
