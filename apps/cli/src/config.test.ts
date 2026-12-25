@@ -405,3 +405,35 @@ describe('loadCliConfig: warnings', () => {
     expect(r.warnings.join('')).toMatch(/[ぁ-ん]/);
   });
 });
+
+describe('loadCliConfig: corners that were not pinned', () => {
+  it('a UTF-8 byte order mark at the start is accepted', async () => {
+    const p = write(
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('route = "main"\n')]),
+    );
+    expect((await loadCliConfig(p)).config.route).toBe('main');
+  });
+
+  it('nesting deeper than the guard is "too deep", not a claim about secrets', async () => {
+    const e = await failure(`x = ${'['.repeat(30)}${']'.repeat(30)}\n`);
+    expect(e.code).toBe('too_deep');
+    expect(e.message).not.toMatch(/secret/i);
+  });
+
+  it('a list entry that looks like a secret is refused (env_passthrough, paths.protected), without echo', async () => {
+    const tok = 'frl_' + 'A'.repeat(43);
+    const e1 = await failure(`[shell]\nenv_passthrough = ["${tok}"]\n`);
+    expect(e1.code).toBe('secret_value');
+    expect(e1.message).not.toContain(tok);
+    const e2 = await failure(`[paths]\nprotected = ["/x/${tok}"]\n`);
+    expect(e2.code).toBe('secret_value');
+  });
+
+  it('a dangling symlink is "no file" but says so', async () => {
+    const link = join(dir, 'cli.toml');
+    symlinkSync(join(dir, 'gone.toml'), link);
+    const r = await loadCliConfig(link);
+    expect(r.config).toEqual(defaultConfig());
+    expect(r.warnings.join('\n')).toMatch(/cli\.toml/);
+  });
+});

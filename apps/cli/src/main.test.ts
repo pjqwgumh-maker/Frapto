@@ -429,3 +429,95 @@ describe('main: signals', () => {
     never.destroy();
   });
 });
+
+describe('main: fail closed on what the user configured', () => {
+  it('a broken user permissions.toml: exit 2, nothing sent to the relay, no rule text echoed (en and ja)', async () => {
+    mkdirSync(join(h.fraptoHome, 'config'), { recursive: true });
+    writeFileSync(
+      join(h.fraptoHome, 'config', 'permissions.toml'),
+      '[[deny]]\ntool = "read_file"\nmatch = ["CANARY-RULE"]\n[[deny\n',
+      { mode: 0o600 },
+    );
+    const c = capture();
+    expect(await main(['-p', 'x'], c.io)).toBe(2);
+    expect(c.so()).toBe('');
+    expect(c.se()).toMatch(/permissions\.toml/);
+    expect(c.se()).not.toContain('CANARY-RULE');
+    expect(chat()).toEqual([]);
+    const ja = capture({ env: { ...h.env, FRAPTO_LANG: 'ja' } });
+    expect(await main(['-p', 'x'], ja.io)).toBe(2);
+    expect(ja.se()).toMatch(/[ぁ-ん]/);
+  });
+
+  it('a relative FRAPTO_HOME: exit 2 naming the variable, the project config is never read', async () => {
+    mkdirSync(join(h.workspace, 'config'), { recursive: true });
+    writeFileSync(join(h.workspace, 'config', 'cli.toml'), 'language = "ja"\n', { mode: 0o600 });
+    const c = capture({
+      env: {
+        FRAPTO_RELAY_URL: h.relay.baseUrl,
+        FRAPTO_RELAY_TOKEN: h.relay.token,
+        FRAPTO_HOME: '.',
+        LANG: 'en_US.UTF-8',
+      },
+    });
+    expect(await main(['-p', 'x'], c.io)).toBe(2);
+    expect(c.se()).toContain('FRAPTO_HOME');
+    expect(c.se()).not.toMatch(/[ぁ-ん]/);
+    expect(c.so()).toBe('');
+    expect(c.se()).not.toContain(h.relay.token);
+  });
+
+  it('--cwd that does not exist: exit 2 with a sentence, not "unexpected failure"', async () => {
+    const c = capture();
+    expect(await main(['-p', 'x', '--cwd', join(h.workspace, 'nope')], c.io)).toBe(2);
+    expect(c.se()).not.toMatch(/unexpected/);
+    expect(c.se()).not.toContain(h.workspace);
+  });
+
+  it('--resume with an id that does not exist: exit 2', async () => {
+    const c = capture();
+    expect(await main(['-p', 'x', '--resume=s_abcdefghijklmnop'], c.io)).toBe(2);
+    expect(c.se()).toMatch(/session/i);
+    expect(chat()).toEqual([]);
+  });
+
+  it('--resume <typo> is exit 2 and sends nothing', async () => {
+    const c = capture();
+    expect(await main(['-p', 'fix it', '--resume', 's_abc'], c.io)).toBe(2);
+    expect(chat()).toEqual([]);
+  });
+});
+
+describe('main: signals before the run starts', () => {
+  it('SIGINT while the relay is being looked for: 130 at once, and nothing is left open', async () => {
+    const c = capture({ discover: () => new Promise(() => undefined) });
+    const running = main(['-p', 'x'], c.io);
+    await new Promise((r) => setTimeout(r, 50));
+    c.proc.emit('SIGINT');
+    expect(await running).toBe(EXIT.interrupted);
+    expect(c.proc.listenerCount('SIGINT')).toBe(0);
+    expect(c.so()).toBe('');
+  });
+
+  it('SIGTERM during compose is 143', async () => {
+    const c = capture({ discover: () => new Promise(() => undefined) });
+    const running = main(['-p', 'x'], c.io);
+    await new Promise((r) => setTimeout(r, 50));
+    c.proc.emit('SIGTERM');
+    expect(await running).toBe(143);
+  });
+});
+
+describe('main: the token of the environment', () => {
+  it('is masked also when it carries a trailing newline (discovery trims it, so must the redactor)', async () => {
+    const { createRedactor } = await import('@frapto/agent-core');
+    const redactor = createRedactor([]);
+    const plain = 'plainsecret-Dq81xKd0Lw93mNv2';
+    const c = capture({
+      redactor,
+      env: { ...h.env, FRAPTO_RELAY_TOKEN: `${plain}\n`, FRAPTO_RELAY_URL: 'http://127.0.0.1:1' },
+    });
+    await main(['-p', 'x'], c.io);
+    expect(redactor(`x ${plain} y`)).not.toContain(plain);
+  });
+});

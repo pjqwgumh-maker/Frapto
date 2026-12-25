@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 import { runTurn, type AgentEvent, type Approver } from '@frapto/agent-core';
-import { RelayUnavailableError } from '@frapto/relay-client';
+import { RelayUnavailableError, discoverRelay } from '@frapto/relay-client';
 import {
   chmodSync,
+  statSync,
+  symlinkSync,
+  mkdtempSync,
+  rmSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CliArgs } from './args.ts';
@@ -179,18 +184,25 @@ describe('compose: the relay', () => {
     expect(e).toBeInstanceOf(RelayUnavailableError);
   });
 
-  it('registers the relay token with the redactor: it is masked wherever it shows up', async () => {
+  it('registers the relay token with the redactor: it is masked wherever it shows up (a token the redactor has no pattern for)', async () => {
+    // not frl_-shaped: only the explicit redact.add(token) can mask it
+    const plain = 'plainsecret-Zq81xKd0Lw93mNv2';
+    h.relay.setToken(plain);
+    h.relay.writeDiscovery(h.fraptoHome);
     const rt = await build();
-    expect(rt.redact(`the token is ${h.relay.token} ok`)).not.toContain(h.relay.token);
-    expect(rt.redact(`the token is ${h.relay.token} ok`)).toContain('[redacted]');
+    expect(rt.redact(`the token is ${plain} ok`)).not.toContain(plain);
+    expect(rt.redact(`the token is ${plain} ok`)).toContain('[redacted]');
   });
 
   it('uses a redactor handed in (the one the crash handler already holds)', async () => {
     const { createRedactor } = await import('@frapto/agent-core');
     const redact = createRedactor([]);
+    const plain = 'plainsecret-Cq81xKd0Lw93mNv2';
+    h.relay.setToken(plain);
+    h.relay.writeDiscovery(h.fraptoHome);
     const rt = await build({ redactor: redact });
     expect(rt.redact).toBe(redact);
-    expect(redact(`x ${h.relay.token} y`)).not.toContain(h.relay.token);
+    expect(redact(`x ${plain} y`)).not.toContain(plain);
   });
 
   it('a rotated token: after a 401 it discovers again, uses the new token and masks it too', async () => {
@@ -198,14 +210,19 @@ describe('compose: the relay', () => {
       { kind: 'text', text: 'one' },
       { kind: 'text', text: 'two' },
     ]);
+    const first = 'plainsecret-first-Aq81xKd0Lw93mNv2';
+    const second = 'plainsecret-second-Bq81xKd0Lw93mNv2';
+    h.relay.setToken(first);
+    h.relay.writeDiscovery(h.fraptoHome);
     const rt = await build();
     await say(rt, 'first');
-    h.relay.setToken('frl_' + 'B'.repeat(43));
+    h.relay.setToken(second);
     h.relay.writeDiscovery(h.fraptoHome); // writeDiscovery writes the CURRENT token
     const events = await say(rt, 'second');
     expect(events.at(-1)).toMatchObject({ type: 'turn_completed', stopReason: 'complete' });
-    expect(rt.redact('t ' + 'frl_' + 'B'.repeat(43))).not.toContain('B'.repeat(43));
-    expect(rt.connection.token.reveal()).toBe('frl_' + 'B'.repeat(43));
+    // neither shape-matched: only redact.add(c.token) on rotation can mask the new one
+    expect(rt.redact(`t ${second}`)).not.toContain(second);
+    expect(rt.connection.token.reveal()).toBe(second);
   });
 
   it('connection warnings from discovery are surfaced', async () => {
@@ -361,8 +378,18 @@ describe('compose: permissions and projects', () => {
   it('warns (does not refuse) when the working directory is the home directory or above it', async () => {
     const rt = await build({ cwd: h.userHome });
     expect(rt.warnings.join('\n')).toMatch(/home/i);
-    const up = await build({ cwd: join(h.userHome, '..') });
-    expect(up.warnings.join('\n')).toMatch(/home/i);
+    // above the home, with the Frapto directories elsewhere (they may not be inside the workspace)
+    const elsewhere = mkdtempSync(join(tmpdir(), 'frapto-cli-else-'));
+    try {
+      h.relay.writeDiscovery(elsewhere);
+      const up = await build({
+        cwd: join(h.userHome, '..'),
+        env: { ...h.env, FRAPTO_HOME: elsewhere },
+      });
+      expect(up.warnings.join('\n')).toMatch(/home/i);
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
   });
 
   it('no home warning for an ordinary project directory', async () => {
@@ -438,6 +465,8 @@ describe('compose: project instructions', () => {
     instr();
     const rt = await build();
     expect(rt.deps.systemPrompt).not.toContain('NOTE-FROM-REPO');
+    // said once, not twice
+    expect(rt.warnings.filter((w) => /not trusted yet/.test(w))).toHaveLength(1);
   });
 
   it('once its hash is trusted, it is included; if the file changes, it drops out again', async () => {
@@ -485,10 +514,222 @@ describe('compose: dispose', () => {
     await say(rt, 'q');
     rt.dispose();
     const sessions = join(rt.dirs.data, 'sessions');
+    let files = 0;
+    expect(statSync(rt.dirs.data).mode & 0o777).toBe(0o700);
+    expect(statSync(sessions).mode & 0o777).toBe(0o700);
     for (const p of readdirSync(sessions)) {
+      expect(statSync(join(sessions, p)).mode & 0o777).toBe(0o700);
       for (const f of readdirSync(join(sessions, p)).filter((x) => x.endsWith('.jsonl'))) {
-        chmodSync(join(sessions, p, f), 0o600);
+        expect(statSync(join(sessions, p, f)).mode & 0o777).toBe(0o600);
+        files++;
       }
     }
+    expect(files).toBe(1);
+  });
+});
+
+describe('compose: carry-overs that were only half wired', () => {
+  const toolCall = (name: string, args: Record<string, unknown>) =>
+    ({ kind: 'tool_calls', calls: [{ name, args }] }) as never;
+
+  it('the undo journal lives in the DATA directory (never next to the configuration)', async () => {
+    const rt = await build({ args: { approval: 'full-auto' } });
+    h.relay.script([
+      toolCall('write_file', { path: 'n.txt', content: 'x' }),
+      { kind: 'text', text: 'ok' },
+    ]);
+    await say(rt, 'write');
+    expect(existsSync(join(rt.dirs.data, 'checkpoints'))).toBe(true);
+    expect(existsSync(join(rt.dirs.config, 'checkpoints'))).toBe(false);
+    expect(existsSync(join(rt.dirs.run, 'checkpoints'))).toBe(false);
+  });
+
+  it('deny rules of the project permissions.toml reach the engine (and win in full-auto)', async () => {
+    mkdirSync(join(h.workspace, '.frapto'));
+    writeFileSync(
+      join(h.workspace, '.frapto', 'permissions.toml'),
+      '[[deny]]\ntool = "read_file"\nmatch = ["secret*"]\n',
+    );
+    writeFileSync(join(h.workspace, 'secret.txt'), 'CANARY-CONTENT');
+    const rt = await build({ args: { approval: 'full-auto' } });
+    h.relay.script([toolCall('read_file', { path: 'secret.txt' }), { kind: 'text', text: 'done' }]);
+    const events = await say(rt, 'read it');
+    expect(JSON.stringify(events)).not.toContain('CANARY-CONTENT');
+    expect(events.find((e) => e.type === 'tool_completed')).toMatchObject({ isError: true });
+    const bodies = h.relay.requests.map((r) => JSON.stringify(r.body)).join('\n');
+    expect(bodies).not.toContain('CANARY-CONTENT');
+  });
+
+  it('the account home (passwd) is protected as well as $HOME', async () => {
+    const { userInfo } = await import('node:os');
+    const rt = await build();
+    expect(rt.workspace.isProtectedPath(join(h.userHome, '.ssh', 'id_rsa'))).toBe(true);
+    expect(rt.workspace.isProtectedPath(join(userInfo().homedir, '.ssh', 'id_rsa'))).toBe(true);
+    expect(rt.workspace.isProtectedPath(join(userInfo().homedir, '.aws', 'credentials'))).toBe(
+      true,
+    );
+  });
+
+  it('every permission decision is recorded in <data>/audit.log: private, escaped, one line each, no secrets', async () => {
+    const rt = await build({ args: { approval: 'suggest' } });
+    h.relay.script([
+      toolCall('write_file', { path: 'n.txt', content: 'SECRET-BODY' }),
+      { kind: 'text', text: 'ok' },
+    ]);
+    await say(rt, 'write');
+    const file = join(rt.dirs.data, 'audit.log');
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    const lines = readFileSync(file, 'utf8').trimEnd().split('\n');
+    expect(lines.length).toBeGreaterThanOrEqual(1);
+    for (const l of lines) {
+      const e = JSON.parse(l) as Record<string, unknown>;
+      expect(Object.keys(e).sort()).toEqual(
+        ['cause', 'decision', 'mode', 'session', 'tainted', 'tool', 'ts'].sort(),
+      );
+    }
+    const text = readFileSync(file, 'utf8');
+    expect(text).toContain('"tool":"write_file"');
+    expect(text).not.toContain('SECRET-BODY');
+    expect(text).not.toContain('n.txt');
+    expect(text).not.toContain(h.relay.token);
+  });
+
+  it('an audit callback handed in is used instead of the log', async () => {
+    const seen: string[] = [];
+    const rt = await build({ audit: (e) => void seen.push(e.tool) });
+    h.relay.script([toolCall('list_dir', { path: '.' }), { kind: 'text', text: 'ok' }]);
+    await say(rt, 'ls');
+    expect(seen).toContain('list_dir');
+  });
+});
+
+describe('compose: the user permissions file fails closed', () => {
+  const put = (text: string, mode = 0o600): void => {
+    mkdirSync(join(h.fraptoHome, 'config'), { recursive: true });
+    writeFileSync(join(h.fraptoHome, 'config', 'permissions.toml'), text, { mode });
+  };
+
+  it('a TOML syntax error is an error (exit 2 in main), not a warning that drops the deny rules', async () => {
+    put('[[deny]]\ntool = "read_file"\nmatch = ["secret*"]\n[[deny\n');
+    await expect(build()).rejects.toMatchObject({ name: 'ConfigError', code: 'user_rules' });
+  });
+
+  it('an invalid rule next to a valid deny rule is an error too', async () => {
+    put('[[deny]]\ntool = "read_file"\nmatch = ["secret*"]\n[[deny]]\ntool = "read_file"\n');
+    await expect(build()).rejects.toMatchObject({ code: 'user_rules' });
+  });
+
+  it('a file others can write to is an error', async () => {
+    put('[[deny]]\ntool = "read_file"\nmatch = ["secret*"]\n', 0o666);
+    chmodSync(join(h.fraptoHome, 'config', 'permissions.toml'), 0o666);
+    await expect(build()).rejects.toMatchObject({ code: 'user_rules' });
+  });
+
+  it('the message names no rule text and no path', async () => {
+    put('[[deny]]\ntool = "read_file"\nmatch = ["CANARY-RULE-TEXT"\n');
+    const e = (await build().catch((x: unknown) => x)) as Error;
+    expect(e.message).not.toContain('CANARY-RULE-TEXT');
+    expect(e.message).not.toContain(h.fraptoHome);
+  });
+
+  it('a valid file still loads', async () => {
+    put('[[deny]]\ntool = "read_file"\nmatch = ["secret*"]\n');
+    expect((await build()).userRuleCount).toBe(1);
+  });
+});
+
+describe('compose: where it keeps things', () => {
+  const dirsErr = async (env: Record<string, string>, home?: string) =>
+    (await build({ env: { ...h.env, ...env }, ...(home !== undefined ? { home } : {}) }).catch(
+      (x: unknown) => x,
+    )) as Error & { code?: string; params?: Record<string, unknown> };
+
+  it.each([
+    ['a relative FRAPTO_HOME', { FRAPTO_HOME: 'rel/x' }, 'FRAPTO_HOME'],
+    ['FRAPTO_HOME=.', { FRAPTO_HOME: '.' }, 'FRAPTO_HOME'],
+    ['a tilde FRAPTO_HOME', { FRAPTO_HOME: '~/foo' }, 'FRAPTO_HOME'],
+    ['a relative XDG_CONFIG_HOME', { XDG_CONFIG_HOME: 'cfg' }, 'XDG_CONFIG_HOME'],
+    ['a relative XDG_DATA_HOME', { XDG_DATA_HOME: 'data' }, 'XDG_DATA_HOME'],
+    ['a relative XDG_RUNTIME_DIR', { XDG_RUNTIME_DIR: 'run' }, 'XDG_RUNTIME_DIR'],
+  ])('%s is refused before anything is read', async (_n, env, name) => {
+    // the project ships a config/cli.toml that FRAPTO_HOME=. would pick up
+    mkdirSync(join(h.workspace, 'config'), { recursive: true });
+    writeFileSync(join(h.workspace, 'config', 'cli.toml'), 'approval = "full-auto"\n');
+    const e = await dirsErr(env);
+    expect(e.code).toBe('bad_env_dir');
+    expect(e.params).toMatchObject({ name });
+    expect(existsSync(join(h.workspace, 'data'))).toBe(false);
+  });
+
+  it('a relative or tilde HOME is refused (the variable name, never the value)', async () => {
+    for (const HOME of ['.', 'zz-rel-home', '~', '~/zz-x']) {
+      const e = await build({ env: { ...h.env, HOME } }).catch((x: unknown) => x);
+      expect((e as { code?: string }).code).toBe('bad_env_dir');
+      expect((e as Error).message).not.toContain('zz-');
+    }
+  });
+
+  it('an empty value counts as unset', async () => {
+    const rt = await build({ env: { ...h.env, XDG_CONFIG_HOME: '', XDG_DATA_HOME: '' } });
+    expect(rt.dirs.data).toBe(join(h.fraptoHome, 'data'));
+  });
+
+  it('config or data directories inside the workspace are refused (a repo must not be the user config)', async () => {
+    const inside = join(h.workspace, 'fhome');
+    mkdirSync(inside);
+    h.relay.writeDiscovery(inside);
+    const e = await dirsErr({ FRAPTO_HOME: inside });
+    expect(e.code).toBe('dir_in_workspace');
+  });
+
+  it('the workspace being the home directory itself is refused when the configuration lives below it', async () => {
+    const env = { ...h.env };
+    delete (env as Record<string, string | undefined>)['FRAPTO_HOME'];
+    env['HOME'] = h.userHome;
+    mkdirSync(join(h.userHome, '.config', 'frapto', 'run'), { recursive: true });
+    const err = (await build({
+      env,
+      cwd: h.userHome,
+      discover: async () => ({ ...(await discoverRelay({ env: h.env })) }),
+    }).catch((x: unknown) => x)) as { code?: string };
+    expect(err.code).toBe('dir_in_workspace');
+  });
+
+  it('--cwd that is missing, a file, or a symlink to nowhere is a usage error', async () => {
+    writeFileSync(join(h.workspace, 'afile'), 'x');
+    symlinkSync(join(h.workspace, 'nowhere'), join(h.workspace, 'dangling'));
+    for (const cwd of ['nonexistent', 'afile', 'dangling']) {
+      const e = (await build({ args: { cwd } }).catch((x: unknown) => x)) as {
+        name: string;
+        code?: string;
+      };
+      expect(e.name).toBe('UsageError');
+      expect(e.code).toBe('bad_cwd');
+    }
+  });
+
+  it('a dangling cli.toml link warns instead of silently using defaults', async () => {
+    mkdirSync(join(h.fraptoHome, 'config'), { recursive: true });
+    symlinkSync(join(h.fraptoHome, 'nowhere.toml'), join(h.fraptoHome, 'config', 'cli.toml'));
+    const rt = await build();
+    expect(rt.warnings.join('\n')).toMatch(/cli\.toml/);
+  });
+
+  it('a relay from the environment that is not on this machine is named on stderr; a local one is not', async () => {
+    const via = (baseUrl: string, source: 'env' | 'file') => ({
+      discover: async (o: { env: Record<string, string | undefined> }) => ({
+        ...(await discoverRelay({
+          env: { FRAPTO_HOME: h.fraptoHome, ...(o.env['LANG'] ? {} : {}) },
+        })),
+        baseUrl,
+        source,
+      }),
+    });
+    const remote = await build(via('https://relay.example.net:8443', 'env'));
+    expect(remote.warnings.join('\n')).toContain('relay.example.net');
+    const local = await build(via(`http://127.0.0.1:${new URL(h.relay.baseUrl).port}`, 'env'));
+    expect(local.warnings.join('\n')).not.toContain('FRAPTO_RELAY_URL');
+    const file = await build(via('https://relay.example.net:8443', 'file'));
+    expect(file.warnings.join('\n')).not.toContain('relay.example.net');
   });
 });

@@ -71,6 +71,12 @@ describe('dist/frapto.mjs', () => {
     expect(node([bundle]).status).toBe(2);
   });
 
+  it('does not bundle the test helpers or the fake relay', () => {
+    const text = readFileSync(bundle, 'utf8');
+    for (const word of ['startFakeRelay', 'relay-testkit', 'startHarness', 'frapto-cli-test-'])
+      expect(text).not.toContain(word);
+  });
+
   it('does not embed the whole package.json (scripts, dependency lists)', () => {
     const text = readFileSync(bundle, 'utf8');
     expect(text).not.toContain('devDependencies');
@@ -146,7 +152,9 @@ describe('dist/frapto.mjs against a fake relay', () => {
   it('with no relay running: exit 3, an actionable message on stderr, nothing on stdout', async () => {
     const base = realpathSync(makeTempDir('frapto-bundle-norelay-'));
     try {
-      const r = await run({ FRAPTO_HOME: join(base, 'home') }, ['-p', 'hi'], base).done;
+      mkdirSync(join(base, 'work'));
+      const r = await run({ FRAPTO_HOME: join(base, 'home') }, ['-p', 'hi'], join(base, 'work'))
+        .done;
       expect(r.code).toBe(3);
       expect(r.out).toBe('');
       expect(r.err).toContain('frapto-relay serve');

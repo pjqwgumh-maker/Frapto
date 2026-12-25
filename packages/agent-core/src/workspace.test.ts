@@ -715,6 +715,19 @@ describe('Workspace.resolve: protected paths', () => {
     expect(ws.isProtectedPath(join(box.proj, 'a.txt'))).toBe(false);
   });
 
+  it('extraHomes: the credential places of a second home (the account home when $HOME differs) are protected too', async () => {
+    const other = join(box.base, 'passwd-home');
+    mkdirSync(join(other, '.ssh'), { recursive: true });
+    const plain = await open();
+    expect(plain.isProtectedPath(join(other, '.ssh', 'id_rsa'))).toBe(false);
+    const ws = await open({ extraHomes: [other] });
+    expect(ws.isProtectedPath(join(other, '.ssh', 'id_rsa'))).toBe(true);
+    expect(ws.isProtectedPath(join(other, '.aws', 'credentials'))).toBe(true);
+    expect(ws.isProtectedPath(join(box.home, '.ssh', 'id_rsa'))).toBe(true);
+    denied(await ws.resolve(join(other, '.ssh', 'id_rsa'), 'read'), 'protected');
+    await expect(open({ extraHomes: ['relative/home'] })).rejects.toThrow(/home/);
+  });
+
   it('error messages name a category, never the protected or outside absolute path, and never the input text for invalid input', async () => {
     const ws = await open();
     const v = denied(await ws.resolve(join(box.home, '.ssh', 'id_rsa'), 'read'), 'protected');

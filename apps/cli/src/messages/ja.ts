@@ -23,7 +23,7 @@ export const ja: Record<keyof typeof en, string> = {
     'オプション {name} はルート名（空白なしの表示可能な文字、100 文字まで）にしてください',
   'usage.bad_cwd': 'オプション {name} のディレクトリ名は使えません',
   'usage.bad_resume':
-    '再開するセッションは "latest" かセッション ID（s_ に続く 16 文字）で指定してください',
+    '再開するセッションは "latest" かセッション ID（s_ に続く 16 文字）で指定してください。--resume の直後の単語は ID として扱われます。"latest" の意味にするには --resume をプロンプトの後ろに置いてください',
   'usage.resume_conflict': '--resume、--continue、resume コマンドのうち 1 つだけ指定してください',
   'usage.resume_with_no_session': '--no-session ではセッションを再開できません',
   'usage.unexpected_argument':
@@ -49,6 +49,15 @@ export const ja: Record<keyof typeof en, string> = {
   'config.too_large': 'cli.toml が {limit} KiB を超えています',
   'config.not_text': 'cli.toml が正しいテキスト（NUL を含まない UTF-8）ではありません',
   'config.io': 'cli.toml を読めません',
+  'config.too_deep': 'cli.toml の入れ子が深すぎます',
+  'config.dangling':
+    'cli.toml は存在しないファイルへのリンクのため、既定値を使います（制限と保護パスも既定値になります）',
+  'config.user_rules':
+    'permissions.toml（設定ディレクトリにある自分用のルール）に問題があるため、何も実行しませんでした: {problem}',
+  'config.bad_env_dir':
+    '環境変数 {name} は絶対パスで指定してください（相対パスや ~ で始まる値は使えません）',
+  'config.dir_in_workspace':
+    'Frapto の {what} ディレクトリが作業ディレクトリの中にあります（プロジェクトが書き換えられます）。別のディレクトリで起動するか、FRAPTO_HOME を別の場所にしてください',
   'config.group_writable':
     'cli.toml がグループに書き込み可能です。変更できるのは自分だけにしてください',
   'config.passthrough_secret':
@@ -70,6 +79,8 @@ export const ja: Record<keyof typeof en, string> = {
     '.frapto/permissions.toml の許可ルール {count} 件を無視します。このプロジェクトはまだ信頼されていません（-p では信頼を記録できません）。',
   'warn.rules_problem': '権限ルール: {problem}',
   'warn.session_problem': 'セッション: {problem}',
+  'warn.env_relay':
+    'Relay は FRAPTO_RELAY_URL から取得され、このマシン上にありません。プロンプトとファイルの内容が {host} に送られます',
   'warn.instructions_untrusted':
     'このプロジェクトの指示（FRAPTO.md / AGENTS.md）は、まだ信頼されていないため使いません。',
   'warn.instructions_skipped': '指示ファイル: {problem}',
@@ -104,6 +115,8 @@ export const ja: Record<keyof typeof en, string> = {
   // ---- -p
   'print.stop.max_tool_calls': '停止: 1 ターンのツール呼び出しの上限に達しました',
   'print.stop.budget': '停止: トークンまたは時間の予算を使い切りました',
+  'print.stop.length': '回答が途中で切れました: モデルが出力の上限に達しました',
+  'print.stop.content_filter': '回答はプロバイダーのコンテンツフィルターにより差し止められました',
   'print.stop.error': '停止: リクエストが失敗しました',
   'print.stop.aborted': '停止: 中断されました',
   'print.denied':
@@ -166,10 +179,10 @@ export const ja: Record<keyof typeof en, string> = {
     '',
     '終了コード:',
     '    0  完了',
-    '    1  実行に失敗',
-    '    2  コマンドラインか cli.toml が正しくない（何も実行していない）',
+    '    1  実行に失敗（プロバイダーのコンテンツフィルターで回答が差し止められた場合も含む）',
+    '    2  コマンドライン・cli.toml・permissions.toml・ディレクトリ設定が正しくない（何も実行していない）',
     '    3  使える Relay がない（frapto-relay serve で起動）、または途中で落ちた',
-    '    4  上限（ツール呼び出し・トークン・時間）で停止',
+    '    4  上限（ツール呼び出し・トークン・時間・モデルの出力上限）で停止',
     '  130  中断（Ctrl-C）。SIGTERM は 143、SIGHUP は 129',
   ].join('\n'),
 };

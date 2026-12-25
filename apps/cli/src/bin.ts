@@ -10,7 +10,9 @@ import { main } from './main.ts';
 // socket) keeps alive after main is done, without keeping a finished one waiting.
 const env = process.env;
 const redactor = createRedactor(
-  [env['FRAPTO_RELAY_TOKEN']].filter((v): v is string => typeof v === 'string' && v.length >= 4),
+  [env['FRAPTO_RELAY_TOKEN']?.trim()].filter(
+    (v): v is string => typeof v === 'string' && v.length >= 4,
+  ),
 );
 let cleanup: (() => void) | undefined;
 

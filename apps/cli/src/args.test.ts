@@ -55,8 +55,13 @@ describe('parseArgs: accepted forms', () => {
     ['resume subcommand', ['resume'], { mode: 'tui', resume: 'latest' }],
     ['resume <id>', ['resume', 's_abcdefghijklmnop'], { resume: 's_abcdefghijklmnop' }],
     [
-      '-p --resume does not swallow the prompt as an id',
-      ['-p', '--resume', 'continue the work'],
+      '--resume after the prompt means latest',
+      ['-p', 'continue the work', '--resume'],
+      { mode: 'print', resume: 'latest', prompt: 'continue the work' },
+    ],
+    [
+      '--resume before another option means latest',
+      ['--resume', '-p', 'continue the work'],
       { mode: 'print', resume: 'latest', prompt: 'continue the work' },
     ],
     [
@@ -137,6 +142,11 @@ describe('parseArgs: every UsageError', () => {
     ['a very long route', [`--route=${'a'.repeat(101)}`], 'bad_route'],
     ['a cwd with a NUL', ['--cwd=a\u0000b'], 'bad_cwd'],
     ['--resume with a bad id', ['--resume=../../etc/passwd'], 'bad_resume'],
+    // a word after --resume is its value in both spellings: a typo is an error, never a prompt word and never "latest"
+    ['--resume <typo>', ['-p', 'fix it', '--resume', 's_abc'], 'bad_resume'],
+    ['--resume=<typo> (same)', ['-p', 'fix it', '--resume=s_abc'], 'bad_resume'],
+    ['--resume followed by a prompt', ['-p', '--resume', 'continue the work'], 'bad_resume'],
+    ['--resume with an id of the wrong length', ['--resume', 's_abcdefghijklmno'], 'bad_resume'],
     ['resume with a bad id', ['resume', 'nonsense'], 'bad_resume'],
     ['--resume and --continue', ['--resume', '--continue'], 'resume_conflict'],
     ['--resume and the resume command', ['resume', '--resume'], 'resume_conflict'],

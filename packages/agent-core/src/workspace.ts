@@ -584,6 +584,11 @@ export interface WorkspaceOptions {
   dirs: Dirs;
   /** The user's home directory, absolute. Protected locations below it are derived from it. */
   home: string;
+  /**
+   * Further home directories (the account's own home when `$HOME` points elsewhere): everything protected below
+   * `home` is protected below each of these too. Absolute; entries equal to `home` are ignored.
+   */
+  extraHomes?: string[];
   /** `paths.protected` from cli.toml. Absolute, `~/...` (home), or relative to the workspace root. */
   extraProtected?: string[];
   /**
@@ -652,20 +657,34 @@ export class Workspace implements WorkspaceLike {
     if (problem !== null) throw new Error(problem);
     const ci = opts.caseInsensitive ?? (platform === 'win32' || (await probeCaseInsensitive(real)));
     const home = resolvePath(opts.home);
-    const entries = protectedEntries({
-      dirs: opts.dirs,
-      home,
-      root: real,
-      extra: opts.extraProtected ?? [],
-      platform,
-      env: opts.env ?? process.env,
-    });
-    const homePaths = [home];
-    try {
-      const realHome = await realpathNative(home);
-      if (realHome !== home) homePaths.push(realHome);
-    } catch {
-      /* a home that does not exist has nothing under it */
+    const homes = [home];
+    for (const x of opts.extraHomes ?? []) {
+      if (!isAbsolute(x)) throw new Error('home must be an absolute path');
+      const r = resolvePath(x);
+      if (!homes.includes(r)) homes.push(r);
+    }
+    const entries: ProtectedEntry[] = [];
+    for (const h of homes) {
+      for (const e of protectedEntries({
+        dirs: opts.dirs,
+        home: h,
+        root: real,
+        extra: opts.extraProtected ?? [],
+        platform,
+        env: opts.env ?? process.env,
+      })) {
+        if (!entries.some((x) => x.path === e.path && x.label === e.label)) entries.push(e);
+      }
+    }
+    const homePaths: string[] = [];
+    for (const h of homes) {
+      if (!homePaths.includes(h)) homePaths.push(h);
+      try {
+        const realHome = await realpathNative(h);
+        if (!homePaths.includes(realHome)) homePaths.push(realHome);
+      } catch {
+        /* a home that does not exist has nothing under it */
+      }
     }
     const ws = new Workspace(
       real,

@@ -101,13 +101,17 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
   let t: Translator = createTranslator(lang);
   // what is learnt about secrets goes into one redactor; the token of the environment is known from the start
   const redact: Redactor = io.redactor ?? createRedactor([]);
-  const envToken = env['FRAPTO_RELAY_TOKEN'];
+  // trimmed, as discovery trims it: a token with a trailing newline must still be masked
+  const envToken = env['FRAPTO_RELAY_TOKEN']?.trim();
   if (typeof envToken === 'string' && envToken.length >= 4) redact.add(envToken);
   const display = createDisplay(redact);
   const say = (line: string): void => io.stderr(`${display.render(line)}\n`);
   let debug = env['FRAPTO_DEBUG'] === '1';
+  let received: StopSignal | undefined;
 
   const failure = (e: unknown): number => {
+    // a stop signal that arrived while something else was failing is still what the person asked for
+    if (received !== undefined) return signalExitCode(received);
     const stack = e instanceof Error ? e.stack : undefined;
     let code: number = EXIT.error;
     let text: string;
@@ -121,6 +125,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       code = EXIT.relayUnavailable;
       text = t(`relay.${e.reason}` as MessageKey, { message: e.message });
     } else if (e instanceof SessionError) {
+      // naming a session that is not there (or is not an id) is a mistake in the command, not a failure
+      if (e.code === 'not_found' || e.code === 'invalid_id') code = EXIT.usage;
       text = t('error.session', { message: e.message });
     } else if (e instanceof JournalError) {
       text = t('error.checkpoint', { message: e.message });
@@ -159,7 +165,6 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
 
   // ---- print mode: stop signals first, so that nothing below can leave a child or a request behind
   const ac = new AbortController();
-  let received: StopSignal | undefined;
   let signals = 0;
   const handlers = new Map<StopSignal, () => void>();
   const aborted = new Promise<'aborted'>((resolve) =>
@@ -194,7 +199,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       if (read === 'aborted') return stopCode();
       prompt = read;
     }
-    rt = await compose({
+    const composing = compose({
       args,
       env,
       cwd: io.cwd ?? process.cwd(),
@@ -209,6 +214,16 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       ...(io.fetch !== undefined ? { fetch: io.fetch } : {}),
       ...(io.discover !== undefined ? { discover: io.discover } : {}),
     });
+    const first = await Promise.race([composing, aborted]);
+    if (first === 'aborted') {
+      // compose goes on in the background (a lookup cannot be cancelled): whatever it opens is closed when it ends
+      composing.then(
+        (late) => late.dispose(),
+        () => undefined,
+      );
+      return stopCode();
+    }
+    rt = first;
     const runtime = rt;
     io.setCleanup?.(() => runtime.dispose());
     const code = await runPrint(

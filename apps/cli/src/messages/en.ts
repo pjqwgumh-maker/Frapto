@@ -23,7 +23,7 @@ export const en = {
     'option {name} must be a route name: printable characters, no spaces, at most 100',
   'usage.bad_cwd': 'option {name} is not a usable directory name',
   'usage.bad_resume':
-    'the session to resume must be "latest" or a session id (s_ and 16 characters)',
+    'the session to resume must be "latest" or a session id (s_ and 16 characters); a word after --resume is taken as the id, so put --resume after the prompt to mean "latest"',
   'usage.resume_conflict': 'give only one of --resume, --continue and the resume command',
   'usage.resume_with_no_session': 'a session cannot be resumed with --no-session',
   'usage.unexpected_argument': 'unexpected argument; a prompt needs -p (or the exec command)',
@@ -50,6 +50,15 @@ export const en = {
   'config.too_large': 'cli.toml is larger than {limit} KiB',
   'config.not_text': 'cli.toml is not valid text (UTF-8 without NUL characters)',
   'config.io': 'cli.toml cannot be read',
+  'config.too_deep': 'cli.toml is nested too deeply',
+  'config.dangling':
+    'cli.toml is a link to a file that does not exist, so the defaults are used (limits and protected paths included)',
+  'config.user_rules':
+    'permissions.toml (your own rules, in the configuration directory) has a problem, so nothing was run: {problem}',
+  'config.bad_env_dir':
+    'the environment variable {name} must be an absolute path (not relative, not starting with ~)',
+  'config.dir_in_workspace':
+    'the Frapto {what} directory is inside the working directory, where the project could change it; start frapto from another directory or point FRAPTO_HOME elsewhere',
   'config.group_writable':
     'cli.toml is writable by its group; only you should be able to change it',
   'config.passthrough_secret':
@@ -72,6 +81,8 @@ export const en = {
     '{count} allow rule(s) in .frapto/permissions.toml are ignored: this project is not trusted yet (trust cannot be given with -p).',
   'warn.rules_problem': 'Permission rules: {problem}',
   'warn.session_problem': 'Session: {problem}',
+  'warn.env_relay':
+    'The relay comes from FRAPTO_RELAY_URL and is not on this machine: prompts and file contents are sent to {host}',
   'warn.instructions_untrusted':
     'Instructions in this project (FRAPTO.md or AGENTS.md) are not used: the project is not trusted yet.',
   'warn.instructions_skipped': 'Instructions: {problem}',
@@ -99,6 +110,8 @@ export const en = {
   // ---- -p
   'print.stop.max_tool_calls': 'stopped: the limit of tool calls for one turn was reached',
   'print.stop.budget': 'stopped: the token or time budget is used up',
+  'print.stop.length': 'the answer was cut off: the model reached its output limit',
+  'print.stop.content_filter': 'the answer was withheld by the provider content filter',
   'print.stop.error': 'stopped: the request failed',
   'print.stop.aborted': 'stopped: interrupted',
   'print.denied':
@@ -161,10 +174,10 @@ export const en = {
     '',
     'Exit codes:',
     '    0  done',
-    '    1  the run failed',
-    '    2  the command line or cli.toml is not valid; nothing was run',
+    '    1  the run failed (also: the answer was withheld by the provider content filter)',
+    '    2  the command line, cli.toml, permissions.toml or a directory setting is not valid; nothing was run',
     '    3  no usable relay (start it with: frapto-relay serve), or it went away',
-    '    4  stopped by a limit (tool calls, tokens, time)',
+    '    4  stopped by a limit (tool calls, tokens, time, or the model output limit)',
     '  130  interrupted (Ctrl-C); 143 for SIGTERM, 129 for SIGHUP',
   ].join('\n'),
 } as const;

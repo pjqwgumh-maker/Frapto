@@ -124,21 +124,39 @@ export async function runPrint(
   if (signal.aborted && stop !== 'aborted') stop = 'aborted';
 
   if (denied > 0) err(`frapto: ${t('print.denied', { count: denied })}`);
-  if (stop === 'max_tool_calls' || stop === 'budget' || stop === 'aborted') {
+  // A "complete" turn that carries a detail is not a whole answer: the model ran out of output room, or the
+  // provider withheld it. A script must be able to tell, so it is its own stop reason (and exit code).
+  let reported: string = stop;
+  if (stop === 'complete' && detail !== undefined && detail !== '') {
+    reported = /cut off/i.test(detail)
+      ? 'length'
+      : /content filter/i.test(detail)
+        ? 'content_filter'
+        : 'incomplete';
+  }
+  if (reported === 'length' || reported === 'content_filter') {
+    err(`frapto: ${t(`print.stop.${reported}`)}`);
+  } else if (reported === 'incomplete') {
+    err(`frapto: ${detail ?? ''}`);
+  } else if (stop === 'max_tool_calls' || stop === 'budget' || stop === 'aborted') {
     const base = t(`print.stop.${stop}`);
     err(`frapto: ${base}${detail !== undefined && detail !== '' ? ` (${detail})` : ''}`);
   }
 
   const exitCode =
-    stop === 'complete'
-      ? EXIT.ok
-      : stop === 'aborted'
-        ? EXIT.interrupted
-        : stop === 'max_tool_calls' || stop === 'budget'
-          ? EXIT.limit
-          : network
-            ? EXIT.relayUnavailable
-            : EXIT.error;
+    reported === 'length'
+      ? EXIT.limit
+      : reported === 'content_filter' || reported === 'incomplete'
+        ? EXIT.error
+        : stop === 'complete'
+          ? EXIT.ok
+          : stop === 'aborted'
+            ? EXIT.interrupted
+            : stop === 'max_tool_calls' || stop === 'budget'
+              ? EXIT.limit
+              : network
+                ? EXIT.relayUnavailable
+                : EXIT.error;
 
   const result = stop === 'complete' ? answer : '';
   if (io.format === 'json') {
@@ -146,7 +164,8 @@ export async function runPrint(
       version: 1,
       session_id: rt.session?.id ?? null,
       result: show(result),
-      stop_reason: stop,
+      stop_reason: reported,
+      ...(detail !== undefined && detail !== '' ? { detail: show(detail) } : {}),
       turns: modelCalls,
       tool_calls: Object.fromEntries([...tools].map(([k, v]) => [show(k), v])),
       denied_count: denied,

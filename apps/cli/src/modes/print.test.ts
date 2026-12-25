@@ -187,6 +187,76 @@ describe('print: text mode', () => {
   });
 });
 
+const rawFinish = (content: string, finish: string): object => ({
+  kind: 'raw',
+  events: [
+    { choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: finish }] },
+  ],
+  done: true,
+});
+
+describe('print: an answer that is not whole', () => {
+  it('finish_reason length: exit 4 (limit), the reason on stderr, json says so', async () => {
+    h.relay.script([rawFinish('truncated ans', 'length')] as never);
+    const r = await run('x', { format: 'json' });
+    expect(r.code).toBe(EXIT.limit);
+    expect(r.stderr).toMatch(/cut off/);
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['stop_reason']).toBe('length');
+    expect(doc['detail']).toMatch(/cut off/);
+    expect(doc['result']).toBe('truncated ans');
+  });
+
+  it('finish_reason length in text mode: the partial text is still on stdout, the exit code tells', async () => {
+    h.relay.script([rawFinish('truncated ans', 'length')] as never);
+    const r = await run('x');
+    expect(r.code).toBe(EXIT.limit);
+    expect(r.stdout).toBe('truncated ans\n');
+    expect(r.stderr).toMatch(/cut off/);
+  });
+
+  it('finish_reason content_filter: exit 1, a clear message, json says so', async () => {
+    h.relay.script([rawFinish('', 'content_filter')] as never);
+    const r = await run('x', { format: 'json' });
+    expect(r.code).toBe(EXIT.error);
+    expect(r.stderr).toMatch(/content filter/);
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['stop_reason']).toBe('content_filter');
+    expect(doc['detail']).toMatch(/content filter/);
+  });
+
+  it('a normal answer has no detail and exit 0', async () => {
+    h.relay.script([{ kind: 'text', text: 'fine' }]);
+    const r = await run('x', { format: 'json' });
+    expect(r.code).toBe(EXIT.ok);
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['stop_reason']).toBe('complete');
+    expect('detail' in doc).toBe(false);
+  });
+
+  it('the session token budget: exit 4 and stop_reason budget', async () => {
+    mkdirSync(join(h.fraptoHome, 'config'), { recursive: true });
+    writeFileSync(join(h.fraptoHome, 'config', 'cli.toml'), '[limits]\nmax_total_tokens = 100\n', {
+      mode: 0o600,
+    });
+    writeFileSync(join(h.workspace, 'a.txt'), 'a');
+    h.relay.script([
+      {
+        kind: 'tool_calls',
+        calls: [{ name: 'read_file', args: { path: 'a.txt' } }],
+        usage: { prompt: 500, completion: 10 },
+      },
+      { kind: 'text', text: 'never reached' },
+    ]);
+    const r = await run('x', { format: 'json' });
+    expect(r.code).toBe(EXIT.limit);
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['stop_reason']).toBe('budget');
+    expect(r.stderr).toMatch(/budget/i);
+  });
+});
+
 describe('print: stderr', () => {
   it('prints compose warnings on stderr, never on stdout', async () => {
     h.relay.script([{ kind: 'text', text: 'ok' }]);

@@ -22,7 +22,7 @@ import {
 } from '@frapto/agent-core';
 import { dirFile, type Dirs } from '@frapto/relay-client';
 import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
 import { parse } from 'smol-toml';
 import { en } from './messages/en.ts';
 import { createTranslator, format, type Params, type Translator } from './messages/index.ts';
@@ -49,7 +49,11 @@ export type ConfigErrorCode =
   | 'not_regular'
   | 'too_large'
   | 'not_text'
-  | 'io';
+  | 'io'
+  | 'too_deep'
+  | 'user_rules'
+  | 'bad_env_dir'
+  | 'dir_in_workspace';
 
 /** `params` hold key names, line numbers and numbers only: never a value and never a path. */
 export class ConfigError extends Error {
@@ -88,14 +92,20 @@ const POSIX = process.platform !== 'win32';
 
 async function readConfigFile(
   path: string,
-): Promise<{ text: string; groupWritable: boolean } | undefined> {
+): Promise<{ text: string; groupWritable: boolean } | 'dangling' | undefined> {
   let fh;
   try {
     // follows a symbolic link (dotfile managers use them); the checks below are on what it points to, on the open file
     fh = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return undefined;
+    if (code === 'ENOENT') {
+      // a link to nowhere is not "no file": the settings that make things stricter would vanish without a word
+      const dangling = await lstat(path)
+        .then((st) => st.isSymbolicLink())
+        .catch(() => false);
+      return dangling ? 'dangling' : undefined;
+    }
     throw new ConfigError('io');
   }
   try {
@@ -157,7 +167,7 @@ const KNOWN_PATHS = new Set([
 
 /** Pass 1: any key of any depth (arrays of tables included) that looks like a secret and is not a documented key. */
 function findSecretKey(v: unknown, prefix: string, depth: number): boolean {
-  if (depth > 16) return true; // absurdly deep: refuse rather than recurse
+  if (depth > 16) throw new ConfigError('too_deep'); // absurdly deep: refuse rather than recurse
   if (Array.isArray(v)) return v.some((x) => findSecretKey(x, prefix, depth + 1));
   if (!isTable(v)) return false;
   for (const k of Object.keys(v)) {
@@ -188,6 +198,7 @@ export async function loadCliConfig(
   const warnings: string[] = [];
   const file = await readConfigFile(path);
   if (file === undefined) return { config, warnings };
+  if (file === 'dangling') return { config, warnings: [t('config.dangling')] };
   if (file.groupWritable) warnings.push(t('config.group_writable'));
 
   let doc: unknown;

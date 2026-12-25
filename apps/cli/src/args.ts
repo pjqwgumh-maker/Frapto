@@ -182,8 +182,9 @@ export function parseArgs(argv: readonly string[], io: { stdinIsTTY: boolean }):
       if (value === undefined) {
         const next = argv[i + 1];
         if (canon === 'resume') {
-          // the value is optional: only a session id (or "latest") is taken, so that a prompt is never swallowed
-          if (next !== undefined && isResumeWord(next)) {
+          // the value is optional, and the same in both spellings: a word that follows is the value (and is checked
+          // below), so a typo is an error and never silently "latest"; no word (or an option) means "latest"
+          if (next !== undefined && (next === '-' || !next.startsWith('-'))) {
             value = next;
             i++;
           } else {

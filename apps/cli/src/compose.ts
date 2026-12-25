@@ -53,11 +53,12 @@ import {
   type Dirs,
   type RelayConnection,
 } from '@frapto/relay-client';
-import { lstat, realpath } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
-import type { CliArgs } from './args.ts';
-import { configPath, loadCliConfig, type CliConfig } from './config.ts';
+import { lstat, realpath, stat } from 'node:fs/promises';
+import { homedir, userInfo } from 'node:os';
+import { dirname, isAbsolute, join, basename, resolve, sep } from 'node:path';
+import { UsageError, type CliArgs } from './args.ts';
+import { openAuditLog } from './audit.ts';
+import { ConfigError, configPath, loadCliConfig, type CliConfig } from './config.ts';
 import { createTranslator, detectLanguage, type Translator } from './messages/index.ts';
 
 /** The most history a resumed session sends (estimated tokens, the whole request counted). */
@@ -111,20 +112,100 @@ export interface Runtime {
   dispose(): void;
 }
 
+/** Variables that name where Frapto keeps things (or where $HOME is): an absolute path or nothing ("" is unset). */
+const DIR_VARS = ['FRAPTO_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'HOME'];
+const WIN_DIR_VARS = ['FRAPTO_HOME', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE'];
+
+/** The account's own home directory (passwd), when it can be told and is absolute. */
+function accountHome(): string | undefined {
+  try {
+    const h = userInfo().homedir;
+    return typeof h === 'string' && isAbsolute(h) ? h : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A path that may not exist yet, as its real self: the real path of the deepest existing ancestor plus the rest. */
+async function realish(p: string): Promise<string> {
+  const rest: string[] = [];
+  let cur = resolve(p);
+  for (;;) {
+    try {
+      return join(await realpath(cur), ...rest);
+    } catch {
+      const up = dirname(cur);
+      if (up === cur) return resolve(p);
+      rest.unshift(basename(cur));
+      cur = up;
+    }
+  }
+}
+
+const isInside = (child: string, parent: string): boolean =>
+  child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+
+const isLoopbackHost = (host: string): boolean =>
+  host === 'localhost' || host === '[::1]' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host);
+
 export async function compose(o: ComposeOptions): Promise<Runtime> {
   const { args, env } = o;
   const platform = process.platform;
-  const home = o.home ?? homedir();
   let t = o.t ?? createTranslator(detectLanguage(env));
   const warnings: string[] = [];
+
+  // 0. where things are: nothing is read before these are known to be absolute, real places outside the project.
+  // A relative or "~" value would make the current directory (the project!) the user's configuration directory.
+  for (const name of platform === 'win32' ? WIN_DIR_VARS : DIR_VARS) {
+    const v = env[name];
+    if (v !== undefined && v !== '' && !isAbsolute(v))
+      throw new ConfigError('bad_env_dir', { name });
+  }
+  let home: string;
+  if (o.home !== undefined) home = o.home;
+  else if (platform === 'win32') home = homedir();
+  else {
+    const fromEnv = env['HOME'];
+    const found = fromEnv !== undefined && fromEnv !== '' ? fromEnv : accountHome();
+    if (found === undefined) throw new ConfigError('bad_env_dir', { name: 'HOME' });
+    home = found;
+  }
+  const pwHome = accountHome();
+  const extraHomes = pwHome !== undefined && pwHome !== home ? [pwHome] : [];
   const dirs = resolveDirs(env, platform, home);
 
-  // 1. the user's own settings. Before anything touches the network: a broken file stops the run here.
+  const root = resolve(o.cwd, args.cwd ?? '.');
+  let realRoot: string;
+  try {
+    realRoot = await realpath(root);
+    if (!(await stat(realRoot)).isDirectory()) throw new Error('not a directory');
+  } catch {
+    throw new UsageError('bad_cwd', { name: '--cwd' });
+  }
+  for (const [what, dir] of [
+    ['configuration', dirs.config],
+    ['data', dirs.data],
+  ] as const) {
+    if (isInside(await realish(dir), realRoot)) throw new ConfigError('dir_in_workspace', { what });
+  }
+
+  const redact = o.redactor ?? createRedactor([]);
+  const display = createDisplay(redact);
+
+  // 1. the user's own settings and rules. Before anything touches the network: a broken file stops the run here.
   const loaded = await loadCliConfig(configPath(dirs), t);
   const config = loaded.config;
   o.onConfig?.(config);
   if (o.t === undefined) t = createTranslator(detectLanguage(env, config.language));
   warnings.push(...loaded.warnings);
+  const user = await loadUserRules({ file: dirFile(dirs.config, 'permissions.toml', platform) });
+  // a problem in the user's own rules is an error, not a warning: with the file ignored its DENY rules are gone too,
+  // and in -p nobody is there to read a warning
+  if (user.problems.length > 0) {
+    throw new ConfigError('user_rules', {
+      problem: display.render(user.problems.join('; ')).slice(0, 400),
+    });
+  }
   const printMode = args.mode === 'print';
 
   let mode: ApprovalMode = args.approval ?? config.approval;
@@ -153,33 +234,53 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
         ...(o.home !== undefined ? { home: o.home } : {}),
       }));
   const connection = await discover({ env });
-  const redact = o.redactor ?? createRedactor([]);
   redact.add(connection.token);
-  const display = createDisplay(redact);
   for (const w of connection.warnings)
     warnings.push(t('warn.relay', { problem: display.render(w) }));
+  if (connection.source === 'env') {
+    // the environment beats relay.json: say where prompts and file excerpts are going when that is not this machine
+    let host = '';
+    try {
+      host = new URL(connection.baseUrl).host;
+    } catch {
+      host = '';
+    }
+    const name = host.replace(/:\d+$/, '');
+    if (host !== '' && !isLoopbackHost(name))
+      warnings.push(t('warn.env_relay', { host: display.render(host) }));
+  }
 
   // 3. the workspace
-  const root = resolve(o.cwd, args.cwd ?? '.');
-  const workspace = await Workspace.open(root, {
-    dirs,
-    home,
-    extraProtected: config.paths.protected,
-    env,
-  });
-  if (await containsHome(workspace.root, home)) warnings.push(t('warn.home_root'));
+  let workspace: Workspace;
+  try {
+    workspace = await Workspace.open(root, {
+      dirs,
+      home,
+      extraHomes,
+      extraProtected: config.paths.protected,
+      env,
+    });
+  } catch {
+    throw new UsageError('bad_cwd', { name: '--cwd' });
+  }
+  for (const h of [home, ...extraHomes]) {
+    if (await containsHome(workspace.root, h)) {
+      warnings.push(t('warn.home_root'));
+      break;
+    }
+  }
   if (await exists(join(workspace.root, '.frapto', 'cli.toml')))
     warnings.push(t('warn.project_cli_toml'));
 
-  // 4. permissions: the user's rules, and the project's (allow rules only once trusted)
+  // 4. permissions: the user's rules (loaded above) and the project's (allow rules only once trusted)
+  let session: SessionWriter | undefined;
   const store = openTrustStore(dirs.data);
-  const user = await loadUserRules({ file: dirFile(dirs.config, 'permissions.toml', platform) });
   const project = await loadProjectRules({
     root: workspace.root,
     store,
     ...(o.trust?.project !== undefined ? { ask: o.trust.project } : {}),
   });
-  for (const p of [...user.problems, ...project.problems]) {
+  for (const p of project.problems) {
     warnings.push(t('warn.rules_problem', { problem: display.render(p) }));
   }
   if (project.ignoredAllowCount > 0) {
@@ -191,7 +292,13 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     project: project.rules,
     root: workspace.root,
     platform,
-    ...(o.audit !== undefined ? { audit: o.audit } : {}),
+    audit:
+      o.audit ??
+      openAuditLog({
+        file: dirFile(dirs.data, 'audit.log', platform),
+        session: () => session?.id,
+        redact,
+      }),
   });
   const tools = new ToolRegistry([
     readFileTool,
@@ -228,14 +335,15 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
       return true;
     },
   });
-  if (
+  // said once, in the person's language: the loader's own English line about the same thing is dropped
+  const untrusted =
     instructions.projectDigest !== undefined &&
-    !instructions.sources.some((s) => s.startsWith('project:'))
-  ) {
-    warnings.push(t('warn.instructions_untrusted'));
-  }
-  for (const s of instructions.skipped)
+    !instructions.sources.some((s) => s.startsWith('project:'));
+  if (untrusted) warnings.push(t('warn.instructions_untrusted'));
+  for (const s of instructions.skipped) {
+    if (untrusted && /not trusted yet$/.test(s)) continue;
     warnings.push(t('warn.instructions_skipped', { problem: display.render(s) }));
+  }
   const systemPrompt = buildSystemPrompt({
     cwd: workspace.root,
     platform,
@@ -249,7 +357,6 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     estimateTokens(systemPrompt) + estimateTokens(JSON.stringify(tools.specs()));
 
   // 6. the session and its undo journal
-  let session: SessionWriter | undefined;
   let state: AgentState = { history: [], turn: 0, totalTokens: 0, tainted: false };
   let checkpointer: Checkpointer = NOOP_CHECKPOINT;
   let journal: Journal | undefined;
