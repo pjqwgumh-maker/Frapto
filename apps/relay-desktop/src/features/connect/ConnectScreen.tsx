@@ -13,8 +13,8 @@ const DEFAULT_URL = 'http://127.0.0.1:4141';
  */
 export function ConnectScreen() {
   const { t } = useTranslation();
-  const { connectManually } = useConnection();
-  const [url, setUrl] = useState(DEFAULT_URL);
+  const { connectManually, lastUrl } = useConnection();
+  const [url, setUrl] = useState(lastUrl ?? DEFAULT_URL);
   const [token, setToken] = useState('');
   const [reason, setReason] = useState<string | null>(null);
 

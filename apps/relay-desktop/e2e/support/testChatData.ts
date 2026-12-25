@@ -96,7 +96,7 @@ export function testChatApi(s: Scenario): MockData {
         headers: {
           ...h,
           'x-frapto-target': fb ? 'gemini/gemini-2.0-flash' : 'groq/llama-3.3-70b',
-          ...(fb ? { 'x-frapto-fallback-reason': 'rate_limited' } : {}),
+          ...(fb ? { 'x-frapto-fallback-reason': 'groq:rate_limited' } : {}),
         },
         body: {
           choices: [

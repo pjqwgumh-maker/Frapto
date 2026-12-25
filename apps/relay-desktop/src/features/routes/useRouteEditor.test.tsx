@@ -163,7 +163,7 @@ describe('useRouteEditor', () => {
       await gate;
       return real(...a);
     });
-    let done: Promise<void> = Promise.resolve();
+    let done: Promise<unknown> = Promise.resolve();
     act(() => {
       done = cur.ed.resolveKeepMine();
     });

@@ -178,13 +178,10 @@ export function useRouteEditor(name: string) {
     return run;
   }, [client, name, patch, settle]);
 
-  const resolveKeepMine = useCallback(async (): Promise<void> => {
-    if (inflight.current) {
-      await inflight.current;
-      return;
-    }
+  const resolveKeepMine = useCallback(async (): Promise<'saved' | 'conflict' | 'error'> => {
+    if (inflight.current) return inflight.current;
     const { base: b, draft: d } = latest.current;
-    if (!client) return;
+    if (!client) return 'error';
     // The status stays "conflict" while this runs, so the comparison stays open and busy.
     patch({ resolving: true });
     const run = (async () => {
@@ -212,7 +209,7 @@ export function useRouteEditor(name: string) {
       patch({ resolving: false });
     });
     inflight.current = run;
-    await run;
+    return run;
   }, [client, name, patch, fetchLatest, settle]);
 
   const resolveTakeTheirs = useCallback((): void => {

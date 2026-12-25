@@ -153,6 +153,16 @@ describe('manual source', () => {
     expect((await src.get()).baseUrl).toBe('http://127.0.0.1:1');
   });
 
+  it('remembers the last accepted address (not the token) so a gate can offer it again', () => {
+    const src = manualSource();
+    expect(src.lastUrl()).toBeUndefined();
+    src.set('http://127.0.0.1:5555/', 'tok-1');
+    expect(src.lastUrl()).toBe('http://127.0.0.1:5555');
+    src.set('http://evil.example', 'tok-2');
+    expect(src.lastUrl()).toBe('http://127.0.0.1:5555');
+    expect(JSON.stringify(src.lastUrl())).not.toContain('tok-');
+  });
+
   it('an empty token is rejected', () => {
     expect(manualSource().set('http://127.0.0.1:1', '  ')).toEqual({ ok: false, reason: 'token' });
   });

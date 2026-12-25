@@ -289,13 +289,24 @@ function ServerText({ type, message }: { type: string; message: string }) {
   );
 }
 
+/**
+ * The relay sends `X-Frapto-Fallback-Reason: <provider>:<class>` (server/chat.go). A class has
+ * no colon, a provider id might, so split at the last one.
+ */
+function fallbackClass(header: string | undefined): string | undefined {
+  if (!header) return undefined;
+  const i = header.lastIndexOf(':');
+  const c = i >= 0 ? header.slice(i + 1) : header;
+  return c === '' ? undefined : c;
+}
+
 /** Which target answered, and whether it was the first: read from the record, not guessed. */
 function ServedLine({ result }: { result: TestResult }) {
   const { t } = useTranslation();
   const target = result.target ?? result.log?.target;
   const attempts = result.log ? sortedAttempts({ attempts: result.log.attempts }) : [];
   const reason =
-    result.fallbackReason ??
+    fallbackClass(result.fallbackReason) ??
     (attempts.length > 1 ? attempts.find((a) => a.class)?.class : undefined);
   return (
     <>

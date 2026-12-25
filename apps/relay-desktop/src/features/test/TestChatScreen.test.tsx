@@ -22,7 +22,7 @@ describe('TestChatScreen', () => {
       defaultChat: 'main',
       chat: chatOk({
         target: 'gemini/flash',
-        fallbackReason: 'rate_limited',
+        fallbackReason: 'groq:rate_limited',
         body: { choices: [{ message: { role: 'assistant', content: 'Pong from gemini.' } }] },
       }),
       logById: log('req_1', {
@@ -72,7 +72,7 @@ describe('TestChatScreen', () => {
           { seq: 2, target: 'gemini/flash', key_name: 'gemini-1', duration_ms: 612 },
         ],
       }),
-      chat: chatOk({ fallbackReason: 'rate_limited' }),
+      chat: chatOk({ fallbackReason: 'groq:rate_limited' }),
     });
     await screen.findByLabelText('Route');
     await userEvent.setup().click(send());

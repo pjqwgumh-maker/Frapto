@@ -30,6 +30,8 @@ export type ManualResult = { ok: true } | { ok: false; reason: string };
 export interface ManualSource extends ConnectionSource {
   kind: 'manual';
   set(url: string, token: string): ManualResult;
+  /** The last accepted address (never the token), so a token gate can offer it again. */
+  lastUrl(): string | undefined;
 }
 
 /**
@@ -46,6 +48,7 @@ export function manualSource(): ManualSource {
     kind: 'manual',
     get,
     refresh: get,
+    lastUrl: () => info?.baseUrl,
     set(url, token) {
       const parsed = parseLoopbackUrl(url);
       if (!parsed.ok) return parsed;

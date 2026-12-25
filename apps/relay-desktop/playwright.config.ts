@@ -6,6 +6,9 @@ export default defineConfig({
   testDir: './e2e/tests',
   outputDir: './test-results',
   fullyParallel: true,
+  workers: 2,
+  globalSetup: './e2e/support/globalSetup.ts',
+  globalTeardown: './e2e/support/globalTeardown.ts',
   reporter: 'list',
   use: { baseURL: 'http://127.0.0.1:4173', headless: true },
   webServer: {

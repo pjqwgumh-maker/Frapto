@@ -157,6 +157,11 @@ function RoutesBody() {
     if (r === 'saved') setSavedFor(current?.name ?? null);
   }
 
+  async function keepMine() {
+    const r = await editor.resolveKeepMine();
+    if (r === 'saved') setSavedFor(current?.name ?? null);
+  }
+
   return (
     <div className="routes" data-testid="routes-screen">
       <header className="routes-head">
@@ -279,7 +284,7 @@ function RoutesBody() {
         keepDisabled={theirs === null}
         keepLabel={t('routes.conflict.keepMine')}
         note={mergeNote}
-        onKeepMine={() => void editor.resolveKeepMine()}
+        onKeepMine={() => void keepMine()}
         onTakeTheirs={() => editor.resolveTakeTheirs()}
         onClose={() => setDismissed(conflict)}
       />

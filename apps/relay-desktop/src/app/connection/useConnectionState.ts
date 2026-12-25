@@ -18,6 +18,8 @@ export interface ConnectionApi {
   retry(): void;
   /** Web mode only. Returns why the details were refused (a fixed code, never the input). */
   connectManually(url: string, token: string): ManualResult;
+  /** Web mode: the address entered last (not a secret), for forms shown again at a gate. */
+  lastUrl?: string;
   /** Events and resyncs from the one shared event stream. Returns the unsubscribe. */
   subscribe(l: BusListener): () => void;
 }

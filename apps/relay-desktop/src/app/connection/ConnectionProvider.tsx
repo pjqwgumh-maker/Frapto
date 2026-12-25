@@ -146,9 +146,17 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
     };
   }, []);
 
-  const value = useMemo<ConnectionApi>(
-    () => ({ state, client, kind: source.kind, retry, connectManually, subscribe }),
-    [state, client, source.kind, retry, connectManually, subscribe],
-  );
+  const value = useMemo<ConnectionApi>(() => {
+    const lastUrl = isManualSource(source) ? source.lastUrl() : undefined;
+    return {
+      state,
+      client,
+      kind: source.kind,
+      retry,
+      connectManually,
+      subscribe,
+      ...(lastUrl ? { lastUrl } : {}),
+    };
+  }, [state, client, source, retry, connectManually, subscribe]);
   return <ConnectionContext.Provider value={value}>{p.children}</ConnectionContext.Provider>;
 }

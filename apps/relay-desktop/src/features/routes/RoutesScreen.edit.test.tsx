@@ -79,6 +79,8 @@ describe('RoutesScreen editing', () => {
     await waitFor(() => expect(h.server.writes).toHaveLength(1));
     expect(h.server.writes[0]!.route.targets.map((t) => t.model)).toEqual(['b/2', 'a/1', 'c/3']);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // as after a plain save, the screen says so (found against the real relay, Task 15)
+    expect(await screen.findByText(/Saved\. Relay uses this order/)).toBeInTheDocument();
   });
 
   it('412 then Use the server version drops the draft', async () => {

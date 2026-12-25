@@ -31,33 +31,24 @@ jobs:
       - run: pnpm check:notice
 
   e2e:
+    # Builds the real relay (Go, in the Playwright globalSetup) and drives the built UI against it,
+    # next to the mock-relay specs. No network, no provider keys.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      # hashFiles() is not allowed in a job-level `if`, so gate with a detect step.
-      # The Playwright config arrives with the UI tasks.
-      - name: Detect Playwright config
-        id: gate
-        shell: bash
-        run: |
-          if [ -f apps/relay-desktop/playwright.config.ts ]; then echo "run=true" >> "$GITHUB_OUTPUT"; fi
-      - if: steps.gate.outputs.run == 'true'
-        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: relay/go.mod
           cache-dependency-path: relay/go.sum
-      - if: steps.gate.outputs.run == 'true'
-        uses: pnpm/action-setup@v4
-      - if: steps.gate.outputs.run == 'true'
-        uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - if: steps.gate.outputs.run == 'true'
-        run: pnpm install --frozen-lockfile
-      - if: steps.gate.outputs.run == 'true'
-        run: pnpm --filter relay-desktop exec playwright install --with-deps chromium
-      - if: steps.gate.outputs.run == 'true'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter relay-desktop exec playwright install --with-deps chromium
+      - name: e2e (mock relay and real relay)
         run: pnpm --filter relay-desktop e2e
 
   tauri:
