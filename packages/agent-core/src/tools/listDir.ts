@@ -25,7 +25,7 @@ import {
   resolveDirForRead,
   safeName,
 } from './common.js';
-import { describeFsError } from './fsutil.js';
+import { describeFsError, isFraptoTempName } from './fsutil.js';
 import { listDirectory, MAX_DIR_ENTRIES } from './walk.js';
 
 /** Entries one `list_dir` result shows. */
@@ -88,11 +88,16 @@ export const listDirTool: Tool<ListDirArgs> = {
     const budget = new LineBudget(bodyBudget(ctx.limits.maxToolResultChars));
     let shown = 0;
     let hidden = 0;
+    let temps = 0;
     let total = 0;
     let stoppedBy: 'count' | 'output' | undefined;
     for (const ent of entries) {
       if (ctx.signal.aborted) return { content: ABORTED_TEXT, isError: true };
       const real = join(dir, ent.name);
+      if (ent.kind === 'file' && isFraptoTempName(ent.name)) {
+        temps++; // what an interrupted write left behind: not content
+        continue;
+      }
       if (ctx.workspace.isProtectedPath(real)) {
         hidden++;
         continue;
@@ -140,6 +145,8 @@ export const listDirTool: Tool<ListDirArgs> = {
     }
     if (hidden > 0)
       lines.push(`[${plural(hidden, 'protected entry', 'protected entries')} not shown]`);
+    if (temps > 0)
+      lines.push(`[${plural(temps, 'unfinished write file')} (.frapto-*.tmp) not shown]`);
     return { content: lines.join('\n') };
   },
 };

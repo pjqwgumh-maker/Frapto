@@ -22,6 +22,7 @@ import type { BigIntStats } from 'node:fs';
 import { lstat, opendir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDotenvName, isGitElement } from '../workspace.js';
+import { isFraptoTempName } from './fsutil.js';
 import type { WorkspaceLike } from '../types.js';
 
 const WIN = process.platform === 'win32';
@@ -44,6 +45,8 @@ export interface WalkSkips {
   tooDeep: number;
   /** Directories with more entries than `MAX_DIR_ENTRIES`. */
   dirCapped: number;
+  /** Unfinished temp files of a write that was interrupted (`.frapto-<16 hex>.tmp`). */
+  temp: number;
 }
 
 export function emptySkips(): WalkSkips {
@@ -56,6 +59,7 @@ export function emptySkips(): WalkSkips {
     unreadable: 0,
     tooDeep: 0,
     dirCapped: 0,
+    temp: 0,
   };
 }
 
@@ -270,6 +274,10 @@ export async function walkTree(
         skips.special++;
         continue;
       }
+      if (ent.kind === 'file' && isFraptoTempName(ent.name)) {
+        skips.temp++;
+        continue;
+      }
       const childSegments = [...segments, ent.name];
       if (ent.kind === 'dir') {
         if (depth + 1 > maxDepth) {
@@ -357,5 +365,6 @@ export function describeSkips(s: Partial<WalkSkips> & Record<string, number | un
   add(s.binary, 'binary');
   add(s.tooLarge, 'too large');
   add(s.slow, 'too slow for the regular expression');
+  add(s.temp, s.temp === 1 ? 'unfinished write file' : 'unfinished write files');
   return parts.join(', ');
 }

@@ -200,6 +200,12 @@ export interface ActionSummary {
   diff?: string;
   /** What the tool looked at when it described the action (a content hash); handed back to `run`. */
   fingerprint?: string;
+  /**
+   * True when `diff` / `summary` do NOT show everything the action will do (a diff cut at its line bound, lines
+   * cut at 200 characters, a path whose content was deliberately not read before approval). The permission gate
+   * must ask a person (it may not auto-approve such an action), and the approval screen must say so.
+   */
+  previewIncomplete?: boolean;
 }
 
 export interface ToolOutput {

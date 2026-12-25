@@ -43,11 +43,13 @@ import {
   argsObject,
   isWellFormedText,
   displayPath,
+  type OkVerdict,
   optionalBool,
   plural,
   requiredString,
 } from './common.js';
-import { makeDiff } from './diff.js';
+import { editDiffPreview, makeDiff } from './diff.js';
+import { sha256 } from './fsutil.js';
 import {
   EOL_NAMES,
   countUnsafeChars,
@@ -59,11 +61,13 @@ import {
   hiddenCharsNote,
   introducedMarker,
   lineCount,
-  markerError,
+  markerNote,
   readExisting,
   resolveForWrite,
   runPlan,
+  shortPath,
   stripBom,
+  type Blind,
   type PlanResult,
 } from './writeCommon.js';
 
@@ -105,19 +109,23 @@ function scan(text: string, needle: string): { count: number; first: number[] } 
 function linesOf(text: string, offsets: readonly number[]): number[] {
   const out: number[] = [];
   let line = 1;
-  let at = 0;
+  let nl = text.indexOf('\n');
   for (const off of offsets) {
-    for (let i = text.indexOf('\n', at); i !== -1 && i < off; i = text.indexOf('\n', at)) {
+    // `nl` is the next line end not yet counted: one forward scan for all offsets
+    while (nl !== -1 && nl < off) {
       line++;
-      at = i + 1;
+      nl = text.indexOf('\n', nl + 1);
     }
     out.push(line);
   }
   return out;
 }
 
-const lineList = (lines: readonly number[]): string =>
-  lines.length === 1 ? `line ${lines[0]}` : `lines ${lines.join(', ')}`;
+/** "line 3" / "lines 1, 3": several matches on one line are one line number. */
+const lineList = (lines: readonly number[]): string => {
+  const distinct = [...new Set(lines)];
+  return distinct.length === 1 ? `line ${distinct[0]}` : `lines ${distinct.join(', ')}`;
+};
 
 function collapseWhitespace(s: string): string {
   return s.replace(/\s+/g, ' ').trim();
@@ -176,6 +184,15 @@ function notFound(work: string, oldS: string, newS: string): string {
 async function plan(args: EditFileArgs, ctx: ToolContext): Promise<PlanResult> {
   const target = await resolveForWrite(ctx, args.path);
   if (!target.ok) return { ok: false, error: target.error };
+  const r = await planResolved(args, ctx, target);
+  return r.ok ? r : { ...r, verdict: target.verdict };
+}
+
+async function planResolved(
+  args: EditFileArgs,
+  ctx: ToolContext,
+  target: { ok: true; verdict: OkVerdict },
+): Promise<PlanResult> {
   const existing = await readExisting(target.verdict.real);
   if (existing.kind === 'refused') return { ok: false, error: existing.error };
   if (existing.kind === 'absent') {
@@ -272,10 +289,16 @@ async function plan(args: EditFileArgs, ctx: ToolContext): Promise<PlanResult> {
   }
   pieces.push(work.slice(at));
   const afterWork = pieces.join('');
-  const marker = introducedMarker(work, afterWork);
-  if (marker !== undefined) return { ok: false, afterPreview: true, error: markerError(marker) };
-
   const afterBody = crlf ? afterWork.replaceAll('\n', '\r\n') : afterWork;
+  if (eolStats(afterBody).kind === 'mixed') {
+    return {
+      ok: false,
+      error:
+        `the edit would leave the file with mixed line endings: the file uses ${EOL_NAMES[stats.kind]} and new_string ` +
+        'uses another line ending (LF, CRLF or a lone CR). Use the line endings of the file in new_string.',
+    };
+  }
+  const marker = introducedMarker(work, afterWork);
   const after = Buffer.from((bom ? '\ufeff' : '') + afterBody, 'utf8');
   if (after.length > MAX_WRITE_BYTES) {
     return {
@@ -284,25 +307,47 @@ async function plan(args: EditFileArgs, ctx: ToolContext): Promise<PlanResult> {
     };
   }
 
-  const shown = displayPath(ctx.workspace.root, target.verdict.real);
   const notes: string[] = [];
   if (crlf)
     notes.push(
       `the file uses ${EOL_NAMES.crlf} line endings: they are kept (the diff is shown without them)`,
     );
   if (bom) notes.push('the UTF-8 BOM at the start of the file is kept');
+  if (marker !== undefined) notes.push(markerNote(marker));
   const hidden = hiddenCharsNote(countUnsafeChars(newS) * matches.length);
   if (hidden !== undefined) notes.push(hidden);
-  const lines = linesOf(work, matches.slice(0, MAX_LISTED_LINES));
-  const where = `${lineList(lines)}${matches.length > MAX_LISTED_LINES ? ', ...' : ''}`;
+  const lines = linesOf(work, matches);
+  const distinct = [...new Set(lines)];
+  const where = `${lineList(distinct.slice(0, MAX_LISTED_LINES))}${distinct.length > MAX_LISTED_LINES ? ', ...' : ''}`;
   return finishPlan('edit_file', ctx, target.verdict, existing, {
     after,
-    diff: makeDiff(work, afterWork, shown),
-    headline: `Edit ${shown}: replace ${plural(matches.length, 'occurrence')} (${where})`,
+    preview: editDiffPreview(
+      work,
+      matches,
+      oldS.length,
+      newS,
+      shortPath(displayPath(ctx.workspace.root, target.verdict.real)),
+    ),
+    headline: (p) => `Edit ${p}: replace ${plural(matches.length, 'occurrence')} (${where})`,
     notes,
     done: (p) =>
       `Edited ${p}: replaced ${plural(matches.length, 'occurrence')} at ${where}. The file now has ${plural(lineCount(afterWork), 'line')}.`,
   });
+}
+
+/** What the preview says about this call when the file cannot be looked at before approval (see writeCommon.ts). */
+function blindOf(args: EditFileArgs): Blind {
+  const hidden = hiddenCharsNote(countUnsafeChars(args.new_string));
+  return {
+    tool: 'edit_file',
+    key: sha256(
+      JSON.stringify([args.path, args.old_string, args.new_string, args.replace_all === true]),
+    ),
+    headline: (shown) =>
+      `Edit ${shown}: replace ${args.replace_all === true ? 'every occurrence' : 'one occurrence'} of the text below`,
+    diff: (shown) => makeDiff(args.old_string, args.new_string, shown),
+    notes: hidden !== undefined ? [hidden] : [],
+  };
 }
 
 export const editFileTool: Tool<EditFileArgs> = {
@@ -376,9 +421,17 @@ export const editFileTool: Tool<EditFileArgs> = {
     };
   },
   async describe(args: EditFileArgs, ctx: ToolContext): Promise<ActionSummary> {
-    return describePlan((c) => plan(args, c), ctx);
+    return describePlan(
+      (c) => plan(args, c),
+      ctx,
+      () => blindOf(args),
+    );
   },
   async run(args: EditFileArgs, ctx: ToolContext): Promise<ToolOutput> {
-    return runPlan((c) => plan(args, c), ctx);
+    return runPlan(
+      (c) => plan(args, c),
+      ctx,
+      () => blindOf(args),
+    );
   },
 };

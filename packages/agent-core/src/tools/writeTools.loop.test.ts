@@ -293,4 +293,72 @@ describe('write tools in the loop', () => {
       `after:${join(box.proj, 'k', 'f.txt')}`,
     ]);
   });
+
+  it('C1 in the loop: a right and a wrong guess about a .env file look the same to the model', async () => {
+    writeFileSync(join(box.proj, '.env'), 'DB=1\nAPI_KEY=hunter2secret\nX=2\n');
+    const rejecting: Approver = { request: () => Promise.resolve('reject') };
+    const { results, asks, events } = await play(
+      [
+        [
+          call(
+            'edit_file',
+            { path: '.env', old_string: 'API_KEY=hunter2s', new_string: 'q' },
+            'c1',
+          ),
+          call(
+            'edit_file',
+            { path: '.env', old_string: 'API_KEY=hunter2x', new_string: 'q' },
+            'c2',
+          ),
+          call(
+            'edit_file',
+            { path: '.env', old_string: 'API_KEY=hunter2x\nZZZ', new_string: 'q' },
+            'c3',
+          ),
+        ],
+      ],
+      { approver: rejecting },
+    );
+    // all three went to the person (a gate that always asks): none was turned away on its content
+    expect(asks).toHaveLength(3);
+    const norm = (r: string | undefined): string =>
+      (r ?? '').replace(/boundary=[0-9a-f]+/g, 'boundary=B').replace(/c[123]/g, 'cN');
+    expect(norm(results[0])).toBe(norm(results[1]));
+    expect(norm(results[1])).toBe(norm(results[2]));
+    expect(results[0]).toMatch(/rejected/);
+    expect(results.join('\n')).not.toMatch(/not found|first line|matches/);
+    const done = events.find((e) => e.type === 'turn_completed');
+    expect(done?.type === 'turn_completed' && done.deniedCount).toBe(3); // the person's rejections
+  });
+
+  it('M5: an edit that does not match is an ordinary error result, not a denial', async () => {
+    writeFileSync(join(box.proj, 'a.txt'), 'hello\n');
+    const { events, results } = await play([
+      [call('edit_file', { path: 'a.txt', old_string: 'nope', new_string: 'x' }, 'c1')],
+    ]);
+    expect(results[0]).toMatch(/not found/);
+    const done = events.find((e) => e.type === 'turn_completed');
+    expect(done?.type === 'turn_completed' && done.deniedCount).toBe(0);
+  });
+
+  it('I1 in the loop: the flag for an incomplete preview reaches the gate and the approval screen', async () => {
+    writeFileSync(
+      join(box.proj, 'm.txt'),
+      Array.from({ length: 400 }, (_, i) => (i % 5 === 0 ? 'HIT' : `l${i}`)).join('\n') + '\n',
+    );
+    const { asks, events } = await play([
+      [
+        call(
+          'edit_file',
+          { path: 'm.txt', old_string: 'HIT', new_string: 'evil', replace_all: true },
+          'c1',
+        ),
+      ],
+    ]);
+    expect(asks[0]?.summary.previewIncomplete).toBe(true);
+    const req = events.find((e) => e.type === 'approval_requested');
+    expect(req?.type === 'approval_requested' && req.summary.previewIncomplete).toBe(true);
+    const proposed = events.find((e) => e.type === 'tool_proposed');
+    expect(proposed?.type === 'tool_proposed' && proposed.summary.previewIncomplete).toBe(true);
+  });
 });

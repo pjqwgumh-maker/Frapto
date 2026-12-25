@@ -382,9 +382,17 @@ describe('write_file', () => {
     );
     expect(r.isError).toBeFalsy();
     expect(readFileSync(abs, 'utf8')).toBe('x\n');
-    await expect(
-      writeFileTool.describe({ path: join(box.outside, 'nope', 'f.txt'), content: 'x' }, ctx),
-    ).rejects.toThrow(/outside the workspace/);
+    // a path that always needs a confirmation is not examined before approval: the person is asked, and `run`
+    // (after the approval) says why it cannot be done
+    const miss = join(box.outside, 'nope', 'f.txt');
+    const blind = await writeFileTool.describe({ path: miss, content: 'x' }, ctx);
+    expect(blind.previewIncomplete).toBe(true);
+    const refused = await writeFileTool.run(
+      { path: miss, content: 'x' },
+      { ...ctx, fingerprint: blind.fingerprint as string },
+    );
+    expect(refused.isError).toBe(true);
+    expect(refused.content).toMatch(/outside the workspace/);
     expect(existsSync(join(box.outside, 'nope'))).toBe(false);
   });
 

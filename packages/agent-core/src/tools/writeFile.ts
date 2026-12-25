@@ -22,8 +22,16 @@ import {
   type ToolContext,
   type ToolOutput,
 } from '../types.js';
-import { argsObject, isWellFormedText, displayPath, plural, requiredString } from './common.js';
-import { makeDiff } from './diff.js';
+import {
+  argsObject,
+  isWellFormedText,
+  displayPath,
+  type OkVerdict,
+  plural,
+  requiredString,
+} from './common.js';
+import { diffPreview, makeDiff } from './diff.js';
+import { sha256 } from './fsutil.js';
 import {
   EOL_NAMES,
   countUnsafeChars,
@@ -38,7 +46,9 @@ import {
   readExisting,
   resolveForWrite,
   runPlan,
+  shortPath,
   stripBom,
+  type Blind,
   type PlanResult,
 } from './writeCommon.js';
 
@@ -66,7 +76,16 @@ function checkContent(content: string): void {
 async function plan(args: WriteFileArgs, ctx: ToolContext): Promise<PlanResult> {
   const target = await resolveForWrite(ctx, args.path);
   if (!target.ok) return { ok: false, error: target.error };
-  const existing = await readExisting(target.verdict.real);
+  const r = await planResolved(args, ctx, target.verdict);
+  return r.ok ? r : { ...r, verdict: target.verdict };
+}
+
+async function planResolved(
+  args: WriteFileArgs,
+  ctx: ToolContext,
+  verdict: OkVerdict,
+): Promise<PlanResult> {
+  const existing = await readExisting(verdict.real);
   if (existing.kind === 'refused') return { ok: false, error: existing.error };
 
   const after = Buffer.from(args.content, 'utf8');
@@ -103,24 +122,23 @@ async function plan(args: WriteFileArgs, ctx: ToolContext): Promise<PlanResult> 
     eolStats(before.body).kind === 'crlf' &&
     eolStats(afterText.body).kind === 'crlf';
   const flat = (s: string): string => (bothCrlf ? s.replaceAll('\r\n', '\n') : s);
-  const diff =
-    existing.kind === 'file' && existing.bytes.equals(after)
-      ? ''
-      : makeDiff(flat(before.body), flat(afterText.body), displayOf(ctx, target.verdict.real));
+  const shown = displayOf(ctx, verdict.real);
+  const noop = existing.kind === 'file' && existing.bytes.equals(after);
+  const preview = noop
+    ? diffPreview('', '', shown)
+    : diffPreview(flat(before.body), flat(afterText.body), shown);
 
   const bytes = after.length;
   const lines = lineCount(args.content);
-  const shown = displayOf(ctx, target.verdict.real);
-  const noop = existing.kind === 'file' && existing.bytes.equals(after);
-  const headline = noop
-    ? `No change to ${shown}: the file already has exactly this content`
-    : existing.kind === 'absent'
-      ? `Create new file ${shown} (${plural(bytes, 'byte')}, ${plural(lines, 'line')})`
-      : `Overwrite ${shown} (${plural(lineCount(before.body), 'line')} → ${plural(lines, 'line')}, ${plural(bytes, 'byte')})`;
-  return finishPlan('write_file', ctx, target.verdict, existing, {
+  return finishPlan('write_file', ctx, verdict, existing, {
     after,
-    diff,
-    headline,
+    preview,
+    headline: (p) =>
+      noop
+        ? `No change to ${p}: the file already has exactly this content`
+        : existing.kind === 'absent'
+          ? `Create new file ${p} (${plural(bytes, 'byte')}, ${plural(lines, 'line')})`
+          : `Overwrite ${p} (${plural(lineCount(before.body), 'line')} → ${plural(lines, 'line')}, ${plural(bytes, 'byte')})`,
     notes,
     done: (p, created) =>
       `${existing.kind === 'absent' ? 'Created' : 'Overwrote'} ${p} (${plural(bytes, 'byte')}, ${plural(lines, 'line')}).` +
@@ -130,8 +148,22 @@ async function plan(args: WriteFileArgs, ctx: ToolContext): Promise<PlanResult> 
   });
 }
 
+/** What the preview says about this call when the file cannot be looked at before approval (see writeCommon.ts). */
+function blindOf(args: WriteFileArgs): Blind {
+  const bytes = Buffer.byteLength(args.content, 'utf8');
+  const hidden = hiddenCharsNote(countUnsafeChars(args.content));
+  return {
+    tool: 'write_file',
+    key: sha256(JSON.stringify([args.path, args.content])),
+    headline: (p) =>
+      `Write ${p} (${plural(bytes, 'byte')}, ${plural(lineCount(args.content), 'line')}), replacing or creating it`,
+    diff: (p) => makeDiff('', args.content, p),
+    notes: hidden !== undefined ? [hidden] : [],
+  };
+}
+
 function displayOf(ctx: ToolContext, real: string): string {
-  return displayPath(ctx.workspace.root, real);
+  return shortPath(displayPath(ctx.workspace.root, real));
 }
 
 export const writeFileTool: Tool<WriteFileArgs> = {
@@ -174,9 +206,17 @@ export const writeFileTool: Tool<WriteFileArgs> = {
     return { path, content };
   },
   async describe(args: WriteFileArgs, ctx: ToolContext): Promise<ActionSummary> {
-    return describePlan((c) => plan(args, c), ctx);
+    return describePlan(
+      (c) => plan(args, c),
+      ctx,
+      () => blindOf(args),
+    );
   },
   async run(args: WriteFileArgs, ctx: ToolContext): Promise<ToolOutput> {
-    return runPlan((c) => plan(args, c), ctx);
+    return runPlan(
+      (c) => plan(args, c),
+      ctx,
+      () => blindOf(args),
+    );
   },
 };

@@ -12,6 +12,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
@@ -23,6 +24,9 @@ import {
   PathChangedError,
   atomicWrite,
   describeFsError,
+  identityOf,
+  isFraptoTempName,
+  sweepStaleTemps,
   isProbablyBinary,
   openRegularRead,
   sha256,
@@ -369,4 +373,135 @@ describe('openRegularRead', () => {
       );
     },
   );
+});
+
+describe('atomicWrite: the target must still be what the caller saw', () => {
+  const ident = (p: string) => identityOf(lstatSync(p, { bigint: true }));
+
+  it('replaces a file that is unchanged', async () => {
+    const p = join(dir, 'f.txt');
+    writeFileSync(p, 'old');
+    await atomicWrite(p, 'new', undefined, { expect: ident(p) });
+    expect(readFileSync(p, 'utf8')).toBe('new');
+    expect(readdirSync(dir)).toEqual(['f.txt']);
+  });
+
+  it('refuses when the file was rewritten after it was looked at, and leaves the other writer data', async () => {
+    const p = join(dir, 'f.txt');
+    writeFileSync(p, 'old');
+    const seen = ident(p);
+    await expect(
+      atomicWrite(p, 'new', undefined, {
+        expect: seen,
+        beforeCommit: () => {
+          writeFileSync(p, 'THEIRS!'); // same size class, same inode, a new mtime
+        },
+      }),
+    ).rejects.toBeInstanceOf(PathChangedError);
+    expect(readFileSync(p, 'utf8')).toBe('THEIRS!');
+    expect(readdirSync(dir)).toEqual(['f.txt']);
+  });
+
+  it('refuses when the file was replaced by another inode', async () => {
+    const p = join(dir, 'f.txt');
+    writeFileSync(p, 'old');
+    const seen = ident(p);
+    await expect(
+      atomicWrite(p, 'new', undefined, {
+        expect: seen,
+        beforeCommit: () => {
+          rmSync(p);
+          writeFileSync(p, 'old'); // the same bytes in a new file
+        },
+      }),
+    ).rejects.toBeInstanceOf(PathChangedError);
+    expect(readFileSync(p, 'utf8')).toBe('old');
+  });
+
+  it('refuses when the file vanished', async () => {
+    const p = join(dir, 'f.txt');
+    writeFileSync(p, 'old');
+    await expect(
+      atomicWrite(p, 'new', undefined, { expect: ident(p), beforeCommit: () => rmSync(p) }),
+    ).rejects.toBeInstanceOf(PathChangedError);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('creates a file that is absent, and refuses when somebody created it first (EEXIST, not a replace)', async () => {
+    const p = join(dir, 'c.txt');
+    await atomicWrite(p, 'mine', undefined, { expect: 'absent' });
+    expect(readFileSync(p, 'utf8')).toBe('mine');
+    expect(readdirSync(dir)).toEqual(['c.txt']);
+    const q = join(dir, 'd.txt');
+    await expect(
+      atomicWrite(q, 'mine', undefined, {
+        expect: 'absent',
+        beforeCommit: () => writeFileSync(q, 'THEIRS'),
+      }),
+    ).rejects.toThrow(/created by someone else/);
+    expect(readFileSync(q, 'utf8')).toBe('THEIRS');
+    expect(readdirSync(dir).sort()).toEqual(['c.txt', 'd.txt']);
+  });
+
+  it.skipIf(isWin)(
+    'a created file gets the mode of a new file, an explicit mode is kept' + POSIX_ONLY,
+    async () => {
+      const p = join(dir, 'm.txt');
+      await atomicWrite(p, 'x', 0o600, { expect: 'absent' });
+      expect(mode(p)).toBe(0o600);
+    },
+  );
+
+  it('without an expectation it replaces whatever is there, as before', async () => {
+    const p = join(dir, 'f.txt');
+    writeFileSync(p, 'old');
+    await atomicWrite(p, 'new', undefined, { beforeCommit: () => writeFileSync(p, 'THEIRS') });
+    expect(readFileSync(p, 'utf8')).toBe('new');
+  });
+});
+
+describe('unfinished temp files', () => {
+  it('knows its own names and nobody else', () => {
+    expect(isFraptoTempName('.frapto-0123456789abcdef.tmp')).toBe(true);
+    for (const n of [
+      '.frapto-0123456789abcde.tmp',
+      '.frapto-0123456789abcdeg.tmp',
+      '.frapto-0123456789ABCDEF.tmp',
+      'frapto-0123456789abcdef.tmp',
+      '.frapto-0123456789abcdef.tmp.bak',
+      'x.frapto-0123456789abcdef.tmp',
+    ]) {
+      expect(isFraptoTempName(n)).toBe(false);
+    }
+  });
+
+  it('sweeps old ones of a directory, not fresh ones, not other files, not directories or links', async () => {
+    const old = new Date(Date.now() - 3 * 3600_000);
+    const mk = (n: string) => {
+      const p = join(dir, n);
+      writeFileSync(p, 'x');
+      utimesSync(p, old, old);
+      return p;
+    };
+    const stale = mk('.frapto-aaaaaaaaaaaaaaaa.tmp');
+    const other = mk('.frapto-bbbbbbbbbbbbbbbb.txt');
+    writeFileSync(join(dir, '.frapto-cccccccccccccccc.tmp'), 'fresh');
+    mkdirSync(join(dir, '.frapto-dddddddddddddddd.tmp'));
+    if (!isWin) symlinkSync(other, join(dir, '.frapto-eeeeeeeeeeeeeeee.tmp'));
+    const n = await sweepStaleTemps(dir);
+    expect(n).toBe(1);
+    expect(readdirSync(dir).sort()).toEqual(
+      [
+        '.frapto-bbbbbbbbbbbbbbbb.txt',
+        '.frapto-cccccccccccccccc.tmp',
+        '.frapto-dddddddddddddddd.tmp',
+        ...(isWin ? [] : ['.frapto-eeeeeeeeeeeeeeee.tmp']),
+      ].sort(),
+    );
+    expect(readdirSync(dir)).not.toContain(stale.split('/').pop());
+  });
+
+  it('never throws (a directory that is not there)', async () => {
+    await expect(sweepStaleTemps(join(dir, 'nope'))).resolves.toBe(0);
+  });
 });

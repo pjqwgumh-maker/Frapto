@@ -13,11 +13,17 @@
 //     openat2 / RESOLVE_NO_SYMLINKS), and the residual race is the window between `resolve` and the open.
 //   * Writes: the temp file is created next to the target, so a directory that was swapped in the meantime makes
 //     the final `rename` fail (the temp name is random and exists only in the original directory).
+//   * Writes with an expectation (`expect`): just before the commit the target is looked at again. A file that was
+//     there must still be the same one (device, inode, size, mtime and ctime to the nanosecond); a file that was
+//     absent is created with link(2), which fails with EEXIST instead of replacing what somebody created since.
+//     What is left is the time between that last look and the rename itself (two system calls, microseconds on a
+//     quiet disk but not "never": a loaded machine can be descheduled right there). A writer that saves in that
+//     gap loses its data to the rename; there is no lock to take (editors, git and shells do not use one).
 
 import { constants as fsc } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
-import { lstat, open, readlink, realpath, rename, unlink } from 'node:fs/promises';
-import type { Stats } from 'node:fs';
+import { link, lstat, open, readdir, readlink, realpath, rename, unlink } from 'node:fs/promises';
+import type { BigIntStats, Stats } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { dirname, isAbsolute, join } from 'node:path';
 
@@ -55,6 +61,7 @@ const FS_MESSAGES: Record<string, string> = {
   EMFILE: 'too many open files',
   ENFILE: 'too many open files',
   EXDEV: 'the path crosses file systems',
+  EEXIST: 'the file already exists',
   EIO: 'input/output error',
 };
 
@@ -172,6 +179,69 @@ async function openRegularReadUnsafe(
   }
 }
 
+/** What a file looked like when it was read: enough to notice that it was written, replaced or touched since. */
+export interface FileIdentity {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}
+
+export function identityOf(st: BigIntStats): FileIdentity {
+  return {
+    dev: st.dev,
+    ino: st.ino,
+    size: st.size,
+    mtimeNs: st.mtimeNs,
+    ctimeNs: st.ctimeNs,
+  };
+}
+
+const sameIdentity = (a: FileIdentity, b: FileIdentity): boolean =>
+  a.dev === b.dev &&
+  a.ino === b.ino &&
+  a.size === b.size &&
+  a.mtimeNs === b.mtimeNs &&
+  a.ctimeNs === b.ctimeNs;
+
+const TEMP_NAME = /^\.frapto-[0-9a-f]{16}\.tmp$/;
+
+/** True for the name of a temp file `atomicWrite` makes (what a crash between its creation and the rename leaves). */
+export function isFraptoTempName(name: string): boolean {
+  return TEMP_NAME.test(name);
+}
+
+/** A temp file younger than this may belong to a write in progress. */
+const STALE_TEMP_MS = 60 * 60 * 1000;
+
+/**
+ * Remove the unfinished temp files `atomicWrite` left in `dir` (a crash or a power loss between the creation of
+ * the temp file and its rename): regular files with exactly our name pattern that were last written more than
+ * an hour ago. Never throws; returns how many were removed.
+ */
+export async function sweepStaleTemps(dir: string, olderThanMs = STALE_TEMP_MS): Promise<number> {
+  let names: string[];
+  try {
+    names = (await readdir(dir)).filter(isFraptoTempName);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of names) {
+    const p = join(dir, name);
+    try {
+      const st = await lstat(p);
+      if (!st.isFile() || Date.now() - st.mtimeMs < olderThanMs) continue;
+      await unlink(p);
+      removed++;
+    } catch {
+      /* gone, or not ours to remove */
+    }
+  }
+  return removed;
+}
+
 /**
  * Write `data` to `realPath` so that a reader sees the old file or the new one, never half: a 0600 temp file in
  * the same directory, fsync, rename. The mode of the result is `mode` when given, else the mode of the file it
@@ -189,7 +259,7 @@ export async function atomicWrite(
   realPath: string,
   data: Uint8Array | string,
   mode?: number,
-  opts: { umask?: number } = {},
+  opts: AtomicWriteOptions = {},
 ): Promise<void> {
   try {
     await atomicWriteUnsafe(realPath, data, mode, opts);
@@ -198,11 +268,26 @@ export async function atomicWrite(
   }
 }
 
+export interface AtomicWriteOptions {
+  umask?: number;
+  /**
+   * What the caller saw at the target: `'absent'` (create it, never replace what is there: EEXIST becomes a
+   * `PathChangedError`) or the identity of the file it read (refuse when the file is not that one any more).
+   * Without it the target is replaced whatever it is.
+   */
+  expect?: 'absent' | FileIdentity;
+  /** Called after the temp file is complete and before the commit. For tests: it is where a race is staged. */
+  beforeCommit?: () => void | Promise<void>;
+}
+
+const CREATED_BY_OTHER = 'the file was created by someone else while this write was being made';
+const CHANGED_BY_OTHER = 'the file was changed by someone else while this write was being made';
+
 async function atomicWriteUnsafe(
   realPath: string,
   data: Uint8Array | string,
   mode: number | undefined,
-  opts: { umask?: number },
+  opts: AtomicWriteOptions,
 ): Promise<void> {
   if (!isAbsolute(realPath)) throw new Error('atomicWrite needs an absolute path');
   if (realPath.includes('\0')) throw new Error('path contains a NUL byte');
@@ -218,6 +303,11 @@ async function atomicWriteUnsafe(
     existingMode = st.mode & 0o777;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+  if (opts.expect === 'absent' && existingMode !== undefined)
+    throw new PathChangedError(CREATED_BY_OTHER);
+  if (opts.expect !== undefined && opts.expect !== 'absent' && existingMode === undefined) {
+    throw new PathChangedError(CHANGED_BY_OTHER);
   }
   const umask = opts.umask ?? (process.platform === 'win32' ? 0o022 : process.umask());
   const finalMode = (mode ?? existingMode ?? 0o666 & ~umask) & 0o777;
@@ -247,7 +337,8 @@ async function atomicWriteUnsafe(
     await handle.sync();
     await handle.close();
     handle = undefined;
-    await rename(tmp, realPath);
+    await opts.beforeCommit?.();
+    await commit(tmp, realPath, opts.expect);
   } catch (e) {
     if (handle !== undefined) await handle.close().catch(() => undefined);
     await unlink(tmpActual).catch(() => undefined);
@@ -255,6 +346,51 @@ async function atomicWriteUnsafe(
     throw e;
   }
   await syncDir(dir);
+}
+
+/** Put the finished temp file in place of (or at) the target, as far as `expect` allows. */
+async function commit(
+  tmp: string,
+  realPath: string,
+  expect: 'absent' | FileIdentity | undefined,
+): Promise<void> {
+  if (expect === 'absent') {
+    try {
+      await link(tmp, realPath); // EEXIST when somebody created the name since: nothing is replaced
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') throw new PathChangedError(CREATED_BY_OTHER);
+      // a file system without hard links (FAT, some network shares): look, then rename; the gap is a little wider
+      if (code !== 'EPERM' && code !== 'ENOSYS' && code !== 'EOPNOTSUPP' && code !== 'ENOTSUP')
+        throw e;
+      try {
+        await lstat(realPath);
+        throw new PathChangedError(CREATED_BY_OTHER);
+      } catch (e2) {
+        if (e2 instanceof PathChangedError) throw e2;
+        if ((e2 as NodeJS.ErrnoException).code !== 'ENOENT') throw e2;
+      }
+      await rename(tmp, realPath);
+      return;
+    }
+    // the target name has the data now: the temp name goes away (a failure here only leaves a stale temp name)
+    await unlink(tmp).catch(() => undefined);
+    return;
+  }
+  if (expect !== undefined) {
+    let now: BigIntStats;
+    try {
+      now = await lstat(realPath, { bigint: true });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT')
+        throw new PathChangedError(CHANGED_BY_OTHER);
+      throw e;
+    }
+    if (!now.isFile() || !sameIdentity(identityOf(now), expect)) {
+      throw new PathChangedError(CHANGED_BY_OTHER);
+    }
+  }
+  await rename(tmp, realPath);
 }
 
 function sameDirectory(a: string, b: string): boolean {

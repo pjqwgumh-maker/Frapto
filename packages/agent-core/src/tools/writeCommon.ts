@@ -7,15 +7,29 @@
 //   `describe` builds a plan from the file system as it is NOW and returns its fingerprint with the preview. The
 //   loop shows the preview to a person (or the policy decides from it) and hands the fingerprint back to `run`.
 //   `run` builds the plan again from scratch and refuses unless the fingerprint is the same: the fingerprint is
-//   a hash of (the real path, the bytes the file has now, the bytes it will have), so a file that changed since
-//   the preview, a path that now leads somewhere else (a symlink swapped in) and a different edit all fail with
-//   "the file changed after the preview" and nothing is written. A `run` without a fingerprint refuses too (it
-//   fails closed: the loop always passes one). The plan is built a third time after the checkpoint hook returned
-//   (the journal behind /undo copies the file there, and a change made during the copy must not be overwritten
-//   unseen) and compared again.
-//   What remains: a change made between that last comparison and the rename (microseconds). The rename replaces
-//   the file, so a writer that still holds the old inode loses its data; there is no file lock to take (editors,
-//   git and the shell do not use one). This is stated, not hidden.
+//   a hash of (the tool, the real path, the bytes the file has now, the bytes it will have), so a file that
+//   changed since the preview, a path that now leads somewhere else (a symlink swapped in) and a different edit
+//   all fail with "the file changed after the preview" and nothing is written. A `run` without a fingerprint
+//   refuses too (it fails closed: the loop always passes one). The plan is built a third time after the
+//   checkpoint hook returned (the journal behind /undo copies the file there, and a change made during the copy
+//   must not be overwritten unseen) and compared again.
+//   Then the write itself re-checks the target at the last moment (atomicWrite with `expect`): the file must still
+//   be the very file the last plan read (device, inode, size, mtime and ctime in nanoseconds), and a file that did
+//   not exist is created with link(2), which fails instead of replacing a file somebody created since.
+//   What remains is the gap between that last look and the rename: two system calls, microseconds when the machine
+//   is idle, but a process can be descheduled right there for milliseconds. A writer that saves in that gap loses
+//   its data to the rename. There is no lock to take (editors, git and the shell do not use one). This is stated,
+//   not hidden.
+//
+// PATHS THAT ALWAYS NEED A CONFIRMATION (outside the workspace, .env, .git, hooks, CI files, shell start-up files,
+// files with credential-looking names): `describe` must not tell the model anything about what such a file holds,
+// because the model sees a `describe` failure ("old_string not found", "matches 3 places", "the file is binary")
+// without any person having been asked: that is a read of the file with no approval, one bit per call. So for
+// these paths every failure that depends on the file (or on whether it exists) turns into a BLIND preview: the
+// change as the arguments describe it, no file content, `previewIncomplete`, and a fingerprint made of the
+// arguments only. The person is asked as for any change of such a path; if they agree, `run` says what is wrong.
+// A blind approval never writes: the plan failed when it was made, and a plan that works by then differs from
+// what was approved (a file that changed in between).
 //
 // ORDER OF A WRITE
 //   plan -> compare -> beforeWrite(real) -> plan again, compare -> create missing parent directories (each is
@@ -29,7 +43,7 @@
 // out of the workspace).
 
 import { mkdir, lstat, rmdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { MAX_WRITE_BYTES } from '../limits.js';
 import {
   ToolArgError,
@@ -39,15 +53,20 @@ import {
   type ToolOutput,
 } from '../types.js';
 import { countUnsafeChars, displayPath, type OkVerdict, plural } from './common.js';
+import { type DiffPreview, makeDiff } from './diff.js';
 import {
+  type FileIdentity,
   FsError,
   NotRegularFileError,
   PathChangedError,
   atomicWrite,
   describeFsError,
+  identityOf,
   openRegularRead,
   sha256,
+  sweepStaleTemps,
 } from './fsutil.js';
+import { isSensitiveName } from './walk.js';
 
 /** Characters of a text in a preview's summary line for a path etc. stay small; see ActionSummary caps in loop.ts. */
 const MAX_NOTE_CHARS = 300;
@@ -86,12 +105,22 @@ export function introducedMarker(before: string, after: string): string | undefi
   return DISPLAY_MARKERS.find((m) => countMatches(after, m.re) > countMatches(before, m.re))?.label;
 }
 
+/** write_file over an existing file: the refusal, with what to do instead. */
 export function markerError(label: string): string {
   return (
-    `the new text contains "${label}", a placeholder the tools and the display layer show in place of content ` +
-    'they hid (a secret, a long line); writing it would replace the real content with the placeholder. ' +
-    'Keep the original text of that part (do not rewrite it from what was displayed), or edit only the lines ' +
-    'around it.'
+    `the new content contains "${label}", a placeholder the tools and the display layer show in place of content ` +
+    'they hid (a secret, a long line); replacing the file with it would put the placeholder where the real ' +
+    'content was. Do not rewrite the file from what was displayed: change only the lines you mean to change with ' +
+    'edit_file (it matches the real text and keeps everything else), or, if the file really must contain this ' +
+    'literal text, write it with edit_file as well.'
+  );
+}
+
+/** edit_file: the text is written literally (the match was made on the real text), but the person is told. */
+export function markerNote(label: string): string {
+  return (
+    `the new text contains "${label}", the placeholder the display layer shows in place of hidden content; ` +
+    'it is written literally, as given'
   );
 }
 
@@ -212,7 +241,14 @@ export function flagNotes(flags: readonly PathFlag[]): string[] {
 
 export type Existing =
   | { kind: 'absent' }
-  | { kind: 'file'; bytes: Buffer; mode: number; nlink: number; special: boolean }
+  | {
+      kind: 'file';
+      bytes: Buffer;
+      mode: number;
+      nlink: number;
+      special: boolean;
+      identity: FileIdentity;
+    }
   | { kind: 'refused'; error: string };
 
 /**
@@ -245,6 +281,7 @@ export async function readExisting(real: string): Promise<Existing> {
   }
   const { handle, stat } = opened;
   try {
+    const identity = identityOf(await handle.stat({ bigint: true }));
     if (stat.size > MAX_WRITE_BYTES) {
       return {
         kind: 'refused',
@@ -294,6 +331,7 @@ export async function readExisting(real: string): Promise<Existing> {
       mode: stat.mode & 0o777,
       nlink: Number(stat.nlink),
       special: (stat.mode & 0o7000) !== 0,
+      identity,
     };
   } catch (e) {
     return { kind: 'refused', error: `the file cannot be read: ${describeFsError(e)}` };
@@ -338,6 +376,10 @@ export interface Plan {
   headline: string;
   notes: string[];
   fingerprint: string;
+  /** The diff (or the notes) do not show everything the write does. */
+  incomplete: boolean;
+  /** The name that was asked for and the real path: both go to the permission gate (flags follow either). */
+  paths: string[];
   missingDirs: string[];
   /** Done in `run` for a no-op: the file already is what it should be. */
   noop: boolean;
@@ -348,9 +390,12 @@ export interface Plan {
 /**
  * `afterPreview`: the failure is about the CONTENT the plan depends on (no match, the file is gone ...). When a
  * preview exists, `run` says the file changed since then instead of the bare cause.
+ * `verdict`: the path resolved; set on every failure that comes after it (what `describe` needs to decide whether
+ * the failure may be shown before approval).
  */
 export type PlanResult =
-  { ok: true; plan: Plan } | { ok: false; error: string; afterPreview?: boolean };
+  | { ok: true; plan: Plan }
+  | { ok: false; error: string; afterPreview?: boolean; verdict?: OkVerdict };
 
 export type Planner = (ctx: ToolContext) => Promise<PlanResult>;
 
@@ -365,6 +410,21 @@ export function fingerprintOf(
   );
 }
 
+/** The path as the summaries show it: long paths keep their beginning and their end. */
+export function shortPath(p: string): string {
+  return p.length <= 240 ? p : `${p.slice(0, 100)}…${p.slice(-130)}`;
+}
+
+/** True for a path that always needs a confirmation: nothing about its content may be told before approval. */
+export function needsConfirmation(v: OkVerdict): boolean {
+  return (
+    !v.inside ||
+    v.flags.length > 0 ||
+    isSensitiveName(basename(v.real)) ||
+    isSensitiveName(basename(v.abs))
+  );
+}
+
 /** Everything the plans of both tools do after the new bytes are known. */
 export async function finishPlan(
   tool: string,
@@ -373,29 +433,50 @@ export async function finishPlan(
   existing: Extract<Existing, { kind: 'absent' | 'file' }>,
   parts: {
     after: Buffer;
-    diff: string;
-    headline: string;
+    preview: DiffPreview;
+    headline: (shown: string) => string;
+    /** Warnings that matter for the decision (after the flags of the path, before the other notes). */
+    warnings?: string[];
     notes: string[];
     done: (shown: string, created: string[], after: Buffer) => string;
   },
 ): Promise<PlanResult> {
   const real = verdict.real;
-  const shown = displayPath(ctx.workspace.root, real);
+  const shown = shortPath(displayPath(ctx.workspace.root, real));
   let missingDirs: string[] = [];
   if (existing.kind === 'absent') {
     const m = await missingParents(real);
-    if ('error' in m) return { ok: false, error: m.error };
+    if ('error' in m) return { ok: false, error: m.error, verdict };
     missingDirs = m.dirs;
     if (missingDirs.length > 0 && !verdict.inside) {
       return {
         ok: false,
+        verdict,
         error:
           'the directory does not exist and is outside the workspace; directories are only created inside the ' +
           'workspace. Create it first with an approved command, or write inside the workspace',
       };
     }
   }
-  const notes = [...parts.notes];
+  const warnings = [...(parts.warnings ?? [])];
+  const incomplete = !parts.preview.complete;
+  if (parts.preview.hiddenChanged > 0) {
+    warnings.unshift(
+      `preview incomplete: ${plural(parts.preview.hiddenChanged, 'changed line')} in ${plural(parts.preview.hiddenHunks, 'hunk')} are not shown in the diff`,
+    );
+  }
+  if (parts.preview.cutLines > 0) {
+    warnings.push(
+      `preview incomplete: ${plural(parts.preview.cutLines, 'changed line')} are longer than 200 characters; only the first 200 characters of each are shown`,
+    );
+  }
+  const notes = [...flagNotes(verdict.flags), ...warnings];
+  if (verdict.abs !== real) {
+    notes.push(
+      `the path given (${shortPath(displayPath(ctx.workspace.root, verdict.abs))}) leads here through a symbolic link`,
+    );
+  }
+  notes.push(...parts.notes);
   if (missingDirs.length > 0) {
     notes.push(
       `creates ${plural(missingDirs.length, 'directory', 'directories')}: ` +
@@ -412,7 +493,6 @@ export async function finishPlan(
       'this file has setuid, setgid or sticky permission bits; the write does not keep them',
     );
   }
-  notes.push(...flagNotes(verdict.flags));
   return {
     ok: true,
     plan: {
@@ -420,8 +500,8 @@ export async function finishPlan(
       shown,
       existing,
       after: parts.after,
-      diff: parts.diff,
-      headline: parts.headline,
+      diff: parts.preview.text,
+      headline: parts.headline(shown),
       notes,
       fingerprint: fingerprintOf(
         tool,
@@ -429,11 +509,18 @@ export async function finishPlan(
         existing.kind === 'file' ? existing.bytes : undefined,
         parts.after,
       ),
+      incomplete,
+      paths: pathsOf(verdict),
       missingDirs,
       noop: existing.kind === 'file' && existing.bytes.equals(parts.after),
       done: (created) => parts.done(shown, created, parts.after),
     },
   };
+}
+
+/** The name that was asked for and the real path (once if they are the same): flags follow either. */
+function pathsOf(v: OkVerdict): string[] {
+  return v.abs === v.real ? [v.real] : [v.abs, v.real];
 }
 
 export function hiddenCharsNote(n: number): string | undefined {
@@ -444,27 +531,106 @@ export function hiddenCharsNote(n: number): string | undefined {
 
 export { countUnsafeChars };
 
+/** The loop caps the summary at 2,000 characters; the notes are in order of importance and the last ones go first. */
+const SUMMARY_BUDGET = 1_900;
+
+function joinSummary(headline: string, notes: readonly string[]): string {
+  const lines = [headline.slice(0, 400)];
+  let used = lines[0]?.length ?? 0;
+  for (let i = 0; i < notes.length; i++) {
+    const line = `Note: ${(notes[i] as string).slice(0, MAX_NOTE_CHARS)}`;
+    const left = notes.length - i - 1;
+    // keep room for the "more notes" line when this is not the last one
+    if (used + 1 + line.length > SUMMARY_BUDGET - (left > 0 ? 40 : 0)) {
+      lines.push(`Note: ${plural(notes.length - i, 'more note')} not shown`);
+      break;
+    }
+    lines.push(line);
+    used += 1 + line.length;
+  }
+  return lines.join('\n');
+}
+
 /** The `describe` result of a plan. */
 export function summaryOf(plan: Plan): ActionSummary {
-  const lines = [plan.headline, ...plan.notes.map((n) => `Note: ${n.slice(0, MAX_NOTE_CHARS)}`)];
   return {
-    summary: lines.join('\n'),
-    paths: [plan.real],
+    summary: joinSummary(plan.headline, plan.notes),
+    paths: plan.paths,
     ...(plan.diff !== '' ? { diff: plan.diff } : {}),
     fingerprint: plan.fingerprint,
+    ...(plan.incomplete ? { previewIncomplete: true } : {}),
   };
 }
 
-/** `describe`: the preview, or a ToolArgError (the loop reports it to the model without asking anyone). */
-export async function describePlan(planner: Planner, ctx: ToolContext): Promise<ActionSummary> {
+/**
+ * What a tool says about its arguments for a path that always needs a confirmation, when the plan failed: the
+ * change as the arguments describe it, nothing about the file.
+ */
+export interface Blind {
+  tool: string;
+  /** A digest of the arguments: the blind fingerprint is made from it, the tool and the real path. */
+  key: string;
+  headline: (shown: string) => string;
+  /** The diff of the arguments alone (old_string to new_string, or the new content). */
+  diff: (shown: string) => string;
+  notes: string[];
+}
+
+function blindFingerprint(b: Blind, real: string): string {
+  return sha256(`frapto-blind-v1\0${b.tool}\0${real}\0${b.key}`);
+}
+
+function blindSummary(b: Blind, v: OkVerdict, ctx: ToolContext): ActionSummary {
+  const shown = shortPath(displayPath(ctx.workspace.root, v.real));
+  const notes = [
+    ...flagNotes(v.flags),
+    'preview incomplete: the file was not checked before approval (this location always needs a confirmation and what it holds is not read until you agree); the diff below is the change as requested, and nothing is written unless the file turns out to be as it expects',
+    ...(v.abs !== v.real
+      ? [
+          `the path given (${shortPath(displayPath(ctx.workspace.root, v.abs))}) leads here through a symbolic link`,
+        ]
+      : []),
+    ...b.notes,
+  ];
+  const diff = b.diff(shown);
+  return {
+    summary: joinSummary(b.headline(shown), notes),
+    paths: pathsOf(v),
+    ...(diff !== '' ? { diff } : {}),
+    fingerprint: blindFingerprint(b, v.real),
+    previewIncomplete: true,
+  };
+}
+
+/** The diff of the arguments alone, for a blind preview. */
+export function blindDiff(before: string, after: string, path: string): string {
+  return makeDiff(before, after, path);
+}
+
+/**
+ * `describe`: the preview, or a ToolArgError (the loop reports it to the model without asking anyone) - except for
+ * a path that always needs a confirmation, where a plan that fails gives a blind preview instead (see the top).
+ */
+export async function describePlan(
+  planner: Planner,
+  ctx: ToolContext,
+  blind: () => Blind,
+): Promise<ActionSummary> {
   const r = await planner(ctx);
-  if (!r.ok) throw new ToolArgError(r.error);
-  return summaryOf(r.plan);
+  if (r.ok) return summaryOf(r.plan);
+  if (r.verdict !== undefined && needsConfirmation(r.verdict)) {
+    return blindSummary(blind(), r.verdict, ctx);
+  }
+  throw new ToolArgError(r.error);
 }
 
 const STALE =
   'The file changed after the preview was made (or the path now leads somewhere else), so nothing was written. ' +
   'Call read_file again and repeat the change.';
+
+const NO_PREVIEW =
+  'No preview was made for this call, so nothing was written (write tools only run after their preview was ' +
+  'shown and approved).';
 
 function reason(e: unknown): string {
   const m = e instanceof Error ? e.message : '';
@@ -481,13 +647,37 @@ function fail(content: string): ToolOutput {
   return { content, isError: true };
 }
 
+/** Directories whose old temp files were looked for in this process (once each: a write is not a directory scan). */
+const swept = new Set<string>();
+function sweepOnce(dir: string): Promise<number> {
+  if (swept.has(dir)) return Promise.resolve(0);
+  if (swept.size > 500) swept.clear();
+  swept.add(dir);
+  return sweepStaleTemps(dir);
+}
+
 /** `run`: carry out the plan the preview was made from, or refuse. */
-export async function runPlan(planner: Planner, ctx: ToolContext): Promise<ToolOutput> {
+export async function runPlan(
+  planner: Planner,
+  ctx: ToolContext,
+  blind: () => Blind,
+): Promise<ToolOutput> {
   const aborted = fail('The write was aborted before anything was written.');
   if (ctx.signal.aborted) return aborted;
 
   const first = await planner(ctx);
+  if (ctx.signal.aborted) return aborted;
   if (!first.ok) {
+    const v = first.verdict;
+    if (v !== undefined && needsConfirmation(v)) {
+      // what the file is like is told only after a person agreed to the access (the fingerprint says they did)
+      if (ctx.fingerprint === undefined) return fail(NO_PREVIEW);
+      return fail(
+        ctx.fingerprint === blindFingerprint(blind(), v.real)
+          ? first.error
+          : `${STALE} (Now: ${first.error})`,
+      );
+    }
     return fail(
       first.afterPreview === true && ctx.fingerprint !== undefined
         ? `${STALE} (Now: ${first.error})`
@@ -495,15 +685,11 @@ export async function runPlan(planner: Planner, ctx: ToolContext): Promise<ToolO
     );
   }
   const plan = first.plan;
-  if (ctx.fingerprint === undefined) {
-    return fail(
-      'No preview was made for this call, so nothing was written (write tools only run after their preview was ' +
-        'shown and approved).',
-    );
-  }
+  if (ctx.fingerprint === undefined) return fail(NO_PREVIEW);
   if (plan.fingerprint !== ctx.fingerprint) return fail(STALE);
   if (plan.noop)
     return { content: `${plan.shown}: unchanged, the file already has exactly this content.` };
+  if (ctx.signal.aborted) return aborted;
 
   try {
     await ctx.checkpoint.beforeWrite(plan.real);
@@ -520,6 +706,7 @@ export async function runPlan(planner: Planner, ctx: ToolContext): Promise<ToolO
   if (ctx.signal.aborted) return aborted;
 
   const created: string[] = [];
+  // deepest first: a directory can only be removed once the one below it is gone
   const rollback = async (): Promise<void> => {
     for (const d of created.reverse()) await rmdir(d).catch(() => undefined);
   };
@@ -542,7 +729,10 @@ export async function runPlan(planner: Planner, ctx: ToolContext): Promise<ToolO
       await rollback();
       return aborted;
     }
-    await atomicWrite(plan.real, plan.after);
+    await sweepOnce(dirname(plan.real));
+    await atomicWrite(plan.real, plan.after, undefined, {
+      expect: again.plan.existing.kind === 'file' ? again.plan.existing.identity : 'absent',
+    });
   } catch (e) {
     await rollback();
     return fail(`Nothing was written: ${fsMessage(e)}`);

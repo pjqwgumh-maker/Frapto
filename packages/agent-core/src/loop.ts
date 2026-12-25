@@ -325,6 +325,7 @@ function shownSummary(t: TurnCtx, s: ActionSummary): Shown<ActionSummary> {
     ...(s.fingerprint !== undefined
       ? { fingerprint: one(s.fingerprint, EVENT_FINGERPRINT_CHARS) }
       : {}),
+    ...(s.previewIncomplete === true ? { previewIncomplete: true } : {}),
   };
   return { value, hazards, nonAscii };
 }
@@ -440,8 +441,14 @@ function proposeCall(
 }
 
 /** A call that is not run because of policy or bad input. */
-function refuseCall(t: TurnCtx, call: ToolCall, toolName: string, why: string): void {
-  t.denied++;
+function refuseCall(
+  t: TurnCtx,
+  call: ToolCall,
+  toolName: string,
+  why: string,
+  counts = true,
+): void {
+  if (counts) t.denied++;
   completeCall(t, call, toolName, shownText(t, why, 2_000), true);
 }
 
@@ -751,6 +758,9 @@ async function executeCall(t: TurnCtx, prepared: PreparedCall): Promise<'ok' | '
         e instanceof ToolArgError
           ? `Invalid arguments for ${tool.name}: ${e.message}`
           : `${tool.name} was not run: the action could not be checked.`,
+        // a problem the tool found while describing (no match, a missing file ...) is an ordinary failure of the
+        // call, not a decision of the policy or of the person: it is not a denial
+        !(e instanceof ToolArgError),
       );
       return 'ok';
     }

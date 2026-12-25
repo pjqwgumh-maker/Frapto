@@ -325,24 +325,25 @@ describe('edit_file', () => {
       }
     });
 
-    it('does not let new_string put a placeholder over real content', async () => {
+    it('writes new_string as given even when it holds a placeholder, and the preview says so (the match was made on the real text, so nothing hidden can be overwritten)', async () => {
       put('p.txt', 'password=hunter2-real-value\nother=1\n');
-      const r = await edit({
-        path: 'p.txt',
-        old_string: 'password=hunter2-real-value',
-        new_string: 'password=[redacted]',
-      });
-      expect(r.isError).toBe(true);
-      expect(r.content).toMatch(/placeholder/i);
-      expect(text('p.txt')).toBe('password=hunter2-real-value\nother=1\n');
-      // a file that already has some keeps its count
+      const out = await describeAndRun(
+        editFileTool,
+        {
+          path: 'p.txt',
+          old_string: 'password=hunter2-real-value',
+          new_string: 'password=[redacted]',
+        },
+        await ctxWith(),
+      );
+      expect(out.result.isError).toBeFalsy();
+      expect(out.summary.summary).toMatch(/placeholder/i);
+      expect(text('p.txt')).toBe('password=[redacted]\nother=1\n');
+      // text that mentions the placeholder (a test of the secret printer) is ordinary content
       put('q.txt', 'a [redacted] b\n');
       expect(
-        (await edit({ path: 'q.txt', old_string: 'a ', new_string: 'A ' })).isError,
-      ).toBeFalsy();
-      expect(
         (await edit({ path: 'q.txt', old_string: ' b', new_string: ' [redacted]' })).isError,
-      ).toBe(true);
+      ).toBeFalsy();
     });
 
     it('says when the edit looks already applied (a retry after an unknown outcome)', async () => {
