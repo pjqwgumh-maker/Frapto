@@ -23,6 +23,11 @@ export { grepTool, createGrepTool } from './tools/grep.js';
 export { writeFileTool } from './tools/writeFile.js';
 export { editFileTool } from './tools/editFile.js';
 export { makeDiff } from './tools/diff.js';
+export { runCommandTool, RUN_COMMAND_MAX_BYTES } from './tools/runCommand.js';
+export type { RunCommandArgs } from './tools/runCommand.js';
+export { buildChildEnv } from './shell/env.js';
+export { execShell, killActiveShellGroups, ShellSpawnError } from './shell/exec.js';
+export type { ExecOptions, ExecResult } from './shell/exec.js';
 export {
   FsError,
   NotRegularFileError,
