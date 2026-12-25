@@ -5,7 +5,7 @@
 ## 1. 状態の要約
 
 - ページ側（`apps/relay-desktop` の React）は、実 `frapto-relay` バイナリ（`fake` プロバイダー）に対して機械検証済み。Vitest、Playwright、axe、キーボードのみの主要フロー、全画面 × 12 組 × 3 幅のマトリクスを含む。
-- **Tauri シェル（`apps/relay-desktop/src-tauri`）は、この環境（WebKit / GTK なし）では一度もビルド・実行していない。UNVERIFIED。** 検証できたのは `relay-link`（素の Rust）の `cargo test` と、`x86_64-pc-windows-gnu` への `cargo check` のみ。実ビルドと実行は CI（`desktop.yml` の `tauri` ジョブ）と下の手動受け入れで確かめる。
+- **Tauri シェル（`apps/relay-desktop/src-tauri`）は、アプリとしてビルド（`tauri build`）も実行も一度もしていない。ランタイムは UNVERIFIED。** コンパイルは確かめた: `relay-link` の `cargo test`（41 + 実 Relay 1）、Linux x86_64 ホストでの `cargo check --locked`（WebKitGTK の dev パッケージを入れたあと。`cfg(unix)` のコードを含む。`pnpm check:shell`）、`x86_64-pc-windows-gnu` への `cargo check`。**windows-gnu のチェックは `cfg(unix)` のコードをコンパイルしない**（以前の記述は windows-gnu だけを頼りにして、Unix の `use` 重複 E0252 を見逃した。修正済み）。`x86_64-apple-darwin` は Apple SDK が無くこの環境ではチェックできず、`cfg(target_os = "macos")` のコードは未コンパイル。アプリとしての実ビルドと実行は CI（`desktop.yml` の `tauri` ジョブ。先頭で `pnpm check:shell` も走る）と下の手動受け入れで確かめる。
 - Go のコードに差分は無い（`git diff --stat 25ca666 HEAD -- relay/ spec/` が空。`25ca666` は Phase 2a-1 の最終コミット）。
 
 ### CI の結果の欄（Tauri）
@@ -48,18 +48,23 @@
 
 - 折り返したストリップでの Up / Down 矢印の移動（Task 6）。
 - プロバイダー 0 件のときの空状態のボタンが 2 つ並ぶ（Task 13 で整理済みのはずだが、`providers` の空状態を目視で再確認する）。
-- プロバイダー削除の 412 が汎用バナーで、競合ダイアログではない（Task 8）。
+- ~~プロバイダー削除の 412 が汎用バナーで、競合ダイアログではない（Task 8）。~~ 対応済み: 412 で一覧を読み直し、現在の版を取得して競合ダイアログ（`PreconditionConflict`）を出す。既に消えていれば「もうありません」と言う。`ProvidersScreen.test.tsx` の `delete outcomes` が確かめている。
 - 実 `auth_failed` のゲート入れ替えの E2E が無い（Task 10。手動モードのトークン拒否ゲートは画面として撮影・axe 済み）。
 - `aria-live` の二重アナウンス（Task 10）。
 - IME の実機検証、WebKit / WebView2 での検証、複数行文字列のハイライトが行ごと（Task 11）。
 - 原点の探り（origin probe）は、そのポートで何かが応答すれば「Relay answered」になる。Relay 以外のサービスでも同じ（`docs/relay-desktop.md` の注記）。
-- Providers の編集画面はローカル state。`#/providers` へ移動してもフォームから出ない。
+- ~~Providers の編集画面はローカル state。~~ 対応済み: フォームの下書きを接続ゲートより上のストア（`providerStore`）に置き、ラックでの移動と「Back」で未保存なら確認を出し、F5 / Quit のガード（`useUnsavedWork`）にも数える。別の Relay につなぎ直すと、Routes / 設定 / Providers の下書きを破棄する（同じ Relay でトークンだけ変えた場合は残す）。
+- イベントによる再取得: `health` と `logs` は、1 秒に 1 回まで（最後のイベントは待ったあとに必ず読む）。ほかのキーは 150 ms の合流のまま。それでも大量のリクエストがある Relay では、`GET /health/deep` と `GET /logs` が毎秒走る。Relay 側にまとめて通知する仕組みがあれば置き換えられる。
 - ダッシュボードは、キーが 1 つだけで休止中のプロバイダーを「Unreachable」と表示する。休止の終了予定（"in 1 minute"）が行に出ているので意味は伝わるが、見出しの語は「休止中」の方が正確。
 - ダッシュボードの「編集した設定が無効です」バナーに、設定エディタへのリンクが無い（初回セットアップ・読み取りエラーの表示にはある）。
 - Dialog の背景は inert ではない（Tab はダイアログ内に留まるが、スクリーンリーダーの仮想カーソルは背景に出られる）。
 - アプリ内の「再試行」は、Relay を kill したあとも「古い表示」のままで、`relay_missing` のゲートへは再読込するまで移らない。
 - 設定エディタ: CodeMirror は行を仮想化するので、ブラウザ標準の Ctrl+End / Ctrl+A は描画済みの行までしか効かない。このタスクで文書全体の選択・移動キー（Ctrl/Cmd+Home/End、Cmd+↑/↓、Ctrl/Cmd+A、Shift 付き）を `Editor.tsx` に実装した（`@codemirror/commands` は依存に無いため自前）。範囲選択の実機 IME 検証は未実施。
 - 初回セットアップで 422 `invalid_config` のとき、画面上部に区切り線だけが出る（`ReadErrorState` の上の余白）。軽微。
+
+- **リリースブロッカー（Phase 2 / v1.0 の配布まで）: 第三者ライセンス文の同梱。** いまの `NOTICE` と `check:notice` が扱うのはフォント（OFL）だけ。配布物に入る JS 依存（React、TanStack Query、dnd-kit、CodeMirror、i18next、react-router など、すべて MIT / Apache-2.0 系）と Rust 依存（Tauri 一式）のライセンス文・著作権表示は、まだバンドルに含まれない。署名つき配布の前に、バンドルの依存一覧からライセンス文を集めて同梱する仕組み（と、その検査）が要る。v0.x の署名なしプレビューでは範囲外。
+- `tauri.conf.json` の `identifier`（`dev.frapto.relay-desktop`）は仮。ドメインを確保するか、使わない形に決めてから変える（変えるとキーチェーンや保存先が別になる）。
+- `tauri dev` のページの origin は `http://127.0.0.1:5173`（`devUrl` を Vite の bind に合わせた）。Relay の `allowed_origins` にはこれを足す。
 
 ## 5. 既知の不安定なテスト（flake）
 

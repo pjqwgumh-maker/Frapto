@@ -66,14 +66,15 @@ Gap to raise with the relay (not changed in this phase): `relay/internal/server/
 
 ## Tauri shell
 
-> **UNVERIFIED: not built or run in the authoring environment.** The authoring
-> environment has no WebKit/GTK, so `src-tauri/` was written without being built
-> or run. CI (`desktop.yml`, job `tauri`, Linux / macOS / Windows) is the first
-> verification. What was checked here, and what was not, is listed at the end.
+> **UNVERIFIED at runtime: the shell was never built into an app (`tauri build`) or run in the
+> authoring environment.** It was written without WebKit/GTK; the compile checks listed at the end
+> were added later, once the WebKitGTK development packages were installed. CI (`desktop.yml`, job
+> `tauri`, Linux / macOS / Windows) is the first build of the whole app. What was checked here, and
+> what was not, is listed at the end.
 
 ### Layout
 
-- `src-tauri/relay-link/`: plain Rust, no Tauri. Discovery file parsing, loopback check, run-dir per OS, attach decision, ownership, quit plan, health probe. **Tested** with `cargo test -p relay-link` (28 unit tests + one test against the real `frapto-relay` binary when `FRAPTO_RELAY_BIN` is set).
+- `src-tauri/relay-link/`: plain Rust, no Tauri. Discovery file parsing, loopback check, run-dir per OS, attach decision, ownership, quit plan, health probe. **Tested** with `cargo test -p relay-link` (41 unit tests + one test against the real `frapto-relay` binary when `FRAPTO_RELAY_BIN` is set).
 - `src-tauri/src/lib.rs`: window, tray, sidecar process plumbing and command glue. The decisions (quit handshake `QuitFlow`, attach/spawn `connect_step`, env filter, discovery) are in `relay-link` and tested; the plumbing is not.
 - `src-tauri/build.rs` declares the page-callable commands; `capabilities/default.json` grants exactly those plus `core:event:allow-listen` / `allow-unlisten` (the page only listens for the quit request).
 - `scripts/prepare-sidecar.mjs` builds the relay into `src-tauri/binaries/frapto-relay-<host triple>[.exe]` (git-ignored).
@@ -107,13 +108,21 @@ Deviations from the spec text, forced by the relay as it is (Go is frozen in thi
 - Quit (tray "Quit", Cmd+Q, Dock Quit): Rust always asks. It emits `frapto://quit-requested`; the page answers `quit_ack(unsaved)`. Clean: Rust stops an owned relay and exits. Unsaved: Rust shows the window and stays, and the page asks ("Discard and quit" calls `relay_quit`; "Keep editing" does nothing). No answer within 3 s: Rust shows the window and stays, unless the page last reported clean (`report_unsaved`), in which case it quits. The reported state is reset on every page load and a failed report is retried by the page. It never quits silently over unsaved work. There is no `beforeunload`. Cmd+Q arrives as `ExitRequested{code:None}` and takes this path; the Dock icon shows the hidden window (`Reopen`); a left tray click shows it.
 - Reload keys (F5, Ctrl/Cmd+R, with or without Shift) are held back while drafts exist and confirmed in the page. A reload from a webview context menu or developer tools is not covered.
 - Stopping: only a relay this app started is stopped (SIGTERM, then kill after 10 s, on Unix; Windows kills the process at once and waits up to 3 s for it to be gone: NOT graceful, and it leaves a stale `relay.json` that the next start treats as stale. The Go relay has no shutdown request on its Admin API; a relay-side stop mechanism is a followup). An attached relay is never touched.
-- What counts as unsaved: a route draft or conflict (`useHeldRoute`) and settings text that differs from the saved file. A key value typed into the key form is deliberately not a draft.
+- What counts as unsaved: a route draft or conflict (`useHeldRoute`), settings text that differs from the saved file, and a provider form with edits (`providerDraftIsDirty`). All three drafts live in stores above the connection gate. A key value typed into the key form is deliberately not a draft. Pointing the app at a different relay (web mode) discards all three; a new token for the same relay keeps them.
+- A render error anywhere in the page shows a fixed "something went wrong" screen with a Reload button (`CrashScreen`: an error boundary plus the router's `errorElement`). It never prints the error text or stack.
 
 ### Verified here / not verified
 
-Verified: `cargo test -p relay-link` (incl. the real-relay test: path from `FRAPTO_HOME`, `relay.json` schema, health, pid ownership, SIGTERM shutdown); `cargo check --target x86_64-pc-windows-gnu` of the whole shell (type-checks `lib.rs`, the capability and command names via `tauri-build`, the generated context from `tauri.conf.json`; the `cfg(unix)` code is not compiled by it); the page side (Vitest).
+Verified (compiled or run here):
 
-Not verified: building or running on Linux (WebKitGTK) / macOS (WKWebView) / Windows (WebView2); the tray; hide-on-close; `RunEvent::ExitRequested` / `Reopen` behaviour (`code: None` is assumed to cover Cmd+Q and last-window-closed); the quit event round trip and its 3 s timeout; the narrowed `core:event` permissions (if the page cannot listen, the timeout keeps the app open: broaden to `core:default` then); the tray left click; the `cfg(unix)` stop path; sidecar spawn and `externalBin` bundling; `tauri build --no-bundle`; the icons are a generated placeholder.
+- `cargo test -p relay-link --locked` (41 unit tests plus the real-relay test: path from `FRAPTO_HOME`, `relay.json` schema, health, pid ownership, SIGTERM shutdown).
+- `cargo check --locked` of the whole shell on the Linux x86_64 host, i.e. `pnpm check:shell`. It compiles `lib.rs` including the `cfg(unix)` code, the capability and command names via `tauri-build`, and the context generated from `tauri.conf.json`. It needs the WebKitGTK development packages (`libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf` on Debian/Ubuntu) and a sidecar file in `src-tauri/binaries/` (`node scripts/prepare-sidecar.mjs`).
+- `cargo check --locked --target x86_64-pc-windows-gnu`. This target does not compile `cfg(unix)` code: an earlier version of this document relied on it alone, and a duplicate `use` on Unix (E0252) got through. The Linux check above is what covers it.
+- The page side (Vitest, Playwright against the real relay).
+
+Not compiled here: anything under `cfg(target_os = "macos")` (a `cargo check --target x86_64-apple-darwin` needs the Apple SDK for the C dependencies, which this environment does not have), and the `cfg(windows)` code beyond what the windows-gnu check type-checks (not MSVC).
+
+Not verified: building the app (`tauri build`) or running it on Linux (WebKitGTK) / macOS (WKWebView) / Windows (WebView2); the tray; hide-on-close; `RunEvent::ExitRequested` / `Reopen` behaviour (`code: None` is assumed to cover Cmd+Q and last-window-closed); the quit event round trip and its 3 s timeout; the narrowed `core:event` permissions (if the page cannot listen, the timeout keeps the app open: broaden to `core:default` then); the tray left click; the `cfg(unix)` stop path; sidecar spawn and `externalBin` bundling; `tauri build --no-bundle` (CI runs it; no result is recorded here yet); the icons are a generated placeholder.
 
 Known limits: on Unix `kill -TERM <pid>` could hit a reused pid in the tiny window after the child died unnoticed; there is no single-instance plugin (a second launch starts a second shell that attaches to the same relay).
 
