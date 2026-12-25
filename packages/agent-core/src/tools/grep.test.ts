@@ -9,6 +9,10 @@ import { createGrepTool, grepTool } from './grep.js';
 import { makeBox, makeCtx, type Box } from './testbox.js';
 
 const isWin = process.platform === 'win32';
+const asRoot = process.getuid?.() === 0;
+const POSIX_ONLY = ' (skipped on Windows: POSIX symlinks, links and FIFOs)';
+const NEEDS_NON_ROOT =
+  ' (skipped as root: root ignores permission bits; run under setpriv --reuid 65534)';
 
 describe('grep', () => {
   let box: Box;
@@ -185,11 +189,12 @@ describe('grep', () => {
     }
   });
 
-  it('a catastrophic pattern (a+)+$ against a long line times out within the deadline and leaves no worker', async () => {
+  it('a catastrophic pattern (a+)+$ against a long line uses up its file budget, is named, and leaves no worker', async () => {
     put('trap.txt', 'a'.repeat(60) + '!\n');
     put('other.txt', 'needle\n');
     const workers: Worker[] = [];
     const tool = createGrepTool({
+      fileBudgetMs: 600, // this file's own budget; the overall deadline below is longer
       createWorker: (src) => {
         const w = new Worker(src, { eval: true, env: {}, execArgv: [] });
         workers.push(w);
@@ -197,12 +202,13 @@ describe('grep', () => {
       },
     });
     const t0 = Date.now();
-    const r = await run({ pattern: '^(a+)+$' }, { limits: { grepDeadlineMs: 700 } }, tool);
+    const r = await run({ pattern: '^(a+)+$' }, { limits: { grepDeadlineMs: 5000 } }, tool);
     const took = Date.now() - t0;
-    expect(r.isError).toBe(true);
-    expect(r.content).toMatch(/regular expression took too long/);
+    // other.txt was searched (no match); trap.txt used up its budget and is named, with the advice
+    expect(r.isError).toBeFalsy();
+    expect(r.content).toMatch(/took longer than 0\.6 s on: trap\.txt/);
     expect(r.content).toMatch(/fixed_strings/);
-    expect(took).toBeGreaterThanOrEqual(600);
+    expect(took).toBeGreaterThanOrEqual(550);
     expect(took).toBeLessThan(3000);
     expect(workers).toHaveLength(1);
     expect(workers[0]?.threadId).toBe(-1); // exited: terminate() really interrupted the regular expression
@@ -221,18 +227,25 @@ describe('grep', () => {
       const t0 = Date.now();
       const r = await run({ pattern }, { limits: { grepDeadlineMs: 400 } });
       expect(Date.now() - t0, pattern).toBeLessThan(3000);
-      // either it finished quickly (V8 optimised it) or it was cut off with the explanation; never a hang
+      // either it finished quickly (V8 optimised it) or it was cut off with a marker; never a hang
       if (r.isError) expect(r.content, pattern).toMatch(/took too long/);
+      else if (/truncated/.test(r.content)) expect(r.content, pattern).toMatch(/time limit/);
     }
   });
 
-  it('partial matches found before the timeout are still returned with the error', async () => {
+  it('matches found before and after a too-slow file are returned; the file is named, not an error', async () => {
     put('a-first.txt', 'needle 1\n');
-    put('z-trap.txt', 'a'.repeat(60) + '!\n');
-    const r = await run({ pattern: 'needle|^(a+)+$' }, { limits: { grepDeadlineMs: 500 } });
-    expect(r.isError).toBe(true);
-    expect(r.content).toContain('a-first.txt:1:needle 1');
-    expect(r.content).toMatch(/took too long/);
+    put('m-trap.txt', 'a'.repeat(60) + '!\n');
+    put('z-last.txt', 'needle 2\n');
+    const tool = createGrepTool({ fileBudgetMs: 300 });
+    const r = await run(
+      { pattern: 'needle|^(a+)+$' },
+      { limits: { grepDeadlineMs: 10_000 } },
+      tool,
+    );
+    expect(r.isError).toBeFalsy();
+    expect(hits(r.content)).toEqual(['a-first.txt:1:needle 1', 'z-last.txt:1:needle 2']);
+    expect(r.content).toMatch(/took longer than 0\.3 s on: m-trap\.txt/);
   });
 
   it('an abort while the worker is inside a regex returns promptly and terminates the worker', async () => {
@@ -269,16 +282,30 @@ describe('grep', () => {
         });
       expect(await reply({ t: 'init', pattern: '(', flags: '' })).toMatchObject({ t: 'bad' });
       expect(await reply({ t: 'init', pattern: 'b+', flags: '' })).toEqual({ t: 'ready' });
-      const r = await reply({ t: 'scan', id: 7, text: 'abb\r\nxx\nb', max: 10, cut: 10 });
+      const r = await reply({
+        t: 'scan',
+        id: 7,
+        text: 'abb\r\nxx\nb',
+        max: 10,
+        cut: 10,
+        before: 4,
+      });
       expect(r).toEqual({
         t: 'result',
         id: 7,
         hits: [
-          [1, 'abb', 3],
-          [3, 'b', 1],
+          [1, 'abb', 3, 0],
+          [3, 'b', 1, 0],
         ],
       });
-      const capped = await reply({ t: 'scan', id: 8, text: 'b\nb\nb\n', max: 2, cut: 10 });
+      const capped = await reply({
+        t: 'scan',
+        id: 8,
+        text: 'b\nb\nb\n',
+        max: 2,
+        cut: 10,
+        before: 4,
+      });
       expect((capped.hits as unknown[]).length).toBe(2);
     } finally {
       await w.terminate();
@@ -339,21 +366,23 @@ describe('grep', () => {
     expect(dl.content).toMatch(/\[truncated: time limit reached/);
   });
 
-  it('never follows symbolic links (loops, escapes), never lists their files', async () => {
-    if (isWin) return;
-    put('real/a.txt', 'needle\n');
-    writeFileSync(join(box.outside, 'leak.txt'), 'needle OUTSIDE\n');
-    symlinkSync(box.outside, join(box.proj, 'out'));
-    symlinkSync(box.proj, join(box.proj, 'real', 'loop'));
-    symlinkSync(join(box.proj, 'real', 'a.txt'), join(box.proj, 'filelink.txt'));
-    const r = await run({ pattern: 'needle', fixed_strings: true });
-    expect(hits(r.content)).toEqual(['real/a.txt:1:needle']);
-    expect(r.content).not.toContain('OUTSIDE');
-    expect(r.content).toMatch(/3 symbolic links/);
-    const viaStart = await run({ pattern: 'needle', path: 'out' });
-    expect(viaStart.isError).toBe(true);
-    expect(viaStart.content).not.toContain('OUTSIDE');
-  });
+  it.skipIf(isWin)(
+    'never follows symbolic links (loops, escapes), never lists their files' + POSIX_ONLY + '',
+    async () => {
+      put('real/a.txt', 'needle\n');
+      writeFileSync(join(box.outside, 'leak.txt'), 'needle OUTSIDE\n');
+      symlinkSync(box.outside, join(box.proj, 'out'));
+      symlinkSync(box.proj, join(box.proj, 'real', 'loop'));
+      symlinkSync(join(box.proj, 'real', 'a.txt'), join(box.proj, 'filelink.txt'));
+      const r = await run({ pattern: 'needle', fixed_strings: true });
+      expect(hits(r.content)).toEqual(['real/a.txt:1:needle']);
+      expect(r.content).not.toContain('OUTSIDE');
+      expect(r.content).toMatch(/3 symbolic links/);
+      const viaStart = await run({ pattern: 'needle', path: 'out' });
+      expect(viaStart.isError).toBe(true);
+      expect(viaStart.content).not.toContain('OUTSIDE');
+    },
+  );
 
   it('never reads the relay run directory, even when the search path is its parent or the root', async () => {
     mkdirSync(join(box.fh, 'run'), { recursive: true });
@@ -378,20 +407,22 @@ describe('grep', () => {
     expect(file.content).not.toContain('TOPSECRET');
   });
 
-  it('skips a hard link to a protected file, and extra protected paths', async () => {
-    if (isWin) return;
-    mkdirSync(join(box.fh, 'run'), { recursive: true });
-    writeFileSync(join(box.fh, 'run', 'relay.json'), '{"token":"TOPSECRET-TOKEN"}');
-    linkSync(join(box.fh, 'run', 'relay.json'), join(box.proj, 'innocent.txt'));
-    put('mine.txt', 'TOPSECRET-MINE\n');
-    put('extra/secret.txt', 'TOPSECRET-EXTRA\n');
-    const r = await run(
-      { pattern: 'TOPSECRET' },
-      { workspace: { extraProtected: [join(box.proj, 'extra')] } },
-    );
-    expect(hits(r.content)).toEqual(['mine.txt:1:TOPSECRET-MINE']);
-    expect(r.content).toMatch(/protected/);
-  });
+  it.skipIf(isWin)(
+    'skips a hard link to a protected file, and extra protected paths' + POSIX_ONLY + '',
+    async () => {
+      mkdirSync(join(box.fh, 'run'), { recursive: true });
+      writeFileSync(join(box.fh, 'run', 'relay.json'), '{"token":"TOPSECRET-TOKEN"}');
+      linkSync(join(box.fh, 'run', 'relay.json'), join(box.proj, 'innocent.txt'));
+      put('mine.txt', 'TOPSECRET-MINE\n');
+      put('extra/secret.txt', 'TOPSECRET-EXTRA\n');
+      const r = await run(
+        { pattern: 'TOPSECRET' },
+        { workspace: { extraProtected: [join(box.proj, 'extra')] } },
+      );
+      expect(hits(r.content)).toEqual(['mine.txt:1:TOPSECRET-MINE']);
+      expect(r.content).toMatch(/protected/);
+    },
+  );
 
   it('does not read .env files or .git / node_modules by walking, but reads them when named', async () => {
     put('.env', 'API_KEY=needle-secret\n');
@@ -405,7 +436,7 @@ describe('grep', () => {
       '.env.example:1:API_KEY=needle-example',
       'src/app.ts:1:needle in app',
     ]);
-    expect(r.content).toMatch(/2 \.env files/);
+    expect(r.content).toMatch(/2 sensitive files/);
     expect(r.content).toMatch(/excluded/);
     // naming the file is the gate's business (the path carries the dotenv flag): a single-file search reads it
     const named = await run({ pattern: 'needle', path: '.env' });
@@ -418,34 +449,40 @@ describe('grep', () => {
     expect(hits(nm.content)).toEqual(['node_modules/p/index.js:1:needle in dep']);
   });
 
-  it('a FIFO, a socket and an unreadable-looking tree do not block or crash the walk', async () => {
-    if (isWin) return;
-    execFileSync('mkfifo', [join(box.proj, 'pipe')]);
-    put('a.txt', 'needle\n');
-    const t0 = Date.now();
-    const r = await run({ pattern: 'needle', fixed_strings: true });
-    expect(Date.now() - t0).toBeLessThan(2000);
-    expect(hits(r.content)).toEqual(['a.txt:1:needle']);
-    expect(r.content).toMatch(/1 special file/);
-  });
-
-  it('an unreadable file or directory is counted, not fatal', async () => {
-    if (isWin || process.getuid?.() === 0) return; // root ignores permission bits (the suite also runs unprivileged)
-    const { chmodSync } = await import('node:fs');
-    put('locked/x.txt', 'needle\n');
-    put('f.txt', 'needle\n');
-    const lf = put('lf.txt', 'needle\n');
-    chmodSync(lf, 0o000);
-    chmodSync(join(box.proj, 'locked'), 0o000);
-    try {
+  it.skipIf(isWin)(
+    'a FIFO, a socket and an unreadable-looking tree do not block or crash the walk' +
+      POSIX_ONLY +
+      '',
+    async () => {
+      execFileSync('mkfifo', [join(box.proj, 'pipe')]);
+      put('a.txt', 'needle\n');
+      const t0 = Date.now();
       const r = await run({ pattern: 'needle', fixed_strings: true });
-      expect(hits(r.content)).toEqual(['f.txt:1:needle']);
-      expect(r.content).toMatch(/unreadable/);
-      expect(r.content).not.toContain(box.proj);
-    } finally {
-      chmodSync(join(box.proj, 'locked'), 0o700);
-    }
-  });
+      expect(Date.now() - t0).toBeLessThan(2000);
+      expect(hits(r.content)).toEqual(['a.txt:1:needle']);
+      expect(r.content).toMatch(/1 special file/);
+    },
+  );
+
+  it.skipIf(isWin || asRoot)(
+    'an unreadable file or directory is counted, not fatal' + NEEDS_NON_ROOT + '',
+    async () => {
+      const { chmodSync } = await import('node:fs');
+      put('locked/x.txt', 'needle\n');
+      put('f.txt', 'needle\n');
+      const lf = put('lf.txt', 'needle\n');
+      chmodSync(lf, 0o000);
+      chmodSync(join(box.proj, 'locked'), 0o000);
+      try {
+        const r = await run({ pattern: 'needle', fixed_strings: true });
+        expect(hits(r.content)).toEqual(['f.txt:1:needle']);
+        expect(r.content).toMatch(/unreadable/);
+        expect(r.content).not.toContain(box.proj);
+      } finally {
+        chmodSync(join(box.proj, 'locked'), 0o700);
+      }
+    },
+  );
 
   it('searching one file by path works, a missing path and a bad glob give clear errors', async () => {
     put('one.txt', 'alpha\nneedle\n');
@@ -465,13 +502,15 @@ describe('grep', () => {
     expect(r.content).toMatch(/^No matches for "zzz" \(scanned 1 file\)\.$/);
   });
 
-  it('file names with control characters cannot forge result lines', async () => {
-    if (isWin) return;
-    put('evil\nfake.txt:1:forged', 'needle\n');
-    const r = await run({ pattern: 'needle', fixed_strings: true });
-    expect(hits(r.content)).toHaveLength(1);
-    expect(hits(r.content)[0]).toBe('evil\\x0afake.txt:1:forged:1:needle');
-  });
+  it.skipIf(isWin)(
+    'file names with control characters cannot forge result lines' + POSIX_ONLY + '',
+    async () => {
+      put('evil\nfake.txt:1:forged', 'needle\n');
+      const r = await run({ pattern: 'needle', fixed_strings: true });
+      expect(hits(r.content)).toHaveLength(1);
+      expect(hits(r.content)[0]).toBe('evil\\x0afake.txt:1:forged:1:needle');
+    },
+  );
 
   it('an already aborted signal returns at once', async () => {
     put('a.txt', 'needle\n');

@@ -29,6 +29,7 @@ import {
   cutText,
   describedPath,
   displayPath,
+  escapeText,
   optionalInt,
   plural,
   requiredString,
@@ -58,7 +59,7 @@ interface Row {
 }
 
 type Outcome =
-  | { kind: 'binary' }
+  | { kind: 'binary'; utf16: boolean }
   | { kind: 'aborted' }
   | { kind: 'too_far' }
   | {
@@ -66,7 +67,7 @@ type Outcome =
       rows: Row[];
       /** Last line number of the file, known only when the end of the file was reached. */
       totalLines: number | undefined;
-      stoppedBy: 'limit' | 'output' | 'eof';
+      stoppedBy: 'limit' | 'output' | 'scan' | 'eof';
       invalid: boolean;
     };
 
@@ -142,10 +143,11 @@ async function scanWindow(
       invalid = true;
     }
     const cut = cutText(text, o.maxLineChars);
+    // control characters are shown as escapes (a lone CR would become a newline in the loop and forge a line)
     const shown =
       cut.length < text.length || bytesCut
-        ? `${cut}… [line truncated: ${total} bytes in the line]`
-        : text;
+        ? `${escapeText(cut)}… [line truncated: ${total} bytes in the line]`
+        : escapeText(text);
     const cost = String(lineNo).length + shown.length + 2;
     if (rows.length > 0 && outChars + cost > o.budgetChars) return false;
     rows.push({ n: lineNo, text: shown });
@@ -165,14 +167,20 @@ async function scanWindow(
     n = await fill(handle, buf, pos);
     if (n === 0) break;
     const view = buf.subarray(0, n);
-    if (view.indexOf(0) !== -1) return { kind: 'binary' };
+    if (view.indexOf(0) !== -1) {
+      const utf16 =
+        pos === 0 &&
+        n >= 2 &&
+        ((view[0] === 0xff && view[1] === 0xfe) || (view[0] === 0xfe && view[1] === 0xff));
+      return { kind: 'binary', utf16 };
+    }
     i = 0;
     if (pos === 0 && n >= 3 && view[0] === BOM[0] && view[1] === BOM[1] && view[2] === BOM[2])
       i = 3;
     pos += n;
     if (pos > o.scanLimit) {
       if (rows.length === 0) return { kind: 'too_far' };
-      return { kind: 'ok', rows, totalLines: undefined, stoppedBy: 'output', invalid };
+      return { kind: 'ok', rows, totalLines: undefined, stoppedBy: 'scan', invalid };
     }
     while (i < n) {
       const nl = view.indexOf(10, i);
@@ -226,7 +234,10 @@ export const readFileTool: Tool<ReadFileArgs> = {
     'than 2000 characters are cut (the cut is marked with the line length), and one result never exceeds about ' +
     '30,000 characters. Large files are fine: only the requested window is read. A UTF-8 BOM is dropped and CRLF ' +
     'is shown as a plain line end; bytes that are not valid UTF-8 are shown as U+FFFD and flagged with ' +
-    '`(contains invalid UTF-8)`. Binary files (containing NUL bytes) are refused with their size. The path is ' +
+    '`(contains invalid UTF-8)`. Control characters other than TAB (a lone CR, ESC) and invisible or ' +
+    'bidirectional characters are shown as escapes such as `\\r`, `\\x1b`, `\\u202e`, so the text is not ' +
+    'byte-exact: never copy it into an edit that must match the file verbatim. Binary files (containing NUL ' +
+    'bytes) are refused with their size. The path is ' +
     'relative to the workspace root or absolute; protected files (secrets, SSH keys, Frapto configuration) and ' +
     'symbolic links that lead outside the workspace are refused. For a directory use list_dir, to find text in ' +
     'many files use grep.',
@@ -327,7 +338,9 @@ export const readFileTool: Tool<ReadFileArgs> = {
         return { content: ABORTED_TEXT, isError: true };
       case 'binary':
         return {
-          content: `binary file, ${stat.size} bytes: not shown (${displayPath(ctx.workspace.root, real)})`,
+          content:
+            `binary file, ${stat.size} bytes: not shown (${displayPath(ctx.workspace.root, real)})` +
+            (out.utf16 ? '; it looks like UTF-16 text: convert it to UTF-8 first' : ''),
           isError: true,
         };
       case 'too_far':
@@ -355,6 +368,8 @@ export const readFileTool: Tool<ReadFileArgs> = {
     if (reduced) lines.push(`[limit was reduced to ${READ_MAX_LINES}]`);
     if (out.stoppedBy === 'eof') {
       lines.push(`[end of file: ${plural(out.totalLines ?? last, 'line')}]`);
+    } else if (out.stoppedBy === 'scan') {
+      lines.push(`[lines ${first}-${last} shown; scan limit reached: use offset=${last + 1}]`);
     } else if (out.stoppedBy === 'output') {
       lines.push(
         `[lines ${first}-${last} shown; output size limit reached: use offset=${last + 1}]`,

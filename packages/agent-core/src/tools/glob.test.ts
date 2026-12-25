@@ -6,6 +6,7 @@ import { GlobError, compileGlob, expandBraces, globMatch, globTool } from './glo
 import { makeBox, makeCtx, type Box } from './testbox.js';
 
 const isWin = process.platform === 'win32';
+const POSIX_ONLY = ' (skipped on Windows: POSIX symlinks, links and FIFOs)';
 
 describe('glob syntax', () => {
   it('* does not cross a slash, ** does, ? is one character', () => {
@@ -218,30 +219,34 @@ describe('glob tool', () => {
     expect(git.content).not.toContain('.git/config');
   });
 
-  it('does not follow a symlinked directory (loops, escapes)', async () => {
-    if (isWin) return;
-    put('real/a.ts');
-    put('secret.ts');
-    mkdirSync(join(box.outside, 'd'), { recursive: true });
-    writeFileSync(join(box.outside, 'd', 'leak.ts'), 'x');
-    symlinkSync(box.outside, join(box.proj, 'out')); // escape
-    symlinkSync(box.proj, join(box.proj, 'real', 'loop')); // loop back to the root
-    symlinkSync(join(box.proj, 'real'), join(box.proj, 'alias')); // alias inside
-    const r = await run({ pattern: '**/*.ts' });
-    expect(r.isError).toBeFalsy();
-    const files = r.content.split('\n').filter((l) => !l.startsWith('['));
-    expect(files).toEqual(['real/a.ts', 'secret.ts']);
-    expect(r.content).toMatch(/3 symbolic links/);
-  });
+  it.skipIf(isWin)(
+    'does not follow a symlinked directory (loops, escapes)' + POSIX_ONLY + '',
+    async () => {
+      put('real/a.ts');
+      put('secret.ts');
+      mkdirSync(join(box.outside, 'd'), { recursive: true });
+      writeFileSync(join(box.outside, 'd', 'leak.ts'), 'x');
+      symlinkSync(box.outside, join(box.proj, 'out')); // escape
+      symlinkSync(box.proj, join(box.proj, 'real', 'loop')); // loop back to the root
+      symlinkSync(join(box.proj, 'real'), join(box.proj, 'alias')); // alias inside
+      const r = await run({ pattern: '**/*.ts' });
+      expect(r.isError).toBeFalsy();
+      const files = r.content.split('\n').filter((l) => !l.startsWith('['));
+      expect(files).toEqual(['real/a.ts', 'secret.ts']);
+      expect(r.content).toMatch(/3 symbolic links/);
+    },
+  );
 
-  it('a start path that is a symlink out of the workspace is refused', async () => {
-    if (isWin) return;
-    symlinkSync(box.outside, join(box.proj, 'out'));
-    writeFileSync(join(box.outside, 'leak.ts'), 'x');
-    const r = await run({ pattern: '**', path: 'out' });
-    expect(r.isError).toBe(true);
-    expect(r.content).not.toContain('leak.ts');
-  });
+  it.skipIf(isWin)(
+    'a start path that is a symlink out of the workspace is refused' + POSIX_ONLY + '',
+    async () => {
+      symlinkSync(box.outside, join(box.proj, 'out'));
+      writeFileSync(join(box.outside, 'leak.ts'), 'x');
+      const r = await run({ pattern: '**', path: 'out' });
+      expect(r.isError).toBe(true);
+      expect(r.content).not.toContain('leak.ts');
+    },
+  );
 
   it('is capped at 1000 results with an explicit marker, never building more', async () => {
     for (let i = 0; i < 1100; i++) put(`d/f${String(i).padStart(4, '0')}.txt`);
@@ -284,8 +289,7 @@ describe('glob tool', () => {
     expect(direct.content).toMatch(/protected/);
   });
 
-  it('skips a hard link to a protected file', async () => {
-    if (isWin) return;
+  it.skipIf(isWin)('skips a hard link to a protected file' + POSIX_ONLY + '', async () => {
     mkdirSync(join(box.fh, 'run'), { recursive: true });
     writeFileSync(join(box.fh, 'run', 'relay.json'), '{"token":"TOPSECRET"}');
     linkSync(join(box.fh, 'run', 'relay.json'), join(box.proj, 'innocent.txt'));
@@ -306,16 +310,18 @@ describe('glob tool', () => {
     expect(file.content).toMatch(/not a directory/);
   });
 
-  it('control characters in file names cannot forge result lines', async () => {
-    if (isWin) return;
-    put('evil\nfake/line.txt');
-    put('esc\x1b[2Jname.txt');
-    const r = await run({ pattern: '**' });
-    const lines = r.content.split('\n');
-    expect(lines.some((l) => l === 'fake/line.txt')).toBe(false);
-    expect(r.content).not.toContain('\x1b');
-    expect(r.content).toContain('evil\\x0afake/line.txt');
-  });
+  it.skipIf(isWin)(
+    'control characters in file names cannot forge result lines' + POSIX_ONLY + '',
+    async () => {
+      put('evil\nfake/line.txt');
+      put('esc\x1b[2Jname.txt');
+      const r = await run({ pattern: '**' });
+      const lines = r.content.split('\n');
+      expect(lines.some((l) => l === 'fake/line.txt')).toBe(false);
+      expect(r.content).not.toContain('\x1b');
+      expect(r.content).toContain('evil\\x0afake/line.txt');
+    },
+  );
 
   it('stops at the deadline with a marker instead of hanging', async () => {
     for (let i = 0; i < 50; i++) put(`d${i % 5}/f${i}.txt`);

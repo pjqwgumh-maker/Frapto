@@ -357,7 +357,7 @@ export async function runGlob(
       signal: ctx.signal,
       ...walkBudget(ctx.limits),
       skipNames,
-      skipDotenv: false,
+      skipSensitive: false,
       shouldDescend: (segments) => matcher.couldContain(segments),
     },
     (file) => {

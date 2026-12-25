@@ -14,6 +14,10 @@ import { readFileTool } from './readFile.js';
 import { makeBox, makeCtx, type Box } from './testbox.js';
 
 const isWin = process.platform === 'win32';
+const asRoot = process.getuid?.() === 0;
+const POSIX_ONLY = ' (skipped on Windows: POSIX symlinks, links and FIFOs)';
+const NEEDS_NON_ROOT =
+  ' (skipped as root: root ignores permission bits; run under setpriv --reuid 65534)';
 
 describe('read_file', () => {
   let box: Box;
@@ -186,9 +190,9 @@ describe('read_file', () => {
     expect((await run({ path: 'empty.txt' })).content).toBe('(empty file)');
     put('blank.txt', '\n\n');
     expect((await run({ path: 'blank.txt' })).content).toBe('1\t\n2\t\n[end of file: 2 lines]');
-    // a lone CR is not a line break
+    // a lone CR is not a line break, and is shown as the two characters \r (a raw one would become a newline)
     put('cr.txt', 'a\rb\n');
-    expect((await run({ path: 'cr.txt' })).content).toContain('1\ta\rb');
+    expect((await run({ path: 'cr.txt' })).content).toBe('1\ta\\rb\n[end of file: 1 line]');
   });
 
   it('drops a UTF-8 BOM and keeps multibyte characters whole across read-chunk boundaries', async () => {
@@ -271,8 +275,7 @@ describe('read_file', () => {
     expect(inv.isError).toBe(true);
   });
 
-  it('a FIFO is refused without blocking', async () => {
-    if (isWin) return;
+  it.skipIf(isWin)('a FIFO is refused without blocking' + POSIX_ONLY + '', async () => {
     const fifo = join(box.proj, 'pipe');
     execFileSync('mkfifo', [fifo]);
     const r = await run({ path: 'pipe' });
@@ -306,25 +309,29 @@ describe('read_file', () => {
     }
   });
 
-  it('a symlink that leads outside the workspace is refused; an explicit outside path is allowed (the gate asks)', async () => {
-    if (isWin) return;
-    writeFileSync(join(box.outside, 'o.txt'), 'outside text\n');
-    symlinkSync(join(box.outside, 'o.txt'), join(box.proj, 'link.txt'));
-    const viaLink = await run({ path: 'link.txt' });
-    expect(viaLink.isError).toBe(true);
-    expect(viaLink.content).toMatch(/symbolic link that leads outside/);
-    expect(viaLink.content).not.toContain('outside text');
-    const ctx = await makeCtx(box);
-    const d = await readFileTool.describe({ path: 'link.txt' }, ctx);
-    expect(d.paths).toEqual([join(box.outside, 'o.txt')]);
-    const direct = await run({ path: join(box.outside, 'o.txt') });
-    expect(direct.isError).toBeFalsy();
-    expect(direct.content).toContain('1\toutside text');
-    // a symlink to a file INSIDE the workspace is fine
-    put('inner.txt', 'inner\n');
-    symlinkSync(join(box.proj, 'inner.txt'), join(box.proj, 'alias.txt'));
-    expect((await run({ path: 'alias.txt' })).content).toContain('1\tinner');
-  });
+  it.skipIf(isWin)(
+    'a symlink that leads outside the workspace is refused; an explicit outside path is allowed (the gate asks)' +
+      POSIX_ONLY +
+      '',
+    async () => {
+      writeFileSync(join(box.outside, 'o.txt'), 'outside text\n');
+      symlinkSync(join(box.outside, 'o.txt'), join(box.proj, 'link.txt'));
+      const viaLink = await run({ path: 'link.txt' });
+      expect(viaLink.isError).toBe(true);
+      expect(viaLink.content).toMatch(/symbolic link that leads outside/);
+      expect(viaLink.content).not.toContain('outside text');
+      const ctx = await makeCtx(box);
+      const d = await readFileTool.describe({ path: 'link.txt' }, ctx);
+      expect(d.paths).toEqual([join(box.outside, 'o.txt')]);
+      const direct = await run({ path: join(box.outside, 'o.txt') });
+      expect(direct.isError).toBeFalsy();
+      expect(direct.content).toContain('1\toutside text');
+      // a symlink to a file INSIDE the workspace is fine
+      put('inner.txt', 'inner\n');
+      symlinkSync(join(box.proj, 'inner.txt'), join(box.proj, 'alias.txt'));
+      expect((await run({ path: 'alias.txt' })).content).toContain('1\tinner');
+    },
+  );
 
   it('describe reports the real path and a summary naming the window', async () => {
     put('src/a.ts', 'x\n');
@@ -359,37 +366,41 @@ describe('read_file', () => {
     expect(r.content.startsWith('1\tline 1\n2\tline 2\n')).toBe(true);
   });
 
-  it('a file swapped for a symlink between resolve and open is not followed', async () => {
-    if (isWin) return;
-    // the tool re-opens the REAL path with O_NOFOLLOW: a path that is a symlink at open time is refused
-    writeFileSync(join(box.outside, 'o.txt'), 'outside text\n');
-    const real = put('swap.txt', 'inside\n');
-    const ctx = await makeCtx(box);
-    const args = readFileTool.parse({ path: 'swap.txt' });
-    const wsResolve = ctx.workspace.resolve.bind(ctx.workspace);
-    ctx.workspace.resolve = async (input, access) => {
-      const v = await wsResolve(input, access);
-      // after the check and before the open: replace the file with a link to a file outside
-      const { rmSync } = await import('node:fs');
-      rmSync(real);
-      symlinkSync(join(box.outside, 'o.txt'), real);
-      return v;
-    };
-    const r = await readFileTool.run(args, ctx);
-    expect(r.isError).toBe(true);
-    expect(r.content).not.toContain('outside text');
-  });
+  it.skipIf(isWin)(
+    'a file swapped for a symlink between resolve and open is not followed' + POSIX_ONLY + '',
+    async () => {
+      // the tool re-opens the REAL path with O_NOFOLLOW: a path that is a symlink at open time is refused
+      writeFileSync(join(box.outside, 'o.txt'), 'outside text\n');
+      const real = put('swap.txt', 'inside\n');
+      const ctx = await makeCtx(box);
+      const args = readFileTool.parse({ path: 'swap.txt' });
+      const wsResolve = ctx.workspace.resolve.bind(ctx.workspace);
+      ctx.workspace.resolve = async (input, access) => {
+        const v = await wsResolve(input, access);
+        // after the check and before the open: replace the file with a link to a file outside
+        const { rmSync } = await import('node:fs');
+        rmSync(real);
+        symlinkSync(join(box.outside, 'o.txt'), real);
+        return v;
+      };
+      const r = await readFileTool.run(args, ctx);
+      expect(r.isError).toBe(true);
+      expect(r.content).not.toContain('outside text');
+    },
+  );
 
-  it('an unreadable file is reported as permission denied, without the path', async () => {
-    if (isWin || process.getuid?.() === 0) return; // root ignores permission bits (the suite also runs unprivileged)
-    const p = put('locked.txt', 'x');
-    const { chmodSync } = await import('node:fs');
-    chmodSync(p, 0o000);
-    const r = await run({ path: 'locked.txt' });
-    expect(r.isError).toBe(true);
-    expect(r.content).toMatch(/permission denied/);
-    expect(r.content).not.toContain(box.proj);
-  });
+  it.skipIf(isWin || asRoot)(
+    'an unreadable file is reported as permission denied, without the path' + NEEDS_NON_ROOT + '',
+    async () => {
+      const p = put('locked.txt', 'x');
+      const { chmodSync } = await import('node:fs');
+      chmodSync(p, 0o000);
+      const r = await run({ path: 'locked.txt' });
+      expect(r.isError).toBe(true);
+      expect(r.content).toMatch(/permission denied/);
+      expect(r.content).not.toContain(box.proj);
+    },
+  );
 
   it('an aborted signal stops the scan', async () => {
     put('a.txt', lines(10));

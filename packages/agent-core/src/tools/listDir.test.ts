@@ -6,6 +6,10 @@ import { listDirTool } from './listDir.js';
 import { makeBox, makeCtx, type Box } from './testbox.js';
 
 const isWin = process.platform === 'win32';
+const asRoot = process.getuid?.() === 0;
+const POSIX_ONLY = ' (skipped on Windows: POSIX symlinks, links and FIFOs)';
+const NEEDS_NON_ROOT =
+  ' (skipped as root: root ignores permission bits; run under setpriv --reuid 65534)';
 
 describe('list_dir', () => {
   let box: Box;
@@ -46,14 +50,16 @@ describe('list_dir', () => {
     expect(sub.content).toBe('(empty directory)');
   });
 
-  it('marks symbolic links and does not reveal where they point', async () => {
-    if (isWin) return;
-    symlinkSync(box.outside, join(box.proj, 'lnk'));
-    symlinkSync('nowhere', join(box.proj, 'dangling'));
-    const r = await run({});
-    expect(names(r.content)).toEqual(['dangling@', 'fh/', 'lnk@']);
-    expect(r.content).not.toContain(box.outside);
-  });
+  it.skipIf(isWin)(
+    'marks symbolic links and does not reveal where they point' + POSIX_ONLY + '',
+    async () => {
+      symlinkSync(box.outside, join(box.proj, 'lnk'));
+      symlinkSync('nowhere', join(box.proj, 'dangling'));
+      const r = await run({});
+      expect(names(r.content)).toEqual(['dangling@', 'fh/', 'lnk@']);
+      expect(r.content).not.toContain(box.outside);
+    },
+  );
 
   it('is capped at 1000 entries with the total in the marker', async () => {
     for (let i = 0; i < 1200; i++)
@@ -87,8 +93,7 @@ describe('list_dir', () => {
     expect(direct.content).not.toContain('relay.json');
   });
 
-  it('hides a hard link to a protected file', async () => {
-    if (isWin) return;
+  it.skipIf(isWin)('hides a hard link to a protected file' + POSIX_ONLY + '', async () => {
     mkdirSync(join(box.fh, 'run'), { recursive: true });
     writeFileSync(join(box.fh, 'run', 'relay.json'), '{"token":"X"}');
     linkSync(join(box.fh, 'run', 'relay.json'), join(box.proj, 'innocent.txt'));
@@ -125,30 +130,34 @@ describe('list_dir', () => {
     expect(names(r.content)).toEqual(['o.txt']);
   });
 
-  it('control characters in names are shown escaped and cannot forge lines', async () => {
-    if (isWin) return;
-    writeFileSync(join(box.proj, 'a\nfake.txt'), '');
-    writeFileSync(join(box.proj, 'b\x1b[31m.txt'), '');
-    const r = await run({});
-    expect(r.content).toContain('a\\x0afake.txt');
-    expect(r.content).not.toContain('\x1b');
-    expect(names(r.content)).not.toContain('fake.txt');
-  });
+  it.skipIf(isWin)(
+    'control characters in names are shown escaped and cannot forge lines' + POSIX_ONLY + '',
+    async () => {
+      writeFileSync(join(box.proj, 'a\nfake.txt'), '');
+      writeFileSync(join(box.proj, 'b\x1b[31m.txt'), '');
+      const r = await run({});
+      expect(r.content).toContain('a\\x0afake.txt');
+      expect(r.content).not.toContain('\x1b');
+      expect(names(r.content)).not.toContain('fake.txt');
+    },
+  );
 
-  it('an unreadable directory is reported without the path', async () => {
-    if (isWin || process.getuid?.() === 0) return; // root ignores permission bits (the suite also runs unprivileged)
-    mkdirSync(join(box.proj, 'locked'));
-    const { chmodSync } = await import('node:fs');
-    chmodSync(join(box.proj, 'locked'), 0o000);
-    try {
-      const r = await run({ path: 'locked' });
-      expect(r.isError).toBe(true);
-      expect(r.content).toMatch(/permission denied/);
-      expect(r.content).not.toContain(box.proj);
-    } finally {
-      chmodSync(join(box.proj, 'locked'), 0o700);
-    }
-  });
+  it.skipIf(isWin || asRoot)(
+    'an unreadable directory is reported without the path' + NEEDS_NON_ROOT + '',
+    async () => {
+      mkdirSync(join(box.proj, 'locked'));
+      const { chmodSync } = await import('node:fs');
+      chmodSync(join(box.proj, 'locked'), 0o000);
+      try {
+        const r = await run({ path: 'locked' });
+        expect(r.isError).toBe(true);
+        expect(r.content).toMatch(/permission denied/);
+        expect(r.content).not.toContain(box.proj);
+      } finally {
+        chmodSync(join(box.proj, 'locked'), 0o700);
+      }
+    },
+  );
 
   it('an aborted signal returns an error marker', async () => {
     const ac = new AbortController();

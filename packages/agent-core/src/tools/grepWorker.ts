@@ -13,9 +13,13 @@
 //
 // Protocol (structured clone messages):
 //   main -> worker  { t: 'init', pattern, flags }            worker -> main  { t: 'ready' } | { t: 'bad', message }
-//   main -> worker  { t: 'scan', id, text, max, cut }        worker -> main  { t: 'result', id, hits }
-// `hits` are [lineNumber, firstCut+1 units of the line, line length in UTF-16 units], at most `max` of them, in
-// order. Lines end at "\n"; a "\r" before it is dropped; a final newline does not start an empty line.
+//   main -> worker  { t: 'scan', id, text, max, cut, before } worker -> main { t: 'result', id, hits }
+//                                                                          | { t: 'fail', id, message }
+// `hits` are [lineNumber, excerpt, line length in UTF-16 units, excerpt start], at most `max` of them, in order.
+// A line of at most `cut` units is returned whole (start 0); a longer line is returned as a window of `cut` units
+// that starts `before` units ahead of the first match (or at the end of the line, if the match is near it), so a
+// match deep inside a long line is visible. Lines end at "\n"; a "\r" before it is dropped; a final newline does
+// not start an empty line. `fail` is what V8 throws while running a pattern (e.g. "Regular expression too large").
 
 export const GREP_WORKER_SOURCE = String.raw`
 'use strict';
@@ -32,22 +36,35 @@ parentPort.on('message', (m) => {
     return;
   }
   if (m.t === 'scan') {
-    const text = m.text;
-    const n = text.length;
-    const hits = [];
-    let start = 0;
-    let line = 1;
-    while (start < n && hits.length < m.max) {
-      let end = text.indexOf('\n', start);
-      if (end === -1) end = n;
-      let stop = end;
-      if (stop > start && text.charCodeAt(stop - 1) === 13) stop--;
-      const l = text.slice(start, stop);
-      if (re.test(l)) hits.push([line, l.length > m.cut ? l.slice(0, m.cut) : l, l.length]);
-      start = end + 1;
-      line++;
+    try {
+      const text = m.text;
+      const n = text.length;
+      const hits = [];
+      let start = 0;
+      let line = 1;
+      while (start < n && hits.length < m.max) {
+        let end = text.indexOf('\n', start);
+        if (end === -1) end = n;
+        let stop = end;
+        if (stop > start && text.charCodeAt(stop - 1) === 13) stop--;
+        const l = text.slice(start, stop);
+        const found = re.exec(l);
+        if (found !== null) {
+          let s = 0;
+          if (l.length > m.cut) {
+            s = Math.max(0, Math.min(found.index - m.before, l.length - m.cut));
+            const c = l.charCodeAt(s);
+            if (s > 0 && c >= 0xdc00 && c <= 0xdfff) s++;
+          }
+          hits.push([line, l.length > m.cut ? l.slice(s, s + m.cut) : l, l.length, s]);
+        }
+        start = end + 1;
+        line++;
+      }
+      parentPort.postMessage({ t: 'result', id: m.id, hits });
+    } catch (e) {
+      parentPort.postMessage({ t: 'fail', id: m.id, message: String((e && e.message) || e).slice(0, 300) });
     }
-    parentPort.postMessage({ t: 'result', id: m.id, hits });
   }
 });
 `;

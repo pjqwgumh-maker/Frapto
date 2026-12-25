@@ -24,6 +24,8 @@ import { join } from 'node:path';
 import { isDotenvName, isGitElement } from '../workspace.js';
 import type { WorkspaceLike } from '../types.js';
 
+const WIN = process.platform === 'win32';
+
 export const MAX_WALK_DEPTH = 40;
 /** Entries read from one directory; a directory with more is cut (and counted), never read whole. */
 export const MAX_DIR_ENTRIES = 100_000;
@@ -34,7 +36,7 @@ export interface WalkSkips {
   symlinks: number;
   /** FIFOs, sockets, devices. */
   special: number;
-  /** `.env` files (their names may be listed by glob, their content is never read by a search). */
+  /** `.env` files, credential files, private keys (their names may be listed by glob, a search never reads them). */
   sensitive: number;
   /** `.git`, `node_modules`. */
   excluded: number;
@@ -78,8 +80,8 @@ export interface WalkOptions {
   maxDepth?: number;
   /** Lower-case names that are not entered / not reported (see `isGitElement` for `.git`). */
   skipNames: ReadonlySet<string>;
-  /** Skip `.env` / `.env.*` files (a search must not read them; `.env.example` and the like are fine). */
-  skipDotenv: boolean;
+  /** Skip files for which `isSensitiveName` is true (a search must not hand them to the model). */
+  skipSensitive: boolean;
   /** Called with the directory's path elements below the start; false = nothing below can matter. */
   shouldDescend?: (segments: string[]) => boolean;
 }
@@ -113,6 +115,48 @@ function kindOfDirent(d: {
   if (d.isFile()) return 'file';
   if (d.isFIFO() || d.isSocket() || d.isBlockDevice() || d.isCharacterDevice()) return 'special';
   return undefined; // the file system did not say (DT_UNKNOWN)
+}
+
+const SENSITIVE_NAMES = new Set([
+  '.npmrc',
+  '.yarnrc',
+  '.yarnrc.yml',
+  '.pypirc',
+  '.netrc',
+  '_netrc',
+  '.git-credentials',
+  '.envrc',
+  '.htpasswd',
+  '.pgpass',
+  'terraform.tfstate',
+  'terraform.tfstate.backup',
+]);
+const SENSITIVE_EXTENSIONS = [
+  '.pem',
+  '.key',
+  '.p12',
+  '.pfx',
+  '.jks',
+  '.keystore',
+  '.ppk',
+  '.tfvars',
+];
+const SENSITIVE_PREFIXES = ['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
+
+/**
+ * Names of files whose CONTENT a search must not return even though the file is inside the project: `.env` and
+ * `.env.*` (not `.env.example` and the like), package-manager and VCS credential files, private keys and
+ * certificate stores, Terraform variable and state files. A public key (`id_rsa.pub`) is fine. Listing the NAME
+ * (glob, list_dir) and reading such a file by naming it (read_file, grep with `path` = the file) stay possible:
+ * the permission engine sees that path and asks. This is a list of well-known names, not a secret detector (the
+ * redactor catches token shapes in whatever does get through).
+ */
+export function isSensitiveName(name: string): boolean {
+  if (isDotenvName(name, WIN)) return true;
+  const lower = name.toLowerCase();
+  if (SENSITIVE_NAMES.has(lower)) return true;
+  if (SENSITIVE_EXTENSIONS.some((e) => lower.endsWith(e))) return true;
+  return !lower.endsWith('.pub') && SENSITIVE_PREFIXES.some((p) => lower.startsWith(p));
 }
 
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -217,7 +261,7 @@ export async function walkTree(
       const lower = ent.name.toLowerCase();
       if (
         opts.skipNames.has(lower) ||
-        (opts.skipNames.has('.git') && isGitElement(ent.name, false))
+        (opts.skipNames.has('.git') && isGitElement(ent.name, WIN))
       ) {
         skips.excluded++;
         continue;
@@ -268,7 +312,7 @@ export async function walkTree(
         skips.protected++;
         continue;
       }
-      if (opts.skipDotenv && isDotenvName(ent.name, false)) {
+      if (opts.skipSensitive && isSensitiveName(ent.name)) {
         skips.sensitive++;
         continue;
       }
@@ -300,12 +344,18 @@ export function describeSkips(s: Partial<WalkSkips> & Record<string, number | un
   add(s.protected, 'protected');
   add(s.symlinks, s.symlinks === 1 ? 'symbolic link' : 'symbolic links');
   add(s.excluded, 'in .git or node_modules (excluded)');
-  add(s.sensitive, '.env files (never searched)');
+  add(
+    s.sensitive,
+    s.sensitive === 1
+      ? 'sensitive file (never searched)'
+      : 'sensitive files (.env, credentials, keys; never searched)',
+  );
   add(s.special, 'special files');
   add(s.unreadable, 'unreadable');
   add(s.tooDeep, 'too deep');
   add(s.dirCapped, 'directories cut at 100000 entries');
   add(s.binary, 'binary');
   add(s.tooLarge, 'too large');
+  add(s.slow, 'too slow for the regular expression');
   return parts.join(', ');
 }

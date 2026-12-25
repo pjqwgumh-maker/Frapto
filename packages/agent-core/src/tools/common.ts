@@ -10,8 +10,30 @@ import { describeFsError } from './fsutil.js';
 
 export type OkVerdict = Extract<PathVerdict, { ok: true }>;
 
-/** Characters that must never reach the model or a screen as themselves inside a file name. */
-const UNSAFE_IN_NAME = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g;
+/**
+ * Characters that must never reach the model (or a screen) as themselves. In a file NAME that is every control
+ * character; in file CONTENT it is every control character except TAB (and the newline that ends a line, which
+ * the tools split on before they get here), plus invisible, line-separating and bidirectional characters and
+ * the tag block. The loop's sanitiser would otherwise rewrite some of them (a lone CR becomes a newline, so a
+ * line `x<CR>other.ts:1:text` would turn into a second, forged result line); the tools therefore show them as
+ * escapes themselves and the loop has nothing left to rewrite.
+ */
+const NAME_UNSAFE_SOURCE =
+  '[\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2066-\\u2069\\ufeff]|[\\u{e0000}-\\u{e007f}]';
+const TEXT_UNSAFE_SOURCE =
+  '[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2066-\\u2069\\ufeff]|[\\u{e0000}-\\u{e007f}]';
+const UNSAFE_IN_NAME = new RegExp(NAME_UNSAFE_SOURCE, 'gu');
+const UNSAFE_IN_NAME_TEST = new RegExp(NAME_UNSAFE_SOURCE, 'u');
+const UNSAFE_IN_TEXT = new RegExp(TEXT_UNSAFE_SOURCE, 'gu');
+const UNSAFE_IN_TEXT_TEST = new RegExp(TEXT_UNSAFE_SOURCE, 'u');
+
+function escapeChar(c: string): string {
+  const n = c.codePointAt(0) as number;
+  if (n === 13) return '\\r';
+  if (n <= 0xff) return `\\x${n.toString(16).padStart(2, '0')}`;
+  if (n <= 0xffff) return `\\u${n.toString(16).padStart(4, '0')}`;
+  return `\\u{${n.toString(16)}}`;
+}
 
 /**
  * A file name for a result line: control, hidden and bidirectional characters are shown as `\x0a` / `\u202e`.
@@ -19,12 +41,25 @@ const UNSAFE_IN_NAME = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2
  * opened by the name shown: `Workspace.resolve` refuses control characters in a path anyway.)
  */
 export function safeName(s: string): string {
+  if (!UNSAFE_IN_NAME_TEST.test(s)) return s;
   return s.replace(UNSAFE_IN_NAME, (c) => {
-    const n = c.charCodeAt(0);
+    const n = c.codePointAt(0) as number;
     return n <= 0xff
       ? `\\x${n.toString(16).padStart(2, '0')}`
-      : `\\u${n.toString(16).padStart(4, '0')}`;
+      : n <= 0xffff
+        ? `\\u${n.toString(16).padStart(4, '0')}`
+        : `\\u{${n.toString(16)}}`;
   });
+}
+
+/**
+ * One line of file content for a result: a lone CR is shown as `\r`, other control characters as `\x1b`, and
+ * invisible or bidirectional ones as `\u202e` (TAB stays). The text is therefore NOT byte-exact: a tool result
+ * must never be used as the `old_string` of an edit (edit_file matches against the bytes it reads itself).
+ */
+export function escapeText(s: string): string {
+  if (!UNSAFE_IN_TEXT_TEST.test(s)) return s;
+  return s.replace(UNSAFE_IN_TEXT, escapeChar);
 }
 
 /** `s` cut to at most `max` UTF-16 units without leaving half of a surrogate pair. */

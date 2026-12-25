@@ -13,20 +13,29 @@
 //      stops a running regular expression at its next backtrack check, so a catastrophic pattern costs the
 //      deadline and nothing more. The Worker has no environment, no file access in our code, and a heap limit.
 //   3. The pattern is at most 2,000 characters, and is compiled on the main thread first only to report a
-//      syntax error (compiling does not run it).
-//   A timed-out regular expression is an ERROR result that says so, shows the matches found before it, and tells
-//   the model to simplify the pattern or use `fixed_strings`. The Worker is always terminated before `run`
-//   returns (success, error, abort or exception): nothing is left running.
+//      syntax error (compiling does not run it). It is compiled with the `u` flag when the pattern allows it
+//      (so `\\p{L}` works) and without it otherwise (so `\\-` and the like still work).
+//   Time. Two clocks run. Each FILE gets its own regular expression budget (2 s): a file that exceeds it is
+//   skipped and named (the thread is terminated and a fresh one started), and the search goes on, so one 900 KB
+//   minified file can not end a search of the whole tree. The whole search has the overall deadline (10 s): when
+//   it arrives, even inside a scan, the search ends with a `[truncated: time limit reached ...]` marker and the
+//   matches found so far, NOT an error. It is an error only when every file the expression was tried on was too
+//   slow (nothing was searched): then the result says the expression took too long and how to fix that.
+//   The Worker is always terminated before `run` returns (success, error, abort or exception): nothing is left
+//   running. If no Worker can be started (unsupported runtime, resource limits) the result is a tool error that
+//   points at `fixed_strings`, which does not need one.
 //
 // What is searched: regular files below the path, walked by walk.ts (no symbolic links followed, protected paths
-// and hard links to them skipped, `.git` and `node_modules` skipped, and `.env` / `.env.*` files NOT searched
-// when the path is a directory: a search must not hand a project's secrets to the model; a `.env` file named
-// as the path is read, because the permission engine sees that path and asks). Binary files (a NUL byte
+// and hard links to them skipped, `.git` and `node_modules` skipped, and sensitive files (`.env*`, `.npmrc`,
+// private keys, ... see `isSensitiveName`) NOT searched when the path is a directory: a search must not hand a
+// project's secrets to the model; such a file named as the path is read, because the permission engine sees
+// that path and asks). Binary files (a NUL byte
 // anywhere) and files over 1 MiB are skipped and counted. Output order: file path order, then line order.
 
 import type { BigIntStats } from 'node:fs';
 import { lstat } from 'node:fs/promises';
-import { Worker } from 'node:worker_threads';
+import { basename } from 'node:path';
+import { Worker, type WorkerOptions } from 'node:worker_threads';
 import { GREP_MAX_MATCHES, GREP_MAX_FILES_SCANNED } from '../limits.js';
 import {
   ToolArgError,
@@ -43,6 +52,7 @@ import {
   cutText,
   describedPath,
   displayPath,
+  escapeText,
   optionalBool,
   optionalInt,
   optionalString,
@@ -59,6 +69,15 @@ import { describeSkips, emptySkips, walkTree, type WalkSkips, type WalkStop } fr
 export const GREP_DEFAULT_RESULTS = 100;
 export const GREP_MAX_PATTERN_CHARS = 2000;
 export const GREP_LINE_CHARS = 300;
+/** A hit in a longer line is shown starting this many characters before the match. */
+const GREP_BEFORE_CHARS = 150;
+/** Regular expression time one file may take (the overall deadline is `limits.grepDeadlineMs`). */
+export const GREP_FILE_BUDGET_MS = 2000;
+/** Time a new Worker may take to start and compile the pattern. */
+const WORKER_START_MS = 5000;
+/** Files for which the Worker died (out of memory, crash) before the search is given up. */
+const MAX_WORKER_DEATHS = 3;
+const MAX_SLOW_NAMES = 5;
 const REGEX_ERROR_CHARS = 300;
 
 /** No character that means anything in a regular expression: searched as text. */
@@ -76,37 +95,79 @@ interface GrepArgs {
 export interface GrepOptions {
   /** Test seam: how the regular expression Worker is started. */
   createWorker?: (source: string) => Worker;
+  /** Test seam: the regular expression time one file may take. */
+  fileBudgetMs?: number;
 }
 
 interface Hit {
   line: number;
-  /** The first GREP_LINE_CHARS + 1 UTF-16 units of the line. */
+  /** The line, or a window of GREP_LINE_CHARS units of a longer one. */
   text: string;
   /** Length of the whole line in UTF-16 units. */
   len: number;
+  /** Where `text` starts in the line. */
+  start: number;
 }
 
 type ScanResult =
-  { kind: 'hits'; hits: Hit[] } | { kind: 'timeout' } | { kind: 'aborted' } | { kind: 'dead' };
+  | { kind: 'hits'; hits: Hit[] }
+  /** This file used up its own regular expression budget. */
+  | { kind: 'slow' }
+  /** The overall deadline arrived (`midScan`: while a file was being scanned). */
+  | { kind: 'deadline'; midScan: boolean }
+  | { kind: 'aborted' }
+  /** The Worker died. */
+  | { kind: 'dead' }
+  /** V8 refused to run the pattern. */
+  | { kind: 'bad'; message: string }
+  /** No Worker could be started. */
+  | { kind: 'unavailable' };
 type Scanner = (text: string, max: number) => Promise<ScanResult>;
 
-export function defaultCreateWorker(source: string): Worker {
-  return new Worker(source, {
+/**
+ * How the regular expression thread is started. The thread gets NO environment (the relay token and API keys
+ * live there), no inherited exec flags, no stdio of its own and a bounded heap. It also runs no code of ours
+ * that touches the file system or the network: it receives text and returns match positions.
+ */
+export function grepWorkerOptions(): WorkerOptions {
+  return {
     eval: true,
-    env: {}, // the thread never needs the process environment (tokens live there)
-    execArgv: [], // nor the parent's loader / inspector flags
+    env: {},
+    execArgv: [],
     stdout: false,
     stderr: false,
     resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 32, stackSizeMb: 4 },
-  });
+  };
+}
+
+export function defaultCreateWorker(source: string): Worker {
+  return new Worker(source, grepWorkerOptions());
+}
+
+/** The pattern as a RegExp: with the `u` flag when it allows it (`\\p{L}`), else without (`\\-`). */
+function compilePattern(pattern: string, flags: string): { re: RegExp; flags: string } {
+  try {
+    return { re: new RegExp(pattern, flags + 'u'), flags: flags + 'u' };
+  } catch {
+    return { re: new RegExp(pattern, flags), flags }; // throws the error to report
+  }
+}
+
+/** The window of a hit: the whole line when short, else GREP_LINE_CHARS units around the match start. */
+function windowOf(l: string, matchAt: number): { text: string; start: number } {
+  if (l.length <= GREP_LINE_CHARS) return { text: l, start: 0 };
+  let s = Math.max(0, Math.min(matchAt - GREP_BEFORE_CHARS, l.length - GREP_LINE_CHARS));
+  const c = l.charCodeAt(s);
+  if (s > 0 && c >= 0xdc00 && c <= 0xdfff) s++; // not in the middle of a surrogate pair
+  return { text: l.slice(s, s + GREP_LINE_CHARS), start: s };
 }
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 }
 
-/** Lines of `text` for which `test` is true, as hits; at most `max`. Same line rules as the Worker. */
-function scanWithTest(text: string, test: (line: string) => boolean, max: number): Hit[] {
+/** Lines of `text` in which `find` returns the index of a match (-1: none); at most `max`. Same line rules as the Worker. */
+function scanWithFind(text: string, find: (line: string) => number, max: number): Hit[] {
   const hits: Hit[] = [];
   const n = text.length;
   let start = 0;
@@ -117,7 +178,8 @@ function scanWithTest(text: string, test: (line: string) => boolean, max: number
     let stop = end;
     if (stop > start && text.charCodeAt(stop - 1) === 13) stop--;
     const l = text.slice(start, stop);
-    if (test(l)) hits.push({ line, text: l.slice(0, GREP_LINE_CHARS + 1), len: l.length });
+    const at = find(l);
+    if (at >= 0) hits.push({ line, len: l.length, ...windowOf(l, at) });
     start = end + 1;
     line++;
   }
@@ -129,7 +191,7 @@ function scanLiteral(text: string, needle: string, max: number): Hit[] {
   const hits: Hit[] = [];
   const n = text.length;
   let from = 0;
-  let counted = 0; // text before this index has been counted for line numbers
+  let counted = 0; // line numbers are known for the text before this index
   let line = 1;
   while (hits.length < max) {
     const idx = text.indexOf(needle, from);
@@ -143,19 +205,18 @@ function scanLiteral(text: string, needle: string, max: number): Hit[] {
       p = text.indexOf('\n', p + 1)
     )
       line++;
-    counted = lineStart;
+    counted = Math.max(counted, lineStart);
     let stop = end;
     if (stop > lineStart && text.charCodeAt(stop - 1) === 13) stop--;
     const l = text.slice(lineStart, stop);
-    hits.push({ line, text: l.slice(0, GREP_LINE_CHARS + 1), len: l.length });
+    hits.push({ line, len: l.length, ...windowOf(l, idx - lineStart) });
     from = end + 1;
-    counted = Math.max(counted, lineStart);
     if (from > n) break;
   }
   return hits;
 }
 
-/** One Worker for one grep call. */
+/** One Worker at a time; replaced when a file made it get stuck. */
 class RegexRunner {
   private seq = 0;
   private fault = false;
@@ -164,8 +225,12 @@ class RegexRunner {
     worker.on('error', () => {
       this.fault = true;
     });
+    worker.on('exit', () => {
+      this.fault = true;
+    });
   }
 
+  /** Throws when no Worker can be started. */
   static start(create: (source: string) => Worker): RegexRunner {
     return new RegexRunner(create(GREP_WORKER_SOURCE));
   }
@@ -198,21 +263,51 @@ class RegexRunner {
     });
   }
 
-  /** Compile in the thread. Anything but 'ready' ends the search (the pattern was checked once already). */
-  async init(pattern: string, flags: string, until: number, signal: AbortSignal) {
-    return this.ask({ t: 'init', pattern, flags }, until, signal);
+  /** Compile the pattern in the thread. 'deadline' = the overall deadline arrived while it started. */
+  async init(
+    pattern: string,
+    flags: string,
+    globalUntil: number,
+    signal: AbortSignal,
+  ): Promise<ScanResult | { kind: 'ready' }> {
+    const startBound = Date.now() + WORKER_START_MS;
+    const until = Math.min(globalUntil, startBound);
+    const r = await this.ask({ t: 'init', pattern, flags }, until, signal);
+    if (r === 'aborted') return { kind: 'aborted' };
+    if (r === 'timeout') {
+      // the overall deadline was the nearer bound (timers can fire a millisecond early: do not compare clocks)
+      return globalUntil <= startBound ? { kind: 'deadline', midScan: false } : { kind: 'dead' };
+    }
+    if (r === 'dead') return { kind: 'dead' };
+    if (r.t === 'ready') return { kind: 'ready' };
+    if (r.t === 'bad') return { kind: 'bad', message: String(r.message) };
+    return { kind: 'dead' };
   }
 
-  scan(text: string, max: number, until: number, signal: AbortSignal): Promise<ScanResult> {
+  /** One file's text. `fileUntil` is this file's own budget, `globalUntil` the overall deadline (epoch ms). */
+  async scan(
+    text: string,
+    max: number,
+    fileUntil: number,
+    globalUntil: number,
+    signal: AbortSignal,
+  ): Promise<ScanResult> {
     const id = ++this.seq;
-    return this.ask({ t: 'scan', id, text, max, cut: GREP_LINE_CHARS + 1 }, until, signal).then(
-      (r) => {
-        if (r === 'timeout' || r === 'aborted' || r === 'dead') return { kind: r };
-        if (r.t !== 'result' || r.id !== id) return { kind: 'dead' };
-        const raw = r.hits as Array<[number, string, number]>;
-        return { kind: 'hits', hits: raw.map(([line, text, len]) => ({ line, text, len })) };
-      },
-    );
+    const msg = { t: 'scan', id, text, max, cut: GREP_LINE_CHARS, before: GREP_BEFORE_CHARS };
+    const r = await this.ask(msg, Math.min(fileUntil, globalUntil), signal);
+    if (r === 'aborted') return { kind: 'aborted' };
+    if (r === 'timeout') {
+      // which bound was the nearer one decides (timers can fire a millisecond early: do not compare clocks)
+      return globalUntil <= fileUntil ? { kind: 'deadline', midScan: true } : { kind: 'slow' };
+    }
+    if (r === 'dead' || r.id !== id) return { kind: 'dead' };
+    if (r.t === 'fail') return { kind: 'bad', message: String(r.message) };
+    if (r.t !== 'result') return { kind: 'dead' };
+    const raw = r.hits as Array<[number, string, number, number]>;
+    return {
+      kind: 'hits',
+      hits: raw.map(([line, text, len, start]) => ({ line, text, len, start })),
+    };
   }
 
   async close(): Promise<void> {
@@ -258,40 +353,58 @@ async function loadText(
 }
 
 function formatHit(shown: string, h: Hit): string {
-  const text = h.len > GREP_LINE_CHARS ? cutText(h.text, GREP_LINE_CHARS) : h.text;
-  const more = h.len - text.length;
-  return `${shown}:${h.line}:${text}${more > 0 ? `… [${more} more characters]` : ''}`;
+  const text = cutText(h.text, GREP_LINE_CHARS);
+  const more = h.len - (h.start + text.length);
+  const before = h.start > 0 ? `[${h.start} characters before]…` : '';
+  const after = more > 0 ? `… [${more} more characters]` : '';
+  return `${shown}:${h.line}:${before}${escapeText(text)}${after}`;
 }
 
-type Extra = { binary: number; tooLarge: number };
+type Extra = { binary: number; tooLarge: number; slow: number };
 
 export interface GrepRun {
   lines: string[];
   truncated: 'results' | 'output' | undefined;
   filesScanned: number;
+  /** Files the regular expression finished on (the others were skipped before or while). */
+  completed: number;
   skips: WalkSkips & Extra;
   stop: WalkStop | 'scanned';
-  regex: 'ok' | 'timeout' | 'dead';
+  /** Files that used up their regular expression budget (names, display form). */
+  slowFiles: string[];
+  fileBudgetMs: number;
+  /** The overall deadline arrived while a file was being scanned. */
+  midScan: boolean;
+  regex: 'ok' | 'dead' | 'bad' | 'unavailable';
+  badMessage: string;
+  /** Files for which the Worker died. */
+  deaths: number;
 }
 
 export function createGrepTool(options: GrepOptions = {}): Tool<GrepArgs> {
   const createWorker = options.createWorker ?? defaultCreateWorker;
+  const fileBudgetMs = options.fileBudgetMs ?? GREP_FILE_BUDGET_MS;
 
   return {
     name: 'grep',
     description:
       'Search file contents for a pattern. Returns matching lines as `<path>:<line number>:<text>` (path relative ' +
-      'to the workspace root; lines longer than 300 characters are cut with a count), in path order then line ' +
-      'order. `pattern` is a JavaScript regular expression matched against single lines (no multi-line matching), ' +
-      'or a literal string with `fixed_strings: true` (use that for text with regex characters such as `(`, `.`, ' +
-      '`[`). A catastrophic regular expression is stopped after 10 seconds and reported as an error. `path` is a ' +
-      'directory (searched recursively) or one file, relative to the workspace root or absolute; default: the ' +
-      'workspace root. `glob` limits the files: a pattern without `/` such as `*.ts` matches that name at any ' +
-      'depth, one with `/` such as `src/**/*.ts` is relative to `path`. At most 100 matches are returned by ' +
-      'default (`max_results`, up to 200); the footer says when more exist. Skipped without reading: binary ' +
-      'files, files over 1 MiB, `.git` and `node_modules`, symbolic links, `.env` files (when searching a ' +
-      'directory), protected files; the footer `[skipped: ...]` counts them. To find files by name use glob; to ' +
-      'read a file use read_file.',
+      'to the workspace root), in path order then line order. A line longer than 300 characters is shown as a ' +
+      'window of 300 characters starting 150 before the match, with `[N characters before]` and `[N more ' +
+      'characters]` markers. Control characters other than TAB and invisible or bidirectional characters are ' +
+      'shown as escapes (`\\r`, `\\x1b`, `\\u202e`), so the text is not byte-exact. `pattern` is a JavaScript ' +
+      'regular expression matched against single lines (no multi-line matching; Unicode mode is used when the ' +
+      'pattern allows it, so `\\p{L}` works), or a literal string with `fixed_strings: true` (use that for text ' +
+      'with regex characters such as `(`, `.`, `[`). A regular expression gets 2 seconds per file: a file that ' +
+      'is slower is skipped and named in the footer, and the whole search stops after 10 seconds with a ' +
+      '`[truncated: ...]` note. `path` is a directory (searched recursively) or one file, relative to the ' +
+      'workspace root or absolute; default: the workspace root. `glob` limits the files: a pattern without `/` ' +
+      'such as `*.ts` matches that name at any depth, one with `/` such as `src/**/*.ts` is relative to `path`. ' +
+      'At most 100 matches are returned by default (`max_results`, up to 200); the footer says when more exist. ' +
+      'Skipped without reading: binary files, files over 1 MiB, `.git` and `node_modules`, symbolic links, ' +
+      'protected files, and when searching a directory the sensitive files (`.env*`, `.npmrc`, `.netrc`, ' +
+      '`.envrc`, private keys `*.pem` `*.key` `id_rsa*`, `*.tfvars`); the footer `[skipped: ...]` counts them. ' +
+      'To find files by name use glob; to read a file use read_file.',
     parameters: {
       type: 'object',
       properties: {
@@ -375,7 +488,7 @@ export function createGrepTool(options: GrepOptions = {}): Tool<GrepArgs> {
     async run(args: GrepArgs, ctx: ToolContext): Promise<ToolOutput> {
       if (ctx.signal.aborted) return { content: ABORTED_TEXT, isError: true };
       const deadlineAt = Date.now() + Math.max(0, ctx.limits.grepDeadlineMs);
-      const flags = args.ignore_case === true ? 'i' : '';
+      const baseFlags = args.ignore_case === true ? 'i' : '';
       const literal = args.fixed_strings === true || PLAIN_TEXT.test(args.pattern);
 
       if (literal && args.pattern.includes('\n')) {
@@ -385,16 +498,19 @@ export function createGrepTool(options: GrepOptions = {}): Tool<GrepArgs> {
           isError: true,
         };
       }
-      let re: RegExp | undefined;
+      let test: RegExp;
+      let flags = baseFlags;
       try {
-        re = new RegExp(literal ? escapeRegExp(args.pattern) : args.pattern, flags);
+        if (literal) {
+          test = new RegExp(escapeRegExp(args.pattern), baseFlags);
+        } else {
+          const c = compilePattern(args.pattern, baseFlags);
+          test = c.re;
+          flags = c.flags;
+        }
       } catch (e) {
-        const msg = (e instanceof Error ? e.message : 'not valid')
-          .replace(/^Invalid regular expression: /, '')
-          .slice(0, REGEX_ERROR_CHARS);
-        return { content: `invalid regular expression: ${msg}`, isError: true };
+        return { content: invalidPattern(e), isError: true };
       }
-      const test = re; // literal + ignore_case, and the syntax check for the Worker
 
       const target = await resolveForRead(ctx, args.path ?? '.');
       if (!target.ok) return { content: target.error, isError: true };
@@ -424,38 +540,65 @@ export function createGrepTool(options: GrepOptions = {}): Tool<GrepArgs> {
         Math.min(ctx.limits.grepMaxFilesScanned, GREP_MAX_FILES_SCANNED),
       );
 
+      const out: GrepRun = {
+        lines: [],
+        truncated: undefined,
+        filesScanned: 0,
+        completed: 0,
+        skips: { ...emptySkips(), binary: 0, tooLarge: 0, slow: 0 },
+        stop: 'complete',
+        slowFiles: [],
+        fileBudgetMs,
+        midScan: false,
+        regex: 'ok',
+        badMessage: '',
+        deaths: 0,
+      };
+
+      if (st.isFile() && matcher !== undefined && !matcher.matches(basename(real))) {
+        return {
+          content:
+            `No matches for "${safeName(args.pattern).slice(0, 200)}" (scanned 0 files): ` +
+            `the file does not match the glob "${safeName(args.glob ?? '')}"`,
+        };
+      }
+
       // how one file's text is searched
       let runner: RegexRunner | undefined;
       let regexReady = false;
+      const dropRunner = async (): Promise<void> => {
+        const r = runner;
+        runner = undefined;
+        regexReady = false;
+        await r?.close();
+      };
       let scan: Scanner;
       if (literal && args.ignore_case !== true) {
         scan = (text, max) =>
           Promise.resolve({ kind: 'hits', hits: scanLiteral(text, args.pattern, max) });
       } else if (literal) {
         scan = (text, max) =>
-          Promise.resolve({ kind: 'hits', hits: scanWithTest(text, (l) => test.test(l), max) });
+          Promise.resolve({
+            kind: 'hits',
+            hits: scanWithFind(text, (l) => test.exec(l)?.index ?? -1, max),
+          });
       } else {
         scan = async (text, max) => {
-          if (runner === undefined) runner = RegexRunner.start(createWorker);
+          if (runner === undefined) {
+            try {
+              runner = RegexRunner.start(createWorker);
+            } catch {
+              return { kind: 'unavailable' };
+            }
+          }
           if (!regexReady) {
             const ready = await runner.init(args.pattern, flags, deadlineAt, ctx.signal);
-            if (ready === 'timeout' || ready === 'aborted' || ready === 'dead')
-              return { kind: ready };
-            if (ready.t !== 'ready') return { kind: 'dead' };
+            if (ready.kind !== 'ready') return ready;
             regexReady = true;
           }
-          return runner.scan(text, max, deadlineAt, ctx.signal);
+          return runner.scan(text, max, Date.now() + fileBudgetMs, deadlineAt, ctx.signal);
         };
       }
-
-      const out: GrepRun = {
-        lines: [],
-        truncated: undefined,
-        filesScanned: 0,
-        skips: { ...emptySkips(), binary: 0, tooLarge: 0 },
-        stop: 'complete',
-        regex: 'ok',
-      };
       const budget = new LineBudget(bodyBudget(ctx.limits.maxToolResultChars));
       let aborted = false;
 
@@ -476,15 +619,39 @@ export function createGrepTool(options: GrepOptions = {}): Tool<GrepArgs> {
         if (loaded.kind !== 'text') return 'continue';
         const want = maxResults + 1 - out.lines.length; // one more than allowed: tells "more exist"
         const r = await scan(loaded.text, want);
-        if (r.kind === 'aborted') {
-          aborted = true;
-          return 'stop';
-        }
-        if (r.kind === 'timeout' || r.kind === 'dead') {
-          out.regex = r.kind;
-          return 'stop';
-        }
         const shown = displayPath(ctx.workspace.root, fileReal);
+        switch (r.kind) {
+          case 'aborted':
+            aborted = true;
+            return 'stop';
+          case 'deadline':
+            out.stop = 'deadline';
+            out.midScan = r.midScan;
+            return 'stop';
+          case 'bad':
+            out.regex = 'bad';
+            out.badMessage = r.message;
+            return 'stop';
+          case 'unavailable':
+            out.regex = 'unavailable';
+            return 'stop';
+          case 'slow':
+            out.skips.slow++;
+            out.slowFiles.push(shown);
+            await dropRunner(); // the thread is stuck in this file's expression: stop it, start a new one
+            return 'continue';
+          case 'dead':
+            out.deaths++;
+            await dropRunner();
+            if (out.deaths >= MAX_WORKER_DEATHS) {
+              out.regex = 'dead';
+              return 'stop';
+            }
+            return 'continue';
+          case 'hits':
+            break;
+        }
+        out.completed++;
         for (const h of r.hits) {
           if (out.lines.length >= maxResults) {
             out.truncated = 'results';
@@ -506,7 +673,11 @@ export function createGrepTool(options: GrepOptions = {}): Tool<GrepArgs> {
         } else {
           const skipNames = new Set<string>();
           if (!target.verdict.flags.includes('git_internal')) skipNames.add('.git');
-          if (!/(^|[\\/])node_modules([\\/]|$)/.test(real)) skipNames.add('node_modules');
+          if (
+            !/(^|[\\/])node_modules([\\/]|$)/.test(real) &&
+            matcher?.mentions('node_modules') !== true
+          )
+            skipNames.add('node_modules');
           const walk = await walkTree(
             real,
             {
@@ -515,7 +686,10 @@ export function createGrepTool(options: GrepOptions = {}): Tool<GrepArgs> {
               ...walkBudget(ctx.limits),
               deadlineAt,
               skipNames,
-              skipDotenv: true,
+              skipSensitive: true,
+              ...(matcher !== undefined
+                ? { shouldDescend: (segments: string[]) => matcher.couldContain(segments) }
+                : {}),
             },
             (file) => {
               if (matcher !== undefined && !matcher.matches(file.rel))
@@ -536,7 +710,7 @@ export function createGrepTool(options: GrepOptions = {}): Tool<GrepArgs> {
           out.skips.unreadable += walk.skips.unreadable;
         }
       } finally {
-        await runner?.close();
+        await dropRunner();
       }
       if (aborted || ctx.signal.aborted) {
         return { content: ABORTED_TEXT, isError: true };
@@ -546,9 +720,41 @@ export function createGrepTool(options: GrepOptions = {}): Tool<GrepArgs> {
   };
 }
 
+function invalidPattern(e: unknown): string {
+  const msg = (e instanceof Error ? e.message : 'not valid')
+    .replace(/^Invalid regular expression: /, '')
+    .slice(0, REGEX_ERROR_CHARS);
+  return `invalid regular expression: ${safeName(msg)}`;
+}
+
+function seconds(ms: number): string {
+  return `${Math.round(ms / 100) / 10} s`;
+}
+
 export function formatGrep(args: GrepArgs, r: GrepRun, maxResults: number): ToolOutput {
+  const advice = 'simplify it, or use fixed_strings: true for a plain-text search';
+  if (r.regex === 'bad') {
+    return { content: invalidPattern(new Error(r.badMessage)), isError: true };
+  }
+  if (r.regex === 'unavailable') {
+    return {
+      content:
+        'regular expression search is not available here (the worker thread it needs could not be started); ' +
+        'use fixed_strings: true for a plain-text search',
+      isError: true,
+    };
+  }
+  // every file the expression was tried on was too slow or killed its thread: nothing was searched
+  if (r.completed === 0 && r.lines.length === 0 && (r.slowFiles.length > 0 || r.deaths > 0)) {
+    const why =
+      r.slowFiles.length > 0
+        ? `the regular expression took too long (more than ${seconds(r.fileBudgetMs)} on each of ` +
+          `${plural(r.slowFiles.length, 'file')}) and was stopped; it probably backtracks catastrophically`
+        : 'the regular expression engine failed on every file (out of memory?)';
+    return { content: `Error: ${why}; ${advice}.`, isError: true };
+  }
   const lines = [...r.lines];
-  if (lines.length === 0 && r.regex === 'ok') {
+  if (lines.length === 0) {
     lines.push(
       `No matches for "${safeName(args.pattern).slice(0, 200)}" (scanned ${plural(r.filesScanned, 'file')}).`,
     );
@@ -562,18 +768,15 @@ export function formatGrep(args: GrepArgs, r: GrepRun, maxResults: number): Tool
       `[truncated: showing the first ${r.lines.length} matches (output size limit); narrow the pattern, path or glob to see others]`,
     );
   }
-  if (r.regex !== 'ok') {
-    const why =
-      r.regex === 'timeout'
-        ? 'the regular expression took too long on one file and was stopped (it probably backtracks catastrophically); ' +
-          'simplify it, or use fixed_strings: true for a plain-text search'
-        : 'the regular expression engine failed (out of memory?); simplify the pattern or use fixed_strings: true';
+  if (r.regex === 'dead') {
     lines.push(
-      `Error: ${why}.${r.lines.length > 0 ? ' The matches above were found before it stopped.' : ''}`,
+      `[truncated: the regular expression engine failed repeatedly (out of memory?); ${advice}]`,
     );
   } else if (r.stop === 'deadline') {
     lines.push(
-      `[truncated: time limit reached after scanning ${plural(r.filesScanned, 'file')}; the matches above are what was found so far]`,
+      r.midScan && r.completed === 0
+        ? `[truncated: time limit reached while searching the first file; if the pattern backtracks catastrophically, ${advice}]`
+        : `[truncated: time limit reached after scanning ${plural(r.filesScanned, 'file')}; the matches above are what was found so far]`,
     );
   } else if (r.stop === 'scanned' || r.stop === 'entries') {
     lines.push(
@@ -582,9 +785,15 @@ export function formatGrep(args: GrepArgs, r: GrepRun, maxResults: number): Tool
   }
   const skipped = describeSkips(r.skips as never);
   if (skipped !== '') lines.push(`[skipped: ${skipped}]`);
-  return r.regex === 'ok'
-    ? { content: lines.join('\n') }
-    : { content: lines.join('\n'), isError: true };
+  if (r.slowFiles.length > 0) {
+    const names = r.slowFiles.slice(0, MAX_SLOW_NAMES).join(', ');
+    const more =
+      r.slowFiles.length > MAX_SLOW_NAMES ? ` and ${r.slowFiles.length - MAX_SLOW_NAMES} more` : '';
+    lines.push(
+      `[regular expression took longer than ${seconds(r.fileBudgetMs)} on: ${names}${more}; those files were not searched (${advice})]`,
+    );
+  }
+  return { content: lines.join('\n') };
 }
 
 export const grepTool: Tool<GrepArgs> = createGrepTool();
