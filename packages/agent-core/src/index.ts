@@ -15,6 +15,16 @@ export {
   wrapToolResult,
 } from './loop.js';
 export { ToolRegistry } from './tools/registry.js';
+export {
+  NotRegularFileError,
+  PathChangedError,
+  atomicWrite,
+  isProbablyBinary,
+  openRegularRead,
+  sha256,
+} from './tools/fsutil.js';
+export { Workspace, windowsPathProblem } from './workspace.js';
+export type { WorkspaceOptions } from './workspace.js';
 export { validateArgs } from './tools/schema.js';
 export { LOOP_ERROR_CODES, ToolArgError } from './types.js';
 export type {
