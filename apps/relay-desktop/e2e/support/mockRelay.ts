@@ -132,8 +132,9 @@ export async function mockRelay(page: Page, data: MockData = {}): Promise<MockRe
     'access-control-allow-origin': 'http://127.0.0.1:4173',
     'access-control-allow-headers': 'authorization, content-type, if-match, accept',
     'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    // As the real relay (server/middleware.go): ETag and Location, not X-Frapto-Warning.
-    'access-control-expose-headers': 'etag, location',
+    // As the real relay (server/middleware.go): ETag, Location and the X-Frapto-* chat headers, not X-Frapto-Warning.
+    'access-control-expose-headers':
+      'etag, location, x-frapto-request-id, x-frapto-route, x-frapto-target, x-frapto-attempts, x-frapto-fallback-reason',
   };
   const json = (route: Route, status: number, body: unknown) =>
     route.fulfill({

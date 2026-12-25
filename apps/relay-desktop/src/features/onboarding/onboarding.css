@@ -1,0 +1,150 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * First run: four connections on one cord. Each step is a strip with a square number tag
+ * (a jack label, not a badge). The cord between tags is brass where the connection is
+ * made and a dashed line where it is not. State is always a word and a shape.
+ */
+.firstrun {
+  display: grid;
+  gap: 24px;
+  max-inline-size: 760px;
+}
+.firstrun-note {
+  margin: 0;
+  color: var(--ink-muted);
+}
+.firstrun-head {
+  display: grid;
+  gap: 4px;
+}
+.firstrun-head__title {
+  margin: 0;
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+}
+.firstrun-head__intro {
+  margin: 0;
+  max-inline-size: var(--measure);
+  color: var(--ink-muted);
+}
+
+.setup {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.setup-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px 16px;
+  padding-block: 16px 20px;
+  border-block-end: 1px solid var(--line);
+}
+.setup-step:first-child {
+  border-block-start: 1px solid var(--line);
+}
+/* the brass bar of the current step, as in the rack */
+.setup-step[data-state='next']::after {
+  content: '';
+  position: absolute;
+  inset-block: -1px;
+  inset-inline-start: -12px;
+  inline-size: 3px;
+  background: var(--brass);
+}
+.setup-tag {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  inline-size: 2rem;
+  block-size: 1.75rem;
+  background: var(--bg);
+  border: 1.5px solid var(--control-border);
+  border-radius: var(--radius-strip);
+  font-size: var(--fs-sm);
+}
+.setup-step[data-state='done'] .setup-tag {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--on-ink);
+}
+.setup-step[data-state='next'] .setup-tag {
+  border-color: var(--ink);
+  border-width: 2px;
+}
+/* the cord down to the next tag */
+.setup-step:not(:last-child) .setup-tag::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: 50%;
+  inset-block-start: 100%;
+  block-size: calc(100% + 40px);
+  border-inline-start: 1.5px dashed var(--control-border);
+  transform: translateX(-0.75px);
+  z-index: -1;
+}
+.setup-step[data-state='done']:not(:last-child) .setup-tag::after {
+  border-inline-start: 2px solid var(--brass);
+  transform: translateX(-1px);
+}
+.setup-body {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.setup-title {
+  margin: 0;
+  font-size: var(--fs-base);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+}
+.setup-text {
+  margin: 0;
+  max-inline-size: var(--measure);
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+.setup-step[data-state='waiting'] .setup-title {
+  color: var(--ink-muted);
+}
+.setup-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 16px;
+  min-block-size: 1.75rem;
+}
+.setup-next {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+@media (max-width: 760px) {
+  .setup-step {
+    grid-template-columns: 2rem minmax(0, 1fr);
+  }
+  .setup-side {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}
+.firstrun-manual {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+.firstrun-link {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

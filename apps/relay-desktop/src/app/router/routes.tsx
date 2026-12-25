@@ -8,6 +8,7 @@ import { ProvidersScreen } from '../../features/providers/ProvidersScreen';
 import { RoutesScreen } from '../../features/routes/RoutesScreen';
 import { ConfigScreen } from '../../features/config/ConfigScreen';
 import { LogsScreen } from '../../features/logs/LogsScreen';
+import { TestChatScreen } from '../../features/test/TestChatScreen';
 import { KeysScreen } from '../../features/keys/KeysScreen';
 import { screens } from './meta';
 
@@ -36,6 +37,8 @@ export function AppRoutes() {
             // One element for the list and for #/logs/<id>, so the list keeps its state
             // (filters, held rows, scroll) while a request is open.
             <Route key={s.path} path="logs/*" element={<LogsScreen />} />
+          ) : s.path === '/test' ? (
+            <Route key={s.path} path="test" element={<TestChatScreen />} />
           ) : (
             <Route key={s.path} path={s.path.slice(1)} element={<Pending />} />
           ),
