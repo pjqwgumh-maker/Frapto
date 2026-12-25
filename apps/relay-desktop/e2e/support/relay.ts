@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { makeTempDir } from './tempdirs';
 
 /** Origin the UI is served from (vite preview, playwright.config.ts). */
 export const UI_ORIGIN = 'http://127.0.0.1:4173';
@@ -113,7 +113,7 @@ export async function startRelay(opts: {
   port?: number;
 }): Promise<RunningRelay> {
   const port = opts.port ?? (await freePort());
-  const root = mkdtempSync(join(tmpdir(), 'frapto-e2e-'));
+  const root = makeTempDir('frapto-e2e-');
   const home = join(root, 'home');
   mkdirSync(join(home, 'config'), { recursive: true, mode: 0o700 });
   const configPath = join(home, 'config', 'config.toml');
@@ -121,15 +121,19 @@ export async function startRelay(opts: {
     mode: 0o600,
   });
   const discoveryPath = join(home, 'run', 'relay.json');
+  // An allow-list, not the whole environment: no provider keys or FRAPTO_* settings of the
+  // machine running the tests can reach the relay.
+  const inherited: NodeJS.ProcessEnv = {};
+  for (const k of ['PATH', 'TMPDIR', 'TMP', 'TEMP', 'SYSTEMROOT', 'LANG', 'LC_ALL']) {
+    if (process.env[k] !== undefined) inherited[k] = process.env[k];
+  }
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...inherited,
     FRAPTO_HOME: home,
     FRAPTO_SECRETS_BACKEND: 'file',
     HOME: root,
     ...opts.env,
   };
-  delete env['FRAPTO_RELAY_URL'];
-  delete env['FRAPTO_RELAY_TOKEN'];
 
   let proc: ChildProcess | undefined;
   let exited: Promise<void> = Promise.resolve();

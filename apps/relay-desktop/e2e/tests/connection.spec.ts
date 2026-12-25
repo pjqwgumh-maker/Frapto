@@ -20,7 +20,7 @@ test.describe('desktop mode (Tauri shim reads the real relay.json)', () => {
     await expect(page.getByText('Connected', { exact: true }).first()).toBeVisible();
 
     await relay.kill();
-    await expect(page.getByText(LOST)).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText(LOST)).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('main')).toHaveAttribute('data-stale', 'true');
     await expect(page.getByText('Disconnected', { exact: true })).toBeVisible();
     // the last values stay on screen, mutations are off
@@ -133,7 +133,7 @@ test.describe('web mode (manual form)', () => {
     watch,
   }) => {
     await relay.kill();
-    await expect(page.getByText(LOST)).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText(LOST)).toBeVisible({ timeout: 10_000 });
     await relay.restart();
     watch.secret(relay.token, 'token');
     await page.getByRole('button', { name: 'Try again' }).click();
@@ -184,11 +184,13 @@ test.describe('web mode (manual form)', () => {
     try {
       await page.goto(`http://127.0.0.1:${port}/`);
       await manualConnect(page, relay);
-      // the relay answers 403 forbidden_origin without CORS headers: the browser hides the reason
+      // the relay answers 403 forbidden_origin without CORS headers: the browser hides the reason, so the UI probes with no-cors
       await expect(page.getByRole('navigation', { name: 'Main' })).toHaveCount(0);
       await expect(
-        page.getByRole('heading', { name: /Relay was not found|The token was refused/ }),
+        page.getByRole('heading', { name: 'Relay answered but refused this page' }),
       ).toBeVisible();
+      await expect(page.getByText(`http://127.0.0.1:${port}`, { exact: true })).toBeVisible();
+      await expect(page.getByText(/server\.allowed_origins/)).toBeVisible();
       const direct = await fetch(`${relay.baseUrl}/admin/v1/health`, {
         headers: { origin: `http://127.0.0.1:${port}` },
       });

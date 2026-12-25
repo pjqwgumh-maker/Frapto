@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import i18n from '../../i18n';
 import { RoutesScreen } from './RoutesScreen';
-import { mkRoute, renderRoutes, stubLayout } from './testkit';
+import { apiError, mkRoute, renderRoutes, stubLayout } from './testkit';
 
 let restore: () => void;
 beforeEach(async () => {
@@ -149,5 +149,15 @@ describe('RoutesScreen', () => {
     await screen.findByRole('button', { name: /main/ });
     await waitFor(() => expect(h.client.getConfig).toHaveBeenCalled());
     expect(screen.queryByText('something odd here')).toBeNull();
+  });
+
+  it('says the config file is the problem when the relay answers 422 invalid_config', async () => {
+    renderRoutes(<RoutesScreen />, { listError: apiError(422, 'invalid_config') });
+    expect(await screen.findByText("Relay's config file has a problem")).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open the config editor' })).toHaveAttribute(
+      'href',
+      '/settings',
+    );
+    expect(screen.queryByText('Routes could not be read')).toBeNull();
   });
 });

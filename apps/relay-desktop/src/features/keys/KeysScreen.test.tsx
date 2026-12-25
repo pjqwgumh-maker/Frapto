@@ -240,4 +240,17 @@ describe('KeysScreen', () => {
     expect(await screen.findByText('The keys could not be read')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Read again' })).toBeInTheDocument();
   });
+
+  it('says the config file is the problem when the relay answers 422 invalid_config', async () => {
+    renderKeys(<KeysScreen />, {
+      client: { listKeys: vi.fn(async () => Promise.reject(apiError(422, 'invalid_config'))) },
+    });
+    expect(await screen.findByText("Relay's config file has a problem")).toBeInTheDocument();
+    expect(screen.getByText(/last good settings/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open the config editor' })).toHaveAttribute(
+      'href',
+      '/settings',
+    );
+    expect(screen.queryByText('The keys could not be read')).toBeNull();
+  });
 });

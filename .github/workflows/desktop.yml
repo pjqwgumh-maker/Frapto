@@ -50,6 +50,17 @@ jobs:
       - run: pnpm --filter relay-desktop exec playwright install --with-deps chromium
       - name: e2e (mock relay and real relay)
         run: pnpm --filter relay-desktop e2e
+      # Tag-pinned like pnpm/action-setup and actions/setup-node; the SHA sweep is Task 16's.
+      - name: Keep the Playwright report and traces of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: relay-desktop-e2e
+          path: |
+            apps/relay-desktop/playwright-report
+            apps/relay-desktop/test-results
+          retention-days: 7
+          if-no-files-found: ignore
 
   tauri:
     # UNVERIFIED: the Tauri shell was written without being built or run in the

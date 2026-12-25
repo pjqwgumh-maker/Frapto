@@ -64,12 +64,13 @@ test('TOML save keeps comments and key order; JSON save warns first and drops th
   const confirm = page.getByRole('dialog', { name: 'Save these changes?' });
   await expect(confirm.getByText('Saving as JSON drops comments and key order.')).toBeVisible();
   await confirm.getByRole('button', { name: 'Save changes' }).click();
-  // The relay re-encodes the file when it gets JSON, so it writes fields the JSON did not have
-  // (`max_daily_usd = 0.0` on every target). The screen then still shows "Unsaved changes": it
-  // compares the JSON it sent with the re-encoded file (see RELAY/UI FOLLOWUPS in progress.md).
+  // The relay re-encodes the file when it gets JSON (and writes zero values such as
+  // `max_daily_usd = 0.0`); the editor adopts that file as its new baseline, so it is clean again.
   await expect
     .poll(() => readFileSync(relay.configPath, 'utf8'), { timeout: 8000 })
     .not.toContain('# a comment');
+  await expect(page.getByText(/Saved\. Relay uses the new file/)).toBeVisible();
+  await expect(page.getByText('Same as the saved file.')).toBeVisible();
   const after = readFileSync(relay.configPath, 'utf8');
   expect(after).not.toContain('# a comment');
   expect(existsSync(`${relay.configPath}.bak`)).toBe(true);
@@ -151,12 +152,27 @@ test('hand edit makes the file invalid: warning shown, the running config keeps 
   const cfg = await admin(relay, 'GET', '/config');
   expect(cfg.status).toBe(200);
   expect(cfg.json.valid).toBe(false);
-  // the other screens show a read error and recover when the file is fixed
-  await page.goto('/#/routes');
-  await expect(page.getByRole('heading', { name: 'Routes could not be read' })).toBeVisible();
+  // the list screens name the file as the cause and point at the config editor
+  for (const [hash, again] of [
+    ['routes', 'routes'],
+    ['providers', 'providers'],
+    ['keys', 'keys'],
+  ] as const) {
+    await page.goto(`/#/${hash}`);
+    await expect(
+      page.getByRole('heading', { name: "Relay's config file has a problem" }),
+      again,
+    ).toBeVisible();
+    await expect(page.getByText(/last good settings/)).toBeVisible();
+  }
+  await page.getByRole('link', { name: 'Open the config editor' }).click();
+  await expect(page.getByText('The saved file has problems')).toBeVisible();
+  // fixing the file brings the lists back
   await relay.editConfigFile(baseConfig(relay.port, ''));
-  await page.getByRole('button', { name: 'Try again' }).click();
-  await expect(page.getByRole('heading', { name: 'Routes could not be read' })).toHaveCount(0);
+  await page.goto('/#/keys');
+  await expect(
+    page.getByRole('heading', { name: "Relay's config file has a problem" }),
+  ).toHaveCount(0, { timeout: 10_000 });
 });
 
 test('412: the file was hand-edited after it was loaded', async ({ connected: page, relay }) => {

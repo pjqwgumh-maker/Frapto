@@ -3,7 +3,8 @@ import type { ConnectionInfo, StreamStatus } from '@frapto/api-client';
 
 export type ConnState =
   | { kind: 'discovering' }
-  | { kind: 'relay_missing' }
+  /** `origin`: something answered, but the browser blocked the reply (this page's origin is not allowed). */
+  | { kind: 'relay_missing'; reason?: 'origin' }
   | { kind: 'auth_failed' }
   | { kind: 'online'; info: ConnectionInfo; stream: StreamStatus }
   /** The relay stopped answering. The data is kept and shown as stale. */
@@ -11,7 +12,7 @@ export type ConnState =
 
 export type ConnAction =
   | { type: 'discovering' }
-  | { type: 'missing' }
+  | { type: 'missing'; reason?: 'origin' }
   | { type: 'auth_failed' }
   | { type: 'online'; info: ConnectionInfo }
   /** The source was re-read (retry). Keeps the kind, so stale data stays marked stale. */
@@ -26,7 +27,7 @@ export function connectionReducer(state: ConnState, a: ConnAction): ConnState {
     case 'discovering':
       return { kind: 'discovering' };
     case 'missing':
-      return { kind: 'relay_missing' };
+      return a.reason ? { kind: 'relay_missing', reason: a.reason } : { kind: 'relay_missing' };
     case 'auth_failed':
       return { kind: 'auth_failed' };
     case 'online':

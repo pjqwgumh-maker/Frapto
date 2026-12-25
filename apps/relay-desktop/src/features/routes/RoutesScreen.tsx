@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Banner, Button, Dialog, EmptyState } from '@frapto/ui';
+import { ReadErrorState } from '../../app/ReadErrorState';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useBlocker, useNavigate, useParams } from 'react-router-dom';
@@ -111,14 +112,12 @@ function RoutesBody() {
       );
     }
     return (
-      <EmptyState
+      <ReadErrorState
+        error={list.error}
         title={t('routes.error.title')}
         body={t('routes.error.body')}
-        action={
-          <Button variant="secondary" onClick={() => void list.refetch()}>
-            {t('routes.error.retry')}
-          </Button>
-        }
+        retryLabel={t('routes.error.retry')}
+        onRetry={() => void list.refetch()}
       />
     );
   }

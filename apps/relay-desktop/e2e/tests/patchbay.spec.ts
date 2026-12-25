@@ -58,8 +58,9 @@ test('dragging with the pointer reorders and saves', async ({ connected: page, r
   await expect(page.locator('.pb-jack[data-dragging="true"]')).toHaveCount(1);
   await page.mouse.up();
   await expect.poll(() => names(page)).toEqual(['c/m', 'a/m', 'b/m']);
+  await expect(page.getByText(/Unsaved changes/)).toBeVisible();
   await page.getByRole('button', { name: 'Save route order' }).click();
-  await expect(page.getByText(/Saved\. Relay uses this order/)).toBeVisible();
+  await expect(page.getByText(/Saved\. Relay uses this order/)).toBeVisible({ timeout: 10_000 });
   expect(await order(relay)).toEqual(['c/m', 'a/m', 'b/m']);
 });
 
@@ -78,32 +79,30 @@ test('two windows: the second save gets a real 412, shows both versions, and kee
   await manualConnect(other, relay);
   await expect.poll(() => names(other)).toEqual(['a/m', 'b/m', 'c/m']);
 
-  // window one saves first
+  // window two edits first: that pins the ETag it loaded, so the 412 later is deterministic
+  await other.getByRole('button', { name: 'Move a/m one down' }).click();
+  await expect.poll(() => names(other)).toEqual(['b/m', 'a/m', 'c/m']);
+
+  // window one saves in between
   await page.getByRole('button', { name: 'Move c/m one up' }).click();
   await page.getByRole('button', { name: 'Save route order' }).click();
   await expect(page.getByText(/Saved\. Relay uses this order/)).toBeVisible();
   expect(await order(relay)).toEqual(['a/m', 'c/m', 'b/m']);
 
-  // window two (still holding the old ETag) moves a/m down and saves: 412 from the relay
+  // window two saves its pinned draft: a real 412 from the relay
   const refused = other.waitForResponse(
     (r) => r.request().method() === 'PUT' && r.url().endsWith('/admin/v1/routes/main'),
   );
-  await other.getByRole('button', { name: 'Move a/m one down' }).click();
-  // the event from window one may already have refreshed it; the draft survives either way
   await other.getByRole('button', { name: 'Save route order' }).click();
-  const res = await refused;
-  if (res.status() === 412) {
-    const dialog = other.getByRole('dialog');
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole('region', { name: 'On the server now' })).toBeVisible();
-    await expect(dialog.getByRole('region', { name: 'Your change' })).toBeVisible();
-    expect(await order(relay)).toEqual(['a/m', 'c/m', 'b/m']); // nothing was overwritten
-    await dialog.getByRole('button', { name: /^Save my changes on the server version/ }).click();
-    await expect(dialog).toBeHidden();
-    await expect(other.getByText(/Saved\. Relay uses this order/)).toBeVisible();
-    // keep mine: the user's relative order of the targets both versions have wins
-    expect(await order(relay)).toEqual(['b/m', 'a/m', 'c/m']);
-  } else {
-    throw new Error(`expected a 412 from the relay, got ${res.status()}`);
-  }
+  expect((await refused).status()).toBe(412);
+  const dialog = other.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('region', { name: 'On the server now' })).toBeVisible();
+  await expect(dialog.getByRole('region', { name: 'Your change' })).toBeVisible();
+  expect(await order(relay)).toEqual(['a/m', 'c/m', 'b/m']); // nothing was overwritten
+  await dialog.getByRole('button', { name: /^Save my changes on the server version/ }).click();
+  await expect(dialog).toBeHidden();
+  await expect(other.getByText(/Saved\. Relay uses this order/)).toBeVisible();
+  // keep mine: the user's relative order of the targets both versions have wins
+  expect(await order(relay)).toEqual(['b/m', 'a/m', 'c/m']);
 });

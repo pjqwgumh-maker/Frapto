@@ -72,11 +72,16 @@ export async function manualConnect(page: Page, relay: RunningRelay) {
 
 export const test = base.extend<Fixtures>({
   relayExtra: ['', { option: true }],
-  relay: async ({ relayExtra }, use) => {
+  relay: async ({ relayExtra }, use, testInfo) => {
     const relay = await startRelay({ config: (port) => baseConfig(port, relayExtra) });
     try {
       await use(relay);
     } finally {
+      if (testInfo.status !== testInfo.expectedStatus) {
+        // The relay's own log (it never prints tokens or key values; the secret scan checks that).
+        await testInfo.attach('relay-stdout', { body: relay.stdout(), contentType: 'text/plain' });
+        await testInfo.attach('relay-stderr', { body: relay.stderr(), contentType: 'text/plain' });
+      }
       await relay.dispose();
     }
   },

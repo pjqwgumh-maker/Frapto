@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-import { admin } from '../support/admin';
+import { admin, fakeProvider } from '../support/admin';
 import { appendToml, saveConfigText } from '../support/editor';
+import { existsSync } from 'node:fs';
 import { expect, test } from '../support/fixtures';
+import { setLang, setThemeChoice, shoot } from '../support/shoot';
 
 export const KEY_VALUE = 'sk-e2e-ui-VALUE-0123456789';
 
-test('GUI only: key -> providers -> route -> test chat -> fallback visible', async ({
+test('key, providers (config editor), route, test chat and fallback: all through the GUI', async ({
   connected: page,
   relay,
   watch,
@@ -26,22 +28,16 @@ test('GUI only: key -> providers -> route -> test chat -> fallback visible', asy
   await keyDialog.getByRole('button', { name: 'Done' }).click();
   await expect(page.getByRole('listitem', { name: 'demo' })).toContainText('…6789');
 
-  // (3) providers. The UI's fake type has no script field, so the two scripted
-  // providers are created the way a config file would define them.
-  for (const [id, script] of [
-    ['bad', '429'],
-    ['good', 'ok'],
-  ] as const) {
-    const r = await admin(relay, 'POST', '/providers', {
-      body: {
-        id,
-        type: 'fake',
-        keys: ['keychain:demo'],
-        fake: { script: [script], models: ['m'] },
-      },
-    });
-    expect(r.status).toBe(201);
-  }
+  // (3) providers. The UI's fake type has no script field, so the two scripted providers are
+  // written the way a config file defines them: in the config editor (still the GUI).
+  await page.goto('/#/settings');
+  await page.locator('.cfg-cm').waitFor();
+  await expect(page.locator('.cfg-cm .cm-content')).toContainText('version = 1');
+  await appendToml(
+    page,
+    `\n${fakeProvider('bad', ['429'], ['keychain:demo'])}\n${fakeProvider('good', ['ok'], ['keychain:demo'])}\n`,
+  );
+  await saveConfigText(page);
   await page.goto('/#/providers');
   await expect(page.getByRole('listitem', { name: /^bad/ })).toBeVisible();
   await expect(page.getByRole('listitem', { name: /^good/ })).toBeVisible();
@@ -125,4 +121,15 @@ test('GUI only: key -> providers -> route -> test chat -> fallback visible', asy
   await page.goto('/#/test');
   await page.getByRole('button', { name: 'Send a test chat' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Answered' })).toBeVisible();
+
+  // (9) the screenshot helper Task 16 builds on works against a connected, real-data page
+  await page.goto('/#/');
+  const shots = await shoot(page, 'real-flow-dashboard', {
+    themes: ['dark'],
+    langs: ['ja'],
+    widths: [1280],
+  });
+  expect(shots.every((f) => existsSync(f))).toBe(true);
+  await setLang(page, 'en');
+  await setThemeChoice(page, 'light');
 });

@@ -292,4 +292,18 @@ describe('ProvidersScreen delete outcomes', () => {
     await u.click(screen.getByRole('button', { name: 'Keep provider' }));
     await waitFor(() => expect(del()).toHaveFocus());
   });
+
+  it('says the config file is the problem when the relay answers 422 invalid_config', async () => {
+    renderProviders(<ProvidersScreen />, {
+      client: {
+        listProviders: vi.fn(async () => Promise.reject(apiError(422, 'invalid_config'))),
+      },
+    });
+    expect(await screen.findByText("Relay's config file has a problem")).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open the config editor' })).toHaveAttribute(
+      'href',
+      '/settings',
+    );
+    expect(screen.queryByText('The providers could not be read')).toBeNull();
+  });
 });

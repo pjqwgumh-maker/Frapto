@@ -3,3 +3,16 @@
 @import '@frapto/ui/styles.css';
 @import './app/shell/shell.css';
 @import './features/dashboard/dashboard.css';
+
+/* ReadErrorState: the link to the config editor beside the retry button. */
+.read-error-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+.read-error-link {
+  color: var(--ink);
+  font-weight: 600;
+  text-underline-offset: 3px;
+}

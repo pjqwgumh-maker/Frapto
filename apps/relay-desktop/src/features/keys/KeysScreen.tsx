@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { AdminApiError, type Schemas } from '@frapto/api-client';
 import { Banner, Button, Dialog, EmptyState, Mono } from '@frapto/ui';
+import { ReadErrorState } from '../../app/ReadErrorState';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useConnection, useIsStale } from '../../app/connection/useConnectionState';
@@ -109,14 +110,12 @@ export function KeysScreen() {
 
       {keys.isPending && <p className="keys-loading">{t('keys.loading')}</p>}
       {!keys.isPending && !list && (
-        <EmptyState
+        <ReadErrorState
+          error={keys.error}
           title={t('keys.error.title')}
           body={t('keys.error.body')}
-          action={
-            <Button variant="secondary" onClick={() => void keys.refetch()}>
-              {t('keys.error.retry')}
-            </Button>
-          }
+          retryLabel={t('keys.error.retry')}
+          onRetry={() => void keys.refetch()}
         />
       )}
       {list && list.length === 0 && (

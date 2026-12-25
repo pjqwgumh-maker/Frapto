@@ -16,3 +16,4 @@ NOTICE
 .goreleaser.yaml
 CLAUDE.md
 README.md
+apps/relay-desktop/playwright-report

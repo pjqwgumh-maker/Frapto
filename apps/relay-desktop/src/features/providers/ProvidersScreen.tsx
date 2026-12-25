@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { AdminApiError, NetworkError, type Schemas } from '@frapto/api-client';
 import { Banner, Button, Dialog, EmptyState, Mono, type LampState } from '@frapto/ui';
+import { ReadErrorState } from '../../app/ReadErrorState';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PreconditionConflict } from '../../app/conflict/PreconditionConflict';
@@ -137,14 +138,12 @@ export function ProvidersScreen() {
 
       {providers.isPending && <p className="providers-loading">{t('providers.loading')}</p>}
       {!providers.isPending && !list && (
-        <EmptyState
+        <ReadErrorState
+          error={providers.error}
           title={t('providers.error.title')}
           body={t('providers.error.body')}
-          action={
-            <Button variant="secondary" onClick={() => void providers.refetch()}>
-              {t('providers.error.retry')}
-            </Button>
-          }
+          retryLabel={t('providers.error.retry')}
+          onRetry={() => void providers.refetch()}
         />
       )}
       {list && list.length === 0 && (

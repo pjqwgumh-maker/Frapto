@@ -722,5 +722,12 @@
   "shell.exit.quitGo": "Discard and quit",
   "shell.exit.reloadGo": "Discard and reload",
   "shell.exit.close": "Close",
-  "shell.exit.failed": "The app could not quit. Close it from the system's task manager or try again."
+  "shell.exit.failed": "The app could not quit. Close it from the system's task manager or try again.",
+  "readError.invalidConfig.title": "Relay's config file has a problem",
+  "readError.invalidConfig.body": "Relay keeps serving with its last good settings. Fix the file before you edit here.",
+  "readError.invalidConfig.action": "Open the config editor",
+  "readError.invalidConfig.retry": "Check again",
+  "connect.origin.title": "Relay answered but refused this page",
+  "connect.origin.body": "Relay does not accept requests from this page's address:",
+  "connect.origin.fix": "Add that address to server.allowed_origins in Relay's config.toml, restart Relay, then connect again."
 }

@@ -146,6 +146,11 @@ export function useConfigEditor() {
             return { ...d, base: next, json: { ...d.json, origin: d.json.text } };
           }
           const c = tomlToJsonText(r.text);
+          if (c.ok && d.json.text === d.json.seed && d.json.seed === d.json.origin) {
+            // Saved and not touched since: the relay wrote the file again from data (it may add zero
+            // values the JSON did not have). What it holds now is the baseline, text and all.
+            return { ...d, base: next, json: { text: c.text, origin: c.text, seed: c.text } };
+          }
           return { ...d, base: next, json: { ...d.json, origin: c.ok ? c.text : null } };
         }
         return { ...d, base: next, toml: d.toml === r.text ? null : d.toml };

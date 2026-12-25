@@ -722,5 +722,12 @@
   "shell.exit.quitGo": "破棄して終了",
   "shell.exit.reloadGo": "破棄して再読み込み",
   "shell.exit.close": "閉じる",
-  "shell.exit.failed": "アプリを終了できませんでした。もう一度試すか、タスクマネージャーから終了してください。"
+  "shell.exit.failed": "アプリを終了できませんでした。もう一度試すか、タスクマネージャーから終了してください。",
+  "readError.invalidConfig.title": "Relay の設定ファイルに問題があります",
+  "readError.invalidConfig.body": "Relay は最後に正常だった設定で動き続けています。ここで編集する前にファイルを直してください。",
+  "readError.invalidConfig.action": "設定エディタを開く",
+  "readError.invalidConfig.retry": "もう一度確認",
+  "connect.origin.title": "Relay は応答しましたが、このページを拒否しました",
+  "connect.origin.body": "Relay はこのページのアドレスからのリクエストを受け付けません:",
+  "connect.origin.fix": "Relay の config.toml の server.allowed_origins にそのアドレスを追加し、Relay を再起動してからもう一度接続してください。"
 }

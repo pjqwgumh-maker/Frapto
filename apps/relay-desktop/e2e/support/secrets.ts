@@ -45,6 +45,7 @@ export async function watchContext(context: BrowserContext): Promise<Watch> {
   };
   const bodies: { url: string; text: string }[] = [];
   const wsUrls: string[] = [];
+  const frames: string[] = [];
   const pending: Promise<void>[] = [];
 
   await context.addInitScript((mark) => {
@@ -57,6 +58,18 @@ export async function watchContext(context: BrowserContext): Promise<Watch> {
     const text = m.text();
     if (text.startsWith(MARK)) w.cspViolations.push(text.slice(MARK.length));
     w.console.push({ type: m.type(), text });
+    // `console.log(obj)` prints "JSHandle@object" in text(): read the arguments' values as well.
+    pending.push(
+      (async () => {
+        try {
+          const vals = await Promise.all(m.args().map((a) => a.jsonValue().catch(() => '')));
+          const extra = vals.filter((v) => typeof v === 'object' && v !== null);
+          if (extra.length) w.console.push({ type: m.type(), text: JSON.stringify(extra) });
+        } catch {
+          /* page closed */
+        }
+      })(),
+    );
   });
   context.on('weberror', (e) => w.pageErrors.push(String(e.error())));
   context.on('request', (r) => {
@@ -94,6 +107,10 @@ export async function watchContext(context: BrowserContext): Promise<Watch> {
           await cdp.send('Network.enable');
           const urls = new Map<string, string>();
           cdp.on('Network.webSocketCreated', (e) => urls.set(e.requestId, e.url));
+          const frame = (e: { response: { payloadData: string } }) =>
+            frames.push(e.response.payloadData);
+          cdp.on('Network.webSocketFrameSent', frame);
+          cdp.on('Network.webSocketFrameReceived', frame);
           cdp.on('Network.webSocketWillSendHandshakeRequest', (e) => {
             const h = e.request.headers as Record<string, string>;
             const key = Object.keys(h).find((k) => k.toLowerCase() === 'sec-websocket-protocol');
@@ -161,6 +178,7 @@ export async function watchContext(context: BrowserContext): Promise<Watch> {
     for (const c of w.console) hit(`console.${c.type}`, c.text);
     for (const e of w.pageErrors) hit('page error', e);
     for (const u of wsUrls) hit('WebSocket URL', u);
+    for (const f of frames) hit('WebSocket frame', f);
     for (const r of w.requests) {
       hit(`request URL ${r.method}`, r.url);
       // Key values live in one request body only: POST /admin/v1/keys.

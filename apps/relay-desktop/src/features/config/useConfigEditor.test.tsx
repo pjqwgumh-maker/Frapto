@@ -237,6 +237,42 @@ describe('useConfigEditor: saving', () => {
     await waitFor(() => expect(cur.ed.dirty).toBe(false));
   });
 
+  it('after a JSON save the re-encoded file (with zero values the JSON lacked) is the new baseline', async () => {
+    const { h, cur } = await dirtyAndChecked();
+    h.server.reencode = (c) => ({ ...c, extra_zero: 0 });
+    await act(async () => {
+      cur.ed.setMode('json');
+    });
+    act(() => cur.ed.setText('{\n  "version": 1,\n  "defaults": { "chat": "main" }\n}\n'));
+    await settled(cur);
+    await act(async () => {
+      await cur.ed.save();
+    });
+    await waitFor(() => expect(cur.ed.etag).toBe('"e2"'));
+    await waitFor(() => expect(cur.ed.dirty).toBe(false));
+    expect(JSON.parse(cur.ed.text)).toEqual({
+      version: 1,
+      defaults: { chat: 'main' },
+      extra_zero: 0,
+    });
+  });
+
+  it('after a JSON save, edits made while it was being re-read are kept and compared', async () => {
+    const { h, cur } = await dirtyAndChecked();
+    h.server.reencode = (c) => ({ ...c, extra_zero: 0 });
+    await act(async () => {
+      cur.ed.setMode('json');
+    });
+    act(() => cur.ed.setText('{"version": 1}'));
+    await settled(cur);
+    await act(async () => {
+      await cur.ed.save();
+    });
+    await waitFor(() => expect(cur.ed.dirty).toBe(false));
+    act(() => cur.ed.setText('{"version": 1, "extra_zero": 0, "defaults": {"chat": "x"}}'));
+    expect(cur.ed.dirty).toBe(true);
+  });
+
   it('TOML mode does not lose comments', async () => {
     const { cur } = await dirtyAndChecked();
     expect(cur.ed.losesComments).toBe(false);

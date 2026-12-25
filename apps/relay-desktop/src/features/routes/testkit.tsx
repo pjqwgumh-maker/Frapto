@@ -86,6 +86,8 @@ export function renderRoutes(
   ui: ReactNode,
   o: {
     routes?: RouteT[] | null;
+    /** The list read fails with this. */
+    listError?: unknown;
     health?: unknown;
     warnings?: Problem[];
     configEtag?: string;
@@ -109,6 +111,7 @@ export function renderRoutes(
   const gone = () => apiError(404, 'not_found');
   const client = {
     listRoutes: vi.fn(async () => {
+      if (o.listError) throw o.listError;
       if (o.routes === null) throw new Error('boom');
       return { routes: structuredClone(server.routes), etag: server.etag };
     }),

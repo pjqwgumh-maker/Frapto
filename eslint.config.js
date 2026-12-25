@@ -34,6 +34,7 @@ export default tseslint.config(
       '**/src-tauri/target/**',
       '**/e2e/__shots__/**',
       '**/test-results/**',
+      '**/playwright-report/**',
       'relay/**',
       '.superpowers/**',
     ],

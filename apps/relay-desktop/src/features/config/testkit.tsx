@@ -37,6 +37,8 @@ export interface FakeConfigServer {
   changes: (config: Record<string, unknown>) => Change[];
   /** Make the next PUT fail with this (once). */
   failNext: unknown;
+  /** The relay re-encodes a JSON save: the file it writes may hold more than was sent (zero values). */
+  reencode: (config: Record<string, unknown>) => Record<string, unknown>;
   /** Another writer changes the file behind the screen's back. */
   change(text: string): void;
 }
@@ -62,6 +64,7 @@ export function renderConfig(
     problems: () => [],
     changes: () => [],
     failNext: null,
+    reencode: (c) => c,
     change(text) {
       server.text = text;
       server.etag = `"e${++n}"`;
@@ -111,7 +114,7 @@ export function renderConfig(
         'json',
         config,
         ifMatch,
-        `# written as JSON\n${stringify(config as Record<string, unknown>)}\n`,
+        `# written as JSON\n${stringify(server.reencode(config as Record<string, unknown>))}\n`,
       ),
     ),
     validateConfig: vi.fn(async (p: { config?: Record<string, unknown> }) =>

@@ -71,7 +71,19 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
           return;
         }
         if (!(e instanceof AdminApiError)) {
-          dispatch({ type: 'missing' });
+          // A refused origin looks the same as "nothing there" to the page. An opaque no-cors
+          // request (no headers, so no token) resolves when something answered at that address
+          // and rejects when nothing listens. The relay URL is already in connect-src.
+          let answered = false;
+          try {
+            const info = await source.get();
+            await (fetchImpl ?? fetch)(`${info.baseUrl}/admin/v1/health`, { mode: 'no-cors' });
+            answered = true;
+          } catch {
+            /* nothing answered */
+          }
+          if (cancelled) return;
+          dispatch(answered ? { type: 'missing', reason: 'origin' } : { type: 'missing' });
           return;
         }
       }

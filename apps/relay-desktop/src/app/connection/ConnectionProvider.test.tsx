@@ -61,6 +61,7 @@ function Probe() {
   return (
     <div>
       <p data-testid="kind">{c.state.kind}</p>
+      <p data-testid="reason">{c.state.kind === 'relay_missing' ? (c.state.reason ?? '') : ''}</p>
       <p data-testid="stale">{String(stale)}</p>
       <p data-testid="client">{c.client ? 'yes' : 'no'}</p>
       <button onClick={c.retry}>retry</button>
@@ -119,6 +120,32 @@ describe('ConnectionProvider', () => {
     ) as unknown as typeof fetch;
     setup({ fetch: down });
     await waitFor(() => expect(kind()).toBe('relay_missing'));
+  });
+
+  it('nothing answers at all: no reason is given', async () => {
+    const down = vi.fn(() =>
+      Promise.reject(new TypeError('fetch failed')),
+    ) as unknown as typeof fetch;
+    setup({ fetch: down });
+    await waitFor(() => expect(kind()).toBe('relay_missing'));
+    expect(screen.getByTestId('reason')).toHaveTextContent('');
+  });
+
+  it('something answers but the browser blocks the reply (origin not allowed): reason origin', async () => {
+    // A CORS read fails with a TypeError; an opaque no-cors probe of the same address resolves.
+    const f = vi.fn((_url: unknown, init?: RequestInit) =>
+      init?.mode === 'no-cors'
+        ? Promise.resolve(new Response(null, { status: 200 }))
+        : Promise.reject(new TypeError('Failed to fetch')),
+    ) as unknown as typeof fetch;
+    setup({ fetch: f });
+    await waitFor(() => expect(kind()).toBe('relay_missing'));
+    await waitFor(() => expect(screen.getByTestId('reason')).toHaveTextContent('origin'));
+    const probe = (f as unknown as { mock: { calls: [string, RequestInit?][] } }).mock.calls.find(
+      (c) => c[1]?.mode === 'no-cors',
+    )!;
+    expect(String(probe[0])).toBe('http://127.0.0.1:4141/admin/v1/health');
+    expect(probe[1]?.headers).toBeUndefined(); // the probe never carries the token
   });
 
   it('is auth_failed when the token is refused even after a refresh', async () => {
