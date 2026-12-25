@@ -8,11 +8,19 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request replaces the run in progress; pushes to main run to the end.
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -29,6 +37,8 @@ jobs:
           git diff --exit-code
       - run: pnpm --filter relay-desktop build
       - run: pnpm check:notice
+      - name: the design gallery is not in the shipped bundle
+        run: pnpm check:bundle
 
   e2e:
     # Builds the real relay (Go, in the Playwright globalSetup) and drives the built UI against it,
@@ -37,6 +47,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: relay/go.mod
@@ -62,17 +74,21 @@ jobs:
           if-no-files-found: ignore
 
   tauri:
-    # UNVERIFIED: the Tauri shell was written without being built or run in the
-    # authoring environment (no WebKit/GTK). This job is where it is first compiled
-    # and where `relay-link` is tested on all three OSes. If it updates
+    # UNVERIFIED at runtime: the Tauri shell was never built into an app or run in the
+    # authoring environment (it was only `cargo check`ed on Linux x86_64 and windows-gnu;
+    # macOS and MSVC were not compiled). This job is where the app is first built and
+    # where `relay-link` is tested on all three OSes. If it updates
     # apps/relay-desktop/src-tauri/Cargo.lock, commit that file.
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
       - name: Linux system libraries
         if: runner.os == 'Linux'
         run: |
@@ -93,6 +109,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build the relay as the sidecar
         run: node scripts/prepare-sidecar.mjs
+      - name: The shell compiles on this OS (fast failure before the full build; needs the sidecar file)
+        run: pnpm check:shell
       - name: relay-link tests (the real-relay test runs where FRAPTO_RELAY_BIN is set; Unix only)
         shell: bash
         working-directory: apps/relay-desktop/src-tauri

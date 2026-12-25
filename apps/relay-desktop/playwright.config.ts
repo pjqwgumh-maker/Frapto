@@ -21,6 +21,8 @@ export default defineConfig({
     command:
       'pnpm exec vite build && pnpm exec vite preview --host 127.0.0.1 --port 4173 --strictPort',
     url: 'http://127.0.0.1:4173',
+    // The e2e build includes the design gallery; a normal build does not.
+    env: { VITE_GALLERY: '1' },
     reuseExistingServer: false,
     timeout: 120_000,
   },
