@@ -21,6 +21,7 @@ function fakeBridge() {
   let quitCb: (() => void) | undefined;
   const bridge: DesktopBridge = {
     reportUnsaved: vi.fn().mockResolvedValue(undefined),
+    ackQuit: vi.fn().mockResolvedValue(undefined),
     onQuitRequested: vi.fn((cb: () => void) => {
       quitCb = cb;
       return Promise.resolve(() => {
@@ -42,12 +43,13 @@ describe('QuitGuardView', () => {
     await waitFor(() => expect(bridge.reportUnsaved).toHaveBeenLastCalledWith(true));
   });
 
-  it('quit request with unsaved work asks first; keep editing does not quit', async () => {
+  it('quit request with unsaved work answers unsaved and asks; keep editing does not quit', async () => {
     const { bridge, fire } = fakeBridge();
     render(<QuitGuardView unsaved bridge={bridge} />);
     await waitFor(() => expect(bridge.onQuitRequested).toHaveBeenCalled());
     fire();
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(bridge.ackQuit).toHaveBeenCalledWith(true);
     await userEvent.setup().click(screen.getByRole('button', { name: 'Keep editing' }));
     expect(bridge.quit).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -62,13 +64,44 @@ describe('QuitGuardView', () => {
     expect(bridge.quit).toHaveBeenCalledTimes(1);
   });
 
-  it('quit request with nothing unsaved quits without a dialog', async () => {
+  it('a failed quit keeps the dialog and says so', async () => {
+    const { bridge, fire } = fakeBridge();
+    bridge.quit = vi.fn().mockRejectedValue(new Error('x'));
+    render(<QuitGuardView unsaved bridge={bridge} />);
+    await waitFor(() => expect(bridge.onQuitRequested).toHaveBeenCalled());
+    fire();
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Discard and quit' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('quit request with nothing unsaved answers clean (Rust quits) without a dialog', async () => {
     const { bridge, fire } = fakeBridge();
     render(<QuitGuardView unsaved={false} bridge={bridge} />);
     await waitFor(() => expect(bridge.onQuitRequested).toHaveBeenCalled());
     fire();
-    await waitFor(() => expect(bridge.quit).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(bridge.ackQuit).toHaveBeenCalledWith(false));
+    expect(bridge.quit).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('retries a failed unsaved report so Rust does not keep a stale value', async () => {
+    vi.useFakeTimers();
+    try {
+      const { bridge } = fakeBridge();
+      bridge.reportUnsaved = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('x'))
+        .mockResolvedValue(undefined);
+      render(<QuitGuardView unsaved bridge={bridge} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1100);
+      });
+      expect(bridge.reportUnsaved).toHaveBeenCalledTimes(2);
+      expect(bridge.reportUnsaved).toHaveBeenLastCalledWith(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

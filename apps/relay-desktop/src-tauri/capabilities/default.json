@@ -1,14 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window may use Tauri core and the shell's own relay commands. No fs, shell, http, opener or dialog plugin permission, and no remote origin.",
+  "description": "The main window may listen for Tauri events and call the shell's own relay commands. No fs, shell, http, opener or dialog plugin permission, and no remote origin.",
   "windows": ["main"],
   "permissions": [
-    "core:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "allow-relay-connection",
     "allow-relay-reconnect",
-    "allow-relay-start",
     "allow-relay-quit",
+    "allow-quit-ack",
     "allow-report-unsaved"
   ]
 }

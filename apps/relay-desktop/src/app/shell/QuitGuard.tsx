@@ -26,22 +26,41 @@ function isReloadKey(e: KeyboardEvent): boolean {
 
 type Ask = 'quit' | 'reload' | null;
 
+const REPORT_RETRIES = 5;
+const REPORT_RETRY_MS = 1000;
+
 /**
  * The window-close / reload leave guard (no `beforeunload`, which the brief
  * forbids). Closing the window only hides it (Rust), so drafts survive; what
- * loses them is "Quit" from the tray and a reload. Quit: Rust asks via an event
- * when it knows (`report_unsaved`) that drafts exist. Reload: the reload keys are
+ * loses them is "Quit" (tray, Cmd+Q) and a reload. Quit: Rust always asks via an
+ * event and the page answers `quit_ack(unsaved)`; Rust quits only on a clean
+ * answer. Reload: the reload keys are
  * held back and confirmed here. A reload from the webview's own context menu
  * is not covered (UNVERIFIED which platforms offer one).
  */
 export function QuitGuardView({ unsaved, bridge }: { unsaved: boolean; bridge: DesktopBridge }) {
   const { t } = useTranslation();
   const [ask, setAsk] = useState<Ask>(null);
+  const [failed, setFailed] = useState(false);
   const latest = useRef(unsaved);
   latest.current = unsaved;
 
+  // A failed report is retried: Rust keeps the last value it heard, and a stale "clean"
+  // is the dangerous one. (Rust still asks the page on every quit, so this is the
+  // fallback for a page that goes silent.)
   useEffect(() => {
-    void bridge.reportUnsaved(unsaved).catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let gone = false;
+    const send = (left: number) => {
+      bridge.reportUnsaved(unsaved).catch(() => {
+        if (!gone && left > 0) timer = setTimeout(() => send(left - 1), REPORT_RETRY_MS);
+      });
+    };
+    send(REPORT_RETRIES);
+    return () => {
+      gone = true;
+      if (timer) clearTimeout(timer);
+    };
   }, [bridge, unsaved]);
 
   useEffect(() => {
@@ -49,8 +68,9 @@ export function QuitGuardView({ unsaved, bridge }: { unsaved: boolean; bridge: D
     let gone = false;
     void bridge
       .onQuitRequested(() => {
+        // Always answer. Rust quits on a clean answer and stays on an unsaved one.
+        void bridge.ackQuit(latest.current).catch(() => undefined);
         if (latest.current) setAsk('quit');
-        else void bridge.quit().catch(() => undefined);
       })
       .then((u) => {
         if (gone) u();
@@ -79,22 +99,43 @@ export function QuitGuardView({ unsaved, bridge }: { unsaved: boolean; bridge: D
       open={ask !== null}
       title={t(quitting ? 'shell.exit.quitTitle' : 'shell.exit.reloadTitle')}
       closeLabel={t('shell.exit.close')}
-      onClose={() => setAsk(null)}
+      onClose={() => {
+        setAsk(null);
+        setFailed(false);
+      }}
     >
       <div className="exit-dialog">
         <p className="exit-dialog__note">
           {t(quitting ? 'shell.exit.quitBody' : 'shell.exit.reloadBody')}
         </p>
+        {failed ? (
+          <p className="exit-dialog__note" role="alert">
+            {t('shell.exit.failed')}
+          </p>
+        ) : null}
         <div className="exit-dialog__actions">
-          <Button variant="primary" onClick={() => setAsk(null)}>
+          <Button
+            variant="primary"
+            onClick={() => {
+              setAsk(null);
+              setFailed(false);
+            }}
+          >
             {t('shell.exit.stay')}
           </Button>
           <Button
             variant="secondary"
             onClick={() => {
-              setAsk(null);
-              if (quitting) void bridge.quit().catch(() => undefined);
-              else bridge.reload();
+              if (quitting) {
+                // Stay in the dialog if the shell could not quit: say so.
+                void bridge
+                  .quit()
+                  .then(() => setAsk(null))
+                  .catch(() => setFailed(true));
+              } else {
+                setAsk(null);
+                bridge.reload();
+              }
             }}
           >
             {t(quitting ? 'shell.exit.quitGo' : 'shell.exit.reloadGo')}

@@ -721,5 +721,6 @@
   "shell.exit.stay": "編集を続ける",
   "shell.exit.quitGo": "破棄して終了",
   "shell.exit.reloadGo": "破棄して再読み込み",
-  "shell.exit.close": "閉じる"
+  "shell.exit.close": "閉じる",
+  "shell.exit.failed": "アプリを終了できませんでした。もう一度試すか、タスクマネージャーから終了してください。"
 }

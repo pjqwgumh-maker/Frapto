@@ -371,17 +371,125 @@ pub fn tray_labels(env: &dyn EnvLookup) -> (&'static str, &'static str) {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct QuitPlan {
-    pub ask_frontend: bool,
-    pub stop_relay: bool,
+/// Whether the sidecar inherits this environment variable. The relay makes its
+/// own token; a `FRAPTO_RELAY_URL` / `FRAPTO_RELAY_TOKEN` meant for the client side
+/// (which would point the relay's own CLI helpers elsewhere) is not passed on.
+/// Names compare case-insensitively (Windows).
+pub fn inherit_env(key: &str) -> bool {
+    !(key.eq_ignore_ascii_case("FRAPTO_RELAY_URL")
+        || key.eq_ignore_ascii_case("FRAPTO_RELAY_TOKEN"))
 }
-/// "Quit" from the tray: ask the window first when it holds unsaved drafts, and
-/// stop the relay only when this app started it (spec §6.1).
-pub fn plan_quit(unsaved_drafts: bool, owned: bool) -> QuitPlan {
-    QuitPlan {
-        ask_frontend: unsaved_drafts,
-        stop_relay: owned,
+
+/// How long the page has to answer a quit request.
+pub const QUIT_ACK_TIMEOUT_MS: u64 = 3_000;
+
+/// What the shell must do next about a quit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitAction {
+    /// Stop an owned relay and exit.
+    Quit,
+    /// Emit the quit-request event and start the timeout.
+    AskPage,
+    /// Show the window and keep running. The page holds the decision.
+    ShowAndStay,
+    Nothing,
+}
+
+/// The quit handshake (spec §6.1 + the leave guard). The default is to ask, and
+/// when the page cannot be heard the answer is to stay, never to discard.
+///
+/// `reported` is the page's last `report_unsaved`, or `None` when unknown (a page
+/// just loaded, nothing reported yet). A request never trusts `reported` alone: it
+/// asks the page, which answers with [`QuitFlow::ack`]. `reported` only decides
+/// what a silent page means: `Some(false)` (it said "clean" and then went away)
+/// quits, `Some(true)` and `None` stay.
+#[derive(Debug, Default)]
+pub struct QuitFlow {
+    reported: Option<bool>,
+    pending_since: Option<u64>,
+}
+
+impl QuitFlow {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// A page (re)loaded: whatever it reported before is gone with it.
+    pub fn page_loaded(&mut self) {
+        self.reported = None;
+        self.pending_since = None;
+    }
+    pub fn report(&mut self, unsaved: bool) {
+        self.reported = Some(unsaved);
+    }
+    /// Tray "Quit" / Cmd+Q / Dock "Quit".
+    pub fn request(&mut self, now_ms: u64) -> QuitAction {
+        if self.pending_since.is_some() {
+            return QuitAction::Nothing;
+        }
+        self.pending_since = Some(now_ms);
+        QuitAction::AskPage
+    }
+    /// The page answered a quit request with its unsaved state.
+    pub fn ack(&mut self, unsaved: bool, _now_ms: u64) -> QuitAction {
+        self.reported = Some(unsaved);
+        if self.pending_since.take().is_none() {
+            return QuitAction::Nothing;
+        }
+        if unsaved {
+            QuitAction::ShowAndStay
+        } else {
+            QuitAction::Quit
+        }
+    }
+    /// Called once the timeout may have run out.
+    pub fn tick(&mut self, now_ms: u64) -> QuitAction {
+        match self.pending_since {
+            Some(since) if now_ms.saturating_sub(since) >= QUIT_ACK_TIMEOUT_MS => {
+                self.pending_since = None;
+                if self.reported == Some(false) {
+                    QuitAction::Quit
+                } else {
+                    QuitAction::ShowAndStay
+                }
+            }
+            _ => QuitAction::Nothing,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectKind {
+    /// `relay_connection`: attach, or start one.
+    Connection,
+    /// `relay_reconnect`: re-read; starts only a relay this app started before.
+    Reconnect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectStep {
+    Attach,
+    Spawn,
+    /// A child of ours is still alive: do not start another, keep waiting for it.
+    WaitForChild,
+    Missing,
+}
+
+/// What to do after looking for a relay. `spawned_before`: this app has started a
+/// sidecar earlier in this run. `child_alive`: that sidecar has not exited.
+pub fn connect_step(
+    kind: ConnectKind,
+    spawned_before: bool,
+    found: bool,
+    child_alive: bool,
+) -> ConnectStep {
+    if found {
+        ConnectStep::Attach
+    } else if child_alive {
+        ConnectStep::WaitForChild
+    } else if kind == ConnectKind::Connection || spawned_before {
+        ConnectStep::Spawn
+    } else {
+        ConnectStep::Missing
     }
 }
 
@@ -850,34 +958,138 @@ mod tests {
     }
 
     #[test]
-    fn quit_plan_asks_before_losing_drafts_and_stops_only_what_it_owns() {
-        assert_eq!(
-            plan_quit(false, true),
-            QuitPlan {
-                ask_frontend: false,
-                stop_relay: true
+    fn the_sidecar_does_not_inherit_the_clients_relay_address_or_token() {
+        assert!(!inherit_env("FRAPTO_RELAY_TOKEN"));
+        assert!(!inherit_env("frapto_relay_url"));
+        assert!(inherit_env("FRAPTO_HOME"));
+        assert!(inherit_env("FRAPTO_SECRETS_BACKEND"));
+        assert!(inherit_env("HOME"));
+        assert!(inherit_env("GROQ_API_KEY"));
+    }
+
+    const T: u64 = QUIT_ACK_TIMEOUT_MS;
+
+    #[test]
+    fn quit_always_asks_the_page_first() {
+        for r in [None, Some(false), Some(true)] {
+            let mut f = QuitFlow::new();
+            if let Some(v) = r {
+                f.report(v);
             }
-        );
+            assert_eq!(f.request(0), QuitAction::AskPage, "reported {r:?}");
+        }
+    }
+
+    #[test]
+    fn a_clean_ack_quits_and_an_unsaved_ack_stays() {
+        let mut f = QuitFlow::new();
+        f.request(0);
+        assert_eq!(f.ack(false, 10), QuitAction::Quit);
+        let mut f = QuitFlow::new();
+        f.request(0);
+        assert_eq!(f.ack(true, 10), QuitAction::ShowAndStay);
+    }
+
+    #[test]
+    fn an_ack_nobody_asked_for_does_nothing() {
+        let mut f = QuitFlow::new();
+        assert_eq!(f.ack(false, 0), QuitAction::Nothing);
+        f.request(0);
+        f.ack(true, 1);
         assert_eq!(
-            plan_quit(false, false),
-            QuitPlan {
-                ask_frontend: false,
-                stop_relay: false
-            }
+            f.ack(false, 2),
+            QuitAction::Nothing,
+            "answered once already"
         );
-        assert_eq!(
-            plan_quit(true, true),
-            QuitPlan {
-                ask_frontend: true,
-                stop_relay: true
+    }
+
+    #[test]
+    fn a_silent_page_never_means_discard() {
+        // Unknown (page reloaded or never reported) and "unsaved": stay, show the window.
+        for r in [None, Some(true)] {
+            let mut f = QuitFlow::new();
+            if let Some(v) = r {
+                f.report(v);
             }
-        );
-        assert_eq!(
-            plan_quit(true, false),
-            QuitPlan {
-                ask_frontend: true,
-                stop_relay: false
+            f.request(100);
+            assert_eq!(f.tick(100 + T - 1), QuitAction::Nothing, "not yet");
+            assert_eq!(f.tick(100 + T), QuitAction::ShowAndStay, "reported {r:?}");
+            assert_eq!(f.tick(100 + T + 1), QuitAction::Nothing, "only once");
+        }
+    }
+
+    #[test]
+    fn a_silent_page_that_last_said_clean_lets_the_app_quit() {
+        let mut f = QuitFlow::new();
+        f.report(false);
+        f.request(0);
+        assert_eq!(f.tick(T), QuitAction::Quit);
+    }
+
+    #[test]
+    fn reloading_the_page_forgets_what_it_reported() {
+        let mut f = QuitFlow::new();
+        f.report(false);
+        f.page_loaded();
+        f.request(0);
+        assert_eq!(f.tick(T), QuitAction::ShowAndStay, "unknown is not clean");
+    }
+
+    #[test]
+    fn a_late_ack_after_the_timeout_is_ignored() {
+        let mut f = QuitFlow::new();
+        f.request(0);
+        assert_eq!(f.tick(T), QuitAction::ShowAndStay);
+        assert_eq!(f.ack(false, T + 5), QuitAction::Nothing);
+    }
+
+    #[test]
+    fn the_ack_also_updates_what_the_page_reported() {
+        let mut f = QuitFlow::new();
+        f.request(0);
+        f.ack(true, 1);
+        f.request(10);
+        assert_eq!(f.tick(10 + T), QuitAction::ShowAndStay);
+    }
+
+    #[test]
+    fn a_second_request_while_asking_does_not_ask_twice() {
+        let mut f = QuitFlow::new();
+        assert_eq!(f.request(0), QuitAction::AskPage);
+        assert_eq!(f.request(5), QuitAction::Nothing);
+        assert_eq!(f.ack(false, 6), QuitAction::Quit);
+    }
+
+    #[test]
+    fn connect_step_attaches_when_found() {
+        for kind in [ConnectKind::Connection, ConnectKind::Reconnect] {
+            for (sb, alive) in [(false, false), (true, true), (true, false)] {
+                assert_eq!(connect_step(kind, sb, true, alive), ConnectStep::Attach);
             }
-        );
+        }
+    }
+
+    #[test]
+    fn connect_step_never_starts_a_second_sidecar() {
+        for kind in [ConnectKind::Connection, ConnectKind::Reconnect] {
+            assert_eq!(
+                connect_step(kind, true, false, true),
+                ConnectStep::WaitForChild
+            );
+        }
+    }
+
+    #[test]
+    fn connect_starts_when_nothing_runs() {
+        let c = ConnectKind::Connection;
+        assert_eq!(connect_step(c, false, false, false), ConnectStep::Spawn);
+        assert_eq!(connect_step(c, true, false, false), ConnectStep::Spawn);
+    }
+
+    #[test]
+    fn reconnect_restarts_only_a_relay_this_app_started_before() {
+        let r = ConnectKind::Reconnect;
+        assert_eq!(connect_step(r, true, false, false), ConnectStep::Spawn);
+        assert_eq!(connect_step(r, false, false, false), ConnectStep::Missing);
     }
 }

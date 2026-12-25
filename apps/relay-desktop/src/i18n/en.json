@@ -721,5 +721,6 @@
   "shell.exit.stay": "Keep editing",
   "shell.exit.quitGo": "Discard and quit",
   "shell.exit.reloadGo": "Discard and reload",
-  "shell.exit.close": "Close"
+  "shell.exit.close": "Close",
+  "shell.exit.failed": "The app could not quit. Close it from the system's task manager or try again."
 }

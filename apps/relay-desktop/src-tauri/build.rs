@@ -7,8 +7,8 @@
 const COMMANDS: &[&str] = &[
     "relay_connection",
     "relay_reconnect",
-    "relay_start",
     "relay_quit",
+    "quit_ack",
     "report_unsaved",
 ];
 

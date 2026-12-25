@@ -73,16 +73,24 @@ describe('tauri shell configuration', () => {
   };
   type Cap = { windows?: string[]; permissions?: unknown[]; remote?: unknown; webviews?: unknown };
 
-  it('capabilities grant only core and the shell’s own relay commands (no fs/shell/http/opener/dialog)', () => {
+  it('capabilities grant only event listening and the shell’s own relay commands (no fs/shell/http/opener/dialog)', () => {
     const cap = readJson('capabilities/default.json') as Cap;
     const perms = (cap.permissions ?? []).map((p) => (typeof p === 'string' ? p : '<object>'));
     expect(perms.every((p) => typeof p === 'string' && p !== '<object>')).toBe(true);
     for (const p of perms) {
       expect(p).not.toMatch(/^(fs|shell|http|opener|dialog|process|os|clipboard|updater)[:-]/);
       expect(p).not.toMatch(/shell|execute|spawn|scope/);
-      expect(p === 'core:default' || /^allow-[a-z-]+$/.test(p)).toBe(true);
+      expect(
+        p === 'core:event:allow-listen' ||
+          p === 'core:event:allow-unlisten' ||
+          /^allow-[a-z-]+$/.test(p),
+      ).toBe(true);
     }
-    expect(perms).toContain('core:default');
+    // Only what the page needs from core: listening for the shell's quit request.
+    expect(perms.filter((p) => p.startsWith('core:')).sort()).toEqual([
+      'core:event:allow-listen',
+      'core:event:allow-unlisten',
+    ]);
     expect(cap.windows).toEqual(['main']);
     // A remote origin would hand these commands to a web page.
     expect(cap.remote).toBeUndefined();
@@ -102,9 +110,10 @@ describe('tauri shell configuration', () => {
     const used = ['connection/tauriSource.ts', 'shell/desktopBridge.ts']
       .map((f) => readFileSync(join(root, 'src/app', f), 'utf8'))
       .join('\n');
-    for (const m of used.matchAll(/(?:invoke|read)\(\s*'([a-z_]+)'/g)) {
-      expect(declared).toContain(m[1]);
-    }
+    const invoked = [...used.matchAll(/(?:invoke|read)\(\s*'([a-z_]+)'/g)].map((m) => m[1]).sort();
+    // Both ways: no command is granted that the page never calls (dead grants), and
+    // the page calls nothing that is not declared.
+    expect([...new Set(invoked)]).toEqual(declared);
   });
 
   it('tauri.conf.json has no asset protocol and no dangerous CSP flags', () => {

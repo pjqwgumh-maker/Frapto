@@ -4,9 +4,12 @@
 //!
 //! UNVERIFIED: the Tauri shell was written without being built or run (no
 //! WebKit/GTK in the authoring environment); CI is the first verification.
-//! The decisions themselves (discovery parsing, loopback check, paths, attach,
-//! ownership, quit plan) are in the `relay-link` crate, which IS tested. This
-//! file only wires them to Tauri and holds no logic of its own.
+//! The decisions (discovery parsing, loopback check, paths, attach, ownership,
+//! the quit handshake `QuitFlow`, the connect/spawn choice `connect_step`) are in
+//! the `relay-link` crate, which IS tested. This file wires them to Tauri and also
+//! holds the process plumbing that cannot be tested without a window: spawning,
+//! draining and stopping the sidecar, the tray, the timer that drives
+//! `QuitFlow::tick`, and the Tauri event/command glue. None of that is tested.
 //!
 //! Secret hygiene:
 //! - The token goes to the page only as the return value of
@@ -20,17 +23,19 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use relay_link::poll_until;
 use relay_link::{
-    check_health, connection_from_env, decide_attach, discovery_path, is_owned, plan_quit,
-    read_discovery, tray_labels, wait_for_relay, Attach, Discovery, Os, ProcessEnv,
+    check_health, connect_step, connection_from_env, decide_attach, discovery_path, inherit_env,
+    is_owned, poll_until, read_discovery, tray_labels, wait_for_relay, Attach, ConnectKind,
+    ConnectStep, Discovery, Os, ProcessEnv, QuitAction, QuitFlow, QUIT_ACK_TIMEOUT_MS,
 };
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
@@ -39,10 +44,12 @@ const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
 /// 40 x 250 ms = 10 s for `relay.json` to appear and the relay to answer.
 const START_ATTEMPTS: u32 = 40;
 const START_INTERVAL: Duration = Duration::from_millis(250);
-/// 100 x 100 ms = 10 s, the relay's own graceful-shutdown limit.
+/// 100 x 100 ms = 10 s, the relay's own graceful-shutdown limit (Unix).
 #[cfg(unix)]
 const STOP_ATTEMPTS: u32 = 100;
-#[cfg(unix)]
+/// After a hard kill (Windows) wait up to 3 s for the process to be gone.
+#[cfg(not(unix))]
+const STOP_ATTEMPTS: u32 = 30;
 const STOP_INTERVAL: Duration = Duration::from_millis(100);
 /// The page listens for this and asks before quitting when drafts are unsaved.
 const QUIT_REQUESTED_EVENT: &str = "frapto://quit-requested";
@@ -73,12 +80,30 @@ struct Child {
     exited: Arc<AtomicBool>,
 }
 
-#[derive(Default)]
 struct Shell {
-    /// Held for a whole connect / start / stop so that two calls (React
-    /// StrictMode runs effects twice) cannot start two sidecars.
+    /// The sidecar this app started, alive or not yet noticed dead.
     child: Mutex<Option<Child>>,
-    unsaved: AtomicBool,
+    /// A sidecar was started at least once in this run (lets reconnect restart it).
+    spawned_before: AtomicBool,
+    flow: Mutex<QuitFlow>,
+    clock: Instant,
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Shell {
+            child: Mutex::new(None),
+            spawned_before: AtomicBool::new(false),
+            flow: Mutex::new(QuitFlow::new()),
+            clock: Instant::now(),
+        }
+    }
+}
+
+impl Shell {
+    fn now_ms(&self) -> u64 {
+        self.clock.elapsed().as_millis() as u64
+    }
 }
 
 fn to_connection(d: &Discovery, owned: bool) -> Connection {
@@ -132,10 +157,19 @@ fn child_pid(shell: &Shell) -> Option<u32> {
 }
 
 fn spawn_sidecar(app: &AppHandle, shell: &Shell) -> Result<(), Fail> {
-    // No arguments carry a secret: the relay creates its own token.
+    // Single flight: never replace (and so orphan) a sidecar that is still alive.
+    if child_pid(shell).is_some() {
+        return Ok(());
+    }
+    // No arguments carry a secret: the relay creates its own token. The
+    // client-side relay address/token variables are not passed on.
     let (mut rx, handle) = app
         .shell()
         .sidecar("frapto-relay")
+        .map(|c| {
+            c.env_clear()
+                .envs(std::env::vars().filter(|(k, _)| inherit_env(k)))
+        })
         .and_then(|c| c.args(["serve"]).spawn())
         .map_err(|_| Fail::StartFailed)?;
     let exited = Arc::new(AtomicBool::new(false));
@@ -156,32 +190,39 @@ fn spawn_sidecar(app: &AppHandle, shell: &Shell) -> Result<(), Fail> {
         pid,
         exited,
     });
+    shell.spawned_before.store(true, Ordering::SeqCst);
     Ok(())
 }
 
-/// Attach, or (when `start` is set) start the bundled relay and wait for it.
-fn connect(app: &AppHandle, shell: &Shell, start: bool) -> Result<Connection, Fail> {
+/// Attach, or start (or keep waiting for) the bundled relay, as `connect_step` decides.
+fn connect(app: &AppHandle, shell: &Shell, kind: ConnectKind) -> Result<Connection, Fail> {
     // Serialise whole connects; `child` itself is locked only in short bursts.
     static GATE: Mutex<()> = Mutex::new(());
     let _gate = GATE.lock().map_err(|_| Fail::StartFailed)?;
 
-    if let Some(d) = find_relay()? {
-        return Ok(to_connection(&d, is_owned(&d, child_pid(shell))));
+    let found = find_relay()?;
+    let step = connect_step(
+        kind,
+        shell.spawned_before.load(Ordering::SeqCst),
+        found.is_some(),
+        child_pid(shell).is_some(),
+    );
+    match (step, found) {
+        (ConnectStep::Attach, Some(d)) => {
+            return Ok(to_connection(&d, is_owned(&d, child_pid(shell))))
+        }
+        (ConnectStep::Spawn, _) => spawn_sidecar(app, shell)?,
+        (ConnectStep::WaitForChild, _) => {}
+        _ => return Err(Fail::RelayMissing),
     }
-    if !start {
-        return Err(Fail::RelayMissing);
-    }
-    spawn_sidecar(app, shell)?;
-    let found = wait_for_relay(
+    wait_for_relay(
         START_ATTEMPTS,
         START_INTERVAL,
         || find_relay().ok().flatten(),
         std::thread::sleep,
-    );
-    match found {
-        Some(d) => Ok(to_connection(&d, is_owned(&d, child_pid(shell)))),
-        None => Err(Fail::RelayMissing),
-    }
+    )
+    .map(|d| to_connection(&d, is_owned(&d, child_pid(shell))))
+    .ok_or(Fail::RelayMissing)
 }
 
 /// Stops the relay this app started: SIGTERM so it can close its sockets, then
@@ -212,12 +253,22 @@ fn terminate(child: Child) {
     }
 }
 
-/// Windows has no graceful signal for a console-less child without extra
-/// dependencies, so it is terminated at once. `relay.json` is left behind and
-/// counts as stale (no health answer) at the next start.
+/// NOT graceful. The relay has no shutdown request on the Admin API and a
+/// console-less Windows child has no SIGTERM, so this ends the process at once;
+/// the relay's last buffered request logs may be lost and `relay.json` is left
+/// stale (the next start treats it as stale). A relay-side stop mechanism is a
+/// followup (Go is frozen in this phase). The grace below only waits for the
+/// process to be gone before the app exits.
 #[cfg(not(unix))]
 fn terminate(child: Child) {
+    let exited = child.exited.clone();
     let _ = child.handle.kill();
+    poll_until(
+        STOP_ATTEMPTS,
+        STOP_INTERVAL,
+        || exited.load(Ordering::SeqCst),
+        std::thread::sleep,
+    );
 }
 
 fn show_main(app: &AppHandle) {
@@ -232,33 +283,47 @@ fn show_main(app: &AppHandle) {
 fn finish_quit(app: AppHandle) {
     tauri::async_runtime::spawn_blocking(move || {
         let shell = app.state::<Shell>();
-        let owned = child_pid(&shell).is_some();
-        if plan_quit(false, owned).stop_relay {
-            stop_owned_relay(&shell);
-        }
+        stop_owned_relay(&shell);
         app.exit(0);
     });
 }
 
-/// Tray "Quit": ask the page first when it holds unsaved drafts.
-fn request_quit(app: &AppHandle) {
-    let shell = app.state::<Shell>();
-    let plan = plan_quit(
-        shell.unsaved.load(Ordering::SeqCst),
-        child_pid(&shell).is_some(),
-    );
-    if plan.ask_frontend {
-        show_main(app);
-        let _ = app.emit(QUIT_REQUESTED_EVENT, ());
-    } else {
-        finish_quit(app.clone());
+/// Carry out what `QuitFlow` decided.
+fn apply_quit(app: &AppHandle, action: QuitAction) {
+    match action {
+        QuitAction::Quit => finish_quit(app.clone()),
+        QuitAction::ShowAndStay => show_main(app),
+        QuitAction::Nothing => {}
+        QuitAction::AskPage => {
+            let _ = app.emit(QUIT_REQUESTED_EVENT, ());
+            // If the page never answers, the flow decides (it never discards).
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                std::thread::sleep(Duration::from_millis(QUIT_ACK_TIMEOUT_MS + 100));
+                let shell = app.state::<Shell>();
+                let action = shell.flow.lock().map(|mut f| f.tick(shell.now_ms()));
+                if let Ok(a) = action {
+                    apply_quit(&app, a);
+                }
+            });
+        }
     }
 }
 
-async fn run_connect(app: AppHandle, start: bool) -> Result<Connection, Fail> {
+/// Tray "Quit", Cmd+Q, Dock "Quit": ask the page first.
+fn request_quit(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    let action = shell.flow.lock().map(|mut f| f.request(shell.now_ms()));
+    match action {
+        Ok(a) => apply_quit(app, a),
+        Err(_) => show_main(app),
+    }
+}
+
+async fn run_connect(app: AppHandle, kind: ConnectKind) -> Result<Connection, Fail> {
     tauri::async_runtime::spawn_blocking(move || {
         let shell = app.state::<Shell>();
-        connect(&app, &shell, start)
+        connect(&app, &shell, kind)
     })
     .await
     .map_err(|_| Fail::StartFailed)?
@@ -267,32 +332,42 @@ async fn run_connect(app: AppHandle, start: bool) -> Result<Connection, Fail> {
 /// Attach to a relay, or start the bundled one.
 #[tauri::command]
 async fn relay_connection(app: AppHandle) -> Result<Connection, Fail> {
-    run_connect(app, true).await
+    run_connect(app, ConnectKind::Connection).await
 }
 
-/// Re-read the connection (after a token rotation or a restart). Never starts a relay.
+/// Re-read the connection (after a token rotation or a crash). Restarts the
+/// bundled relay only if this app started one earlier; an attached relay that
+/// went away is not ours to start.
 #[tauri::command]
 async fn relay_reconnect(app: AppHandle) -> Result<Connection, Fail> {
-    run_connect(app, false).await
+    run_connect(app, ConnectKind::Reconnect).await
 }
 
-/// Same as `relay_connection`; kept as a separate command for a future
-/// "start the bundled relay" button.
-#[tauri::command]
-async fn relay_start(app: AppHandle) -> Result<Connection, Fail> {
-    run_connect(app, true).await
-}
-
-/// The page confirmed (or had nothing unsaved): stop an owned relay and exit.
+/// The page confirmed a quit with unsaved work: stop an owned relay and exit.
 #[tauri::command]
 fn relay_quit(app: AppHandle) {
     finish_quit(app);
 }
 
-/// The page tells Rust whether it holds unsaved drafts, so that "Quit" can ask first.
+/// The page answers `frapto://quit-requested` with its unsaved state.
+#[tauri::command]
+fn quit_ack(app: AppHandle, unsaved: bool) {
+    let shell = app.state::<Shell>();
+    let action = shell
+        .flow
+        .lock()
+        .map(|mut f| f.ack(unsaved, shell.now_ms()));
+    if let Ok(a) = action {
+        apply_quit(&app, a);
+    }
+}
+
+/// The page tells Rust whether it holds unsaved drafts (used only when it goes silent).
 #[tauri::command]
 fn report_unsaved(shell: State<'_, Shell>, unsaved: bool) {
-    shell.unsaved.store(unsaved, Ordering::SeqCst);
+    if let Ok(mut f) = shell.flow.lock() {
+        f.report(unsaved);
+    }
 }
 
 pub fn run() {
@@ -303,10 +378,17 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             relay_connection,
             relay_reconnect,
-            relay_start,
             relay_quit,
+            quit_ack,
             report_unsaved
         ])
+        .on_page_load(|webview, payload| {
+            // A new page knows nothing about the old one's drafts.
+            if payload.event() == PageLoadEvent::Started {
+                let shell = webview.state::<Shell>();
+                let _ = shell.flow.lock().map(|mut f| f.page_loaded());
+            }
+        })
         .setup(|app| {
             let (show, quit) = tray_labels(&ProcessEnv);
             let show_item = MenuItem::with_id(app, "show", show, true, None::<&str>)?;
@@ -314,7 +396,17 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
-                .show_menu_on_left_click(true)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, ev| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = ev
+                    {
+                        show_main(tray.app_handle());
+                    }
+                })
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
                     "show" => show_main(app),
                     "quit" => request_quit(app),
@@ -337,14 +429,18 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building the Frapto Relay shell");
 
-    app.run(|_app, event| {
-        // No windows left (all hidden counts as open, so this is a safety net):
-        // stay in the tray. An explicit `app.exit(..)` carries a code and passes.
-        if let RunEvent::ExitRequested {
+    app.run(|app, event| match event {
+        // Cmd+Q / Dock "Quit" (macOS) arrive as `code: None`: they take the same
+        // asking path as the tray. An explicit `app.exit(..)` carries a code and passes.
+        RunEvent::ExitRequested {
             code: None, api, ..
-        } = event
-        {
+        } => {
             api.prevent_exit();
+            request_quit(app);
         }
+        // Clicking the Dock icon while the window is hidden shows it again.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show_main(app),
+        _ => {}
     });
 }
