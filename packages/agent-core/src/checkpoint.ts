@@ -10,19 +10,32 @@
 //     (`UndoReport.shellRan`), so the screen can say "the commands of this turn cannot be undone". If a command
 //     changed a file before a file tool changed it in the same turn, that earlier change is part of the "before"
 //     state and is not reverted either.
-//   * NOT covered: writes outside the workspace (the permission engine asks for them, a person agreed). They are
-//     listed (`UndoReport.outside`) and never touched: restoring outside the workspace is exactly what a tampered
-//     journal would ask for. Not restored either: ownership, ACLs, extended attributes, and the modification time
-//     (a restored file gets the time of the restore, deliberately: build tools must see it as changed).
-//   * One step is one TURN. There is no redo: the copies of an undone turn are deleted.
+//   * Writes OUTSIDE the workspace (the permission engine always asks, a person agreed) are journaled too, but
+//     they are NEVER restored by themselves: restoring outside the workspace is exactly what a tampered journal
+//     would ask for. The copy is kept, the report lists the file (`UndoReport.outside`, `fullyUndone: false`) and
+//     the screen must say "NOT undone"; only an explicit per-file yes (`UndoOptions.restoreOutside`) restores it.
+//   * Not restored: ownership, ACLs, extended attributes, setuid/setgid/sticky bits, and the modification time
+//     (a restored file gets the time of the restore, deliberately: build tools must see it as changed); a hard
+//     link is broken by a restore (the file is replaced, not rewritten in place).
+//   * One step is one TURN. There is no redo: the copies of an undone turn are deleted (except the kept copies of
+//     outside files, which age out with everything else).
+//   * `/undo` never acts on a turn that is still running (`beginTurn` .. `endTurn`): it answers
+//     `turn_in_progress`. The loop calls `endTurn` on every way out of a turn.
 //
 // WHERE IT LIVES
 //   `<data>/checkpoints/<projectHash>/<sessionId>/<turn>/manifest.json` and `<n>.bak`, directories 0700, files
 //   0600, OUTSIDE the workspace (the Frapto data tree is a protected location for the file tools). The copies are
 //   byte-exact, so they may contain secrets: they are never printed, never sent to the model (a report holds paths
 //   and counts only), and every error message here is a fixed sentence without a path or content. Bounded:
-//   10 MiB per file, 300 files and 64 MiB per turn, the newest 100 turns of a session; sessions older than 30
-//   days (and all but the newest 100 sessions of a project) are deleted when a journal is opened.
+//   10 MiB per file, 300 files and 64 MiB per turn, the newest 100 turns of a session.
+//
+// RETENTION (`DEFAULT_JOURNAL_LIMITS`, swept when a journal is opened, over ALL projects of the data directory,
+// not only the current one: a project nobody opens again must not keep copies of its `.env` for ever)
+//   * a session not touched for 30 days is deleted; set-aside (damaged) turns too;
+//   * all copies together are capped at 1 GiB: the oldest sessions go first until the rest fits;
+//   * at most 100 sessions per project;
+//   * never a session that is in use: each open journal holds a lock file (`<sessionId>.lock`, the same
+//     mechanism as the session lock) and the sweep skips what it cannot lock, and never the session being opened.
 //
 // FAIL CLOSED
 //   `beforeWrite` copies the file and writes the manifest BEFORE the tool writes (a failure throws, and the tool
@@ -56,6 +69,7 @@ import {
   openSync,
   readSync,
   readdirSync,
+  rmdirSync,
   renameSync,
   rmSync,
   unlinkSync,
@@ -64,6 +78,7 @@ import {
 import type { BigIntStats, Stats } from 'node:fs';
 import { link, lstat, realpath, rename, rmdir, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, sep } from 'node:path';
+import { acquireLock, releaseLock, type LockHandle } from './session/lock.js';
 import { SESSION_ID_RE } from './session/records.js';
 import { projectHash } from './session/projectHash.js';
 import {
@@ -103,7 +118,21 @@ export interface UndoConflict {
   reason: ConflictReason;
 }
 
+/**
+ * What happened to a file outside the workspace the turn wrote. Never `restored` / `removed` unless the person
+ * said yes to that very file (`UndoOptions.restoreOutside`).
+ *  - left: changed by the turn and NOT restored (`copyKept`: the earlier content is still saved in the journal).
+ *  - unchanged: it is back to what it was before the turn.
+ */
+export interface UndoOutside {
+  /** Absolute path, escaped for display. */
+  path: string;
+  status: 'restored' | 'removed' | 'unchanged' | 'left';
+  copyKept: boolean;
+}
+
 export interface UndoReport {
+  status: 'report';
   turn: number;
   /** Files whose earlier content was written back. */
   restored: string[];
@@ -112,28 +141,54 @@ export interface UndoReport {
   conflicts: UndoConflict[];
   /** A shell command ran in this turn: whatever it did is NOT undone. */
   shellRan: boolean;
-  /** Nothing is left to undo in this turn (it will not be offered again). False when `conflicts` is not empty. */
+  /**
+   * Everything the journal could undo inside the workspace is done: the turn is consumed and will not be offered
+   * again. False when `conflicts` is not empty. It does NOT mean "everything the turn did is undone": see
+   * `fullyUndone`. (The session `undo` record is appended when this is true.)
+   */
   complete: boolean;
+  /** `complete`, and no shell ran, and no outside file was left changed: the only state a screen may call "undone". */
+  fullyUndone: boolean;
   /** Entries that were already back in their original state (an undo that was repeated or interrupted). */
   unchanged: string[];
-  /** Files outside the workspace the turn wrote: not journaled, not touched, not undoable. */
-  outside: string[];
+  /** Files outside the workspace the turn wrote. */
+  outside: UndoOutside[];
 }
+
+/** What `undoLastTurn` answers. Only `report` carries a report. */
+export type UndoResult =
+  | UndoReport
+  /** The journal has nothing left to undo. */
+  | { status: 'nothing' }
+  /** A turn is running: /undo did nothing. Ask again when it has ended. */
+  | { status: 'turn_in_progress'; turn: number }
+  /** This session has no journal (`--no-session`, or it could not be opened): there is no undo at all. */
+  | { status: 'disabled' };
 
 export interface UndoOptions {
   /** Overwrite a file the user changed since the agent wrote it. Never overrides a path or a type check. */
   force?: boolean;
   /**
-   * Asked before a path with a flag (`git_internal`, `dotenv`, `exec_config`, `shell_startup`) is touched.
+   * Asked before a path with a flag (`git_internal`, `dotenv`, `exec_config`, `shell_startup`) is touched, and
+   * only for an entry that would really change something (a conflict is reported without asking).
    * Without it such a path is refused (`needs_confirmation`).
    */
   confirm?: (req: { path: string; flags: PathFlag[] }) => boolean | Promise<boolean>;
+  /**
+   * Asked per file written OUTSIDE the workspace: yes restores it (or removes the file the turn created), after
+   * the same "is it still what the agent left" check as everywhere. Without it (or on no, or a throw) the file is
+   * left as it is and its copy is kept. `flags` are those of the path (a shell start-up file, ...).
+   */
+  restoreOutside?: (req: { path: string; flags: PathFlag[] }) => boolean | Promise<boolean>;
 }
 
 /** A future "shadow git" implementation plugs in here. */
 export interface Checkpointer extends CheckpointHook, TurnCheckpoint {
+  /** False for `NOOP_CHECKPOINT`: there is no undo in this session. */
+  readonly enabled: boolean;
   beginTurn(turn: number): void;
-  undoLastTurn(o?: UndoOptions): Promise<UndoReport | undefined>;
+  endTurn(turn: number): void;
+  undoLastTurn(o?: UndoOptions): Promise<UndoResult>;
 }
 
 export type JournalErrorCode =
@@ -156,8 +211,10 @@ export interface JournalLimits {
   maxTurnBytes: number;
   /** Turns of one session that are kept. */
   keepTurns: number;
-  /** Sessions of a project not touched for this long are deleted. */
+  /** Sessions not touched for this long are deleted (every project of the data directory). */
   retentionMs: number;
+  /** All copies of all sessions together: above this the oldest sessions are deleted. */
+  maxTotalBytes: number;
 }
 
 export const DEFAULT_JOURNAL_LIMITS: JournalLimits = {
@@ -166,6 +223,7 @@ export const DEFAULT_JOURNAL_LIMITS: JournalLimits = {
   maxTurnBytes: 64 * 1024 * 1024,
   keepTurns: 100,
   retentionMs: 30 * 24 * 3600 * 1000,
+  maxTotalBytes: 1024 * 1024 * 1024,
 };
 
 export interface JournalOptions {
@@ -207,18 +265,20 @@ const FOLD_CASE = process.platform === 'win32' || process.platform === 'darwin';
 // ------------------------------------------------------------------------------------------------ manifest
 
 interface FileEntry {
-  /** Relative to the workspace root, `/`-separated. */
+  /** Relative to the workspace root, `/`-separated; for an `outside` entry the absolute path. */
   rel: string;
   existed: boolean;
   /** Permission bits before the turn (null: the file did not exist). */
   mode: number | null;
   sha256Before: string | null;
-  /** What the agent left: a hash, or null when the file is gone. Meaningless while `pending`. */
+  /** What the agent left: a hash, or null when the file is gone. Only meaningful when `settled`. */
   sha256After: string | null;
+  /** `sha256After` was recorded (an `afterWrite` happened at least once). */
+  settled?: true;
   /** Size and name of the copy (only for a file that existed). */
   size?: number;
   bak?: string;
-  /** A write was announced (`beforeWrite`) and not confirmed (`afterWrite`). */
+  /** A write was announced (`beforeWrite`) and not confirmed (`afterWrite`) since the last confirmed state. */
   pending?: true;
   /** The file was found different from what the agent left when the agent wrote it again. */
   foreign?: true;
@@ -232,7 +292,8 @@ interface Manifest {
   shellRan: boolean;
   createdDirs: string[];
   files: FileEntry[];
-  outside: string[];
+  /** Files outside the workspace: same entries, absolute paths, never restored without an explicit yes. */
+  outside: FileEntry[];
   undone?: true;
 }
 
@@ -264,6 +325,55 @@ const isHash = (v: unknown): v is string => typeof v === 'string' && SHA_RE.test
 const isSize = (v: unknown, max: number): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= max;
 
+/** One entry of the manifest, or undefined when it is not valid. `abs`: an outside entry (absolute path). */
+function parseEntry(
+  f: unknown,
+  abs: boolean,
+  maxFileBytes: number,
+  seen: Set<string>,
+  baks: Set<string>,
+): FileEntry | undefined {
+  if (!isRecord(f)) return undefined;
+  const rel = f['rel'];
+  if (typeof rel !== 'string' || rel.length === 0 || rel.length > MAX_REL_CHARS || seen.has(rel))
+    return undefined;
+  if (abs && (!isAbsolute(rel) || rel.includes('\0'))) return undefined;
+  seen.add(rel);
+  const existed = f['existed'];
+  if (typeof existed !== 'boolean') return undefined;
+  const after = f['sha256After'] ?? null;
+  if (after !== null && !isHash(after)) return undefined;
+  for (const flag of ['pending', 'foreign', 'done', 'settled'] as const) {
+    const x = f[flag];
+    if (x !== undefined && x !== true) return undefined;
+  }
+  const e: FileEntry = { rel, existed, mode: null, sha256Before: null, sha256After: after };
+  if (existed) {
+    const mode = f['mode'];
+    const before = f['sha256Before'];
+    const size = f['size'];
+    const bak = f['bak'];
+    if (
+      !isMode(mode) ||
+      !isHash(before) ||
+      !isSize(size, maxFileBytes) ||
+      typeof bak !== 'string' ||
+      !BAK_RE.test(bak) ||
+      baks.has(bak)
+    )
+      return undefined;
+    baks.add(bak);
+    Object.assign(e, { mode, sha256Before: before, size, bak });
+  } else if (f['mode'] !== null || f['sha256Before'] !== null) {
+    return undefined;
+  }
+  if (f['pending'] === true) e.pending = true;
+  if (f['foreign'] === true) e.foreign = true;
+  if (f['done'] === true) e.done = true;
+  if (f['settled'] === true) e.settled = true;
+  return e;
+}
+
 /** The manifest of `turn` as read from disk, or a JournalError('corrupt'). Paths are NOT judged here. */
 function parseManifest(text: string, turn: number, maxFileBytes: number): Manifest {
   const bad = (): never => fail('corrupt', 'the journal of this turn is not valid');
@@ -282,62 +392,27 @@ function parseManifest(text: string, turn: number, maxFileBytes: number): Manife
   if (!Array.isArray(dirs) || dirs.length > MAX_DIRS || !dirs.every((d) => typeof d === 'string'))
     return bad();
   if (!Array.isArray(files) || files.length > MAX_ENTRIES_READ) return bad();
-  if (
-    !Array.isArray(outside) ||
-    outside.length > MAX_OUTSIDE ||
-    !outside.every((d) => typeof d === 'string' && d.length <= MAX_REL_CHARS)
-  )
-    return bad();
-  const seen = new Set<string>();
+  if (!Array.isArray(outside) || outside.length > MAX_OUTSIDE) return bad();
   const baks = new Set<string>();
-  const entries: FileEntry[] = [];
-  for (const f of files) {
-    if (!isRecord(f)) return bad();
-    const rel = f['rel'];
-    if (typeof rel !== 'string' || rel.length > MAX_REL_CHARS || seen.has(rel)) return bad();
-    seen.add(rel);
-    const existed = f['existed'];
-    if (typeof existed !== 'boolean') return bad();
-    const after = f['sha256After'] ?? null;
-    if (after !== null && !isHash(after)) return bad();
-    for (const flag of ['pending', 'foreign', 'done'] as const) {
-      const x = f[flag];
-      if (x !== undefined && x !== true) return bad();
+  const parseList = (list: unknown[], abs: boolean): FileEntry[] => {
+    const seen = new Set<string>();
+    const out: FileEntry[] = [];
+    for (const f of list) {
+      const e = parseEntry(f, abs, maxFileBytes, seen, baks);
+      if (e === undefined) return bad();
+      out.push(e);
     }
-    const e: FileEntry = { rel, existed, mode: null, sha256Before: null, sha256After: after };
-    if (existed) {
-      const mode = f['mode'];
-      const before = f['sha256Before'];
-      const size = f['size'];
-      const bak = f['bak'];
-      if (
-        !isMode(mode) ||
-        !isHash(before) ||
-        !isSize(size, maxFileBytes) ||
-        typeof bak !== 'string' ||
-        !BAK_RE.test(bak) ||
-        baks.has(bak)
-      )
-        return bad();
-      baks.add(bak);
-      Object.assign(e, { mode, sha256Before: before, size, bak });
-    } else if (f['mode'] !== null || f['sha256Before'] !== null) {
-      return bad();
-    }
-    if (f['pending'] === true) e.pending = true;
-    if (f['foreign'] === true) e.foreign = true;
-    if (f['done'] === true) e.done = true;
-    entries.push(e);
-  }
-  if (v['undone'] !== undefined && v['undone'] !== true) return bad();
+    return out;
+  };
   const m: Manifest = {
     v: 1,
     turn,
     shellRan: v['shellRan'],
     createdDirs: dirs as string[],
-    files: entries,
-    outside: outside as string[],
+    files: parseList(files, false),
+    outside: parseList(outside, true),
   };
+  if (v['undone'] !== undefined && v['undone'] !== true) return bad();
   if (v['undone'] === true) m.undone = true;
   return m;
 }
@@ -479,7 +554,7 @@ function writeNewFileSync(path: string, data: Uint8Array): void {
   }
 }
 
-/** The text of a small file; undefined when it does not exist; JournalError('corrupt') for anything else wrong. */
+/** The text of a small file; undefined when it does not exist; 'corrupt' when it is not a plain file, 'io' when it cannot be read. */
 function readSmallFileSync(path: string, max: number): string | undefined {
   let fd: number | undefined;
   try {
@@ -498,7 +573,11 @@ function readSmallFileSync(path: string, max: number): string | undefined {
   } catch (e) {
     if (e instanceof JournalError) throw e;
     if (errno(e) === 'ENOENT') return undefined;
-    return fail('corrupt', 'the journal of this turn cannot be read');
+    // a link where the file should be (O_NOFOLLOW) is not a journal; any other failure (EACCES, EIO, EMFILE ...)
+    // says nothing about the content and must not cost the turn its journal
+    if (errno(e) === 'ELOOP' || errno(e) === 'EMLINK')
+      return fail('corrupt', 'the journal of this turn is not valid');
+    return fail('io', `the journal of this turn cannot be read (${errno(e)})`);
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
@@ -609,25 +688,49 @@ interface TurnState {
 }
 
 type EntryOutcome =
-  { kind: 'restored' | 'removed' | 'unchanged' } | { kind: 'conflict'; reason: ConflictReason };
+  | { kind: 'restored' | 'removed' | 'unchanged' | 'left' }
+  | { kind: 'conflict'; reason: ConflictReason };
+
+type TargetCheck =
+  { kind: 'ok'; abs: string; flagged: PathFlag[] } | { kind: 'conflict'; reason: ConflictReason };
+
+/** The entry's `sha256After` is trustworthy: an `afterWrite` confirmed it (entries without the mark were never pending). */
+const isSettled = (e: FileEntry): boolean => e.settled === true || e.pending !== true;
+
+/** Does `cur` equal what the agent left (`sha256After`)? */
+const isAsLeft = (e: FileEntry, cur: Observed): boolean =>
+  isSettled(e) &&
+  (e.sha256After === null
+    ? cur.kind === 'absent'
+    : cur.kind === 'file' && cur.sha === e.sha256After);
+
+/** Does `cur` equal what the file was before the turn? */
+const isOriginal = (e: FileEntry, cur: Observed): boolean =>
+  e.existed ? cur.kind === 'file' && cur.sha === e.sha256Before : cur.kind === 'absent';
+
+interface Parts {
+  realRoot: string;
+  checkpointsDir: string;
+  projectDir: string;
+  sessionDir: string;
+  sessionId: string;
+  workspace: WorkspaceLike;
+  limits: JournalLimits;
+  beforeMutate: ((rel: string) => void | Promise<void>) | undefined;
+}
 
 export class Journal implements Checkpointer {
+  readonly enabled = true;
   /** Things worth telling the user (a damaged turn that was set aside). */
   readonly warnings: string[] = [];
 
   private current: number | undefined;
+  private active: number | undefined;
+  private lock: LockHandle | undefined;
   private readonly turns = new Map<number, TurnState>();
   private chain: Promise<unknown> = Promise.resolve();
 
-  private constructor(
-    private readonly realRoot: string,
-    private readonly sessionDir: string,
-    private readonly projectDir: string,
-    private readonly sessionId: string,
-    private readonly workspace: WorkspaceLike,
-    private readonly limits: JournalLimits,
-    private readonly beforeMutate: ((rel: string) => void | Promise<void>) | undefined,
-  ) {}
+  private constructor(private readonly x: Parts) {}
 
   /** Opens (creates) the journal of one session. Throws JournalError; the caller decides about NOOP_CHECKPOINT. */
   static async open(o: JournalOptions): Promise<Journal> {
@@ -657,35 +760,66 @@ export class Journal implements Checkpointer {
     } catch (e) {
       return fail('io', `the data directory cannot be created (${errno(e)})`);
     }
-    const checkpoints = join(data, 'checkpoints');
-    const projectDir = join(checkpoints, projectHash(realRoot));
+    const checkpointsDir = join(data, 'checkpoints');
+    const projectDir = join(checkpointsDir, projectHash(realRoot));
     const sessionDir = join(projectDir, o.sessionId);
-    for (const d of [data, checkpoints, projectDir, sessionDir]) ensureDirSync(d);
-    const j = new Journal(
+    for (const d of [data, checkpointsDir, projectDir, sessionDir]) ensureDirSync(d);
+    const j = new Journal({
       realRoot,
-      sessionDir,
+      checkpointsDir,
       projectDir,
-      o.sessionId,
-      o.workspace,
-      { ...DEFAULT_JOURNAL_LIMITS, ...o.limits },
-      o.beforeMutate,
-    );
-    j.pruneSessions();
+      sessionDir,
+      sessionId: o.sessionId,
+      workspace: o.workspace,
+      limits: { ...DEFAULT_JOURNAL_LIMITS, ...o.limits },
+      beforeMutate: o.beforeMutate,
+    });
+    // "in use" for the sweep of other journals. Session exclusivity is the session lock's job (Task 12): a journal
+    // that cannot take this one (the same session opened twice in a process, say) just goes on without it.
+    const lock = acquireLock(join(projectDir, `${o.sessionId}.lock`));
+    if (lock.ok) j.lock = lock.lock;
+    j.sweepAll();
     return j;
+  }
+
+  /** Lets go of the "in use" mark of the session. The journal is not usable for new turns afterwards. */
+  close(): void {
+    this.active = undefined;
+    if (this.lock !== undefined) releaseLock(this.lock);
+    this.lock = undefined;
+  }
+
+  /** The turn that is running (between `beginTurn` and `endTurn`), if any. */
+  get activeTurn(): number | undefined {
+    return this.active;
   }
 
   // ---------------------------------------------------------------------------- the hook
 
   beginTurn(turn: number): void {
     checkTurn(turn);
+    this.active = undefined;
     // the directories must still be ours, real directories, and writable: a turn that cannot be journaled does
     // not start
-    ensureDirSync(dirname(dirname(dirname(this.sessionDir))));
-    ensureDirSync(dirname(dirname(this.sessionDir)));
-    ensureDirSync(this.projectDir);
-    ensureDirSync(this.sessionDir);
+    const { sessionDir, projectDir } = this.x;
+    ensureDirSync(dirname(dirname(dirname(sessionDir))));
+    ensureDirSync(dirname(dirname(sessionDir)));
+    ensureDirSync(projectDir);
+    ensureDirSync(sessionDir);
+    const probe = join(sessionDir, `.probe-${randomBytes(4).toString('hex')}`);
+    writeNewFileSync(probe, new Uint8Array(0));
+    try {
+      unlinkSync(probe);
+    } catch {
+      /* a leftover probe is empty and harmless */
+    }
     this.current = turn;
+    this.active = turn;
     this.pruneTurns();
+  }
+
+  endTurn(turn: number): void {
+    if (this.active === turn) this.active = undefined;
   }
 
   /** The hook of one tool call: its writes are journaled under `turn`, whatever the latest turn is by then. */
@@ -741,13 +875,14 @@ export class Journal implements Checkpointer {
   }
 
   /**
-   * Load (or create) the state of `turn`. A damaged manifest is set aside: with `create` the turn starts empty,
-   * without it a `corrupt` error says which turn was lost.
+   * Load (or create) the state of `turn`. A manifest whose CONTENT is not valid is set aside (kept, renamed): with
+   * `create` the turn starts empty, without it a `corrupt` error says which turn was lost. A manifest that cannot
+   * be READ (EACCES, EIO ...) is an `io` error and stays where it is.
    */
   private loadTurn(turn: number, create: boolean): TurnState | undefined {
     const cached = this.turns.get(turn);
     if (cached !== undefined) return cached;
-    const dir = join(this.sessionDir, String(turn));
+    const dir = join(this.x.sessionDir, String(turn));
     let exists = true;
     try {
       const st = lstatSync(dir);
@@ -759,13 +894,13 @@ export class Journal implements Checkpointer {
       exists = false;
     }
     if (!exists && !create) return undefined;
-    ensureDirSync(this.sessionDir);
+    ensureDirSync(this.x.sessionDir);
     ensureDirSync(dir);
 
     let manifest: Manifest | undefined;
     try {
       const text = readSmallFileSync(join(dir, 'manifest.json'), MAX_MANIFEST_BYTES);
-      if (text !== undefined) manifest = parseManifest(text, turn, this.limits.maxFileBytes);
+      if (text !== undefined) manifest = parseManifest(text, turn, this.x.limits.maxFileBytes);
     } catch (e) {
       if (!(e instanceof JournalError) || e.code !== 'corrupt') throw e;
       this.setAside(turn, dir);
@@ -778,7 +913,9 @@ export class Journal implements Checkpointer {
     const m = manifest ?? freshManifest(turn);
     // copies that no manifest names (a crash between the copy and the manifest) are leftovers
     let nextBak = 1;
-    const named = new Set(m.files.flatMap((f) => (f.bak !== undefined ? [f.bak] : [])));
+    const named = new Set(
+      [...m.files, ...m.outside].flatMap((f) => (f.bak !== undefined ? [f.bak] : [])),
+    );
     try {
       for (const name of readdirSync(dir)) {
         if (!BAK_RE.test(name)) continue;
@@ -798,7 +935,7 @@ export class Journal implements Checkpointer {
       turn,
       dir,
       manifest: m,
-      bytes: m.files.reduce((n, f) => n + (f.size ?? 0), 0),
+      bytes: [...m.files, ...m.outside].reduce((n, f) => n + (f.size ?? 0), 0),
       nextBak,
     };
     this.turns.set(turn, ts);
@@ -844,45 +981,44 @@ export class Journal implements Checkpointer {
 
   // ---------------------------------------------------------------------------- recording
 
+  /** Which list of the manifest a path belongs to, and the key it has there. */
+  private classify(realPath: string): { list: 'files' | 'outside'; key: string } {
+    const rel = insideRel(this.x.realRoot, realPath);
+    if (rel !== undefined) {
+      if (relSegments(rel) === undefined) return fail('invalid', 'the path is not valid');
+      return { list: 'files', key: rel };
+    }
+    if (!isAbsolute(realPath) || realPath.includes('\0') || realPath.length > MAX_REL_CHARS)
+      return fail('invalid', 'the path is not valid');
+    return { list: 'outside', key: realPath };
+  }
+
   private beforeWriteIn(turnIn: number | undefined, realPath: string): Promise<void> {
     return this.serial(async () => {
       const ts = this.stateForWrite(turnIn);
-      const rel = insideRel(this.realRoot, realPath);
-      if (rel === undefined) {
-        if (!isAbsolute(realPath) || realPath.includes('\0') || realPath.length > MAX_REL_CHARS)
-          return fail('invalid', 'the path is not valid');
-        if (ts.manifest.outside.includes(realPath)) return;
-        if (ts.manifest.outside.length >= MAX_OUTSIDE)
-          return fail('limit', 'too many files outside the workspace were written in this turn');
-        this.commit(ts, (m) => void m.outside.push(realPath));
-        return;
-      }
-      if (relSegments(rel) === undefined) return fail('invalid', 'the path is not valid');
-      const entry = ts.manifest.files.find((f) => f.rel === rel);
+      const { list, key } = this.classify(realPath);
+      const entry = ts.manifest[list].find((f) => f.rel === key);
       if (entry !== undefined) {
         // Written before in this turn: the copy of the original is kept. What matters now is whether somebody
         // else touched the file since the agent left it (then undo must not overwrite that).
         const now = await observe(realPath).catch((e: unknown) =>
           fail('io', `the file cannot be inspected (${errno(e)})`),
         );
-        const agrees = entry.pending
-          ? entry.existed
-            ? now.kind === 'file' && now.sha === entry.sha256Before
-            : now.kind === 'absent'
-          : entry.sha256After === null
-            ? now.kind === 'absent'
-            : now.kind === 'file' && now.sha === entry.sha256After;
+        const agrees = isSettled(entry) ? isAsLeft(entry, now) : isOriginal(entry, now);
         this.commit(ts, (m) => {
-          const e = m.files.find((f) => f.rel === rel);
+          const e = m[list].find((f) => f.rel === key);
           if (e === undefined) return;
+          if (e.pending !== true) e.settled = true; // what `sha256After` says was confirmed
           e.pending = true;
           delete e.done;
           if (!agrees) e.foreign = true;
         });
         return;
       }
-      if (ts.manifest.files.length >= this.limits.maxTurnFiles)
+      if (list === 'files' && ts.manifest.files.length >= this.x.limits.maxTurnFiles)
         return fail('limit', 'too many files were written in this turn to journal them all');
+      if (list === 'outside' && ts.manifest.outside.length >= MAX_OUTSIDE)
+        return fail('limit', 'too many files outside the workspace were written in this turn');
       let st: BigIntStats | undefined;
       try {
         st = await lstat(realPath, { bigint: true });
@@ -892,8 +1028,8 @@ export class Journal implements Checkpointer {
       }
       if (st === undefined) {
         this.commit(ts, (m) => {
-          m.files.push({
-            rel,
+          m[list].push({
+            rel: key,
             existed: false,
             mode: null,
             sha256Before: null,
@@ -907,19 +1043,19 @@ export class Journal implements Checkpointer {
         return fail('invalid', 'the path is not a regular file, so it is not journaled');
       let copy: { bytes: Buffer; mode: number; sha: string };
       try {
-        copy = await readBounded(realPath, this.limits.maxFileBytes);
+        copy = await readBounded(realPath, this.x.limits.maxFileBytes);
       } catch (e) {
         if (e instanceof JournalError) throw e;
         return fail('io', `the file cannot be copied (${errno(e)})`);
       }
-      if (ts.bytes + copy.bytes.length > this.limits.maxTurnBytes)
+      if (ts.bytes + copy.bytes.length > this.x.limits.maxTurnBytes)
         return fail('limit', 'too much data was written in this turn to journal it all');
       const bak = `${ts.nextBak++}.bak`;
       writeNewFileSync(join(ts.dir, bak), copy.bytes);
       try {
         this.commit(ts, (m) => {
-          m.files.push({
-            rel,
+          m[list].push({
+            rel: key,
             existed: true,
             mode: copy.mode,
             sha256Before: copy.sha,
@@ -944,9 +1080,8 @@ export class Journal implements Checkpointer {
   private afterWriteIn(turnIn: number | undefined, realPath: string): Promise<void> {
     return this.serial(async () => {
       const ts = this.stateForWrite(turnIn);
-      const rel = insideRel(this.realRoot, realPath);
-      if (rel === undefined) return; // outside: noted by beforeWrite, nothing more to know
-      if (!ts.manifest.files.some((f) => f.rel === rel))
+      const { list, key } = this.classify(realPath);
+      if (!ts.manifest[list].some((f) => f.rel === key))
         return fail('invalid', 'a write was reported that was never announced');
       const now = await observe(realPath).catch((e: unknown) =>
         fail('io', `the file cannot be inspected (${errno(e)})`),
@@ -954,9 +1089,10 @@ export class Journal implements Checkpointer {
       if (now.kind !== 'file' && now.kind !== 'absent')
         return fail('io', 'the file is not a regular file after the write');
       this.commit(ts, (m) => {
-        const e = m.files.find((f) => f.rel === rel);
+        const e = m[list].find((f) => f.rel === key);
         if (e === undefined) return;
         e.sha256After = now.kind === 'file' ? now.sha : null;
+        e.settled = true;
         delete e.pending;
       });
     });
@@ -964,7 +1100,7 @@ export class Journal implements Checkpointer {
 
   private noteDirCreatedIn(turnIn: number | undefined, realPath: string): void {
     const ts = this.stateForWrite(turnIn);
-    const rel = insideRel(this.realRoot, realPath);
+    const rel = insideRel(this.x.realRoot, realPath);
     if (rel === undefined || relSegments(rel) === undefined) return; // outside: never removed by undo
     if (ts.manifest.createdDirs.includes(rel)) return;
     if (ts.manifest.createdDirs.length >= MAX_DIRS)
@@ -980,18 +1116,20 @@ export class Journal implements Checkpointer {
 
   // ---------------------------------------------------------------------------- undo
 
-  undoLastTurn(o: UndoOptions = {}): Promise<UndoReport | undefined> {
+  undoLastTurn(o: UndoOptions = {}): Promise<UndoResult> {
     return this.serial(() => this.undoInner(o));
   }
 
-  private async undoInner(o: UndoOptions): Promise<UndoReport | undefined> {
+  private async undoInner(o: UndoOptions): Promise<UndoResult> {
+    // a turn that is still running is not ours to undo: its next write would meet a journal that says "undone"
+    if (this.active !== undefined) return { status: 'turn_in_progress', turn: this.active };
     const numbers: number[] = [];
     try {
-      for (const name of readdirSync(this.sessionDir)) {
+      for (const name of readdirSync(this.x.sessionDir)) {
         if (TURN_DIR_RE.test(name)) numbers.push(parseInt(name, 10));
       }
     } catch (e) {
-      if (errno(e) === 'ENOENT') return undefined;
+      if (errno(e) === 'ENOENT') return { status: 'nothing' };
       return fail('io', `the journal cannot be read (${errno(e)})`);
     }
     numbers.sort((a, b) => b - a);
@@ -1007,23 +1145,33 @@ export class Journal implements Checkpointer {
       if (empty) continue;
       return this.applyUndo(ts, o);
     }
-    return undefined;
+    return { status: 'nothing' };
   }
 
   private async applyUndo(ts: TurnState, o: UndoOptions): Promise<UndoReport> {
     const m = ts.manifest;
     const report: UndoReport = {
+      status: 'report',
       turn: ts.turn,
       restored: [],
       removed: [],
       conflicts: [],
       shellRan: m.shellRan,
       complete: false,
+      fullyUndone: false,
       unchanged: [],
-      outside: m.outside.map(showText),
+      outside: [],
     };
     const conflict = (rel: string, reason: ConflictReason): void =>
       void report.conflicts.push({ path: showText(rel), reason });
+    const markDone = (list: 'files' | 'outside', rel: string): void =>
+      this.commit(ts, (mm) => {
+        const x = mm[list].find((f) => f.rel === rel);
+        if (x !== undefined) {
+          x.done = true;
+          delete x.pending;
+        }
+      });
 
     for (const e of structuredClone(m.files)) {
       const shown = showText(e.rel);
@@ -1040,39 +1188,70 @@ export class Journal implements Checkpointer {
       else if (outcome.kind === 'removed') report.removed.push(shown);
       else report.unchanged.push(shown);
       // saved per file: an undo that stops here goes on after this entry when it is run again
-      this.commit(ts, (mm) => {
-        const x = mm.files.find((f) => f.rel === e.rel);
-        if (x !== undefined) {
-          x.done = true;
-          delete x.pending;
-        }
+      markDone('files', e.rel);
+    }
+
+    for (const e of structuredClone(m.outside)) {
+      const shown = showText(e.rel);
+      if (e.done === true) {
+        report.outside.push({ path: shown, status: 'unchanged', copyKept: false });
+        continue;
+      }
+      const outcome = await this.undoOutside(ts, e, o);
+      if (outcome.kind === 'conflict') {
+        conflict(e.rel, outcome.reason);
+        report.outside.push({ path: shown, status: 'left', copyKept: e.existed });
+        continue;
+      }
+      if (outcome.kind === 'left') {
+        report.outside.push({ path: shown, status: 'left', copyKept: e.existed });
+        continue;
+      }
+      report.outside.push({
+        path: shown,
+        status:
+          outcome.kind === 'restored' || outcome.kind === 'removed' ? outcome.kind : 'unchanged',
+        copyKept: false,
       });
+      markDone('outside', e.rel);
     }
 
     // directories the turn created: deepest first, and only while they are empty
     const dirs = [...m.createdDirs].sort((a, b) => b.split('/').length - a.split('/').length);
     for (const rel of dirs) {
-      const checked = await this.checkTarget(rel, o);
+      const checked = await this.checkTarget(rel);
       if (checked.kind === 'conflict') {
         conflict(rel, checked.reason);
         continue;
       }
       try {
+        const st = await lstat(checked.abs);
+        if (st.isSymbolicLink() || !st.isDirectory()) continue; // not ours to remove
+        if (checked.flagged.length > 0 && !(await this.confirmed(o, rel, checked.flagged))) {
+          conflict(rel, 'needs_confirmation');
+          continue;
+        }
+        if (this.x.beforeMutate !== undefined) await this.x.beforeMutate(rel);
         if (!samePath(await realpath(dirname(checked.abs)), dirname(checked.abs))) {
           conflict(rel, 'unsafe_path');
           continue;
         }
-        const st = await lstat(checked.abs);
-        if (st.isSymbolicLink() || !st.isDirectory()) continue; // not ours to remove
         await rmdir(checked.abs); // fails on a directory that is not empty: it stays
-      } catch {
+      } catch (e) {
+        if (!(e instanceof Error) || !('code' in e)) throw e; // a test seam that threw: not ours to swallow
         /* gone, or not empty: nothing to report */
       }
     }
 
     if (report.conflicts.length === 0) {
       this.commit(ts, (mm) => void (mm.undone = true));
-      for (const f of m.files) {
+      // the copies go with the undo; those of outside files that were left are the only way back and stay
+      for (const f of [
+        ...m.files,
+        ...m.outside.filter(
+          (f) => f.done === true || report.outside.every((r) => r.status !== 'left'),
+        ),
+      ]) {
         if (f.bak !== undefined) {
           try {
             unlinkSync(join(ts.dir, f.bak));
@@ -1084,20 +1263,19 @@ export class Journal implements Checkpointer {
       this.turns.delete(ts.turn);
       report.complete = true;
     }
+    report.fullyUndone =
+      report.complete && !report.shellRan && report.outside.every((r) => r.status !== 'left');
     return report;
   }
 
   /** The target of an entry, checked against the workspace NOW, or the reason it is refused. */
-  private async checkTarget(
-    rel: string,
-    o: UndoOptions,
-  ): Promise<{ kind: 'ok'; abs: string } | { kind: 'conflict'; reason: ConflictReason }> {
+  private async checkTarget(rel: string): Promise<TargetCheck> {
     const segs = relSegments(rel);
     if (segs === undefined) return { kind: 'conflict', reason: 'unsafe_path' };
-    const abs = join(this.realRoot, ...segs);
+    const abs = join(this.x.realRoot, ...segs);
     let v;
     try {
-      v = await this.workspace.resolve(abs, 'write');
+      v = await this.x.workspace.resolve(abs, 'write');
     } catch {
       return { kind: 'conflict', reason: 'unsafe_path' };
     }
@@ -1109,23 +1287,41 @@ export class Journal implements Checkpointer {
       v.flags.includes('outside_workspace')
     )
       return { kind: 'conflict', reason: 'unsafe_path' };
-    const flagged = v.flags.filter((f) => PROTECTED_FLAGS.has(f));
-    if (flagged.length > 0) {
-      let yes = false;
-      if (o.confirm !== undefined) {
-        try {
-          yes = (await o.confirm({ path: showText(rel), flags: flagged })) === true;
-        } catch {
-          yes = false;
-        }
-      }
-      if (!yes) return { kind: 'conflict', reason: 'needs_confirmation' };
+    return { kind: 'ok', abs, flagged: v.flags.filter((f) => PROTECTED_FLAGS.has(f)) };
+  }
+
+  /** The target of an OUTSIDE entry: really outside, no link, nothing the workspace protects. */
+  private async checkOutsideTarget(abs: string): Promise<TargetCheck> {
+    if (
+      !isAbsolute(abs) ||
+      abs.includes('\0') ||
+      samePath(abs, this.x.realRoot) ||
+      insideRel(this.x.realRoot, abs) !== undefined
+    )
+      return { kind: 'conflict', reason: 'unsafe_path' };
+    let v;
+    try {
+      v = await this.x.workspace.resolve(abs, 'write');
+    } catch {
+      return { kind: 'conflict', reason: 'unsafe_path' };
     }
-    return { kind: 'ok', abs };
+    if (!v.ok || !samePath(v.real, abs) || v.flags.includes('symlink_escape'))
+      return { kind: 'conflict', reason: 'unsafe_path' };
+    return { kind: 'ok', abs, flagged: v.flags.filter((f) => PROTECTED_FLAGS.has(f)) };
+  }
+
+  /** The person's yes for a flagged path. No callback, a throw, or anything but `true` is a no. */
+  private async confirmed(o: UndoOptions, shownPath: string, flags: PathFlag[]): Promise<boolean> {
+    if (o.confirm === undefined) return false;
+    try {
+      return (await o.confirm({ path: showText(shownPath), flags })) === true;
+    } catch {
+      return false;
+    }
   }
 
   private async undoEntry(ts: TurnState, e: FileEntry, o: UndoOptions): Promise<EntryOutcome> {
-    const checked = await this.checkTarget(e.rel, o);
+    const checked = await this.checkTarget(e.rel);
     if (checked.kind === 'conflict') return checked;
     const abs = checked.abs;
     let cur: Observed;
@@ -1134,23 +1330,53 @@ export class Journal implements Checkpointer {
     } catch {
       return { kind: 'conflict', reason: 'io_error' };
     }
-    const original = e.existed
-      ? cur.kind === 'file' && cur.sha === e.sha256Before
-      : cur.kind === 'absent';
-    if (original) return { kind: 'unchanged' };
+    if (isOriginal(e, cur)) return { kind: 'unchanged' };
     if (cur.kind === 'other' || cur.kind === 'unstable')
       return { kind: 'conflict', reason: 'modified_after' }; // never overridden, not even by force
-    const asAgentLeft =
-      e.pending !== true &&
-      (e.sha256After === null
-        ? cur.kind === 'absent'
-        : cur.kind === 'file' && cur.sha === e.sha256After);
-    if ((!asAgentLeft || e.foreign === true) && o.force !== true) {
+    if ((!isAsLeft(e, cur) || e.foreign === true) && o.force !== true) {
       return { kind: 'conflict', reason: cur.kind === 'absent' ? 'missing' : 'modified_after' };
     }
+    // only now, when the entry really is going to change something, is the person asked
+    if (checked.flagged.length > 0 && !(await this.confirmed(o, e.rel, checked.flagged)))
+      return { kind: 'conflict', reason: 'needs_confirmation' };
 
-    if (this.beforeMutate !== undefined) await this.beforeMutate(e.rel);
+    if (this.x.beforeMutate !== undefined) await this.x.beforeMutate(e.rel);
+    return this.mutate(ts, e, abs, cur);
+  }
 
+  /** A file outside the workspace: never changed unless the person says yes to that very file. */
+  private async undoOutside(ts: TurnState, e: FileEntry, o: UndoOptions): Promise<EntryOutcome> {
+    const checked = await this.checkOutsideTarget(e.rel);
+    if (checked.kind === 'conflict') return checked;
+    let cur: Observed;
+    try {
+      cur = await observe(checked.abs);
+    } catch {
+      return { kind: 'conflict', reason: 'io_error' };
+    }
+    if (isOriginal(e, cur)) return { kind: 'unchanged' };
+    if (o.restoreOutside === undefined) return { kind: 'left' };
+    if (cur.kind === 'other' || cur.kind === 'unstable')
+      return { kind: 'conflict', reason: 'modified_after' };
+    if ((!isAsLeft(e, cur) || e.foreign === true) && o.force !== true)
+      return { kind: 'conflict', reason: cur.kind === 'absent' ? 'missing' : 'modified_after' };
+    let yes = false;
+    try {
+      yes = (await o.restoreOutside({ path: showText(e.rel), flags: checked.flagged })) === true;
+    } catch {
+      yes = false;
+    }
+    if (!yes) return { kind: 'left' };
+    return this.mutate(ts, e, checked.abs, cur);
+  }
+
+  /** Put the entry's file back (or remove the created one) at `abs`, which has just been checked. */
+  private async mutate(
+    ts: TurnState,
+    e: FileEntry,
+    abs: string,
+    cur: Observed,
+  ): Promise<EntryOutcome> {
     try {
       // the directory above must still be what the check saw (a swapped directory would redirect the rename)
       if (!samePath(await realpath(dirname(abs)), dirname(abs)))
@@ -1196,6 +1422,13 @@ export class Journal implements Checkpointer {
     return { kind: 'conflict', reason: 'modified_after' };
   }
 
+  /**
+   * Write the saved copy back. The replacement is one atomic rename, taken only if the file at `abs` is still the
+   * very file that was compared (device, inode, size, mtime, ctime); a user save in the few microseconds between
+   * that last look and the rename can still be lost, the same residual window as every write in this package. The
+   * "move the file aside first" way of narrowing it was left out on purpose: it makes the file briefly absent
+   * for everybody else (editors, build tools, a running program), which is worse than the window.
+   */
   private async restoreFile(
     ts: TurnState,
     e: FileEntry,
@@ -1208,7 +1441,7 @@ export class Journal implements Checkpointer {
     try {
       const { handle, stat } = await openRegularRead(join(ts.dir, e.bak));
       try {
-        if (stat.size !== e.size || stat.size > this.limits.maxFileBytes)
+        if (stat.size !== e.size || stat.size > this.x.limits.maxFileBytes)
           return { kind: 'conflict', reason: 'backup_unusable' };
         bytes = Buffer.alloc(stat.size);
         let off = 0;
@@ -1233,45 +1466,160 @@ export class Journal implements Checkpointer {
 
   // ---------------------------------------------------------------------------- clean-up
 
-  /** Sessions of this project not touched for the retention time, and the oldest beyond the cap. */
-  private pruneSessions(): void {
+  /**
+   * Retention over EVERY project of the data directory (see the header): by age, by sessions per project, by total
+   * size; never the session being opened and never one another journal holds open. Best effort: a sweep that
+   * fails never stops a session from starting.
+   */
+  private sweepAll(): void {
     try {
-      const now = Date.now();
-      const found: { name: string; mtime: number }[] = [];
-      for (const name of readdirSync(this.projectDir)) {
-        if (!SESSION_ID_RE.test(name) || name === this.sessionId) continue;
-        const st = lstatSync(join(this.projectDir, name));
-        if (st.isSymbolicLink() || !st.isDirectory()) continue;
-        found.push({ name, mtime: st.mtimeMs });
+      const { checkpointsDir, limits, sessionId, projectDir } = this.x;
+      interface Found {
+        project: string;
+        projectPath: string;
+        name: string;
+        dir: string;
+        activity: number;
+        bytes: number;
       }
-      found.sort((a, b) => b.mtime - a.mtime);
-      found.forEach((s, i) => {
-        if (now - s.mtime > this.limits.retentionMs || i >= MAX_SESSIONS_PER_PROJECT - 1) {
-          rmSync(join(this.projectDir, s.name), { recursive: true, force: true });
+      const owned = (st: Stats): boolean =>
+        !st.isSymbolicLink() && st.isDirectory() && (MY_UID === undefined || st.uid === MY_UID);
+      const now = Date.now();
+      const found: Found[] = [];
+      let total = 0;
+      for (const project of readdirSync(checkpointsDir)) {
+        const projectPath = join(checkpointsDir, project);
+        let pst: Stats;
+        try {
+          pst = lstatSync(projectPath);
+        } catch {
+          continue;
         }
-      });
+        if (!owned(pst)) continue;
+        for (const name of readdirSync(projectPath)) {
+          if (!SESSION_ID_RE.test(name)) continue;
+          const dir = join(projectPath, name);
+          let st: Stats;
+          try {
+            st = lstatSync(dir);
+          } catch {
+            continue;
+          }
+          if (!owned(st)) continue;
+          const { activity, bytes } = this.measureSession(dir, st, now);
+          total += bytes;
+          if (projectPath === projectDir && name === sessionId) continue; // the one being opened
+          found.push({ project, projectPath, name, dir, activity, bytes });
+        }
+      }
+      const gone = new Set<Found>();
+      const drop = (f: Found): void => {
+        if (gone.has(f)) return;
+        if (this.removeSession(f.projectPath, f.name, f.dir, f.activity)) {
+          gone.add(f);
+          total -= f.bytes;
+        }
+      };
+      // 1. too old
+      for (const f of found) if (now - f.activity > limits.retentionMs) drop(f);
+      // 2. too many sessions in a project (the one being opened counts)
+      const perProject = new Map<string, Found[]>();
+      for (const f of found)
+        if (!gone.has(f)) perProject.set(f.project, [...(perProject.get(f.project) ?? []), f]);
+      for (const [project, list] of perProject) {
+        const room =
+          MAX_SESSIONS_PER_PROJECT - (join(checkpointsDir, project) === projectDir ? 1 : 0);
+        list.sort((a, b) => b.activity - a.activity);
+        for (const f of list.slice(room)) drop(f);
+      }
+      // 3. too much data in all: the oldest go first
+      if (total > limits.maxTotalBytes) {
+        const rest = found.filter((f) => !gone.has(f)).sort((a, b) => a.activity - b.activity);
+        for (const f of rest) {
+          if (total <= limits.maxTotalBytes) break;
+          drop(f);
+        }
+      }
+      // a project directory nothing is left in
+      for (const project of new Set(found.map((f) => f.projectPath))) {
+        if (project === projectDir) continue;
+        try {
+          rmdirSync(project);
+        } catch {
+          /* not empty: fine */
+        }
+      }
     } catch {
       /* clean-up never stops a session */
+    }
+  }
+
+  /** When a session was last written to, and how many bytes it holds. Set-aside turns past retention are removed. */
+  private measureSession(dir: string, st: Stats, now: number): { activity: number; bytes: number } {
+    let activity = st.mtimeMs;
+    let bytes = 0;
+    let seen = 0;
+    try {
+      for (const name of readdirSync(dir)) {
+        if (++seen > 5000) break;
+        const p = join(dir, name);
+        const s = lstatSync(p);
+        if (s.isSymbolicLink() || !s.isDirectory()) continue;
+        if (ASIDE_RE.test(name) && now - s.mtimeMs > this.x.limits.retentionMs) {
+          rmSync(p, { recursive: true, force: true });
+          continue;
+        }
+        activity = Math.max(activity, s.mtimeMs);
+        for (const f of readdirSync(p)) {
+          if (++seen > 5000) break;
+          try {
+            const fs = lstatSync(join(p, f));
+            if (fs.isFile()) bytes += fs.size;
+          } catch {
+            /* gone meanwhile */
+          }
+        }
+      }
+    } catch {
+      /* measured as far as it went */
+    }
+    return { activity, bytes };
+  }
+
+  /** Delete a session of the sweep, unless somebody holds it or it was written to since it was measured. */
+  private removeSession(projectPath: string, name: string, dir: string, measured: number): boolean {
+    const l = acquireLock(join(projectPath, `${name}.lock`));
+    if (!l.ok) return false; // in use (or not lockable): not ours to delete
+    try {
+      const again = this.measureSession(dir, lstatSync(dir), Date.now());
+      if (again.activity > measured) return false;
+      rmSync(dir, { recursive: true, force: true });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      releaseLock(l.lock);
     }
   }
 
   /** Turns of this session beyond the newest `keepTurns`, and set-aside directories past the retention time. */
   private pruneTurns(): void {
     try {
+      const { sessionDir, limits } = this.x;
       const turns: number[] = [];
-      for (const name of readdirSync(this.sessionDir)) {
-        const p = join(this.sessionDir, name);
+      for (const name of readdirSync(sessionDir)) {
+        const p = join(sessionDir, name);
         if (TURN_DIR_RE.test(name)) {
           turns.push(parseInt(name, 10));
         } else if (ASIDE_RE.test(name)) {
           const st = lstatSync(p);
-          if (st.isDirectory() && Date.now() - st.mtimeMs > this.limits.retentionMs)
+          if (st.isDirectory() && Date.now() - st.mtimeMs > limits.retentionMs)
             rmSync(p, { recursive: true, force: true });
         }
       }
       turns.sort((a, b) => b - a);
-      for (const t of turns.slice(this.limits.keepTurns)) {
-        const p = join(this.sessionDir, String(t));
+      for (const t of turns.slice(limits.keepTurns)) {
+        const p = join(sessionDir, String(t));
         const st = lstatSync(p);
         if (st.isSymbolicLink() || !st.isDirectory()) continue;
         this.turns.delete(t);
@@ -1283,12 +1631,18 @@ export class Journal implements Checkpointer {
   }
 }
 
-/** For `--no-session` and when the journal cannot be opened: nothing is recorded, nothing can be undone. */
+/**
+ * For `--no-session` and when the journal cannot be opened: nothing is recorded, nothing can be undone.
+ * `enabled` is false and `undoLastTurn` says `disabled` (not `nothing`), so the screen can tell "undo is off in
+ * this session" from "there is nothing to undo".
+ */
 export const NOOP_CHECKPOINT: Checkpointer = {
+  enabled: false,
   beginTurn: () => undefined,
+  endTurn: () => undefined,
   beforeWrite: () => Promise.resolve(),
   afterWrite: () => Promise.resolve(),
   noteDirCreated: () => undefined,
   noteShell: () => undefined,
-  undoLastTurn: () => Promise.resolve(undefined),
+  undoLastTurn: () => Promise.resolve({ status: 'disabled' }),
 };

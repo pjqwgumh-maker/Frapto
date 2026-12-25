@@ -115,5 +115,7 @@ export type {
   JournalOptions,
   UndoConflict,
   UndoOptions,
+  UndoOutside,
   UndoReport,
+  UndoResult,
 } from './checkpoint.js';

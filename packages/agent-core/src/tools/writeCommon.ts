@@ -43,7 +43,7 @@
 // out of the workspace).
 
 import { mkdir, lstat, rmdir } from 'node:fs/promises';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, sep } from 'node:path';
 import { MAX_WRITE_BYTES } from '../limits.js';
 import {
   ToolArgError,
@@ -225,7 +225,8 @@ export async function resolveForWrite(
 }
 
 const FLAG_NOTES: Partial<Record<PathFlag, string>> = {
-  outside_workspace: 'outside_workspace: this path is outside the workspace',
+  outside_workspace:
+    'outside_workspace: this path is outside the workspace, so /undo will NOT restore it by itself (a copy is kept)',
   git_internal: 'git_internal: inside a .git directory (hooks and configuration can run code)',
   dotenv: 'dotenv: an environment file that usually holds secrets',
   exec_config:
@@ -746,5 +747,17 @@ export async function runPlan(
         'so /undo may not be able to restore it.',
     );
   }
-  return { content: plan.done(created) };
+  const done = plan.done(created);
+  return {
+    content: isOutside(ctx, plan.real)
+      ? `${done} This file is outside the workspace: /undo will not restore it by itself (a copy of the earlier content is kept).`
+      : done,
+  };
+}
+
+/** Is `real` outside the workspace root? (Those writes are journaled, but never undone without an explicit yes.) */
+function isOutside(ctx: ToolContext, real: string): boolean {
+  const root = ctx.workspace.root;
+  const prefix = root.endsWith(sep) ? root : root + sep;
+  return real !== root && !real.startsWith(prefix);
 }

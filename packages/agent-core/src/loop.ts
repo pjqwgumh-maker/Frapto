@@ -1148,6 +1148,14 @@ async function runTurnOnce(
     outcome = { stopReason: 'error', detail: LOG_BROKEN_DETAIL };
   }
 
+  // The turn is over for /undo as well: from here on the journal may act on it (before `turn_completed`, so a
+  // consumer that reacts to that event can already undo).
+  try {
+    deps.checkpoint?.endTurn?.(turn);
+  } catch {
+    // ending the turn must not throw; the journal treats a turn it was never told about as still running
+  }
+
   const usage: Usage = {
     promptTokens: t.usage.promptTokens,
     completionTokens: t.usage.completionTokens,

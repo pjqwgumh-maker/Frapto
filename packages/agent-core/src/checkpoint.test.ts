@@ -21,6 +21,7 @@ import {
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  DEFAULT_JOURNAL_LIMITS,
   Journal,
   JournalError,
   NOOP_CHECKPOINT,
@@ -84,9 +85,42 @@ async function agentWrite(
   await j.afterWrite(abs);
 }
 
+const call = (name: string, args: unknown, id: string): ToolCall => ({
+  id,
+  name,
+  argsJson: JSON.stringify(args),
+});
+
+function backendOf(rounds: ToolCall[][]): ChatBackend {
+  let n = 0;
+  return {
+    stream() {
+      const calls = rounds[n++] ?? [];
+      return (async function* (): AsyncGenerator<ChatEvent> {
+        if (calls.length > 0) {
+          yield { type: 'done', finishReason: 'tool_calls', toolCalls: calls, partial: false };
+        } else {
+          yield { type: 'text', delta: 'done' };
+          yield { type: 'done', finishReason: 'stop', toolCalls: [], partial: false };
+        }
+      })();
+    },
+  };
+}
+
+/** The turn is over (the loop calls endTurn when it ends); /undo may act on it now. */
+function finish(j: Journal): void {
+  if (j.activeTurn !== undefined) j.endTurn(j.activeTurn);
+}
+
+async function undoRaw(j: Journal, o?: Parameters<Journal['undoLastTurn']>[0]) {
+  finish(j);
+  return j.undoLastTurn(o);
+}
+
 async function undo(j: Journal, o?: Parameters<Journal['undoLastTurn']>[0]): Promise<UndoReport> {
-  const r = await j.undoLastTurn(o);
-  if (r === undefined) throw new Error('nothing to undo');
+  const r = await undoRaw(j, o);
+  if (r.status !== 'report') throw new Error(`no report: ${r.status}`);
   return r;
 }
 
@@ -153,7 +187,7 @@ describe('Journal: the plan cases', () => {
     const second = await undo(j);
     expect(second.turn).toBe(1);
     expect(readFileSync(p('a.txt'), 'utf8')).toBe('v0\n');
-    expect(await j.undoLastTurn()).toBeUndefined();
+    expect(await j.undoLastTurn()).toEqual({ status: 'nothing' });
   });
 
   it('a file changed after the agent wrote it (modified_after) is skipped and reported; force restores it', async () => {
@@ -181,7 +215,7 @@ describe('Journal: the plan cases', () => {
     expect(forced.restored).toEqual(['a.txt']);
     expect(forced.complete).toBe(true);
     expect(readFileSync(p('a.txt'), 'utf8')).toBe('a0\n');
-    expect(await j.undoLastTurn()).toBeUndefined();
+    expect(await j.undoLastTurn()).toEqual({ status: 'nothing' });
   });
 
   it('a file the user deleted after the agent wrote it is reported as missing and not recreated, unless forced', async () => {
@@ -289,7 +323,7 @@ describe('Journal: the plan cases', () => {
     expect(r.turn).toBe(1);
     expect(readFileSync(p('a.txt'), 'utf8')).toBe('a0\n');
     expect(existsSync(p('new.txt'))).toBe(false);
-    expect(await (await open()).undoLastTurn()).toBeUndefined(); // undone stays undone
+    expect(await (await open()).undoLastTurn()).toEqual({ status: 'nothing' }); // undone stays undone
   });
 
   it('backups are 0600, the manifest too, the directories 0700', async () => {
@@ -305,11 +339,12 @@ describe('Journal: the plan cases', () => {
     expect(mode(data)).toBe(0o700);
   });
 
-  it('undo with nothing to undo returns undefined', async () => {
+  it('undo with nothing to undo says so (not undefined)', async () => {
     const j = await open();
-    expect(await j.undoLastTurn()).toBeUndefined();
+    expect(await j.undoLastTurn()).toEqual({ status: 'nothing' });
     j.beginTurn(1);
-    expect(await j.undoLastTurn()).toBeUndefined(); // a turn that wrote nothing is not an undo step
+    finish(j);
+    expect(await j.undoLastTurn()).toEqual({ status: 'nothing' }); // a turn that wrote nothing is not an undo step
   });
 
   it('NOOP_CHECKPOINT does nothing and never throws', async () => {
@@ -318,8 +353,8 @@ describe('Journal: the plan cases', () => {
     await NOOP_CHECKPOINT.afterWrite(p('a.txt'));
     NOOP_CHECKPOINT.noteDirCreated(p('d'));
     NOOP_CHECKPOINT.noteShell();
-    expect(await NOOP_CHECKPOINT.undoLastTurn()).toBeUndefined();
-    expect(await NOOP_CHECKPOINT.undoLastTurn({ force: true })).toBeUndefined();
+    expect(await NOOP_CHECKPOINT.undoLastTurn()).toEqual({ status: 'disabled' });
+    expect(await NOOP_CHECKPOINT.undoLastTurn({ force: true })).toEqual({ status: 'disabled' });
   });
 });
 
@@ -462,7 +497,7 @@ describe('Journal: the user comes first', () => {
     });
     crashing.beginTurn(1);
     for (const n of ['a', 'b', 'c']) await agentWrite(crashing, `${n}.txt`, `${n}1\n`);
-    await expect(crashing.undoLastTurn()).rejects.toThrow(/simulated crash/);
+    await expect(undoRaw(crashing)).rejects.toThrow(/simulated crash/);
     const states = ['a', 'b', 'c'].map((n) => readFileSync(p(`${n}.txt`), 'utf8'));
     expect(states.filter((s) => s.endsWith('0\n'))).toHaveLength(1); // exactly one was restored
     const r = await undo(await open());
@@ -491,7 +526,7 @@ describe('Journal: the user comes first', () => {
     const two = await open({}, SID2);
     one.beginTurn(1);
     await agentWrite(one, 'a.txt', 'one\n');
-    expect(await two.undoLastTurn()).toBeUndefined();
+    expect(await two.undoLastTurn()).toEqual({ status: 'nothing' });
     two.beginTurn(1);
     await agentWrite(two, 'a.txt', 'two\n'); // session two builds on session one's file
     const r = await undo(one);
@@ -618,7 +653,7 @@ describe('Journal: a tampered journal cannot reach what the workspace forbids', 
     j.beginTurn(2);
     await agentWrite(j, 'b.txt', 'b\n');
     writeFileSync(manifestFile(2), '{"v":1,"turn":2,"files":"nope"');
-    await expect(j.undoLastTurn()).rejects.toThrow(JournalError);
+    await expect(undoRaw(j)).rejects.toThrow(JournalError);
     expect(existsSync(p('b.txt'))).toBe(true);
     const r = await undo(j);
     expect(r.turn).toBe(1);
@@ -640,12 +675,12 @@ describe('Journal: a tampered journal cannot reach what the workspace forbids', 
     ];
     for (const bad of cases) {
       writeManifest(1, bad);
-      await expect(j.undoLastTurn()).rejects.toThrow(JournalError);
+      await expect(undoRaw(j)).rejects.toThrow(JournalError);
       mkdirSync(turnDir(1), { recursive: true, mode: 0o700 });
       writeManifest(1, m);
     }
     writeFileSync(manifestFile(1), 'x'.repeat(4 * 1024 * 1024));
-    await expect(j.undoLastTurn()).rejects.toThrow(JournalError);
+    await expect(undoRaw(j)).rejects.toThrow(JournalError);
     expect(readFileSync(p('a.txt'), 'utf8')).toBe('a1\n');
   });
 });
@@ -717,42 +752,14 @@ describe('Journal: it fails closed and stays bounded', () => {
     await expect(bytes.beforeWrite(p('b.txt'))).rejects.toThrow(/too much data/);
   });
 
-  it('old turns and old sessions are cleaned up; recent ones and other projects are not touched', async () => {
-    const old = await open({}, SID2);
-    old.beginTurn(1);
-    await agentWrite(old, 'a.txt', 'x');
-    const longAgo = new Date(Date.now() - 40 * 24 * 3600 * 1000);
-    utimesSync(sessionDir(SID2), longAgo, longAgo);
-    const other = join(data, 'checkpoints', 'ffffffffffffffff', SID);
-    mkdirSync(other, { recursive: true });
-    utimesSync(other, longAgo, longAgo);
+  it('old turns of a session are cleaned up and the newest keepTurns stay', async () => {
     const j = await open({ limits: { keepTurns: 2 } });
-    expect(existsSync(sessionDir(SID2))).toBe(false); // too old
-    expect(existsSync(other)).toBe(true); // another project: not ours to judge
     for (const t of [1, 2, 3, 4]) {
       j.beginTurn(t);
       await agentWrite(j, `f${t}.txt`, 'x');
     }
     j.beginTurn(5);
     expect(readdirSync(sessionDir()).sort()).toEqual(['3', '4']);
-  });
-
-  it('a write outside the workspace is not journaled, not touched, and is reported as not undoable', async () => {
-    const target = join(box.outside, 'out.txt');
-    writeFileSync(target, 'o0\n');
-    writeFileSync(p('a.txt'), 'a0\n');
-    const j = await open();
-    j.beginTurn(1);
-    await j.beforeWrite(target);
-    writeFileSync(target, 'o1\n');
-    await j.afterWrite(target);
-    await agentWrite(j, 'a.txt', 'a1\n');
-    // one copy only (a.txt): the file outside the workspace was not copied
-    expect(readdirSync(turnDir(1)).filter((n) => n.endsWith('.bak'))).toHaveLength(1);
-    const r = await undo(j);
-    expect(r.outside).toEqual([target]);
-    expect(r.restored).toEqual(['a.txt']);
-    expect(readFileSync(target, 'utf8')).toBe('o1\n');
   });
 
   it('what is journaled and what is thrown never carries file content or the data directory', async () => {
@@ -804,29 +811,6 @@ describe('Journal: it fails closed and stays bounded', () => {
 });
 
 describe('Journal in the real loop and with the real tools', () => {
-  const call = (name: string, args: unknown, id: string): ToolCall => ({
-    id,
-    name,
-    argsJson: JSON.stringify(args),
-  });
-
-  function backendOf(rounds: ToolCall[][]): ChatBackend {
-    let n = 0;
-    return {
-      stream() {
-        const calls = rounds[n++] ?? [];
-        return (async function* (): AsyncGenerator<ChatEvent> {
-          if (calls.length > 0) {
-            yield { type: 'done', finishReason: 'tool_calls', toolCalls: calls, partial: false };
-          } else {
-            yield { type: 'text', delta: 'done' };
-            yield { type: 'done', finishReason: 'stop', toolCalls: [], partial: false };
-          }
-        })();
-      },
-    };
-  }
-
   it('turns, tool call ids and the bound hook reach the tools; undo reverts what the tools wrote', async () => {
     writeFileSync(p('a.txt'), 'one two\n');
     const j = await open();
@@ -977,5 +961,621 @@ describe('Journal in the real loop and with the real tools', () => {
     expect(r.stopReason).toBe('error');
     expect(events).toContain('error:hook_failed');
     expect(existsSync(p('z.txt'))).toBe(false);
+  });
+});
+
+// ===================================================================================================== fix round
+
+const SID3 = 's_cccccccccccccccc';
+const SID4 = 's_dddddddddddddddd';
+const DAY = 24 * 3600 * 1000;
+
+describe('Journal: /undo never acts on a turn that is still running', () => {
+  it('while a turn runs, undo says so and changes nothing; once it has ended the same call undoes it', async () => {
+    writeFileSync(p('a.txt'), 'a0\n');
+    const j = await open();
+    j.beginTurn(1);
+    expect(j.activeTurn).toBe(1);
+    await agentWrite(j, 'a.txt', 'a1\n');
+    expect(await j.undoLastTurn()).toEqual({ status: 'turn_in_progress', turn: 1 });
+    expect(readFileSync(p('a.txt'), 'utf8')).toBe('a1\n');
+    await agentWrite(j, 'b.txt', 'b\n'); // the running turn can still journal: it was not touched
+    j.endTurn(1);
+    expect(j.activeTurn).toBeUndefined();
+    const r = await undo(j);
+    expect(r).toMatchObject({ turn: 1, restored: ['a.txt'], removed: ['b.txt'], complete: true });
+  });
+
+  it('endTurn of another turn does not end the running one, and endTurn is idempotent', async () => {
+    const j = await open();
+    j.beginTurn(2);
+    j.endTurn(1);
+    expect(j.activeTurn).toBe(2);
+    j.endTurn(2);
+    j.endTurn(2);
+    expect(j.activeTurn).toBeUndefined();
+  });
+
+  it('a turn that failed to begin is not left running', async () => {
+    const j = await open();
+    j.beginTurn(1);
+    j.endTurn(1);
+    rmSync(sessionDir(), { recursive: true });
+    symlinkSync(box.outside, sessionDir());
+    expect(() => j.beginTurn(2)).toThrow(JournalError);
+    expect(j.activeTurn).toBeUndefined();
+  });
+
+  it('the loop ends the turn on every way out: complete, abort, error, and a checkpoint that could not begin', async () => {
+    const ws = await openWorkspace(box);
+    const log: string[] = [];
+    const checkpoint = {
+      beginTurn: (t: number) => void log.push(`begin ${t}`),
+      endTurn: (t: number) => void log.push(`end ${t}`),
+    };
+    const mk = (backend: ChatBackend, cp: typeof checkpoint = checkpoint): AgentDeps => ({
+      backend,
+      model: 'm',
+      tools: new ToolRegistry([writeFileTool]),
+      gate: { decide: () => ({ kind: 'allow' }), remember: () => undefined },
+      approver: { request: () => Promise.resolve('approve') },
+      limits: DEFAULT_LIMITS,
+      redact: createRedactor([]),
+      systemPrompt: 'S',
+      context: {
+        workspace: ws,
+        cwd: box.proj,
+        checkpoint: NOOP_CHECKPOINT,
+        limits: DEFAULT_LIMITS,
+        env: { passthrough: [] },
+      },
+      checkpoint: cp,
+    });
+    const answer: ChatBackend = {
+      stream: () =>
+        (async function* (): AsyncGenerator<ChatEvent> {
+          yield { type: 'text', delta: 'ok' };
+          yield { type: 'done', finishReason: 'stop', toolCalls: [], partial: false };
+        })(),
+    };
+    const broken: ChatBackend = {
+      stream: () =>
+        (async function* (): AsyncGenerator<ChatEvent> {
+          await Promise.resolve();
+          throw new Error('relay down');
+          yield { type: 'text', delta: '' };
+        })(),
+    };
+    const state: AgentState = { history: [], turn: 0, totalTokens: 0, tainted: false };
+    const run = (d: AgentDeps, signal = new AbortController().signal) =>
+      runTurn(d, state, 'go', signal, () => undefined);
+    expect((await run(mk(answer))).stopReason).toBe('complete');
+    const ac = new AbortController();
+    ac.abort();
+    expect((await run(mk(answer), ac.signal)).stopReason).toBe('aborted');
+    expect((await run(mk(broken))).stopReason).toBe('error');
+    const failing = {
+      beginTurn: () => {
+        throw new Error('cannot begin');
+      },
+      endTurn: (t: number) => void log.push(`end ${t}`),
+    };
+    expect((await run(mk(answer, failing))).stopReason).toBe('error');
+    expect(log).toEqual(['begin 1', 'end 1', 'begin 2', 'end 2', 'begin 3', 'end 3', 'end 4']);
+  });
+
+  it('a tool that asks for undo while its own turn runs is told the turn is in progress (real loop)', async () => {
+    writeFileSync(p('a.txt'), 'one\n');
+    const j = await open();
+    let seen: unknown;
+    const probe: Tool<Record<string, never>> = {
+      name: 'probe',
+      description: 'probe',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      kind: 'read',
+      trust: 'local',
+      parse: () => ({}),
+      describe: () => Promise.resolve({ summary: 'probe', paths: [] }),
+      run: async (): Promise<ToolOutput> => {
+        seen = await j.undoLastTurn();
+        return { content: 'ok' };
+      },
+    };
+    const ws = await openWorkspace(box);
+    const state: AgentState = { history: [], turn: 0, totalTokens: 0, tainted: false };
+    await runTurn(
+      {
+        backend: backendOf([
+          [call('write_file', { path: 'a.txt', content: 'two\n' }, 'c1'), call('probe', {}, 'c2')],
+        ]),
+        model: 'm',
+        tools: new ToolRegistry([writeFileTool, probe as unknown as Tool]),
+        gate: { decide: () => ({ kind: 'allow' }), remember: () => undefined },
+        approver: { request: () => Promise.resolve('approve') },
+        limits: DEFAULT_LIMITS,
+        redact: createRedactor([]),
+        systemPrompt: 'S',
+        context: {
+          workspace: ws,
+          cwd: box.proj,
+          checkpoint: j,
+          limits: DEFAULT_LIMITS,
+          env: { passthrough: [] },
+        },
+        checkpoint: j,
+      },
+      state,
+      'go',
+      new AbortController().signal,
+      () => undefined,
+    );
+    expect(seen).toEqual({ status: 'turn_in_progress', turn: 1 });
+    expect(readFileSync(p('a.txt'), 'utf8')).toBe('two\n');
+    expect((await undo(j)).restored).toEqual(['a.txt']); // the loop ended the turn: undo works now
+  });
+});
+
+describe('Journal: NOOP is not "nothing to undo"', () => {
+  it('a journal says enabled and nothing; the no-op one says disabled', async () => {
+    const j = await open();
+    expect(j.enabled).toBe(true);
+    expect(await j.undoLastTurn()).toEqual({ status: 'nothing' });
+    expect(NOOP_CHECKPOINT.enabled).toBe(false);
+    expect(await NOOP_CHECKPOINT.undoLastTurn()).toEqual({ status: 'disabled' });
+    expect(NOOP_CHECKPOINT.endTurn).toBeTypeOf('function');
+  });
+});
+
+describe('Journal: a write that was announced and never happened is not a conflict (P7)', () => {
+  it('a second beforeWrite whose write fails leaves the file as the first write made it: undo restores it', async () => {
+    writeFileSync(p('f.txt'), 'orig\n');
+    const j = await open();
+    j.beginTurn(1);
+    await agentWrite(j, 'f.txt', 'A1\n');
+    await j.beforeWrite(p('f.txt')); // the tool then found the file STALE and wrote nothing, no afterWrite
+    const r = await undo(j);
+    expect(r.conflicts).toEqual([]);
+    expect(r.restored).toEqual(['f.txt']);
+    expect(readFileSync(p('f.txt'), 'utf8')).toBe('orig\n');
+  });
+
+  it('the same after several failed attempts, and for a file the agent created', async () => {
+    const j = await open();
+    j.beginTurn(1);
+    await agentWrite(j, 'new.txt', 'N1\n');
+    await j.beforeWrite(p('new.txt'));
+    await j.beforeWrite(p('new.txt'));
+    const r = await undo(j);
+    expect(r).toMatchObject({ removed: ['new.txt'], conflicts: [], complete: true });
+  });
+
+  it('a user edit in between is still a conflict: only the hash the agent left is accepted', async () => {
+    writeFileSync(p('f.txt'), 'orig\n');
+    const j = await open();
+    j.beginTurn(1);
+    await agentWrite(j, 'f.txt', 'A1\n');
+    writeFileSync(p('f.txt'), 'A1\nuser\n');
+    await j.beforeWrite(p('f.txt')); // announced, not written
+    const r = await undo(j);
+    expect(r.conflicts).toEqual([{ path: 'f.txt', reason: 'modified_after' }]);
+    expect(readFileSync(p('f.txt'), 'utf8')).toBe('A1\nuser\n');
+  });
+
+  it('an announced write that left unknown content (crash after the write) is still a conflict', async () => {
+    writeFileSync(p('f.txt'), 'orig\n');
+    const j = await open();
+    j.beginTurn(1);
+    await agentWrite(j, 'f.txt', 'A1\n');
+    await j.beforeWrite(p('f.txt'));
+    writeFileSync(p('f.txt'), 'A2 written, afterWrite never ran\n');
+    const r = await undo(j);
+    expect(r.conflicts).toEqual([{ path: 'f.txt', reason: 'modified_after' }]);
+  });
+});
+
+describe('Journal: writes outside the workspace keep a copy that is never restored by itself', () => {
+  async function outsideWrite(j: Journal, target: string, content: string): Promise<void> {
+    await j.beforeWrite(target);
+    writeFileSync(target, content);
+    await j.afterWrite(target);
+  }
+
+  it('the copy is taken (0600, in the journal), the file is not touched by undo, and the report says it is not undone', async () => {
+    const target = join(box.outside, 'out.txt');
+    writeFileSync(target, 'o0 precious\n');
+    writeFileSync(p('a.txt'), 'a0\n');
+    const j = await open();
+    j.beginTurn(1);
+    await outsideWrite(j, target, 'o1 clobbered\n');
+    await agentWrite(j, 'a.txt', 'a1\n');
+    const baks = readdirSync(turnDir(1)).filter((n) => n.endsWith('.bak'));
+    expect(baks).toHaveLength(2);
+    for (const b of baks) expect(mode(join(turnDir(1), b))).toBe(0o600);
+    const r = await undo(j);
+    expect(r.restored).toEqual(['a.txt']);
+    expect(r.outside).toEqual([{ path: target, status: 'left', copyKept: true }]);
+    expect(r.complete).toBe(true); // the workspace part is done and consumed ...
+    expect(r.fullyUndone).toBe(false); // ... but the screen must not say "undone"
+    expect(readFileSync(target, 'utf8')).toBe('o1 clobbered\n');
+    // the copy of the outside file is kept (and only that one)
+    expect(readdirSync(turnDir(1)).filter((n) => n.endsWith('.bak'))).toHaveLength(1);
+    expect(JSON.stringify(r)).not.toContain('precious');
+  });
+
+  it('restored only when the callback says yes for that very file; a refusal or a throw leaves it', async () => {
+    const t1 = join(box.outside, 'one.txt');
+    const t2 = join(box.outside, 'two.txt');
+    writeFileSync(t1, 'one0\n');
+    writeFileSync(t2, 'two0\n');
+    const j = await open();
+    j.beginTurn(1);
+    await outsideWrite(j, t1, 'one1\n');
+    await outsideWrite(j, t2, 'two1\n');
+    const asked: string[] = [];
+    const r = await undo(j, {
+      restoreOutside: (req) => {
+        asked.push(req.path);
+        if (req.path === t2) throw new Error('prompt broke');
+        return req.path === t1;
+      },
+    });
+    expect(asked.sort()).toEqual([t1, t2]);
+    expect(readFileSync(t1, 'utf8')).toBe('one0\n');
+    expect(readFileSync(t2, 'utf8')).toBe('two1\n');
+    expect(r.outside).toEqual([
+      { path: t1, status: 'restored', copyKept: false },
+      { path: t2, status: 'left', copyKept: true },
+    ]);
+    expect(r.fullyUndone).toBe(false);
+  });
+
+  it('when every outside file is restored and no shell ran, the turn is fully undone', async () => {
+    const t1 = join(box.outside, 'one.txt');
+    writeFileSync(t1, 'one0\n');
+    const j = await open();
+    j.beginTurn(1);
+    await outsideWrite(j, t1, 'one1\n');
+    const r = await undo(j, { restoreOutside: () => true });
+    expect(r).toMatchObject({ complete: true, fullyUndone: true });
+    expect(readFileSync(t1, 'utf8')).toBe('one0\n');
+    expect(readdirSync(turnDir(1)).filter((n) => n.endsWith('.bak'))).toEqual([]);
+  });
+
+  it('a shell command in the turn also keeps fullyUndone false', async () => {
+    const j = await open();
+    j.beginTurn(1);
+    await agentWrite(j, 'a.txt', 'x');
+    j.noteShell();
+    const r = await undo(j);
+    expect(r).toMatchObject({ complete: true, fullyUndone: false, shellRan: true });
+  });
+
+  it('even a confirmed restore does not overwrite what the user changed after the agent (conflict, nothing written)', async () => {
+    const t1 = join(box.outside, 'one.txt');
+    writeFileSync(t1, 'one0\n');
+    const j = await open();
+    j.beginTurn(1);
+    await outsideWrite(j, t1, 'one1\n');
+    writeFileSync(t1, 'one1\nuser\n');
+    const r = await undo(j, { restoreOutside: () => true });
+    expect(r.conflicts).toEqual([{ path: t1, reason: 'modified_after' }]);
+    expect(r.complete).toBe(false);
+    expect(readFileSync(t1, 'utf8')).toBe('one1\nuser\n');
+  });
+
+  it('a file the agent created outside is only removed after a confirmation, and only if untouched', async () => {
+    const t1 = join(box.outside, 'made.txt');
+    const j = await open();
+    j.beginTurn(1);
+    await outsideWrite(j, t1, 'made\n');
+    const left = await undo(j);
+    expect(left.outside).toEqual([{ path: t1, status: 'left', copyKept: false }]);
+    expect(existsSync(t1)).toBe(true);
+    rmSync(t1); // gone again: the next session creates it afresh
+    const j2 = await open({}, SID2);
+    j2.beginTurn(1);
+    await outsideWrite(j2, t1, 'made again\n');
+    const gone = await undo(j2, { restoreOutside: () => true });
+    expect(gone.outside).toEqual([{ path: t1, status: 'removed', copyKept: false }]);
+    expect(existsSync(t1)).toBe(false);
+  });
+
+  it('a tampered journal cannot turn an outside entry into a write inside the workspace or through a link', async () => {
+    const t1 = join(box.outside, 'one.txt');
+    writeFileSync(t1, 'one0\n');
+    const j = await open();
+    j.beginTurn(1);
+    await outsideWrite(j, t1, 'one1\n');
+    const m = readManifest(1) as { outside: Record<string, unknown>[] };
+    const entry = m.outside[0]!;
+    // 1. the entry now names a protected place inside the workspace
+    m.outside[0] = { ...entry, rel: join(box.fh, 'run', 'relay.json') };
+    writeManifest(1, m);
+    mkdirSync(join(box.fh, 'run'), { recursive: true });
+    writeFileSync(join(box.fh, 'run', 'relay.json'), 'TOKEN');
+    let r = await undo(j, { restoreOutside: () => true, force: true });
+    expect(r.conflicts.map((c) => c.reason)).toEqual(['unsafe_path']);
+    expect(readFileSync(join(box.fh, 'run', 'relay.json'), 'utf8')).toBe('TOKEN');
+    // 2. through a symlink
+    const link = join(box.outside, 'link.txt');
+    symlinkSync(t1, link);
+    m.outside[0] = { ...entry, rel: link };
+    writeManifest(1, m);
+    r = await undo(j, { restoreOutside: () => true, force: true });
+    expect(r.conflicts.map((c) => c.reason)).toEqual(['unsafe_path']);
+    expect(readFileSync(t1, 'utf8')).toBe('one1\n');
+    // 3. a relative path is not a valid journal at all
+    m.outside[0] = { ...entry, rel: '../x' };
+    writeManifest(1, m);
+    await expect(undoRaw(j)).rejects.toThrow(JournalError);
+  });
+
+  it('a file that is too large to copy refuses the write, outside the workspace as well', async () => {
+    const t1 = join(box.outside, 'big.txt');
+    writeFileSync(t1, 'x'.repeat(100));
+    const j = await open({ limits: { maxFileBytes: 50 } });
+    j.beginTurn(1);
+    await expect(j.beforeWrite(t1)).rejects.toThrow(/too large/i);
+  });
+
+  it('the real write tool: an approved write outside the workspace is journaled, and both the approval text and the result say /undo will not restore it', async () => {
+    const t1 = join(box.outside, 'tool.txt');
+    writeFileSync(t1, 'before\n');
+    const j = await open();
+    j.beginTurn(1);
+    const ctx = { ...(await makeCtx(box)), checkpoint: j };
+    const args = { path: t1, content: 'after\n' };
+    const d = await writeFileTool.describe(args, ctx);
+    expect(JSON.stringify(d)).toMatch(/\/undo/);
+    const out = await writeFileTool.run(args, { ...ctx, fingerprint: d.fingerprint! });
+    expect(out.isError).not.toBe(true);
+    expect(out.content).toMatch(/outside the workspace.*\/undo/s);
+    expect(readdirSync(turnDir(1)).filter((n) => n.endsWith('.bak'))).toHaveLength(1);
+    const r = await undo(j);
+    expect(readFileSync(t1, 'utf8')).toBe('after\n');
+    expect(r.outside).toEqual([{ path: t1, status: 'left', copyKept: true }]);
+  });
+});
+
+describe('Journal: old copies of secrets do not outlive their retention, in any project', () => {
+  /** A session directory of another project, as an earlier run left it (a turn with a copy of a .env). */
+  function fakeSession(project: string, sid: string, ageMs: number, bytes = 10): string {
+    const turn = join(data, 'checkpoints', project, sid, '1');
+    mkdirSync(turn, { recursive: true, mode: 0o700 });
+    writeFileSync(join(turn, '1.bak'), 'S'.repeat(bytes), { mode: 0o600 });
+    writeFileSync(join(turn, 'manifest.json'), '{}');
+    const t = new Date(Date.now() - ageMs);
+    for (const d of [turn, join(data, 'checkpoints', project, sid)]) utimesSync(d, t, t);
+    return join(data, 'checkpoints', project, sid);
+  }
+
+  it('opening a journal sweeps sessions older than the retention in ALL projects, and keeps recent ones', async () => {
+    const oldOther = fakeSession('ffffffffffffffff', SID2, 40 * DAY);
+    const youngOther = fakeSession('ffffffffffffffff', SID3, 2 * DAY);
+    const oldThird = fakeSession('eeeeeeeeeeeeeeee', SID4, 31 * DAY);
+    await open();
+    expect(existsSync(oldOther)).toBe(false);
+    expect(existsSync(oldThird)).toBe(false);
+    expect(existsSync(join(data, 'checkpoints', 'eeeeeeeeeeeeeeee'))).toBe(false); // an empty project goes too
+    expect(existsSync(youngOther)).toBe(true);
+  });
+
+  it('a session that is in use (its journal is open in a live process) is never swept, however old', async () => {
+    const other = makeBox();
+    try {
+      const ws2 = await openWorkspace(other);
+      const busy = await Journal.open({
+        dataDir: data,
+        root: other.proj,
+        sessionId: SID2,
+        workspace: ws2,
+      });
+      busy.beginTurn(1);
+      writeFileSync(join(other.proj, '.env'), 'KEY=1\n');
+      await busy.beforeWrite(join(other.proj, '.env'));
+      const dir = join(data, 'checkpoints', projectHash(other.proj), SID2);
+      const longAgo = new Date(Date.now() - 90 * DAY);
+      utimesSync(dir, longAgo, longAgo);
+      utimesSync(join(dir, '1'), longAgo, longAgo);
+      await open();
+      expect(existsSync(dir)).toBe(true);
+      busy.close();
+      await open({}, SID3);
+      expect(existsSync(dir)).toBe(false); // closed: now it is just old
+    } finally {
+      other.cleanup();
+    }
+  });
+
+  it('a global size cap deletes the oldest sessions first, never the one being opened', async () => {
+    const oldest = fakeSession('ffffffffffffffff', SID2, 5 * DAY, 600);
+    const newer = fakeSession('eeeeeeeeeeeeeeee', SID3, 1 * DAY, 600);
+    await open({ limits: { maxTotalBytes: 1000 } });
+    expect(existsSync(oldest)).toBe(false);
+    expect(existsSync(newer)).toBe(true);
+    expect(existsSync(sessionDir())).toBe(true);
+    // the cap is a documented default, and a sane one
+    expect(DEFAULT_JOURNAL_LIMITS.maxTotalBytes).toBeGreaterThan(64 * 1024 * 1024);
+    expect(DEFAULT_JOURNAL_LIMITS.retentionMs).toBe(30 * DAY);
+  });
+
+  it('a symlink where a session or a project directory should be is never followed by the sweep', async () => {
+    writeFileSync(join(box.outside, 'keep.txt'), 'outside data');
+    mkdirSync(join(data, 'checkpoints', 'ffffffffffffffff'), { recursive: true });
+    symlinkSync(box.outside, join(data, 'checkpoints', 'ffffffffffffffff', SID2));
+    symlinkSync(box.outside, join(data, 'checkpoints', 'eeeeeeeeeeeeeeee'));
+    await open();
+    expect(readFileSync(join(box.outside, 'keep.txt'), 'utf8')).toBe('outside data');
+  });
+
+  it.skipIf(typeof process.getuid !== 'function' || process.getuid() !== 0)(
+    'the sweep leaves a session directory that belongs to somebody else alone, however old',
+    async () => {
+      const s = fakeSession('ffffffffffffffff', SID2, 60 * DAY);
+      (await import('node:fs')).chownSync(s, 65534, 65534);
+      await open();
+      expect(existsSync(s)).toBe(true);
+    },
+  );
+
+  it('a set-aside (damaged) turn of another session is swept after the retention, not before', async () => {
+    const s = fakeSession('ffffffffffffffff', SID2, 1 * DAY);
+    const aside = join(s, '3.corrupt-0123abcd');
+    mkdirSync(aside);
+    writeFileSync(join(aside, '1.bak'), 'S');
+    const t = new Date(Date.now() - 35 * DAY);
+    utimesSync(aside, t, t);
+    await open();
+    expect(existsSync(s)).toBe(true);
+    expect(existsSync(aside)).toBe(false);
+  });
+
+  it('more than 100 sessions in a project: the oldest beyond the cap go', async () => {
+    const sidOf = (i: number): string =>
+      `s_${(i + 1)
+        .toString(6)
+        .padStart(4, '0')
+        .replace(/[0-5]/g, (d) => 'abcdef'[Number(d)]!)}${'a'.repeat(12)}`;
+    for (let i = 0; i < 103; i++) {
+      // the larger i, the younger the session
+      fakeSession(projectHash(box.proj), sidOf(i), (200 - i) * 60 * 1000);
+    }
+    await open();
+    const left = readdirSync(join(data, 'checkpoints', projectHash(box.proj))).filter(
+      (n) => n.startsWith('s_') && !n.includes('.'),
+    );
+    expect(left.length).toBeLessThanOrEqual(100);
+    expect(left).toContain(SID);
+    expect(left).not.toContain(sidOf(0));
+    expect(left).toContain(sidOf(102));
+  });
+});
+
+describe('Journal: the tests that kill the fail-open mutants', () => {
+  it('a user save between the check and the restore is not overwritten (identity of the file is checked)', async () => {
+    writeFileSync(p('a.txt'), 'a0\n');
+    const j = await open({
+      beforeMutate: () => writeFileSync(p('a.txt'), 'a1\n'.replace('1', 'X')),
+    });
+    j.beginTurn(1);
+    await agentWrite(j, 'a.txt', 'a1\n'); // same size as what the user then saves
+    const r = await undo(j);
+    expect(readFileSync(p('a.txt'), 'utf8')).toBe('aX\n');
+    expect(r.conflicts).toEqual([{ path: 'a.txt', reason: 'modified_after' }]);
+    expect(r.restored).toEqual([]);
+  });
+
+  it('after a complete undo no copy is left in the journal (the secrets are gone with the undo)', async () => {
+    writeFileSync(p('.env'), 'API_KEY=hunter2\n');
+    writeFileSync(p('b.txt'), 'b0\n');
+    const j = await open();
+    j.beginTurn(1);
+    await agentWrite(j, '.env', 'API_KEY=x\n');
+    await agentWrite(j, 'b.txt', 'b1\n');
+    expect(readdirSync(turnDir(1)).filter((n) => n.endsWith('.bak'))).toHaveLength(2);
+    const r = await undo(j, { confirm: () => true });
+    expect(r.complete).toBe(true);
+    expect(readdirSync(turnDir(1)).filter((n) => n.endsWith('.bak'))).toEqual([]);
+    expect(readFileSync(manifestFile(1), 'utf8')).not.toContain('hunter2');
+  });
+
+  it('an undo that is resumed skips what was done: a restored file the user edited since is not touched again', async () => {
+    for (const n of ['a', 'b', 'c']) writeFileSync(p(`${n}.txt`), `${n}0\n`);
+    const j = await open();
+    j.beginTurn(1);
+    for (const n of ['a', 'b', 'c']) await agentWrite(j, `${n}.txt`, `${n}1\n`);
+    writeFileSync(p('b.txt'), 'b1\nuser\n');
+    const first = await undo(j);
+    expect(first.restored.sort()).toEqual(['a.txt', 'c.txt']);
+    expect(first.conflicts).toEqual([{ path: 'b.txt', reason: 'modified_after' }]);
+    writeFileSync(p('a.txt'), 'a-edited-after-undo\n'); // the user keeps working on the restored file
+    const second = await undo(j, { force: true });
+    expect(second.restored).toEqual(['b.txt']);
+    expect(second.unchanged.sort()).toEqual(['a.txt', 'c.txt']);
+    expect(readFileSync(p('a.txt'), 'utf8')).toBe('a-edited-after-undo\n');
+    expect(readFileSync(p('c.txt'), 'utf8')).toBe('c0\n');
+  });
+
+  it('a created directory whose parent was swapped for a link between the check and the removal is not removed through it', async () => {
+    mkdirSync(box.outside, { recursive: true });
+    mkdirSync(join(box.outside, 'sub'));
+    const j = await open({
+      beforeMutate: (rel) => {
+        if (rel !== 'a/sub') return;
+        renameSync(p('a'), p('a_moved'));
+        symlinkSync(box.outside, p('a'));
+      },
+    });
+    j.beginTurn(1);
+    mkdirSync(p('a'));
+    j.noteDirCreated(p('a'));
+    mkdirSync(p('a/sub'));
+    j.noteDirCreated(p('a/sub'));
+    await agentWrite(j, 'z.txt', 'z');
+    const r = await undo(j);
+    expect(existsSync(join(box.outside, 'sub'))).toBe(true);
+    expect(r.conflicts.map((c) => c.reason)).toContain('unsafe_path');
+  });
+
+  it('a manifest that is a symbolic link is not followed', async () => {
+    const j = await open();
+    j.beginTurn(1);
+    await agentWrite(j, 'a.txt', 'a1\n');
+    const real = join(box.outside, 'm.json');
+    renameSync(manifestFile(1), real);
+    symlinkSync(real, manifestFile(1));
+    await expect(undoRaw(j)).rejects.toThrow(JournalError);
+    expect(j.warnings.join(' ')).toMatch(/turn 1/);
+  });
+
+  it.skipIf(typeof process.getuid !== 'function' || process.getuid() !== 0)(
+    'a journal directory that belongs to somebody else is refused',
+    async () => {
+      const j = await open();
+      j.beginTurn(1);
+      chmodSync(sessionDir(), 0o700);
+      (await import('node:fs')).chownSync(sessionDir(), 65534, 65534);
+      expect(() => j.beginTurn(2)).toThrow(/another user/);
+      await expect(open()).rejects.toThrow(JournalError);
+    },
+  );
+
+  it('confirmation is asked only for an entry that would really change something', async () => {
+    mkdirSync(p('.git/hooks'), { recursive: true });
+    const j = await open();
+    j.beginTurn(1);
+    await agentWrite(j, '.git/hooks/pre-commit', 'echo hi\n');
+    writeFileSync(p('.git/hooks/pre-commit'), 'the user rewrote it\n');
+    let asked = 0;
+    const r = await undo(j, {
+      confirm: () => {
+        asked++;
+        return true;
+      },
+    });
+    expect(asked).toBe(0); // a conflict is reported first: nothing was going to be touched
+    expect(r.conflicts).toEqual([{ path: '.git/hooks/pre-commit', reason: 'modified_after' }]);
+    // an entry that would be removed IS asked about
+    writeFileSync(p('.git/hooks/pre-commit'), 'echo hi\n');
+    const again = await undo(j, {
+      confirm: () => {
+        asked++;
+        return true;
+      },
+    });
+    expect(asked).toBe(1);
+    expect(again.removed).toEqual(['.git/hooks/pre-commit']);
+  });
+
+  it('an entry that is already back to the original is not asked about either', async () => {
+    mkdirSync(p('.git/hooks'), { recursive: true });
+    writeFileSync(p('.git/hooks/h'), 'orig\n');
+    const j = await open();
+    j.beginTurn(1);
+    await j.beforeWrite(p('.git/hooks/h')); // announced, never written
+    let asked = 0;
+    const r = await undo(j, { confirm: () => (asked++, true) });
+    expect(asked).toBe(0);
+    expect(r.unchanged).toEqual(['.git/hooks/h']);
   });
 });

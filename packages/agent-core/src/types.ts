@@ -148,6 +148,12 @@ export interface TurnCheckpoint {
    * without running the tool.
    */
   hookFor?(turn: number, toolCallId: string): CheckpointHook;
+  /**
+   * The turn is over, whatever ended it (done, error, abort, a checkpoint that could not begin). Called once per
+   * `beginTurn` attempt, before `turn_completed` is emitted, and must not throw (a throw is ignored). Until then
+   * `/undo` must not act on the turn: it is still running.
+   */
+  endTurn?(turn: number): void;
 }
 
 /** Task 13 implements this (the journal behind `/undo`). */

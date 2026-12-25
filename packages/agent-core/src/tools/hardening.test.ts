@@ -335,6 +335,9 @@ describe('hardening', () => {
         const { parentPort } = require('node:worker_threads');
         parentPort.postMessage({ names: Object.keys(process.env), dump: JSON.stringify(process.env) });`;
       const w = defaultCreateWorker(probe);
+      // read at once: a Worker that has finished (the probe ends right after its message) reports `{}` for its
+      // limits, so under load, where the message is handled after the exit, reading them later saw `undefined`
+      const limits = w.resourceLimits?.maxOldGenerationSizeMb;
       try {
         const msg = await new Promise<{ names: string[]; dump: string }>((resolve, reject) => {
           w.once('message', resolve);
@@ -342,7 +345,7 @@ describe('hardening', () => {
         });
         expect(msg.names).toEqual([]);
         expect(msg.dump).not.toContain('canary');
-        expect(w.resourceLimits?.maxOldGenerationSizeMb).toBe(256);
+        expect(limits).toBe(256);
       } finally {
         await w.terminate();
         if (before === undefined) delete process.env[key];
