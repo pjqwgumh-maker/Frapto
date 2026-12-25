@@ -39,3 +39,49 @@ export const SHELL_MAX_CAPTURE_BYTES = 1024 * 1024;
 
 /** Retries after a stream that broke mid-flight. */
 export const STREAM_RETRY_MAX = 1;
+
+/** The limits as one object: what `ToolContext.limits` and the loop read. `cli.toml` may lower, never raise. */
+export interface Limits {
+  maxToolCallsPerTurn: number;
+  sessionTokenBudget: number;
+  /** Wall-clock budget of one `runTurn` (model calls, approvals and tools together). */
+  turnWallClockMs: number;
+  /** After an abort: how long the loop waits for a tool that was handed the signal before it gives up on it. */
+  toolAbortGraceMs: number;
+  maxReadBytes: number;
+  readDefaultLines: number;
+  readMaxLineChars: number;
+  grepMaxMatches: number;
+  grepMaxFilesScanned: number;
+  grepDeadlineMs: number;
+  globMaxResults: number;
+  maxToolResultChars: number;
+  shellDefaultTimeoutMs: number;
+  shellMaxTimeoutMs: number;
+  shellMaxCaptureBytes: number;
+  streamRetryMax: number;
+}
+
+/** One turn may take at most an hour. */
+export const TURN_WALL_CLOCK_MS = 3_600_000;
+/** After an abort a tool gets this long to wind down (kill its process group, ...). */
+export const TOOL_ABORT_GRACE_MS = 5_000;
+
+export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
+  maxToolCallsPerTurn: MAX_TOOL_CALLS_PER_TURN,
+  sessionTokenBudget: SESSION_TOKEN_BUDGET,
+  turnWallClockMs: TURN_WALL_CLOCK_MS,
+  toolAbortGraceMs: TOOL_ABORT_GRACE_MS,
+  maxReadBytes: MAX_READ_BYTES,
+  readDefaultLines: READ_DEFAULT_LINES,
+  readMaxLineChars: READ_MAX_LINE_CHARS,
+  grepMaxMatches: GREP_MAX_MATCHES,
+  grepMaxFilesScanned: GREP_MAX_FILES_SCANNED,
+  grepDeadlineMs: GREP_DEADLINE_MS,
+  globMaxResults: GLOB_MAX_RESULTS,
+  maxToolResultChars: MAX_TOOL_RESULT_CHARS,
+  shellDefaultTimeoutMs: SHELL_DEFAULT_TIMEOUT_MS,
+  shellMaxTimeoutMs: SHELL_MAX_TIMEOUT_MS,
+  shellMaxCaptureBytes: SHELL_MAX_CAPTURE_BYTES,
+  streamRetryMax: STREAM_RETRY_MAX,
+});
