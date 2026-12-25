@@ -20,6 +20,8 @@ export function useSetupProgress() {
   return {
     loading: all.some((q) => q.isPending),
     failed: all.some((q) => q.isError && q.data === undefined),
+    /** The first read that failed, so the screen can tell a broken config file from the rest. */
+    error: all.find((q) => q.isError && q.data === undefined)?.error,
     retry: () => all.forEach((q) => void (q.isError ? q.refetch() : undefined)),
     skipped: setup.keySkipped && (keys.data?.keys.length ?? 0) === 0,
     skipKey: () => setSetup({ keySkipped: true }),

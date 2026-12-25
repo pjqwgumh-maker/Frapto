@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import { Button, CordTerminalIcon, EmptyState, Lamp, Mono } from '@frapto/ui';
+import { Button, CordTerminalIcon, Lamp, Mono } from '@frapto/ui';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { useIsStale } from '../../app/connection/useConnectionState';
+import { ReadErrorState } from '../../app/ReadErrorState';
 import { AddKeyDialog } from '../keys/AddKeyDialog';
 import { useRefreshKeys } from '../keys/useKeys';
 import { ProviderForm } from '../providers/ProviderForm';
@@ -33,7 +34,7 @@ export function FirstRun() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const stale = useIsStale();
-  const { loading, failed, retry, progress, skipped, skipKey } = useSetupProgress();
+  const { loading, failed, error, retry, progress, skipped, skipKey } = useSetupProgress();
   const refreshKeys = useRefreshKeys();
   const refreshProviders = useRefreshProviders();
   const [view, setView] = useState<View>('steps');
@@ -64,14 +65,12 @@ export function FirstRun() {
   if (loading) return <p className="firstrun-note">{t('onboarding.loading')}</p>;
   if (failed) {
     return (
-      <EmptyState
+      <ReadErrorState
+        error={error}
         title={t('dashboard.error.title')}
         body={t('dashboard.error.body')}
-        action={
-          <Button variant="secondary" onClick={retry}>
-            {t('dashboard.error.retry')}
-          </Button>
-        }
+        retryLabel={t('dashboard.error.retry')}
+        onRetry={retry}
       />
     );
   }

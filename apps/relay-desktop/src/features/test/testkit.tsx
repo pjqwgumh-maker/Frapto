@@ -79,6 +79,8 @@ export interface Seed {
   logById?: Log | Error;
   /** 'pending' never answers; an Error makes the read fail. */
   health?: ReturnType<typeof health> | 'pending' | Error;
+  /** The keys, providers and routes lists fail with this (a broken config file answers 422). */
+  listError?: Error;
 }
 
 export interface Harness {
@@ -112,9 +114,18 @@ export function renderApp(ui: ReactNode, seed: Seed = {}): Harness & ReturnType<
   const settle = <T,>(v: T | Error): Promise<T> =>
     v instanceof Error ? Promise.reject(v) : Promise.resolve(v);
   const client: Harness['client'] = {
-    listKeys: vi.fn(async () => ({ keys: state.keys })),
-    listProviders: vi.fn(async () => ({ providers: state.providers, etag: '"p"' })),
-    listRoutes: vi.fn(async () => ({ routes: state.routes, etag: '"r"' })),
+    listKeys: vi.fn(async () => {
+      if (seed.listError) throw seed.listError;
+      return { keys: state.keys };
+    }),
+    listProviders: vi.fn(async () => {
+      if (seed.listError) throw seed.listError;
+      return { providers: state.providers, etag: '"p"' };
+    }),
+    listRoutes: vi.fn(async () => {
+      if (seed.listError) throw seed.listError;
+      return { routes: state.routes, etag: '"r"' };
+    }),
     listLogs: vi.fn(async () => ({ requests: state.logs })),
     listModels: vi.fn(async () => ({ models: [] })),
     healthDeep: vi.fn(async () => {

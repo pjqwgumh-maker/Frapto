@@ -4,6 +4,7 @@ import { Button, EmptyState, Lamp, Mono, type LampState } from '@frapto/ui';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ReadErrorState } from '../../app/ReadErrorState';
 import { qk } from '../../app/queries/keys';
 import { worst } from '../../app/shell/lamps';
 import { useNavigate } from 'react-router-dom';
@@ -140,14 +141,12 @@ export function KeyLampTable() {
   if (health.isPending) return <p className="dash-loading">{t('dashboard.loading')}</p>;
   if (!health.data) {
     return (
-      <EmptyState
+      <ReadErrorState
+        error={health.error}
         title={t('dashboard.error.title')}
         body={t('dashboard.error.body')}
-        action={
-          <Button variant="secondary" onClick={() => void health.refetch()}>
-            {t('dashboard.error.retry')}
-          </Button>
-        }
+        retryLabel={t('dashboard.error.retry')}
+        onRetry={() => void health.refetch()}
       />
     );
   }

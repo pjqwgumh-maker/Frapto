@@ -5,6 +5,7 @@ import type { TFunction } from 'i18next';
 import { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
+import { ReadErrorState } from '../../app/ReadErrorState';
 import { formatClock, formatMs } from './format';
 import { tickKind, useRecentRequests } from './useRecentRequests';
 import { useThrottled } from './useThrottled';
@@ -136,14 +137,12 @@ export function TickStrip() {
   }
   if (query.isError && !query.data && requests.length === 0) {
     return (
-      <EmptyState
+      <ReadErrorState
+        error={query.error}
         title={t('dashboard.error.title')}
         body={t('dashboard.error.body')}
-        action={
-          <Button variant="secondary" onClick={() => void query.refetch()}>
-            {t('dashboard.error.retry')}
-          </Button>
-        }
+        retryLabel={t('dashboard.error.retry')}
+        onRetry={() => void query.refetch()}
       />
     );
   }

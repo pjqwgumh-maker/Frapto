@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import i18n from '../../i18n';
 import { DashboardScreen } from '../dashboard/DashboardScreen';
 import { resetLampBoot } from '../dashboard/lampBoot';
-import { health, log, mkKey, mkProvider, mkRoute, renderApp } from '../test/testkit';
+import { apiError, health, log, mkKey, mkProvider, mkRoute, renderApp } from '../test/testkit';
 import { FirstRun } from './FirstRun';
 import { SetupStoreProvider } from './setupStore';
 
@@ -199,6 +199,25 @@ describe('Dashboard gate', () => {
     expect(await screen.findByText('Recent requests')).toBeInTheDocument();
     expect(screen.queryByRole('list', { name: 'First setup, four steps' })).toBeNull();
     expect(screen.queryByTestId('first-run')).toBeNull();
+  });
+
+  it('names a broken config file when setup cannot read the lists (422 invalid_config)', async () => {
+    renderApp(<DashboardScreen />, {
+      health: health({ providers: [], routes: [] }),
+      listError: apiError(422, 'invalid_config'),
+    });
+    expect(await screen.findByText("Relay's config file has a problem")).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open the config editor' })).toHaveAttribute(
+      'href',
+      '/settings',
+    );
+    expect(screen.queryByText("Relay's state could not be read")).toBeNull();
+  });
+
+  it('names a broken config file when the dashboard state read answers 422 invalid_config', async () => {
+    renderApp(<DashboardScreen />, { health: apiError(422, 'invalid_config') });
+    expect(await screen.findByText("Relay's config file has a problem")).toBeInTheDocument();
+    expect(screen.queryByText("Relay's state could not be read")).toBeNull();
   });
 
   it('is not shown for a hand-edited config that has routes but no providers', async () => {
