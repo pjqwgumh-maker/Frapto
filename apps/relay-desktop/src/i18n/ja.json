@@ -574,6 +574,7 @@
   "logs.action.pause": "リアルタイム更新を一時停止する",
   "logs.action.resume": "リアルタイム更新を再開する",
   "logs.new": "新しいリクエストを表示する（{{count, number}} 件）",
+  "logs.newMore": "新しいリクエストを表示する（{{count, number}} 件以上）",
   "logs.stale.title": "ログはリアルタイムではありません",
   "logs.stale.body": "接続が切れる前に読み込んだ内容を表示しています。Relay に戻ると読み込み直します。",
   "logs.filter.label": "ログを絞り込む",

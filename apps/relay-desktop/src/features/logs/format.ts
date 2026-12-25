@@ -29,7 +29,7 @@ export function formatStamp(iso: string, lang: string): string {
   if (Number.isNaN(d.getTime())) return '';
   return new Intl.DateTimeFormat(lang, {
     dateStyle: 'medium',
-    timeStyle: 'medium',
+    timeStyle: 'long', // long carries the zone: a log is read across zones and daylight changes
     hourCycle: 'h23',
   }).format(d);
 }

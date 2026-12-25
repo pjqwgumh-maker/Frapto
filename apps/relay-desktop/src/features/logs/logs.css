@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 /* Logs: a list of strips, and one request followed down a single cord. */
+.logs-root {
+  container: logs-root / inline-size;
+}
 .logs {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -15,7 +18,9 @@
   align-content: start;
   container-type: inline-size;
 }
-@media (min-width: 1200px) {
+/* The page decides by the room it is given, not by the window: the Assistant panel or an
+   expanded rack takes width a viewport query cannot see. Two panes need about 1040px. */
+@container logs-root (min-width: 1040px) {
   .logs[data-detail='true'] {
     grid-template-columns: minmax(0, 1fr) minmax(360px, 440px);
   }
@@ -26,8 +31,8 @@
     overflow-y: auto;
   }
 }
-/* Narrow: the detail takes the whole width; the list waits behind it, state kept. */
-@media (max-width: 1199px) {
+/* Narrower: the detail takes the whole width; the list waits behind it, state kept. */
+@container logs-root (max-width: 1039px) {
   .logs[data-detail='true'] .logs-pane {
     display: none;
   }
@@ -132,7 +137,7 @@
 }
 .logs .log-item .log-row {
   display: grid;
-  grid-template-columns: 8rem 6.5rem minmax(4rem, 9rem) minmax(0, 1fr) 3rem 6.5rem;
+  grid-template-columns: 8rem 6.5rem minmax(7rem, 1fr) minmax(0, 1.4fr) 3rem 6.5rem;
   column-gap: 14px;
   row-gap: 3px;
   align-items: baseline;
@@ -183,9 +188,9 @@
   color: var(--ink-muted);
 }
 /* The list is narrow (a detail beside it, or a small window): two lines per request. */
-@container (max-width: 700px) {
+@container (max-width: 860px) {
   .logs .log-item .log-row {
-    grid-template-columns: 7.5rem minmax(0, 1fr) auto;
+    grid-template-columns: minmax(7.5rem, 12rem) minmax(0, 1fr) auto;
     grid-template-areas:
       'kind time ms'
       'route target status'

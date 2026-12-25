@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Schemas } from '@frapto/api-client';
 import { render, screen } from '@testing-library/react';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import i18n from '../../i18n';
 import { AttemptTrace } from './AttemptTrace';
@@ -15,8 +13,6 @@ const a = (seq: number, target: string, over: Partial<Attempt> = {}): Attempt =>
   duration_ms: 100 * seq,
   ...over,
 });
-
-const css = readFileSync(join(import.meta.dirname, 'logs.css'), 'utf8');
 
 beforeEach(async () => {
   await i18n.changeLanguage('en');
@@ -93,10 +89,9 @@ describe('AttemptTrace', () => {
     expect(screen.getByText('No target was tried.')).toBeInTheDocument();
   });
 
-  it('long target names wrap', () => {
+  it('shows a very long target in full (wrapping is measured in e2e)', () => {
     const long = `provider-${'x'.repeat(120)}/model-${'y'.repeat(80)}`;
     render(<AttemptTrace attempts={[a(1, long)]} />);
     expect(screen.getByText(long)).toBeInTheDocument();
-    expect(css).toMatch(/\.trace__target[^{]*\{[^}]*overflow-wrap:\s*anywhere/);
   });
 });

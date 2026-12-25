@@ -98,9 +98,11 @@ export function LogsScreen() {
 
   // Say a change of state once, politely. Starting to read (a scroll) is not announced, and
   // no request ever is: the shell already summarises those once a second.
-  const lastSpoken = useRef<LiveKind>(kind === 'reading' ? 'live' : kind);
-  if (kind !== 'reading') lastSpoken.current = kind;
-  const spoken = useThrottled(t(`logs.live.${lastSpoken.current}`), ANNOUNCE_MS);
+  const [spokenKind, setSpokenKind] = useState<LiveKind>(kind === 'reading' ? 'live' : kind);
+  useEffect(() => {
+    if (kind !== 'reading') setSpokenKind(kind);
+  }, [kind]);
+  const spoken = useThrottled(t(`logs.live.${spokenKind}`), ANNOUNCE_MS);
 
   const routes = useMemo(() => {
     const set = new Set<string>();
@@ -177,6 +179,12 @@ export function LogsScreen() {
     if (b?.dataset.logId) setFocusedId(b.dataset.logId);
     setFocusIn(true); // the rows stop arriving above the one you are on
   };
+  // The focused row can leave the page (a filter that matches nothing): no blur is sent for
+  // it, so the tail would stay held with nothing focused.
+  const listShown = rows.length > 0;
+  useEffect(() => {
+    if (!listShown) setFocusIn(false);
+  }, [listShown]);
   const onBlur = (e: FocusEvent<HTMLOListElement>) => {
     if (!e.currentTarget.contains(e.relatedTarget)) setFocusIn(false);
   };
@@ -194,7 +202,7 @@ export function LogsScreen() {
   const q = logs.query;
 
   const body = (() => {
-    if (q.isPending && rows.length === 0) {
+    if ((q.isPending || q.isPlaceholderData) && rows.length === 0) {
       return <p className="logs-loading">{t('logs.loading')}</p>;
     }
     if (q.isError && !q.data && rows.length === 0) {
@@ -265,95 +273,101 @@ export function LogsScreen() {
   })();
 
   return (
-    <div
-      className="logs"
-      data-stale={stale ? 'true' : undefined}
-      data-detail={id ? 'true' : undefined}
-    >
-      <section className="logs-pane" aria-labelledby="logs-title">
-        <header className="logs-head">
-          <h2 id="logs-title" className="logs-title" tabIndex={-1} ref={headingRef}>
-            {t('logs.title')}
-          </h2>
-          <div className="logs-live" data-kind={kind}>
-            <p className="logs-live__state">
-              <Lamp state={lampOf[kind]} label={t(`logs.live.${kind}`)} />
-              <span className="logs-live__hint">{t(`logs.live.${kind}.hint`)}</span>
-            </p>
-            <div className="logs-live__actions">
-              {logs.pendingCount > 0 && (
-                <Button variant="primary" onClick={showNew}>
-                  {t('logs.new', { count: logs.pendingCount })}
+    <div className="logs-root">
+      <div
+        className="logs"
+        data-stale={stale ? 'true' : undefined}
+        data-detail={id ? 'true' : undefined}
+      >
+        <section className="logs-pane" aria-labelledby="logs-title">
+          <header className="logs-head">
+            <h2 id="logs-title" className="logs-title" tabIndex={-1} ref={headingRef}>
+              {t('logs.title')}
+            </h2>
+            <div className="logs-live" data-kind={kind}>
+              <p className="logs-live__state">
+                <Lamp state={lampOf[kind]} label={t(`logs.live.${kind}`)} />
+                <span className="logs-live__hint">{t(`logs.live.${kind}.hint`)}</span>
+              </p>
+              <div className="logs-live__actions">
+                {logs.pendingCount > 0 && (
+                  <Button variant="primary" onClick={showNew}>
+                    {t(logs.pendingMore ? 'logs.newMore' : 'logs.new', {
+                      count: logs.pendingCount,
+                    })}
+                  </Button>
+                )}
+                <Button variant="secondary" onClick={() => setPaused((v) => !v)}>
+                  {paused ? t('logs.action.resume') : t('logs.action.pause')}
                 </Button>
-              )}
-              <Button variant="secondary" onClick={() => setPaused((v) => !v)}>
-                {paused ? t('logs.action.resume') : t('logs.action.pause')}
-              </Button>
+              </div>
             </div>
-          </div>
-        </header>
-        {stale && (
-          <Banner tone="warn" title={t('logs.stale.title')}>
-            {t('logs.stale.body')}
-          </Banner>
-        )}
-        <div className="logs-filters" role="search" aria-label={t('logs.filter.label')}>
-          <Field label={t('logs.filter.route')}>
-            {(fid, aria) => (
-              <select
-                {...aria}
-                id={fid}
-                className={`${controlClass} fr-mono`}
-                value={filters.route}
-                onChange={(e) => setFilters((f) => ({ ...f, route: e.target.value }))}
-              >
-                <option value="">{t('logs.filter.allRoutes')}</option>
-                {routes.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-            )}
-          </Field>
-          <Field label={t('logs.filter.search')} hint={t('logs.filter.searchHint')}>
-            {(fid, aria) => (
+          </header>
+          {stale && (
+            <Banner tone="warn" title={t('logs.stale.title')}>
+              {t('logs.stale.body')}
+            </Banner>
+          )}
+          <div className="logs-filters" role="search" aria-label={t('logs.filter.label')}>
+            <Field label={t('logs.filter.route')}>
+              {(fid, aria) => (
+                <select
+                  {...aria}
+                  id={fid}
+                  className={`${controlClass} fr-mono`}
+                  value={filters.route}
+                  onChange={(e) => setFilters((f) => ({ ...f, route: e.target.value }))}
+                >
+                  <option value="">{t('logs.filter.allRoutes')}</option>
+                  {routes.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </Field>
+            <Field label={t('logs.filter.search')} hint={t('logs.filter.searchHint')}>
+              {(fid, aria) => (
+                <input
+                  {...aria}
+                  id={fid}
+                  type="search"
+                  className={controlClass}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={filters.query}
+                  onChange={(e) => setFilters((f) => ({ ...f, query: e.target.value }))}
+                />
+              )}
+            </Field>
+            <label className="logs-check">
               <input
-                {...aria}
-                id={fid}
-                type="search"
-                className={controlClass}
-                autoComplete="off"
-                spellCheck={false}
-                value={filters.query}
-                onChange={(e) => setFilters((f) => ({ ...f, query: e.target.value }))}
+                type="checkbox"
+                checked={filters.errors}
+                onChange={(e) => setFilters((f) => ({ ...f, errors: e.target.checked }))}
               />
-            )}
-          </Field>
-          <label className="logs-check">
-            <input
-              type="checkbox"
-              checked={filters.errors}
-              onChange={(e) => setFilters((f) => ({ ...f, errors: e.target.checked }))}
-            />
-            <span>{t('logs.filter.errors')}</span>
-          </label>
+              <span>{t('logs.filter.errors')}</span>
+            </label>
+          </div>
+          {rows.length > 0 && (
+            <p className="logs-count">{t('logs.count', { count: rows.length })}</p>
+          )}
+          {body}
+        </section>
+        {id && (
+          <aside
+            className="logs-side"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') close();
+            }}
+          >
+            <LogDetail id={id} known={known} onClose={close} headingRef={detailHeading} />
+          </aside>
+        )}
+        <div className="fr-sr" role="status" aria-live="polite" aria-atomic="true" data-live-region>
+          {spoken}
         </div>
-        {rows.length > 0 && <p className="logs-count">{t('logs.count', { count: rows.length })}</p>}
-        {body}
-      </section>
-      {id && (
-        <aside
-          className="logs-side"
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') close();
-          }}
-        >
-          <LogDetail id={id} known={known} onClose={close} headingRef={detailHeading} />
-        </aside>
-      )}
-      <div className="fr-sr" role="status" aria-live="polite" aria-atomic="true" data-live-region>
-        {spoken}
       </div>
     </div>
   );

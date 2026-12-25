@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { formatMs } from '../dashboard/format';
 import { tickKind } from '../dashboard/useRecentRequests';
 import { classLabel, isKnownClass } from './classLabel';
-import { formatWhen } from './format';
+import { formatStamp, formatWhen } from './format';
 import { attemptSummary, sortedAttempts } from './logFilters';
 
 type RequestLog = Schemas['RequestLog'];
@@ -35,6 +35,7 @@ export const LogRow = memo(function LogRow(p: {
   const word = t(`logs.kind.${kind}`);
   const reason = kind === 'failed' ? reasonOf(r) : undefined;
   const trail = kind === 'ok' ? '' : attemptSummary(r);
+  const exact = [formatStamp(r.received_at, lang), ' (', r.received_at, ')'].join('');
   return (
     <li className="log-item">
       <Strip
@@ -51,7 +52,7 @@ export const LogRow = memo(function LogRow(p: {
           </span>
           <span>{word}</span>
         </span>
-        <time className="fr-mono log-row__time" dateTime={r.received_at}>
+        <time className="fr-mono log-row__time" dateTime={r.received_at} title={exact}>
           {formatWhen(r.received_at, lang)}
         </time>
         <Mono className="log-row__route">{r.route}</Mono>

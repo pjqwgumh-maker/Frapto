@@ -2,15 +2,13 @@
 import { Secret } from '@frapto/api-client';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
 import { LogsScreen } from './LogsScreen';
+import { invalidationsFor } from '../../app/events/invalidate';
 import { LOG_MAX } from './logFilters';
+import { logListKey } from './useLogs';
 import { completed, log, many, renderLogs } from './testkit';
-
-const css = readFileSync(join(import.meta.dirname, 'logs.css'), 'utf8');
 
 beforeEach(async () => {
   await i18n.changeLanguage('en');
@@ -111,13 +109,24 @@ describe('LogsScreen live rows', () => {
     expect(region.textContent).toBe(before);
   });
 
-  it('keeps at most LOG_MAX rows and says older ones are dropped', async () => {
+  it('keeps at most LOG_MAX rows, and says older ones are dropped only once one was', async () => {
     const h = renderLogs(<LogsScreen />, { logs: many(LOG_MAX), ignoreLimit: true });
     await items();
+    expect(screen.queryByText(/Only the newest 2,000 are kept/)).toBeNull();
     h.emit(completed(fresh('live1', { route: 'brand-new' })));
     await waitFor(() => expect(rowsIn().getByText('brand-new')).toBeInTheDocument());
     expect(rowsIn().getAllByRole('listitem')).toHaveLength(LOG_MAX);
     expect(screen.getByText(/Narrow with the filters to see older requests/)).toBeInTheDocument();
+  }, 30_000);
+
+  it('says "at least" when more rows waited than the ring holds', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(3) });
+    await items();
+    scrollTo(600);
+    for (let i = 0; i < LOG_MAX + 5; i++) h.emit(completed(fresh(`w${i}`), i));
+    expect(
+      await screen.findByRole('button', { name: /Show new requests \(2,005\+\)/ }),
+    ).toBeInTheDocument();
   }, 30_000);
 
   it('unsubscribes on unmount', async () => {
@@ -186,13 +195,10 @@ describe('LogsScreen rows', () => {
     expect(rowsIn().getByText('<b id="pwn">r</b>')).toBeInTheDocument();
   });
 
-  it('2000 rows render under the content-visibility rule without layout overflow', async () => {
+  it('2000 rows render and stay reachable (layout is measured in e2e, jsdom has none)', async () => {
     renderLogs(<LogsScreen />, { logs: many(2000), ignoreLimit: true });
     await items();
     expect(rowsIn().getAllByRole('listitem')).toHaveLength(2000);
-    expect(css).toMatch(/content-visibility:\s*auto/);
-    expect(css).toMatch(/contain-intrinsic-size/);
-    expect(css).not.toMatch(/white-space:\s*nowrap/);
   }, 30_000);
 
   it('moves along the list with the arrow keys and opens a row with Enter', async () => {
@@ -294,5 +300,182 @@ describe('LogsScreen states', () => {
     await screen.findByText('This request is no longer in the log');
     await userEvent.click(screen.getByRole('button', { name: 'Back to the list' }));
     expect(h.path()).toBe('/logs');
+  });
+});
+
+describe('LogsScreen live rows under filters, duplicates, paging, resync, focus', () => {
+  const choose = (route: string) =>
+    userEvent.selectOptions(screen.getByRole('combobox', { name: 'Route' }), route);
+
+  it('a live row outside the active route filter is not shown and not counted', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(30) });
+    await items();
+    await choose('main');
+    scrollTo(600);
+    h.emit(completed(fresh('o1', { route: 'other' }), 1));
+    expect(screen.queryByRole('button', { name: /Show new requests/ })).toBeNull();
+    h.emit(completed(fresh('m1', { route: 'main' }), 2));
+    await screen.findByRole('button', { name: 'Show new requests (1)' });
+  });
+
+  it('a live success under "failed only" is not counted; a failure is', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(30, (i) => (i % 2 ? { status: 500 } : {})) });
+    await items();
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Failed requests only' }));
+    await waitFor(() => expect(rowsIn().getAllByRole('listitem').length).toBeLessThan(30));
+    scrollTo(600);
+    h.emit(completed(fresh('ok1', { status: 200 }), 1));
+    h.emit(completed(fresh('bad1', { status: 503 }), 2));
+    await screen.findByRole('button', { name: 'Show new requests (1)' });
+  });
+
+  it('an event whose id is already in the list adds nothing', async () => {
+    const rows = many(5);
+    const h = renderLogs(<LogsScreen />, { logs: rows });
+    await items();
+    h.emit(completed(rows[2] as (typeof rows)[number], 1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(rowsIn().getAllByRole('listitem')).toHaveLength(5);
+    scrollTo(600);
+    h.emit(completed(rows[1] as (typeof rows)[number], 2));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole('button', { name: /Show new requests/ })).toBeNull();
+  });
+
+  it('a burst of events is one render pass and one count', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(3) });
+    await items();
+    scrollTo(600);
+    for (let i = 0; i < 300; i++) h.emit(completed(fresh(`b${i}`), i));
+    await screen.findByRole('button', { name: 'Show new requests (300)' });
+  });
+
+  it('"Load older requests" asks for more, and at the relay limit says to narrow down', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(1000) });
+    await items();
+    expect(rowsIn().getAllByRole('listitem')).toHaveLength(100);
+    const more = () => screen.getByRole('button', { name: 'Load older requests' });
+    await userEvent.click(more());
+    await waitFor(() =>
+      expect(h.client.listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 300 })),
+    );
+    for (const n of [500, 700, 900, 1000]) {
+      await waitFor(() =>
+        expect(rowsIn().getAllByRole('listitem').length).toBeGreaterThan(n - 201),
+      );
+      await userEvent.click(more());
+      await waitFor(() =>
+        expect(h.client.listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ limit: n })),
+      );
+    }
+    await waitFor(() => expect(rowsIn().getAllByRole('listitem')).toHaveLength(1000));
+    expect(screen.getByText(/Relay returns at most 1,000 at a time/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Load older requests' })).toBeNull();
+  }, 20_000);
+
+  it('going back to a smaller filter set starts from one page again', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(1000) });
+    await items();
+    await userEvent.click(screen.getByRole('button', { name: 'Load older requests' }));
+    await waitFor(() =>
+      expect(h.client.listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 300 })),
+    );
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Failed requests only' }));
+    await waitFor(() =>
+      expect(h.client.listLogs).toHaveBeenLastCalledWith(
+        expect.objectContaining({ errors: true, limit: 100 }),
+      ),
+    );
+  });
+
+  it("does not show the previous filter's rows while the new filter is read", async () => {
+    let release: () => void = () => undefined;
+    const h = renderLogs(<LogsScreen />, {
+      logs: many(5, (i) => ({ route: i % 2 ? 'main' : 'alt' })),
+    });
+    await items();
+    h.client.listLogs.mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          release = () => res({ requests: [] });
+        }),
+    );
+    await choose('alt');
+    expect(screen.getByText('Reading the request log')).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Requests, newest first' })).toBeNull();
+    release();
+    await screen.findByText('No request matches these filters');
+  });
+
+  it('a resync (all queries invalidated) reads the list again; request events do not', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(3) });
+    await items();
+    const n = h.client.listLogs.mock.calls.length;
+    await act(async () => {
+      await h.qc.invalidateQueries();
+    });
+    await waitFor(() => expect(h.client.listLogs.mock.calls.length).toBeGreaterThan(n));
+    const key = logListKey('', false, 100);
+    const keys = invalidationsFor(completed(log('x')));
+    expect(keys.some((k) => k.every((part, i) => key[i] === part))).toBe(false);
+  });
+
+  it('holds new rows while a row has focus, and catches up when focus leaves', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(5) });
+    const rows = await items();
+    act(() =>
+      within(rows[0] as HTMLElement)
+        .getByRole('button')
+        .focus(),
+    );
+    h.emit(completed(fresh('live1', { route: 'brand-new' })));
+    expect(
+      await screen.findByRole('button', { name: 'Show new requests (1)' }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('Paused while you read').length).toBeGreaterThan(0);
+    expect(rowsIn().queryByText('brand-new')).toBeNull();
+    act(() => (document.activeElement as HTMLElement).blur());
+    await waitFor(() => expect(rowsIn().getByText('brand-new')).toBeInTheDocument());
+    expect(screen.getAllByText('Live').length).toBeGreaterThan(0);
+  });
+
+  it('the tail is not left held when the focused row disappears', async () => {
+    renderLogs(<LogsScreen />, { logs: many(5) });
+    const rows = await items();
+    act(() =>
+      within(rows[0] as HTMLElement)
+        .getByRole('button')
+        .focus(),
+    );
+    expect(screen.getAllByText('Paused while you read').length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Failed requests only' }));
+    await screen.findByText('No request matches these filters');
+    expect(screen.queryAllByText('Paused while you read')).toHaveLength(0);
+    expect(screen.getAllByText('Live').length).toBeGreaterThan(0);
+  });
+
+  it('Escape closes the detail and puts focus back on the row', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(5) });
+    const rows = await items();
+    const btn = within(rows[2] as HTMLElement).getByRole('button');
+    btn.focus();
+    await userEvent.keyboard('{Enter}');
+    const heading = await screen.findByRole('heading', { name: 'Request details' });
+    await waitFor(() => expect(heading).toHaveFocus());
+    await userEvent.keyboard('{Escape}');
+    expect(h.path()).toBe('/logs');
+    await waitFor(() =>
+      expect(
+        within(rowsIn().getAllByRole('listitem')[2] as HTMLElement).getByRole('button'),
+      ).toHaveFocus(),
+    );
+  });
+
+  it('shows the time zone with the full time of a row', async () => {
+    renderLogs(<LogsScreen />, { logs: [log('z', { received_at: '2026-12-20T09:30:00Z' })] });
+    const row = (await items())[0] as HTMLElement;
+    const time = row.querySelector('time') as HTMLElement;
+    expect(time.getAttribute('title')).toMatch(/2026/);
+    expect(time.getAttribute('title')).toMatch(/[A-Z]{3,5}|GMT|UTC/);
   });
 });

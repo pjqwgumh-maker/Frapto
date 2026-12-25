@@ -4,8 +4,7 @@ import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { useConnection } from '../../app/connection/useConnectionState';
 
 export type SecretResult =
-  | { ok: true; key: Schemas['Key'] }
-  | { ok: false; error: AdminApiError | NetworkError };
+  { ok: true; key: Schemas['Key'] } | { ok: false; error: AdminApiError | NetworkError };
 
 /** The field was empty: nothing was sent. Fixed text; it never contains input. */
 export const VALUE_REQUIRED = 'value_required';

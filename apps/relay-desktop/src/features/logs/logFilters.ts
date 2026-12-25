@@ -70,7 +70,11 @@ export function mergeLogs(prev: RequestLog[], incoming: RequestLog, max = LOG_MA
 export function mergeAll(base: RequestLog[], extra: RequestLog[], max = LOG_MAX): RequestLog[] {
   if (extra.length === 0) return base.length > max ? base.slice(0, max) : base;
   const seen = new Set(base.map((r) => r.id));
-  const add = extra.filter((r) => !seen.has(r.id));
+  const add = extra.filter((r) => {
+    if (seen.has(r.id)) return false;
+    seen.add(r.id); // a burst may carry the same request twice
+    return true;
+  });
   if (add.length === 0) return base.length > max ? base.slice(0, max) : base;
   return [...base, ...add].sort((a, b) => time(b) - time(a)).slice(0, max);
 }

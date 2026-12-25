@@ -88,6 +88,27 @@ test('shots: list of 20, detail beside it, and the full-width detail at 900', as
   }
 });
 
+test('two panes follow the room left, not the window: assistant open at 1280', async ({ page }) => {
+  await open(page, { theme: 'light', lang: 'en', width: 1280 }, rows20);
+  await page.getByRole('button', { name: 'Open the assistant panel' }).click();
+  await ready(page);
+  await page.locator('.log-row').first().click();
+  await page.locator('.trace__step').first().waitFor();
+  await ready(page);
+  const m = await page.evaluate(() => {
+    const w = (sel: string) => {
+      const el = document.querySelector(sel) as HTMLElement | null;
+      return el && el.offsetParent !== null ? Math.round(el.getBoundingClientRect().width) : 0;
+    };
+    return { root: w('.logs-root'), pane: w('.logs-pane'), side: w('.logs-side') };
+  });
+  // either both panes with a list of at least 560px, or the detail alone: never a squeezed list
+  if (m.pane > 0) expect(m.pane).toBeGreaterThanOrEqual(560);
+  else expect(m.side).toBeGreaterThan(0);
+  console.log(JSON.stringify(m));
+  console.log(await shot(page, 'logs-assistant-open-1280', { height: 1000 }));
+});
+
 test('the list box ends at its last row, with a detail open', async ({ page }) => {
   await open(page, { theme: 'light', lang: 'en' }, rows20);
   await page.locator('.log-row[data-kind="failed"]').first().click();
@@ -187,11 +208,13 @@ test('a live request waits behind a button while reading, and the tail never cla
   relay.emit(ev('a1'));
   await expect(page.locator('.log-row').first()).toContainText('fresh-a1');
   await page.evaluate(() => window.scrollTo(0, 800));
-  const firstBefore = await page.locator('.log-row').first().innerText();
+  await expect(page.locator('.logs-live__state')).toContainText('Paused while you read');
+  // textContent: innerText of a row skipped by content-visibility (scrolled away) is empty
+  const firstBefore = await page.locator('.log-row').first().textContent();
   relay.emit(ev('a2'));
   const btn = page.getByRole('button', { name: 'Show new requests (1)' });
   await expect(btn).toBeVisible();
-  expect(await page.locator('.log-row').first().innerText()).toBe(firstBefore);
+  expect(await page.locator('.log-row').first().textContent()).toBe(firstBefore);
   await expect(page.locator('.logs-live__state')).toContainText('Paused while you read');
   await btn.click();
   await expect(page.locator('.log-row').first()).toContainText('fresh-a2');

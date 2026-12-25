@@ -574,6 +574,7 @@
   "logs.action.pause": "Pause live updates",
   "logs.action.resume": "Resume live updates",
   "logs.new": "Show new requests ({{count, number}})",
+  "logs.newMore": "Show new requests ({{count, number}}+)",
   "logs.stale.title": "The log is not live",
   "logs.stale.body": "Showing what was read before the connection dropped. It is read again when Relay is back.",
   "logs.filter.label": "Filter the log",
