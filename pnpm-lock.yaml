@@ -198,6 +198,9 @@ importers:
         specifier: workspace:*
         version: link:../api-client
     devDependencies:
+      '@frapto/relay-testkit':
+        specifier: workspace:*
+        version: link:../relay-testkit
       '@types/node':
         specifier: 22.20.8
         version: 22.20.8
