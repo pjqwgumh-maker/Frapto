@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -101,19 +101,20 @@ test('fails on an unreadable or invalid manifest and on no match', () => {
       spawnSync(process.execPath, [script, join(dir, 'empty', '*', 'package.json')]).status,
       1,
     );
-    assert.equal(spawnSync(process.execPath, [script]).status, 1);
+    assert.equal(spawnSync(process.execPath, [script], { cwd: dir }).status, 1); // no pnpm-workspace.yaml
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('passes on the manifests of this repository', () => {
-  const r = spawnSync(
-    process.execPath,
-    [script, 'package.json', 'packages/*/package.json', 'apps/*/package.json'],
-    { cwd: repoRoot, encoding: 'utf8' },
-  );
+  const r = spawnSync(process.execPath, [script], { cwd: repoRoot, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
+});
+
+test('the root check:pins script passes no hard-coded globs (they come from pnpm-workspace.yaml)', () => {
+  const root = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
+  assert.equal(root.scripts['check:pins'], 'node scripts/check-pins.mjs');
 });
 
 test('fails on a bad manifest found through a glob', () => {
@@ -134,8 +135,7 @@ test('fails on a bad manifest found through a glob', () => {
   }
 });
 
-test('every action in cli.yml is SHA-pinned and the SHA is one desktop.yml already uses', async () => {
-  const { readFileSync } = await import('node:fs');
+test('every action in cli.yml is SHA-pinned and the SHA is one desktop.yml already uses', () => {
   const cli = readFileSync(join(repoRoot, '.github/workflows/cli.yml'), 'utf8');
   const desktop = readFileSync(join(repoRoot, '.github/workflows/desktop.yml'), 'utf8');
   const uses = [...cli.matchAll(/^\s*-?\s*uses:\s*(\S+)/gm)].map((m) => m[1]);
@@ -144,4 +144,135 @@ test('every action in cli.yml is SHA-pinned and the SHA is one desktop.yml alrea
     assert.match(u, /@[0-9a-f]{40}$/, `${u} is not pinned to a full commit SHA`);
     assert.ok(desktop.includes(u), `${u} is not used in desktop.yml`);
   }
+});
+
+test('rejects peerDependencies ranges; exact peers are allowed', () => {
+  assert.equal(run({ peerDependencies: { react: '>=19.3.0' } }).status, 1);
+  assert.match(run({ peerDependencies: { react: '^19.0.0' } }).stderr, /peerDependencies\.react/);
+  assert.equal(run({ peerDependencies: { react: '19.3.1' } }).status, 0);
+});
+
+test('rejects range-valued overrides, resolutions and pnpm.overrides; exact values are allowed', () => {
+  for (const manifest of [
+    { overrides: { foo: '*' } },
+    { overrides: { foo: '^1.0.0' } },
+    { resolutions: { foo: '~1.2.3' } },
+    { pnpm: { overrides: { foo: '>=1' } } },
+    { pnpm: { overrides: { 'foo@<2': 'latest' } } },
+    { pnpm: { overrides: { foo: 'npm:bar@1.0.0' } } },
+    { pnpm: { overrides: { foo: '$bar' } } },
+    { overrides: { foo: { bar: '^1.0.0' } } }, // npm-style nested overrides
+    { overrides: 'not-an-object' },
+  ]) {
+    assert.equal(run(manifest).status, 1, JSON.stringify(manifest));
+  }
+  for (const manifest of [
+    { overrides: { foo: '1.2.3' } },
+    { resolutions: { foo: '1.2.3-rc.1' } },
+    { pnpm: { overrides: { 'foo@<2': '1.2.3' } } },
+    { overrides: { foo: { bar: '1.0.0' } } },
+  ]) {
+    const r = run(manifest);
+    assert.equal(r.status, 0, JSON.stringify(manifest) + r.stderr);
+  }
+});
+
+test('rejects bundleDependencies and bundledDependencies in any form', () => {
+  assert.equal(run({ bundleDependencies: ['a'] }).status, 1);
+  assert.equal(run({ bundledDependencies: ['a'] }).status, 1);
+  assert.equal(run({ bundleDependencies: true }).status, 1);
+});
+
+test('rejects the prepare hooks and prepublish too', () => {
+  for (const hook of ['preprepare', 'postprepare', 'prepublish']) {
+    const r = run({ scripts: { [hook]: 'node x.js' } });
+    assert.equal(r.status, 1, `${hook} must fail`);
+    assert.match(r.stderr, new RegExp(hook));
+  }
+});
+
+test('importing the library has no side effects', async () => {
+  const before = process.exitCode;
+  const lib = await import('./check-pins-lib.mjs');
+  assert.equal(process.exitCode, before);
+  assert.equal(lib.isPinned('1.2.3'), true);
+  assert.equal(lib.isPinned('^1.2.3'), false);
+  assert.deepEqual(lib.checkManifest({ dependencies: { a: '1.0.0' } }), []);
+});
+
+function workspace(files, { yaml = 'packages:\n  - packages/*\n  - apps/*\n' } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'check-pins-ws-'));
+  writeFileSync(join(dir, 'pnpm-workspace.yaml'), yaml);
+  for (const [rel, content] of Object.entries(files)) {
+    mkdirSync(join(dir, rel, '..'), { recursive: true });
+    writeFileSync(join(dir, rel), JSON.stringify(content));
+  }
+  return dir;
+}
+
+test('with no arguments it checks the root manifest and every workspace listed in pnpm-workspace.yaml', () => {
+  const dir = workspace({
+    'package.json': { devDependencies: { a: '1.0.0' } },
+    'packages/one/package.json': { dependencies: { b: '1.0.0' } },
+    'apps/two/package.json': { dependencies: { c: '^1.0.0' } },
+  });
+  try {
+    const r = spawnSync(process.execPath, [script], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /apps\/two\/package\.json/);
+    assert.match(r.stderr, /dependencies\.c/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a workspace directory added to pnpm-workspace.yaml is covered without touching the script', () => {
+  const dir = workspace(
+    {
+      'package.json': {},
+      'tools/x/package.json': { dependencies: { z: '*' } },
+    },
+    { yaml: 'packages:\n  - "tools/*"\n' },
+  );
+  try {
+    const r = spawnSync(process.execPath, [script], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /tools\/x\/package\.json/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('passes on a clean workspace and fails on an unparsable or unsupported pnpm-workspace.yaml', () => {
+  const good = workspace({
+    'package.json': { devDependencies: { a: '1.0.0' } },
+    'packages/one/package.json': { dependencies: { b: '1.0.0' } },
+  });
+  try {
+    const r = spawnSync(process.execPath, [script], { cwd: good, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    rmSync(good, { recursive: true, force: true });
+  }
+  for (const yaml of [
+    'nothing: here\n', // no packages list
+    'packages:\n  - packages/*\noverrides:\n  foo: "*"\n',
+    'packages:\n  - packages/*\ncatalog:\n  foo: ^1.0.0\n',
+    'packages:\n  - packages/*\ncatalogs:\n  x:\n    foo: ^1.0.0\n',
+  ]) {
+    const dir = workspace({ 'package.json': {} }, { yaml });
+    try {
+      const r = spawnSync(process.execPath, [script], { cwd: dir, encoding: 'utf8' });
+      assert.equal(r.status, 1, yaml);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('cli.yml runs check:pins and the scripts tests (including these) in the unit job', () => {
+  const cli = readFileSync(join(repoRoot, '.github/workflows/cli.yml'), 'utf8');
+  const unit = cli.slice(cli.indexOf('\n  unit:'), cli.indexOf('\n  e2e:'));
+  assert.match(unit, /run: pnpm check:pins/);
+  assert.match(unit, /run: pnpm test:scripts/);
 });

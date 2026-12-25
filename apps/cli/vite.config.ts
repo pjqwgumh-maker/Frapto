@@ -6,7 +6,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   ssr: { noExternal: true },
   build: {
-    ssr: 'src/main.ts',
+    ssr: 'src/bin.ts',
     target: 'node22',
     outDir: 'dist',
     emptyOutDir: true,

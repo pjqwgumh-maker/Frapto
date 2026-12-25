@@ -38,6 +38,7 @@ jobs:
       - run: pnpm -r typecheck
       - run: pnpm -r test
       - run: pnpm check:pins
+      - run: pnpm test:scripts
 
   e2e:
     # Builds the real relay (Go) and drives the built dist/frapto.mjs against it with a fake upstream
