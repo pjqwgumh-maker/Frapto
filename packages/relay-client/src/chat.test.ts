@@ -386,12 +386,11 @@ describe('createRelayBackend: the stream', () => {
     expect(done(out).finishReason).toBe('stop');
   });
 
-  it('maps finish reasons, with unknown ones as other', async () => {
+  it('maps the recognised finish reasons (unknown ones are covered in chat.hardening.test.ts)', async () => {
     for (const [wire, mapped] of [
       ['length', 'length'],
       ['content_filter', 'content_filter'],
       ['function_call', 'tool_calls'],
-      ['something_new', 'other'],
     ] as const) {
       const f = fetchOf(
         enc.encode(chunkObj({ content: 'x' }) + chunkObj({}, wire) + 'data: [DONE]\n\n'),
@@ -609,12 +608,12 @@ describe('createRelayBackend: streams that go wrong', () => {
     r.releaseStalled();
   });
 
-  it('idle timeout also covers a relay that never answers', async () => {
+  it('the first-byte timeout covers a relay that never answers', async () => {
     const r = await relay();
     r.script([{ kind: 'hang' }]);
-    const out = await run(createRelayBackend(connOf(r), { idleTimeoutMs: 200 }));
+    const out = await run(createRelayBackend(connOf(r), { limits: { firstByteTimeoutMs: 200 } }));
     expect(out.error).toBeInstanceOf(StreamInterrupted);
-    expect((out.error as StreamInterrupted).reason).toBe('idle');
+    expect((out.error as StreamInterrupted).reason).toBe('first_byte');
   });
 
   it('abort during the stream throws AbortError (not StreamInterrupted) and closes the connection', async () => {

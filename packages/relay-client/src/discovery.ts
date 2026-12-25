@@ -29,6 +29,7 @@ import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { Secret } from '@frapto/api-client';
 import { dirFile, resolveDirs } from './dirs';
+import { proxyFreeFetch } from './directFetch';
 import {
   RelayUnavailableError,
   type RelayUnavailableDetail,
@@ -460,7 +461,7 @@ async function checkHealth(
 export async function discoverRelay(opts: DiscoverOptions = {}): Promise<RelayConnection> {
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
-  const doFetch = opts.fetch ?? globalThis.fetch;
+  const doFetch = opts.fetch ?? proxyFreeFetch;
   const pidAlive = opts.pidAlive ?? defaultPidAlive;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 

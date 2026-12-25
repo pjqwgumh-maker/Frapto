@@ -106,3 +106,14 @@ export function directFetch(input: string, init: DirectFetchInit = {}): Promise<
     req.end(init.body);
   });
 }
+
+/**
+ * The default `fetch` of this package: http: URLs (the loopback relay) go through `directFetch`, never a
+ * proxy; anything else uses the global fetch (looked up at call time). Discovery's health probe and the chat
+ * client both use it, so neither the probe nor the token can be routed via HTTP_PROXY.
+ */
+export const proxyFreeFetch = ((input: string | URL | Request, init?: RequestInit) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  if (url.startsWith('http:')) return directFetch(url, init as DirectFetchInit | undefined);
+  return globalThis.fetch(input, init);
+}) as typeof fetch;

@@ -11,20 +11,23 @@
 // - Nothing is buffered without bound: a line, one event's data and the whole stream each have a cap,
 //   and the reader pulls one chunk at a time (a slow consumer slows the socket down).
 
-/** Caps in bytes (a line is counted in UTF-16 code units, which is never fewer than its characters). */
+/**
+ * Caps. `maxTotalBytes` counts bytes read; the line and event caps count UTF-16 code units, so in bytes they
+ * allow up to 3x as much (a unit is at most 3 UTF-8 bytes).
+ */
 export interface SseLimits {
   /** One line, before its line end. Default 1 MiB. */
   maxLineBytes?: number;
   /** The `data` of one event, all its lines. Default 1 MiB. */
   maxEventBytes?: number;
-  /** Everything read from the body. Default 16 MiB. */
+  /** Everything read from the body. Default 64 MiB (every token travels in a ~250-byte JSON envelope). */
   maxTotalBytes?: number;
 }
 
 export const DEFAULT_SSE_LIMITS = {
   maxLineBytes: 1024 * 1024,
   maxEventBytes: 1024 * 1024,
-  maxTotalBytes: 16 * 1024 * 1024,
+  maxTotalBytes: 64 * 1024 * 1024,
 } as const;
 
 /** A cap in {@link SseLimits} was exceeded. The message names the cap, never the data. */

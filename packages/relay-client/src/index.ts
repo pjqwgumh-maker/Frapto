@@ -8,7 +8,9 @@ export {
 } from './errors';
 export {
   createRelayBackend,
+  DEFAULT_FIRST_BYTE_TIMEOUT_MS,
   DEFAULT_IDLE_TIMEOUT_MS,
+  INVALID_TOOL_NAME,
   parseToolArguments,
   type ChatBackend,
   type ChatEvent,

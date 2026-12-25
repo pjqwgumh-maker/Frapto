@@ -81,11 +81,13 @@ export class RelayHttpError extends Error {
  * A stream that ended without a completed answer: the connection broke, nothing arrived for too long, or
  * what arrived was not a stream the client can trust (invalid data, over a size cap). Whatever tool calls
  * were being assembled are gone (they are never handed out). The request reached the relay, so what the
- * model or the relay already did is unknown: `outcomeUnknown` is always true here. `partialText` is the
+ * model or the relay already did is unknown: `outcomeUnknown` is always true here. `first_byte`: no answer
+ * headers at all within the first-byte timeout (the relay may still be working on, and billing, the call):
+ * do not resend without asking. `partialText` is the
  * visible text received so far (capped at 1 MiB).
  */
 export class StreamInterrupted extends Error {
-  readonly reason: 'dropped' | 'idle' | 'invalid_data' | 'too_large';
+  readonly reason: 'dropped' | 'idle' | 'first_byte' | 'invalid_data' | 'too_large';
   readonly partialText: string;
   readonly outcomeUnknown = true as const;
 
