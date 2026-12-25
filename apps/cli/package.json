@@ -1,0 +1,33 @@
+{
+  "name": "frapto",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "frapto": "dist/frapto.mjs"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "e2e": "vitest run --config e2e/vitest.config.ts --passWithNoTests"
+  },
+  "dependencies": {
+    "@frapto/agent-core": "workspace:*",
+    "@frapto/relay-client": "workspace:*",
+    "ink": "8.0.0",
+    "react": "19.3.1",
+    "smol-toml": "1.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}

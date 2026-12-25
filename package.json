@@ -19,7 +19,10 @@
     "check:bundle": "node scripts/check-no-gallery.mjs apps/relay-desktop/dist",
     "check:shell": "cargo check --locked --manifest-path apps/relay-desktop/src-tauri/Cargo.toml",
     "dev": "pnpm --filter relay-desktop dev",
-    "e2e": "pnpm --filter relay-desktop e2e"
+    "e2e": "pnpm --filter relay-desktop e2e",
+    "check:pins": "node scripts/check-pins.mjs package.json 'packages/*/package.json' 'apps/*/package.json'",
+    "build:cli": "pnpm --filter frapto build",
+    "e2e:cli": "pnpm --filter frapto e2e"
   },
   "devDependencies": {
     "eslint": "10.17.0",

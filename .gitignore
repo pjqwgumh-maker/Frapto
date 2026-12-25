@@ -12,3 +12,7 @@ apps/relay-desktop/src-tauri/binaries/
 apps/relay-desktop/src-tauri/gen/
 apps/relay-desktop/src-tauri/permissions/
 apps/relay-desktop/playwright-report/
+
+# Frapto CLI
+apps/cli/dist/
+apps/cli/e2e/.tmp/
