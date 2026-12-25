@@ -1,6 +1,47 @@
-# Relay Desktop (web UI)
+# Relay Desktop
 
-Work in progress (Phase 2a-2). This page grows with the plan's tasks; it currently records decisions that code comments alone would lose.
+Relay Desktop is the graphical front end of Relay: one window for keys, providers, routes (the patch bay), the test chat, the request log and the config file. It is a React page (`apps/relay-desktop`) that talks to a running `frapto-relay` through its Admin API, plus a thin Tauri shell (`apps/relay-desktop/src-tauri`) that starts or attaches to the relay and keeps the token out of the page.
+
+Status (Phase 2a-2): the page is complete and verified against the real `frapto-relay` binary (Vitest, Playwright, axe, a keyboard-only flow). **The Tauri shell has never been built or run in the authoring environment** (see "Tauri shell" below); CI and the manual checklist in `docs/superpowers/plans/2026-12-20-relay-phase-2a-2-desktop-ui-followups.md` are its first verification. Out of scope here and present only as empty slots: the AI assistant panel, the simulator, usage graphs, autostart and auto-update.
+
+## Running it
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dev                      # vite dev server on http://127.0.0.1:5173 (web mode)
+frapto-relay serve            # in another terminal; the page asks for its address and token
+```
+
+In web mode the page asks for the relay address (loopback only) and the token from `relay.json`. Both stay in memory; a reload asks again. The only thing stored is the language and theme choice (`frapto.ui` in `localStorage`). Add the page's origin to the relay's `allowed_origins` (for the dev server `http://127.0.0.1:5173`).
+
+```sh
+pnpm --filter relay-desktop build           # dist/, strict CSP, fonts bundled
+pnpm --filter relay-desktop test            # Vitest (jsdom), includes the CSP/capabilities checks
+pnpm --filter relay-desktop typecheck
+cargo test -p relay-link                    # the shell's plain-Rust logic (src-tauri/relay-link)
+pnpm check:notice                           # every bundled font is listed in NOTICE
+pnpm --filter relay-desktop exec tauri dev  # UNVERIFIED: needs WebKitGTK / WKWebView / WebView2
+```
+
+## End-to-end tests
+
+`pnpm --filter relay-desktop e2e` runs Playwright (Chromium, `workers: 2`) against `vite build && vite preview`. `globalSetup` builds the real relay (`go build ./cmd/frapto-relay` from `relay/`, or uses `FRAPTO_E2E_RELAY_BIN`). Every test starts its own relay with a fresh `FRAPTO_HOME` and `FRAPTO_SECRETS_BACKEND=file`, and uses the `fake` provider, so nothing needs a network or a keychain. In a sandbox without a system browser set `PLAYWRIGHT_BROWSERS_PATH`; in CI run `playwright install chromium`.
+
+- `flow.spec.ts` ("all through the GUI"): key, providers, route, test chat, fallback visible. This is the spec's Phase 2 completion check without a WebView.
+- `secrets.spec.ts` and the `watch` fixture (every test): key values and the token are looked for in the DOM, URL, storage, cookies, console, page errors, WebSocket URLs and frames and request bodies; CSP violations and requests to foreign hosts fail the test.
+- `a11y.spec.ts`: axe (WCAG 2.0/2.1 A and AA) on every screen and dialog, light and dark, English and Japanese, plus a reduced-motion check. `keyboard.spec.ts`: the main flow with the keyboard only, and focus handling in every dialog.
+- `matrix.spec.ts`: every screen x light/dark x ja/en x 900/1280/1600 px, from a relay with fallback history, a resting key, a turned-off key, an unresolved reference and long names. It writes the pictures to `apps/relay-desktop/e2e/__shots__/` (git-ignored) and asserts no sideways scroll, no clipped text, no covered controls. The pictures are looked at by a person (the critique is in the followups document); they are not pixel goldens.
+- `installTauriShim` stands in for `window.__TAURI_INTERNALS__` so the app-mode paths (reconnect after reload, the quit/reload guard dialog) can be exercised in a browser. It does not exercise any Rust.
+
+## Security model
+
+- The relay is the authority. The page holds a bearer token for the Admin API; it never sees a key value after saving one (the form value is sent once and dropped, lists show the last four characters only, the query cache never holds values).
+- The token is never in a URL, `localStorage`, `sessionStorage`, a cookie, the console or an error message. In the Tauri app it arrives as the return value of an IPC command; in web mode it is typed in. The WebSocket carries it as a subprotocol, not in the URL.
+- Strict CSP (below): no inline script or style, no remote font, `connect-src` limited to the app itself, IPC and loopback. `frame-ancestors 'none'`, `form-action 'none'`, `object-src 'none'`.
+- Tauri capabilities are minimal and checked by tests: no `shell`, `fs`, `http`, `opener` or `dialog` permission for the page.
+- Connecting is loopback only. A relay answering on a loopback port is probed without credentials; the probe only shows that something with an Admin API shape answered (a different local service on the port would also read as "Relay answered": a known caveat, see followups).
+- CORS: the page runs on its own origin (`tauri://localhost`, `http://tauri.localhost`, or the dev server) and relies on the relay's `allowed_origins`. A foreign origin gets 403 with no CORS headers and is shown as a connection problem.
+
 
 ## Content-Security-Policy
 
@@ -87,3 +128,28 @@ Known limits: on Unix `kill -TERM <pid>` could hit a reused pid in the tiny wind
 6. `FRAPTO_RELAY_URL` set to a dead address: the "relay missing" gate shows and no relay is started.
 7. DevTools network/console show no token anywhere (URL, headers other than Authorization / the WebSocket subprotocol, console).
 8. No CSP violation in the console during a normal session; Japanese and English tray labels.
+
+
+## Distributing an unsigned preview build (spec D5)
+
+During v0.x Relay Desktop is distributed unsigned (no Apple Developer ID, no Windows code-signing certificate); signing and notarization come before v1.0 (spec D5). The release page and README must therefore say how to open it. Template (adjust to the artifact names; OS dialogs change between versions, so re-check the wording on each OS at release time. UNVERIFIED here):
+
+> **Opening Relay Desktop (unsigned preview)**
+>
+> Relay Desktop is not code-signed yet, so your OS will warn you the first time. Check the download first: compare its SHA-256 with `SHA256SUMS` on the release page (`shasum -a 256 <file>` on macOS and Linux, `Get-FileHash <file>` on Windows).
+>
+> - **macOS**: open the `.dmg`, drag the app to Applications, open it once. When macOS says it cannot verify the developer, open System Settings, Privacy & Security, scroll to the message about the app and choose "Open Anyway", then confirm. (Older macOS: Control-click the app, choose Open.)
+> - **Windows**: when "Windows protected your PC" appears, choose "More info", then "Run anyway".
+> - **Linux**: `chmod +x Relay-Desktop-*.AppImage`, then run it; or install the `.deb` with your package manager.
+>
+> The app starts its own Relay if none is running, and attaches to one that is. Your API keys stay in your OS keychain; they are never shown again after you save them.
+
+Japanese version for the README:
+
+> **Relay Desktop の開き方（署名なしプレビュー）**
+>
+> Relay Desktop はまだコード署名されていないため、初回は OS が警告を出します。先にダウンロードしたファイルの SHA-256 を、リリースページの `SHA256SUMS` と照合してください（macOS / Linux は `shasum -a 256 <ファイル>`、Windows は `Get-FileHash <ファイル>`）。
+>
+> - **macOS**: `.dmg` を開いてアプリを「アプリケーション」へ移し、一度起動します。「開発元を検証できません」と出たら、システム設定の「プライバシーとセキュリティ」を下へスクロールし、アプリについての表示から「このまま開く」を選んで確定します（古い macOS では、アプリを Control を押しながらクリックして「開く」）。
+> - **Windows**: 「Windows によって PC が保護されました」と出たら「詳細情報」を押し、「実行」を選びます。
+> - **Linux**: `chmod +x Relay-Desktop-*.AppImage` してから実行します。`.deb` はパッケージマネージャーでインストールします。

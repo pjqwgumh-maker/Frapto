@@ -235,3 +235,5 @@ URL は `relay.json` の `base_url`（通常 `http://127.0.0.1:4141/v1`。4141 �
   ```
 
 CLI の代わりに HTTP でキー・プロバイダー・ルート・設定を管理するには [`docs/admin-api.md`](admin-api.md)（Admin API、英語）を参照してください。
+
+ブラウザやアプリの画面でキー・プロバイダー・ルートを管理したい場合は [`docs/relay-desktop.md`](relay-desktop.md)（Relay Desktop、英語）を参照してください。
