@@ -240,6 +240,25 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(p, r
               // Keys pressed while an IME composes belong to the IME.
               if (e.isComposing || v.composing) return false;
               const key = e.key.toLowerCase();
+              // The editor draws only the lines near the viewport, so the browser's own
+              // Ctrl+End / Ctrl+Home / Ctrl+A would stop at the last drawn line.
+              const to =
+                key === 'end' || (e.metaKey && key === 'arrowdown')
+                  ? v.state.doc.length
+                  : key === 'home' || (e.metaKey && key === 'arrowup')
+                    ? 0
+                    : undefined;
+              if (to !== undefined) {
+                const anchor = e.shiftKey ? v.state.selection.main.anchor : to;
+                v.dispatch({ selection: { anchor, head: to }, scrollIntoView: true });
+                e.preventDefault();
+                return true;
+              }
+              if (key === 'a' && !e.shiftKey) {
+                v.dispatch({ selection: { anchor: 0, head: v.state.doc.length } });
+                e.preventDefault();
+                return true;
+              }
               if (key !== 'z' && key !== 'y') return false;
               step(v, (key === 'z' && e.shiftKey) || key === 'y');
               e.preventDefault();

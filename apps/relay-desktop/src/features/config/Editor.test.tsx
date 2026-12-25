@@ -191,4 +191,52 @@ describe('Editor', () => {
     expect(view().state.selection.main.head).toBe(4);
     expect(focused()).toBe(textbox('x'));
   });
+
+  // CodeMirror draws only the lines near the viewport, so the browser's own Ctrl+End,
+  // Ctrl+Home and Ctrl+A stop at the last drawn line. The editor answers them itself.
+  describe('document-wide keys', () => {
+    const long = Array.from({ length: 300 }, (_, i) => `key${i} = ${i}`).join('\n') + '\n';
+    const press = (init: KeyboardEventInit) =>
+      textbox().dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }),
+      );
+
+    it.each([
+      ['Ctrl+End', { key: 'End', ctrlKey: true }],
+      ['Cmd+ArrowDown', { key: 'ArrowDown', metaKey: true }],
+    ])('%s puts the cursor at the very end of the text', (_n, init) => {
+      render(<Harness initial={long} />);
+      press(init);
+      expect(view().state.selection.main.head).toBe(long.length);
+    });
+
+    it.each([
+      ['Ctrl+Home', { key: 'Home', ctrlKey: true }],
+      ['Cmd+ArrowUp', { key: 'ArrowUp', metaKey: true }],
+    ])('%s puts the cursor at the very start of the text', (_n, init) => {
+      render(<Harness initial={long} />);
+      view().dispatch({ selection: { anchor: long.length } });
+      press(init);
+      expect(view().state.selection.main.head).toBe(0);
+    });
+
+    it('Shift extends the selection to the end; Ctrl+A selects the whole text', () => {
+      render(<Harness initial={long} />);
+      view().dispatch({ selection: { anchor: 10 } });
+      press({ key: 'End', ctrlKey: true, shiftKey: true });
+      expect(view().state.selection.main.anchor).toBe(10);
+      expect(view().state.selection.main.head).toBe(long.length);
+      view().dispatch({ selection: { anchor: 5 } });
+      press({ key: 'a', ctrlKey: true });
+      expect(view().state.selection.main.from).toBe(0);
+      expect(view().state.selection.main.to).toBe(long.length);
+    });
+
+    it('leaves the keys to an IME that is composing', () => {
+      render(<Harness initial={long} />);
+      view().dispatch({ selection: { anchor: 5 } });
+      press({ key: 'End', ctrlKey: true, isComposing: true });
+      expect(view().state.selection.main.head).toBe(5);
+    });
+  });
 });
