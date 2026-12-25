@@ -98,8 +98,6 @@ describe('manual source', () => {
   it.each([
     ['http://127.0.0.1:4141', 'http://127.0.0.1:4141'],
     ['http://localhost:8080/', 'http://localhost:8080'],
-    ['https://localhost', 'https://localhost'],
-    ['http://[::1]:4141', 'http://[::1]:4141'],
   ])('accepts loopback %s', (input, base) => {
     expect(parseLoopbackUrl(input)).toEqual({ ok: true, baseUrl: base });
   });
@@ -109,6 +107,9 @@ describe('manual source', () => {
     ['http://192.168.0.5:4141', 'host'],
     ['http://127.0.0.1.evil.com', 'host'],
     ['http://0.0.0.0:4141', 'host'],
+    ['https://localhost', 'scheme'],
+    ['https://127.0.0.1:4141', 'scheme'],
+    ['http://[::1]:4141', 'ipv6'],
     ['ftp://127.0.0.1', 'scheme'],
     ['file:///etc/passwd', 'scheme'],
     ['http://user:pw@127.0.0.1:4141', 'credentials'],

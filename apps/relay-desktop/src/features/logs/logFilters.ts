@@ -54,18 +54,6 @@ const time = (r: RequestLog): number => {
   return Number.isNaN(n) ? 0 : n;
 };
 
-/**
- * Adds one request to a newest-first list. One already in the list stays where it is (an
- * event can come again after a reconnect). The list is cut at `max`; the input is not changed.
- */
-export function mergeLogs(prev: RequestLog[], incoming: RequestLog, max = LOG_MAX): RequestLog[] {
-  if (prev.some((r) => r.id === incoming.id)) return prev.length > max ? prev.slice(0, max) : prev;
-  const at = prev.findIndex((r) => time(r) <= time(incoming));
-  const next =
-    at === -1 ? [...prev, incoming] : [...prev.slice(0, at), incoming, ...prev.slice(at)];
-  return next.length > max ? next.slice(0, max) : next;
-}
-
 /** Every request of `extra` merged into `base` (both newest first). */
 export function mergeAll(base: RequestLog[], extra: RequestLog[], max = LOG_MAX): RequestLog[] {
   if (extra.length === 0) return base.length > max ? base.slice(0, max) : base;

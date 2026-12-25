@@ -10,6 +10,7 @@ import type { ProbeState } from '../keys/ProbeLine';
 import { useKeys } from '../keys/useKeys';
 import { ProbeReport } from './ProbeReport';
 import { refName } from './ProviderRow';
+import { useProviderDraft } from './providerStore';
 import {
   ID_RE,
   baseUrlProblem,
@@ -150,15 +151,19 @@ export function ProviderForm(p: ProviderFormProps) {
   const types = visibleTypes();
 
   const initial = p.editing;
+  const [draft, setDraft] = useProviderDraft();
+  // What was typed before a notice took the screen away comes back with the form.
+  const [kept] = useState(() => draft.fields);
   const [createdId, setCreatedId] = useState<string | null>(null);
   const isEdit = initial !== undefined || createdId !== null;
-  const [id, setId] = useState(initial?.id ?? '');
-  const [type, setType] = useState<ProviderType>(initial?.type ?? 'openai-compat');
+  const [id, setId] = useState(kept?.id ?? initial?.id ?? '');
+  const [type, setType] = useState<ProviderType>(kept?.type ?? initial?.type ?? 'openai-compat');
   const [baseUrl, setBaseUrl] = useState(
-    initial?.base_url !== undefined && !isRedacted(initial.base_url) ? initial.base_url : '',
+    kept?.baseUrl ??
+      (initial?.base_url !== undefined && !isRedacted(initial.base_url) ? initial.base_url : ''),
   );
   const [urlHidden, setUrlHidden] = useState(isRedacted(initial?.base_url));
-  const [refs, setRefs] = useState<KeyRef[]>((initial?.keys ?? []).filter(isKeyRef));
+  const [refs, setRefs] = useState<KeyRef[]>(kept?.refs ?? (initial?.keys ?? []).filter(isKeyRef));
   const [dropped, setDropped] = useState(
     (initial?.keys ?? []).length - (initial?.keys ?? []).filter(isKeyRef).length,
   );
@@ -181,6 +186,13 @@ export function ProviderForm(p: ProviderFormProps) {
   const head = useRef<HTMLHeadingElement>(null);
   const pick = useRef<HTMLSelectElement>(null);
   const def = typeDef(type);
+  // Tell the draft store what is typed and whether it differs from what the server holds.
+  const dirty = isEdit
+    ? baseUrl.trim() !== base.baseUrl.trim() || !sameKeys(refs, base.keys)
+    : id !== '' || baseUrl !== '' || refs.length > 0 || type !== 'openai-compat';
+  useEffect(() => {
+    setDraft((d) => ({ ...d, fields: { id, type, baseUrl, refs }, dirty }));
+  }, [id, type, baseUrl, refs, dirty, setDraft]);
   const hiddenHeaders = hasHidden(carry.headers);
 
   useEffect(() => head.current?.focus(), []);
@@ -275,6 +287,10 @@ export function ProviderForm(p: ProviderFormProps) {
         : await client.createProvider(req);
       setEtag(out.etag);
       setCreatedId(out.provider.id);
+      // A form that is rebuilt later (the gate swapped it out) starts from what was saved.
+      setDraft((d) =>
+        d.open ? { ...d, open: { ...d.open, editing: out.provider, etag: out.etag } } : d,
+      );
       setBase({
         baseUrl:
           out.provider.base_url !== undefined && !isRedacted(out.provider.base_url)

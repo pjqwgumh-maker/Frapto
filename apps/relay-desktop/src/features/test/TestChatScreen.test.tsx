@@ -328,4 +328,19 @@ describe('TestChatScreen', () => {
     expect(await screen.findByText('Pong.')).toBeInTheDocument();
     expect(await screen.findByText(/attempts could not be read/i)).toBeInTheDocument();
   });
+
+  it('a broken config file (422 invalid_config) says so and points at the config editor', async () => {
+    renderApp(<TestChatScreen />, { listError: apiError(422, 'invalid_config') });
+    expect(await screen.findByText("Relay's config file has a problem")).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open the config editor' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('/settings'),
+    );
+    expect(screen.queryByText('Could not read the routes')).toBeNull();
+  });
+
+  it('any other read failure keeps the plain retry', async () => {
+    renderApp(<TestChatScreen />, { listError: apiError(500, 'internal') });
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
 });

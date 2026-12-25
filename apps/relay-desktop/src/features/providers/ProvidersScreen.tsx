@@ -2,20 +2,21 @@
 import { AdminApiError, NetworkError, type Schemas } from '@frapto/api-client';
 import { Banner, Button, Dialog, EmptyState, Mono, type LampState } from '@frapto/ui';
 import { ReadErrorState } from '../../app/ReadErrorState';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useBlocker } from 'react-router-dom';
 import { PreconditionConflict } from '../../app/conflict/PreconditionConflict';
 import { useConnection, useIsStale } from '../../app/connection/useConnectionState';
 import { useHealthDeep } from '../../app/queries/useAdmin';
 import type { ProbeState } from '../keys/ProbeLine';
 import { ProviderForm, Summary } from './ProviderForm';
 import { ProviderRow, type RowBusy } from './ProviderRow';
+import { freshProviderDraft, providerDraftIsDirty, useProviderDraft } from './providerStore';
 import { typeDef, type Category } from './providerTypes';
 import { useProviders, useRefreshProviders } from './useProviders';
 import './providers.css';
 
 type ProviderView = Schemas['ProviderView'];
-type View = { kind: 'list' } | { kind: 'form'; editing?: ProviderView; etag?: string };
 
 const GROUPS: Category[] = ['chat', 'search', 'image', 'video'];
 
@@ -33,7 +34,27 @@ export function ProvidersScreen() {
   const providers = useProviders();
   const health = useHealthDeep();
   const refresh = useRefreshProviders();
-  const [view, setView] = useState<View>({ kind: 'list' });
+  const [draft, setDraft] = useProviderDraft();
+  const dirty = providerDraftIsDirty(draft);
+  const [leaving, setLeaving] = useState(false);
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      dirty && currentLocation.pathname !== nextLocation.pathname,
+  );
+  // A form with nothing typed is not kept when this screen goes away; one with edits is.
+  const dirtyNow = useRef(dirty);
+  dirtyNow.current = dirty;
+  useEffect(
+    () => () => {
+      if (!dirtyNow.current) setDraft(freshProviderDraft());
+    },
+    [setDraft],
+  );
+  const view = draft.open;
+  const closeForm = () => {
+    setDraft(freshProviderDraft());
+    queueMicrotask(() => head.current?.focus());
+  };
   const [busy, setBusy] = useState<Record<string, RowBusy>>({});
   const [probes, setProbes] = useState<Record<string, ProbeState>>({});
   const [deleting, setDeleting] = useState<ProviderView | null>(null);
@@ -105,24 +126,52 @@ export function ProvidersScreen() {
     }
   }
 
-  if (view.kind === 'form') {
+  if (view) {
+    const stay = () => {
+      setLeaving(false);
+      blocker.reset?.();
+    };
     return (
       <div className="providers" data-testid="providers-screen">
         <ProviderForm
-          key={view.editing?.id ?? 'new'}
+          key={view.key}
           editing={view.editing}
           etag={view.etag}
-          onBack={() => {
-            setView({ kind: 'list' });
-            queueMicrotask(() => head.current?.focus());
-          }}
+          onBack={() => (dirty ? setLeaving(true) : closeForm())}
           onChanged={() => void refresh()}
         />
+        <Dialog
+          open={leaving || blocker.state === 'blocked'}
+          title={t('providers.leave.title')}
+          closeLabel={t('providers.leave.close')}
+          onClose={stay}
+        >
+          <div className="providers-dialog">
+            <p className="providers-dialog__body">{t('providers.leave.body')}</p>
+            <div className="providers-form__actions">
+              <Button variant="primary" onClick={stay}>
+                {t('providers.leave.stay')}
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setLeaving(false);
+                  if (blocker.state === 'blocked') {
+                    setDraft(freshProviderDraft());
+                    blocker.proceed?.();
+                  } else closeForm();
+                }}
+              >
+                {t('providers.leave.go')}
+              </Button>
+            </div>
+          </div>
+        </Dialog>
       </div>
     );
   }
 
-  const openAdd = () => setView({ kind: 'form' });
+  const openAdd = () => setDraft({ ...freshProviderDraft(), open: { key: 'new' } });
   return (
     <div className="providers" data-testid="providers-screen">
       <header className="providers-head">
@@ -177,7 +226,12 @@ export function ProvidersScreen() {
                     busy={busy[p.id]}
                     frozen={frozen}
                     onTest={() => void test(p)}
-                    onEdit={() => setView({ kind: 'form', editing: p, ...(etag ? { etag } : {}) })}
+                    onEdit={() =>
+                      setDraft({
+                        ...freshProviderDraft(),
+                        open: { key: p.id, editing: p, ...(etag ? { etag } : {}) },
+                      })
+                    }
                     onDelete={() => {
                       setDeleteError(null);
                       setDeleteNote(null);

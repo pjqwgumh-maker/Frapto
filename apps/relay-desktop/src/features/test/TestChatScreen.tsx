@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { useConnection, useIsStale } from '../../app/connection/useConnectionState';
 import { qk } from '../../app/queries/keys';
+import { ReadErrorState } from '../../app/ReadErrorState';
 import { AttemptTrace } from '../logs/AttemptTrace';
 import { classLabel, isKnownClass } from '../logs/classLabel';
 import { sortedAttempts } from '../logs/logFilters';
@@ -89,14 +90,12 @@ export function TestChatScreen() {
   if (list.isPending) return <p className="test-note">{t('test.loading')}</p>;
   if (!list.data) {
     return (
-      <EmptyState
+      <ReadErrorState
+        error={list.error}
         title={t('test.error.title')}
         body={t('test.error.body')}
-        action={
-          <Button variant="secondary" onClick={() => void list.refetch()}>
-            {t('test.error.retry')}
-          </Button>
-        }
+        retryLabel={t('test.error.retry')}
+        onRetry={() => void list.refetch()}
       />
     );
   }

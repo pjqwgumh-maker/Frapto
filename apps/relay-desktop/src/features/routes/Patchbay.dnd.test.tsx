@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
 import { RoutesScreen } from './RoutesScreen';
 import { mkRoute, renderRoutes, stubLayout } from './testkit';
@@ -187,5 +187,22 @@ describe('Patchbay editing: announcements and scale', () => {
       expect(order().slice(0, 5)).toEqual(['p1/m1', 'p2/m2', 'p3/m3', 'p0/m0', 'p4/m4']),
     );
     expect(order()).toHaveLength(30);
+  });
+
+  it('stops following the cords when the screen goes away mid-glide', async () => {
+    const h = renderRoutes(<RoutesScreen />, { routes: routes() });
+    await screen.findByRole('list', { name: /Tried in this order/ });
+    const user = userEvent.setup();
+    grip('a/1').focus();
+    await user.keyboard(' ');
+    await user.keyboard('{ArrowDown}');
+    await user.keyboard(' ');
+    await waitFor(() => expect(order()).toEqual(['b/2', 'a/1', 'c/3']));
+    const raf = vi.spyOn(window, 'requestAnimationFrame');
+    h.unmount();
+    raf.mockClear();
+    await new Promise((r) => setTimeout(r, 450));
+    expect(raf).not.toHaveBeenCalled();
+    raf.mockRestore();
   });
 });

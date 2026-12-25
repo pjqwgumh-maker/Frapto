@@ -3,7 +3,7 @@ import { Secret, type AdminClient, type Schemas } from '@frapto/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { RouterProvider, createMemoryRouter } from 'react-router-dom';
 import { vi } from 'vitest';
 import type { ConnState } from '../../app/connection/state';
 import { ConnectionContext, type ConnectionApi } from '../../app/connection/useConnectionState';
@@ -94,10 +94,12 @@ export function renderProviders(
     connectManually: vi.fn(() => ({ ok: true as const })),
     subscribe: () => () => undefined,
   });
+  // A data router: the screen guards leaving with a blocker, which needs one.
+  const router = createMemoryRouter([{ path: '*', element: ui }]);
   const tree = (state: ConnState) => (
     <QueryClientProvider client={qc}>
       <ConnectionContext.Provider value={mk(state)}>
-        <MemoryRouter>{ui}</MemoryRouter>
+        <RouterProvider router={router} />
       </ConnectionContext.Provider>
     </QueryClientProvider>
   );

@@ -5,7 +5,6 @@ import {
   attemptSummary,
   LOG_MAX,
   LOG_PAGE,
-  mergeLogs,
   noFilters,
   type LogFilters,
 } from './logFilters';
@@ -48,26 +47,6 @@ describe('applyFilters', () => {
     const big = many(LOG_MAX + 50);
     expect(applyFilters(big, noFilters)).toHaveLength(LOG_MAX);
     expect(applyFilters(big, noFilters)[0]?.id).toBe(big[0]?.id);
-  });
-});
-
-describe('mergeLogs', () => {
-  it('puts the newest first, drops duplicates and never grows past the cap', () => {
-    const a = many(3); // r3 r2 r1
-    const newer = log('zz9', { received_at: '2026-12-20T10:00:00Z' });
-    expect(ids(mergeLogs(a, newer))).toEqual(['zz9', 'r3', 'r2', 'r1']);
-    expect(mergeLogs(a, a[1] as (typeof a)[number])).toHaveLength(3);
-    const full = many(LOG_MAX);
-    const next = mergeLogs(full, newer);
-    expect(next).toHaveLength(LOG_MAX);
-    expect(next[0]?.id).toBe('zz9');
-    expect(next.some((r) => r.id === 'r1')).toBe(false); // the oldest went
-  });
-  it('does not change its input', () => {
-    const a = many(2);
-    const copy = [...a];
-    mergeLogs(a, log('z', { received_at: '2027-01-01T00:00:00Z' }));
-    expect(a).toEqual(copy);
   });
 });
 

@@ -70,6 +70,46 @@ describe('EventsProvider', () => {
     expect(keys.sort()).toEqual([JSON.stringify(qk.health), JSON.stringify(qk.logs)].sort());
   });
 
+  it('a steady stream refetches health and logs at most once a second', async () => {
+    const { h, spy } = await mount();
+    const calls = () => spy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey));
+    const count = (k: unknown) => calls().filter((c) => c === JSON.stringify(k)).length;
+    // one request every 100 ms for three seconds
+    for (let i = 0; i < 30; i++) {
+      act(() => h.onEvent(ev('request.completed')));
+      await act(() => vi.advanceTimersByTimeAsync(100));
+    }
+    await act(() => vi.advanceTimersByTimeAsync(1100));
+    expect(count(qk.logs)).toBeGreaterThanOrEqual(3);
+    expect(count(qk.logs)).toBeLessThanOrEqual(5);
+    expect(count(qk.health)).toBeLessThanOrEqual(5);
+  });
+
+  it('the last event of a burst is still read, after the wait', async () => {
+    const { h, spy } = await mount();
+    act(() => h.onEvent(ev('request.completed')));
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    expect(spy).toHaveBeenCalledTimes(2);
+    spy.mockClear();
+    act(() => h.onEvent(ev('request.completed')));
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(spy).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(800));
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('a key change is not held back by the wait on health', async () => {
+    const { h, spy } = await mount();
+    act(() => h.onEvent(ev('request.completed')));
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    spy.mockClear();
+    act(() => h.onEvent(ev('key.state_changed')));
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    expect(spy.mock.calls.map((c) => JSON.stringify(c[0]?.queryKey))).toEqual([
+      JSON.stringify(qk.keys),
+    ]);
+  });
+
   it('a resync invalidates everything', async () => {
     const { h, spy } = await mount();
     act(() => h.onResync('token_rotated'));

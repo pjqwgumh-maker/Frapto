@@ -3,20 +3,23 @@ import { Button, Dialog } from '@frapto/ui';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { configDraftIsDirty, useConfigDraft } from '../../features/config/configStore';
+import { providerDraftIsDirty, useProviderDraft } from '../../features/providers/providerStore';
 import { useHeldRoute } from '../../features/routes/editorStore';
 import { isTauri } from '../connection/tauriSource';
 import { tauriBridge, type DesktopBridge } from './desktopBridge';
 
 /**
  * True while the user holds work that is not saved: a route draft (or one in a
- * conflict) or settings text that differs from the saved file. Read from the
+ * conflict), settings text that differs from the saved file, or a provider form
+ * with edits. Read from the
  * stores that sit above the connection gate, so it stays true while the gate
  * swaps the screen for a notice.
  */
 export function useUnsavedWork(): boolean {
   const heldRoute = useHeldRoute();
   const [cfg] = useConfigDraft();
-  return heldRoute !== null || configDraftIsDirty(cfg);
+  const [prov] = useProviderDraft();
+  return heldRoute !== null || configDraftIsDirty(cfg) || providerDraftIsDirty(prov);
 }
 
 function isReloadKey(e: KeyboardEvent): boolean {

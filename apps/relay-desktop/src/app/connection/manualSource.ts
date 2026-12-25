@@ -3,12 +3,14 @@ import { Secret, type ConnectionInfo, type ConnectionSource } from '@frapto/api-
 
 export type LoopbackResult =
   | { ok: true; baseUrl: string }
-  | { ok: false; reason: 'invalid' | 'scheme' | 'host' | 'credentials' | 'query' };
+  | { ok: false; reason: 'invalid' | 'scheme' | 'ipv6' | 'host' | 'credentials' | 'query' };
 
-const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const LOOPBACK = new Set(['127.0.0.1', 'localhost']);
 
 /**
- * Only an http(s) address of this machine is accepted. Reasons are fixed
+ * Only an http address of this machine is accepted: 127.0.0.1 or localhost. Those are the
+ * only origins the page's content security policy lets it call, so `https://` and `[::1]`
+ * are refused here with their own reason rather than accepted and then blocked by the webview. Reasons are fixed
  * codes, never the entered text: the field may hold something sensitive.
  */
 export function parseLoopbackUrl(input: string): LoopbackResult {
@@ -18,8 +20,9 @@ export function parseLoopbackUrl(input: string): LoopbackResult {
   } catch {
     return { ok: false, reason: 'invalid' };
   }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, reason: 'scheme' };
+  if (u.protocol !== 'http:') return { ok: false, reason: 'scheme' };
   if (u.username !== '' || u.password !== '') return { ok: false, reason: 'credentials' };
+  if (u.hostname === '[::1]') return { ok: false, reason: 'ipv6' };
   if (!LOOPBACK.has(u.hostname)) return { ok: false, reason: 'host' };
   if (u.search !== '' || u.hash !== '') return { ok: false, reason: 'query' };
   return { ok: true, baseUrl: u.origin };

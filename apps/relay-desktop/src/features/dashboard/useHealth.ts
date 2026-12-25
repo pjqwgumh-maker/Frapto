@@ -6,15 +6,9 @@ import { useEffect } from 'react';
 import { useConnection } from '../../app/connection/useConnectionState';
 import { useHealthDeep } from '../../app/queries/useAdmin';
 import { qk } from '../../app/queries/keys';
-import { providerLamp } from '../../app/shell/lamps';
 
 type HealthDeep = Schemas['HealthDeep'];
 type KeyStateChanged = Extract<RelayEvent, { type: 'key.state_changed' }>['data'];
-
-/** The most serious state among providers and their keys; `unknown` with nothing to judge. */
-export function worstProviderState(h: HealthDeep): LampState {
-  return providerLamp(h);
-}
 
 export interface BreakerSummary {
   total: number;

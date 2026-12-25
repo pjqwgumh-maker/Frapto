@@ -9,9 +9,11 @@ import { useConnection } from './app/connection/useConnectionState';
 import { EventsProvider } from './app/events/EventsProvider';
 import { SetupStoreProvider } from './features/onboarding/setupStore';
 import { ConfigStoreProvider } from './features/config/configStore';
+import { ProviderStoreProvider } from './features/providers/providerStore';
 import { EditorStoreProvider } from './features/routes/editorStore';
 import { QuitGuard } from './app/shell/QuitGuard';
 import { createQueryClient } from './app/queries/queryClient';
+import { AppErrorBoundary, RouteErrorScreen } from './app/CrashScreen';
 import { AppRoutes } from './app/router/routes';
 import { AuthFailed } from './features/connect/AuthFailed';
 import { GateFrame } from './features/connect/GateFrame';
@@ -46,21 +48,28 @@ function Gate() {
 export function App({ queryClient }: { queryClient?: QueryClient }) {
   const qc = useMemo(() => queryClient ?? createQueryClient(), [queryClient]);
   // A data router: screens with unsaved edits can ask before the address changes (useBlocker).
-  const router = useMemo(() => createHashRouter([{ path: '*', element: <Gate /> }]), []);
+  const router = useMemo(
+    () => createHashRouter([{ path: '*', element: <Gate />, errorElement: <RouteErrorScreen /> }]),
+    [],
+  );
   return (
-    <QueryClientProvider client={qc}>
-      <ConnectionProvider>
-        <EventsProvider>
-          <EditorStoreProvider>
-            <ConfigStoreProvider>
-              <SetupStoreProvider>
-                <RouterProvider router={router} />
-                <QuitGuard />
-              </SetupStoreProvider>
-            </ConfigStoreProvider>
-          </EditorStoreProvider>
-        </EventsProvider>
-      </ConnectionProvider>
-    </QueryClientProvider>
+    <AppErrorBoundary>
+      <QueryClientProvider client={qc}>
+        <ConnectionProvider>
+          <EventsProvider>
+            <EditorStoreProvider>
+              <ConfigStoreProvider>
+                <ProviderStoreProvider>
+                  <SetupStoreProvider>
+                    <RouterProvider router={router} />
+                    <QuitGuard />
+                  </SetupStoreProvider>
+                </ProviderStoreProvider>
+              </ConfigStoreProvider>
+            </EditorStoreProvider>
+          </EventsProvider>
+        </ConnectionProvider>
+      </QueryClientProvider>
+    </AppErrorBoundary>
   );
 }

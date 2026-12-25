@@ -16,7 +16,7 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import type { Schemas } from '@frapto/api-client';
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CordLayer } from './CordLayer';
 import { Inlet } from './Inlet';
@@ -94,6 +94,8 @@ export function Patchbay(p: {
     };
     settleTimer.current = requestAnimationFrame(step);
   }, []);
+  // Leaving mid-glide ends the frame loop; nothing keeps reading a bay that is gone.
+  useEffect(() => () => cancelAnimationFrame(settleTimer.current), []);
 
   const links = useMemo(() => {
     const all = buildLinks(p.routes);

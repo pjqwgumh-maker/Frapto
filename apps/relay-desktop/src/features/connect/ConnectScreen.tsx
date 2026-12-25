@@ -2,7 +2,9 @@
 import { Button, Field, controlClass } from '@frapto/ui';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { parseLoopbackUrl } from '../../app/connection/manualSource';
 import { useConnection } from '../../app/connection/useConnectionState';
+import { useDiscardDrafts } from '../../app/connection/useDiscardDrafts';
 
 const DEFAULT_URL = 'http://127.0.0.1:4141';
 
@@ -17,11 +19,15 @@ export function ConnectScreen() {
   const [url, setUrl] = useState(lastUrl ?? DEFAULT_URL);
   const [token, setToken] = useState('');
   const [reason, setReason] = useState<string | null>(null);
+  const discardDrafts = useDiscardDrafts();
 
   function submit(e: FormEvent) {
     e.preventDefault();
+    const next = parseLoopbackUrl(url);
     const r = connectManually(url, token);
     if (r.ok) {
+      // The same relay with a new token keeps what was typed; another relay starts clean.
+      if (lastUrl !== undefined && next.ok && next.baseUrl !== lastUrl) discardDrafts();
       setToken('');
       setReason(null);
     } else {
