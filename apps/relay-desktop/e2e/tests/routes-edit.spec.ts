@@ -225,7 +225,7 @@ test('412: nothing is overwritten; the two versions side by side; keep mine save
     expect(dw).toBeLessThanOrEqual(0);
     expect(await violations(page)).toEqual([]);
     if (theme === 'light') {
-      await dialog.getByRole('button', { name: 'Save my change again' }).click();
+      await dialog.getByRole('button', { name: /^Save my changes on the server version/ }).click();
       await expect(dialog).toBeHidden();
       await expect.poll(() => api.writes.length).toBe(1);
       expect(api.writes[0]!.ifMatch).toBe('"c2"');

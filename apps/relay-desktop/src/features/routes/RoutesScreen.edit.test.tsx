@@ -2,6 +2,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { act } from '@testing-library/react';
 import i18n from '../../i18n';
 import { RoutesScreen } from './RoutesScreen';
 import { apiError, mkRoute, renderRoutes, stubLayout } from './testkit';
@@ -72,7 +73,9 @@ describe('RoutesScreen editing', () => {
         .map((l) => l.textContent),
     ).toEqual(['1.c/3\u2195 Moved', '2.b/2\u2195 Moved', '3.a/1\u2195 Moved']);
     expect(within(mine).getAllByRole('listitem')).toHaveLength(3);
-    await user.click(within(dlg).getByRole('button', { name: 'Save my change again' }));
+    await user.click(
+      within(dlg).getByRole('button', { name: /^Save my changes on the server version/ }),
+    );
     await waitFor(() => expect(h.server.writes).toHaveLength(1));
     expect(h.server.writes[0]!.route.targets.map((t) => t.model)).toEqual(['b/2', 'a/1', 'c/3']);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -126,10 +129,9 @@ describe('RoutesScreen editing', () => {
     h.server.change([mkRoute('fast', ['d/4'])]);
     await user.click(screen.getByRole('button', { name: 'Save route order' }));
     const dlg = await screen.findByRole('dialog', { name: /config changed/ });
-    expect(within(dlg).getByRole('button', { name: 'Save my change again' })).toHaveAttribute(
-      'aria-disabled',
-      'true',
-    );
+    expect(
+      within(dlg).getByRole('button', { name: /^Save my changes on the server version/ }),
+    ).toHaveAttribute('aria-disabled', 'true');
     expect(within(dlg).getByText(/no longer exists on the server/)).toBeInTheDocument();
   });
 
@@ -291,5 +293,139 @@ describe('RoutesScreen editing', () => {
     await user.type(within(dlg).getByLabelText('Model'), 'llama');
     await user.click(within(dlg).getByRole('button', { name: 'Add as last target' }));
     expect(within(dlg).getByText('groq/llama is already in this route.')).toBeInTheDocument();
+  });
+
+  /** Hold the next PUT until `release()`, then let the fake relay answer it. */
+  function holdNextPut(h: ReturnType<typeof renderRoutes>) {
+    const real = h.client.putRoute.getMockImplementation() as (...a: unknown[]) => Promise<unknown>;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    h.client.putRoute.mockImplementationOnce(async (...a: unknown[]) => {
+      await gate;
+      return real(...a);
+    });
+    return release;
+  }
+
+  it('keep mine: the dialog stays open and busy while the PUT is in flight', async () => {
+    const h = renderRoutes(<RoutesScreen />, { routes: routes() });
+    await ready();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Move a/1 one down' }));
+    h.server.change([mkRoute('main', ['a/1', 'b/2', 'c/3', 'e/5']), mkRoute('fast', ['d/4'])]);
+    await user.click(screen.getByRole('button', { name: 'Save route order' }));
+    const dlg = await screen.findByRole('dialog', { name: /config changed/ });
+    const release = holdNextPut(h);
+    await user.click(within(dlg).getByRole('button', { name: /^Save my changes on the server/ }));
+    await waitFor(() => expect(h.client.putRoute).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('dialog', { name: /config changed/ })).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: /^Save my changes on the server/,
+      }),
+    ).toHaveAttribute('aria-busy', 'true');
+    expect(h.server.writes).toHaveLength(0);
+    await act(async () => release());
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // The target the other side added survived the merge.
+    expect(h.server.writes[0]!.route.targets.map((t) => t.model)).toEqual([
+      'b/2',
+      'a/1',
+      'c/3',
+      'e/5',
+    ]);
+  });
+
+  it('keep mine: a second 412 reopens the comparison with the newest version', async () => {
+    const h = renderRoutes(<RoutesScreen />, { routes: routes() });
+    await ready();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Move a/1 one down' }));
+    h.server.change([mkRoute('main', ['c/3', 'b/2', 'a/1']), mkRoute('fast', ['d/4'])]);
+    await user.click(screen.getByRole('button', { name: 'Save route order' }));
+    const dlg = await screen.findByRole('dialog', { name: /config changed/ });
+    // Someone writes again between the refetch and the PUT.
+    const realGet = h.client.getRoute.getMockImplementation() as (
+      n: string,
+    ) => Promise<{ route: unknown }>;
+    h.client.getRoute.mockImplementationOnce(async (name: string) => {
+      const r = await realGet(name);
+      h.server.change([mkRoute('main', ['b/2', 'a/1', 'c/3', 'z/9']), mkRoute('fast', ['d/4'])]);
+      return r;
+    });
+    await user.click(within(dlg).getByRole('button', { name: /^Save my changes on the server/ }));
+    await waitFor(() => expect(h.client.putRoute).toHaveBeenCalledTimes(2));
+    const again = await screen.findByRole('dialog', { name: /config changed/ });
+    await waitFor(() =>
+      expect(
+        within(within(again).getByRole('region', { name: 'On the server now' })).getAllByRole(
+          'listitem',
+        )[3]?.textContent,
+      ).toContain('z/9'),
+    );
+    expect(h.server.writes).toHaveLength(0);
+    expect(
+      within(again).getByRole('button', { name: /^Save my changes on the server/ }),
+    ).not.toHaveAttribute('aria-busy', 'true');
+  });
+
+  it('keep mine says what it will do, and says so when the merge is a judgement call', async () => {
+    const h = renderRoutes(<RoutesScreen />, { routes: routes() });
+    await ready();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Move a/1 one down' }));
+    h.server.change([mkRoute('main', ['a/1', 'b/2', 'c/3', 'e/5']), mkRoute('fast', ['d/4'])]);
+    await user.click(screen.getByRole('button', { name: 'Save route order' }));
+    const dlg = await screen.findByRole('dialog', { name: /config changed/ });
+    expect(within(dlg).getByText(/Both sides changed this route/)).toBeInTheDocument();
+    expect(within(dlg).getByText(/laid over the server order/)).toBeInTheDocument();
+  });
+
+  it('keep mine: when only the other side added a target and the user did not reorder, no judgement call is claimed', async () => {
+    const h = renderRoutes(<RoutesScreen />, { routes: routes() });
+    await ready();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Remove c/3 from this route' }));
+    h.server.change([mkRoute('main', ['a/1', 'b/2', 'c/3', 'e/5']), mkRoute('fast', ['d/4'])]);
+    await user.click(screen.getByRole('button', { name: 'Save route order' }));
+    const dlg = await screen.findByRole('dialog', { name: /config changed/ });
+    expect(within(dlg).queryByText(/laid over the server order/)).toBeNull();
+    expect(within(dlg).getByText(/applied to the server version/)).toBeInTheDocument();
+  });
+
+  it('Delete route is off while a save is in flight', async () => {
+    const h = renderRoutes(<RoutesScreen />, { routes: routes() });
+    await ready();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Move a/1 one down' }));
+    const release = holdNextPut(h);
+    await user.click(screen.getByRole('button', { name: 'Save route order' }));
+    await waitFor(() => expect(h.client.putRoute).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: 'Delete route' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    await act(async () => release());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Delete route' })).not.toHaveAttribute(
+        'aria-disabled',
+        'true',
+      ),
+    );
+  });
+
+  it('Keep mine is not styled as the safe default', async () => {
+    const h = renderRoutes(<RoutesScreen />, { routes: routes() });
+    await ready();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Move a/1 one down' }));
+    h.server.change([mkRoute('main', ['c/3', 'b/2', 'a/1']), mkRoute('fast', ['d/4'])]);
+    await user.click(screen.getByRole('button', { name: 'Save route order' }));
+    const dlg = await screen.findByRole('dialog', { name: /config changed/ });
+    expect(
+      within(dlg).getByRole('button', { name: /^Save my changes on the server/ }),
+    ).toHaveAttribute('data-variant', 'danger');
   });
 });

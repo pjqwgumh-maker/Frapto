@@ -14,13 +14,22 @@ import { RouteOrder } from './RouteOrder';
 import { SimulateSlot } from './SimulateSlot';
 import { jackStatusOf, providerOf, targetId } from './layout';
 import { targetsEqual } from './reorder';
-import { errorLine } from './saveRoute';
+import { EditorStoreProvider, useHeldRoute } from './editorStore';
+import { errorLine, rebaseAmbiguous } from './saveRoute';
 import { useRouteEditor } from './useRouteEditor';
 import { useRoutes } from './useRoutes';
 import './routes.css';
 
 /** Routes: the names your apps call and the targets each one tries, in order. */
 export function RoutesScreen() {
+  return (
+    <EditorStoreProvider>
+      <RoutesBody />
+    </EditorStoreProvider>
+  );
+}
+
+function RoutesBody() {
   const { t } = useTranslation();
   const { name: wanted } = useParams();
   const navigate = useNavigate();
@@ -30,13 +39,12 @@ export function RoutesScreen() {
   const found = routes?.find((r) => r.name === wanted);
   // A route with unsaved edits stays on screen even if it vanishes from the list: it is the user's
   // work, and the conflict flow, not a refresh, decides what happens to it.
-  const held = useRef<string | null>(null);
-  const editName = held.current ?? found?.name ?? routes?.[0]?.name ?? '';
+  const held = useHeldRoute();
+  const editName = held ?? found?.name ?? routes?.[0]?.name ?? '';
   const editor = useRouteEditor(editName);
   const { dirty, draft, status } = editor.state;
-  held.current = dirty || status === 'conflict' ? editName : null;
   const live = routes?.find((r) => r.name === editName);
-  const current = live ?? (held.current ? editor.state.base : undefined);
+  const current = live ?? (held ? editor.state.base : undefined);
 
   const [creating, setCreating] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -126,13 +134,21 @@ export function RoutesScreen() {
       ).state === 'ok'
     );
   }).length;
-  const busy = status === 'saving';
+  const busy = status === 'saving' || editor.resolving;
   const locked = stale || busy || status === 'conflict';
   const conflict = editor.conflict;
   const conflictOpen = status === 'conflict' && dismissed !== conflict;
   const theirs = conflict?.theirs ?? null;
   const unchangedOnServer =
     theirs !== null && targetsEqual(theirs.targets, editor.state.base.targets);
+  const mergeNote =
+    theirs === null
+      ? t('routes.conflict.gone', { name: current.name })
+      : unchangedOnServer
+        ? t('routes.conflict.unrelated', { name: current.name })
+        : rebaseAmbiguous(draft, editor.state.base.targets, theirs.targets)
+          ? t('routes.conflict.mergeAmbiguous')
+          : t('routes.conflict.merge');
   const err = editor.error;
 
   async function save() {
@@ -152,7 +168,7 @@ export function RoutesScreen() {
           <SimulateSlot />
         </div>
       </header>
-      {wanted && !found && !held.current && (
+      {wanted && !found && !held && (
         <Banner tone="info" title={t('routes.missing.title', { name: wanted })}>
           {t('routes.missing.body', { name: wanted, shown: current.name })}
         </Banner>
@@ -259,13 +275,10 @@ export function RoutesScreen() {
             />
           );
         }}
-        busy={busy}
+        busy={editor.resolving}
         keepDisabled={theirs === null}
-        {...(theirs === null
-          ? { note: t('routes.conflict.gone', { name: current.name }) }
-          : unchangedOnServer
-            ? { note: t('routes.conflict.unrelated', { name: current.name }) }
-            : {})}
+        keepLabel={t('routes.conflict.keepMine')}
+        note={mergeNote}
         onKeepMine={() => void editor.resolveKeepMine()}
         onTakeTheirs={() => editor.resolveTakeTheirs()}
         onClose={() => setDismissed(conflict)}

@@ -98,7 +98,7 @@ describe('ConnectionProvider', () => {
     expect(kind()).toBe('discovering');
     await waitFor(() => expect(kind()).toBe('online'));
     expect(screen.getByTestId('client')).toHaveTextContent('yes');
-    expect(streams.open).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(1));
   });
 
   it('is relay_missing when the source has nothing', async () => {
@@ -129,6 +129,8 @@ describe('ConnectionProvider', () => {
   it('online → lost keeps the client, marks stale, and lost → online resyncs everything', async () => {
     const { streams, invalidate } = setup();
     await waitFor(() => expect(kind()).toBe('online'));
+    // The stream opens in an effect after the commit that says online: wait for it.
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(1));
     const h = streams.last().handlers;
     act(() => h.onStatus({ state: 'open' }));
     expect(screen.getByTestId('stale')).toHaveTextContent('false');
@@ -146,6 +148,8 @@ describe('ConnectionProvider', () => {
   it('a reconnecting stream is stale too', async () => {
     const { streams } = setup();
     await waitFor(() => expect(kind()).toBe('online'));
+    // The stream opens in an effect after the commit that says online: wait for it.
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(1));
     act(() =>
       streams.last().handlers.onStatus({ state: 'reconnecting', attempt: 1, nextInMs: 250 }),
     );
@@ -155,6 +159,8 @@ describe('ConnectionProvider', () => {
   it('auth_failed from the stream (rotated token that cannot be re-read)', async () => {
     const { streams } = setup();
     await waitFor(() => expect(kind()).toBe('online'));
+    // The stream opens in an effect after the commit that says online: wait for it.
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(1));
     act(() => streams.last().handlers.onStatus({ state: 'auth_failed' }));
     expect(kind()).toBe('auth_failed');
   });
@@ -162,6 +168,8 @@ describe('ConnectionProvider', () => {
   it('closes the stream on unmount', async () => {
     const { streams, unmount } = setup();
     await waitFor(() => expect(kind()).toBe('online'));
+    // The stream opens in an effect after the commit that says online: wait for it.
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(1));
     act(() => streams.last().handlers.onStatus({ state: 'relay_down' }));
     unmount();
     expect(streams.last().closed).toBe(true);
@@ -180,6 +188,8 @@ describe('ConnectionProvider', () => {
     };
     const { streams } = setup({ source });
     await waitFor(() => expect(kind()).toBe('online'));
+    // The stream opens in an effect after the commit that says online: wait for it.
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(1));
     const first = streams.last();
     act(() => first.handlers.onStatus({ state: 'relay_down' }));
     expect(kind()).toBe('lost');

@@ -160,3 +160,32 @@ describe('Patchbay editing', () => {
     expect(order()).toEqual(['a/1', 'b/2', 'c/3']);
   });
 });
+
+describe('Patchbay editing: announcements and scale', () => {
+  it('the handle is described in the UI language, not as "sortable"', async () => {
+    renderRoutes(<RoutesScreen />, { routes: routes() });
+    await screen.findByRole('list', { name: /Tried in this order/ });
+    expect(grip('a/1')).toHaveAttribute('aria-roledescription', 'reorderable target');
+    await act(() => i18n.changeLanguage('ja'));
+    expect(
+      document
+        .querySelector('[data-sid="a/1"] [aria-roledescription]')
+        ?.getAttribute('aria-roledescription'),
+    ).toBe('並べ替えできるターゲット');
+  });
+
+  it('30 targets: a keyboard drag moves one target three places', async () => {
+    const names = Array.from({ length: 30 }, (_v, i) => `p${i}/m${i}`);
+    renderRoutes(<RoutesScreen />, { routes: [mkRoute('main', names)] });
+    await screen.findByRole('list', { name: /Tried in this order/ });
+    const user = userEvent.setup();
+    grip('p0/m0').focus();
+    await user.keyboard(' ');
+    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}');
+    await user.keyboard(' ');
+    await waitFor(() =>
+      expect(order().slice(0, 5)).toEqual(['p1/m1', 'p2/m2', 'p3/m3', 'p0/m0', 'p4/m4']),
+    );
+    expect(order()).toHaveLength(30);
+  });
+});

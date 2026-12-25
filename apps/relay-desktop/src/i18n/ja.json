@@ -448,5 +448,9 @@
   "routes.conflict.moved": "位置が違う",
   "routes.conflict.list": "{{name}} のターゲットの順序",
   "routes.conflict.pending": "設定が変更されたため、保存は断られました。何も上書きされておらず、自分の変更もそのまま残っています。",
-  "routes.conflict.review": "二つの版を見比べる"
+  "routes.conflict.review": "二つの版を見比べる",
+  "routes.conflict.keepMine": "サーバーの版に自分の変更を重ねて保存",
+  "routes.conflict.merge": "自分の変更（外した・足したターゲット、新しい順序）をサーバーの版に適用します。相手だけが足したターゲットは残り、相手だけが外したターゲットは戻りません。",
+  "routes.conflict.mergeAmbiguous": "両方がこのルートを変更しています。自分の新しい順序は、サーバーの順序の上に重ねて適用します。自分のターゲットはサーバー側の同じ位置に入り、サーバーだけにあるターゲットは位置を保ちます。保存後に結果を確認してください。",
+  "routes.dnd.roledescription": "並べ替えできるターゲット"
 }

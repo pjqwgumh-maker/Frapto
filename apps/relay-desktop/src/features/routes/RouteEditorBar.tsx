@@ -38,10 +38,10 @@ export function RouteEditorBar(p: {
         <span>{text}</span>
       </p>
       <div className="rbar__actions">
-        <Button variant="secondary" disabled={p.frozen} onClick={p.onAdd}>
+        <Button variant="secondary" disabled={p.frozen || p.saving} onClick={p.onAdd}>
           {t('routes.edit.add')}
         </Button>
-        <Button variant="quiet" disabled={p.frozen} onClick={p.onDelete}>
+        <Button variant="quiet" disabled={p.frozen || p.saving} onClick={p.onDelete}>
           {t('routes.edit.delete')}
         </Button>
         <span className="rbar__sep" aria-hidden="true" />

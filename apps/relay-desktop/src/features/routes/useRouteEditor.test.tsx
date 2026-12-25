@@ -144,6 +144,40 @@ describe('useRouteEditor', () => {
     expect(cur.ed.conflict).toBeNull();
   });
 
+  it('keep mine: resolving is true and the status stays conflict while the PUT is in flight', async () => {
+    const { h: srv, cur } = setup();
+    await waitFor(() => expect(cur.ed.state.baseEtag).toBe('"c1"'));
+    act(() => cur.ed.move(0, 2));
+    srv.server.change([mkRoute('main', ['c/3', 'b/2', 'a/1']), mkRoute('fast', ['d/4'])]);
+    await act(async () => {
+      await cur.ed.save();
+    });
+    const real = srv.client.putRoute.getMockImplementation() as (
+      ...a: unknown[]
+    ) => Promise<unknown>;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    srv.client.putRoute.mockImplementationOnce(async (...a: unknown[]) => {
+      await gate;
+      return real(...a);
+    });
+    let done: Promise<void> = Promise.resolve();
+    act(() => {
+      done = cur.ed.resolveKeepMine();
+    });
+    await waitFor(() => expect(srv.client.putRoute).toHaveBeenCalledTimes(2));
+    expect(cur.ed.resolving).toBe(true);
+    expect(cur.ed.state.status).toBe('conflict');
+    await act(async () => {
+      release();
+      await done;
+    });
+    expect(cur.ed.resolving).toBe(false);
+    expect(cur.ed.state.status).toBe('idle');
+  });
+
   it('resolveTakeTheirs discards the draft', async () => {
     const { h, cur } = setup();
     await waitFor(() => expect(cur.ed.state.baseEtag).toBe('"c1"'));

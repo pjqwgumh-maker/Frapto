@@ -21,6 +21,8 @@ export interface PreconditionConflictProps {
   takeLabel?: string;
   /** Keeping mine is not possible; `note` says why. */
   keepDisabled?: boolean;
+  /** Saving over the server's version is the risky choice, so it is not drawn as the safe default. */
+  keepVariant?: 'primary' | 'danger';
   note?: ReactNode;
 }
 
@@ -68,7 +70,7 @@ export function PreconditionConflict(p: PreconditionConflictProps) {
             {p.takeLabel ?? t('conflict.takeTheirs')}
           </Button>
           <Button
-            variant="primary"
+            variant={p.keepVariant ?? 'danger'}
             busy={p.busy ?? false}
             disabled={p.keepDisabled ?? false}
             onClick={p.onKeepMine}

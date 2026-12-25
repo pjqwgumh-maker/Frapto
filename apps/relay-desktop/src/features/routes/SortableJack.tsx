@@ -2,6 +2,7 @@
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import type { ComponentProps } from 'react';
+import { useTranslation } from 'react-i18next';
 import { TargetJack } from './TargetJack';
 
 type JackProps = Omit<ComponentProps<typeof TargetJack>, 'edit'>;
@@ -25,8 +26,10 @@ export function SortableJack(
   },
 ) {
   const { sid, index, total, disabled, reduced, problems, onMove, onRemove, ...jack } = p;
+  const { t } = useTranslation();
   const s = useSortable({
     id: sid,
+    attributes: { roleDescription: t('routes.dnd.roledescription') },
     disabled,
     transition: reduced ? null : { duration: 200, easing: 'cubic-bezier(0.3, 0.7, 0.2, 1)' },
   });

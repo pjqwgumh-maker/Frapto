@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { AdminApiError, type Schemas } from '@frapto/api-client';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef } from 'react';
 import { useConnection } from '../../app/connection/useConnectionState';
 import { qk } from '../../app/queries/keys';
 import { reorder, targetsEqual } from './reorder';
 import { problemsByTarget, rebaseDraft, saveRoute, type SaveOutcome } from './saveRoute';
+import { fresh, noProblems, useEditorState, type Conflict, type Internal } from './editorStore';
 import { useRouteList } from './useRoutes';
+
+export type { Conflict };
 
 type Route = Schemas['Route'];
 type Target = Schemas['Target'];
@@ -20,36 +23,6 @@ export type EditorState = {
   status: 'idle' | 'saving' | 'conflict' | 'error';
 };
 
-/** What the server holds now, set aside until the user decides. `theirs` is null when the route is gone. */
-export interface Conflict {
-  theirs: Route | null;
-  etag: string | null;
-}
-
-interface Internal {
-  name: string;
-  /** The version the draft was started from. Present while there are edits. */
-  pin: { route: Route; etag: string } | null;
-  edits: Target[] | null;
-  status: EditorState['status'];
-  conflict: Conflict | null;
-  problems: { byIndex: Map<number, string[]>; general: string[] };
-  error: AdminApiError | null;
-  unknownOutcome: boolean;
-}
-
-const noProblems = () => ({ byIndex: new Map<number, string[]>(), general: [] as string[] });
-const fresh = (name: string): Internal => ({
-  name,
-  pin: null,
-  edits: null,
-  status: 'idle',
-  conflict: null,
-  problems: noProblems(),
-  error: null,
-  unknownOutcome: false,
-});
-
 /**
  * Edits one route's target order. The draft starts from the version read, and
  * that version stays pinned (with its ETag) while there are edits: a refresh
@@ -60,7 +33,7 @@ export function useRouteEditor(name: string) {
   const { client } = useConnection();
   const qc = useQueryClient();
   const list = useRouteList();
-  const [st, setSt] = useState<Internal>(() => fresh(name));
+  const [st, setSt] = useEditorState();
   const cur = st.name === name ? st : fresh(name);
   const patch = useCallback(
     (p: Partial<Internal>) =>
@@ -84,7 +57,7 @@ export function useRouteEditor(name: string) {
 
   const edit = (fn: (t: Target[]) => Target[]) => {
     const { cur: c, base: b, draft: d } = latest.current;
-    if (c.status === 'saving') return;
+    if (c.status === 'saving' || c.resolving) return;
     const next = fn(d);
     const back = targetsEqual(next, b.route.targets);
     patch({
@@ -212,7 +185,8 @@ export function useRouteEditor(name: string) {
     }
     const { base: b, draft: d } = latest.current;
     if (!client) return;
-    patch({ status: 'saving' });
+    // The status stays "conflict" while this runs, so the comparison stays open and busy.
+    patch({ resolving: true });
     const run = (async () => {
       let l: { route: Route; etag: string } | null;
       try {
@@ -229,12 +203,13 @@ export function useRouteEditor(name: string) {
         patch({ status: 'conflict', conflict: { theirs: null, etag: null } });
         return 'conflict' as const;
       }
-      // Mine: the order and the set of targets. The rest comes from what the server holds now.
+      // The user's edits laid onto what the server holds now.
       const targets = rebaseDraft(d, b.route.targets, l.route.targets);
       const o = await saveRoute(client, name, { ...l.route, targets }, l.etag);
       return settle(o, targets);
     })().finally(() => {
       inflight.current = null;
+      patch({ resolving: false });
     });
     inflight.current = run;
     await run;
@@ -287,6 +262,7 @@ export function useRouteEditor(name: string) {
     resolveKeepMine,
     resolveTakeTheirs,
     conflict: cur.conflict,
+    resolving: cur.resolving,
     problems: cur.problems,
     error: cur.error,
     /** The write may or may not have happened and could not be checked. */

@@ -448,5 +448,9 @@
   "routes.conflict.moved": "Moved",
   "routes.conflict.list": "{{name}}: targets in order",
   "routes.conflict.pending": "Saving was refused because the config changed. Nothing was overwritten and your changes are still here.",
-  "routes.conflict.review": "Compare the versions"
+  "routes.conflict.review": "Compare the versions",
+  "routes.conflict.keepMine": "Save my changes on the server version",
+  "routes.conflict.merge": "Your changes (targets you removed or added, and any new order) are applied to the server version. Targets only the other side added stay; ones only the other side removed stay gone.",
+  "routes.conflict.mergeAmbiguous": "Both sides changed this route. Your new order is laid over the server order: your targets take the places theirs occupy, and targets only the server has keep their places. Check the result after saving.",
+  "routes.dnd.roledescription": "reorderable target"
 }
