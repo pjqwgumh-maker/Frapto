@@ -6,8 +6,6 @@ import type { en } from './en.ts';
 export const ja: Record<keyof typeof en, string> = {
   // ---- コマンドライン
   'usage.hint': '使い方は "frapto --help" で確認できます。',
-  'usage.tui_unavailable':
-    '対話モードはまだ使えません。1 回だけ実行するには "frapto -p <プロンプト>" を使ってください。',
   'usage.unknown_option': '不明なオプションです: {name}',
   'usage.unknown_option_plain': '不明なオプションです',
   'usage.unknown_option_secret':
@@ -146,12 +144,120 @@ export const ja: Record<keyof typeof en, string> = {
   'undo.outside_removed': '削除しました',
   'undo.outside_unchanged': 'すでに元の状態です',
 
+  // ---- 対話モード（端末 UI）
+  'usage.tui_needs_terminal': '対話モードには端末が必要です。`frapto -p` を使ってください。',
+  'tui.welcome': 'frapto {version}   作業先: {cwd}',
+  'tui.hint': '変更内容を入力するか /help と入力。Enter で送信、\\ のあとの Enter で改行。',
+  'tui.session': 'セッション {id}',
+  'tui.resumed': 'セッション {id} を再開しました（{messages} 件のメッセージ）。',
+  'tui.new_session':
+    '新しいセッション {id} を始めました。前のセッションは残っており、/resume で再開できます。',
+  'tui.new_session_none': '新しい会話を始めました。このモードでは何も保存されません。',
+  'tui.state.running': '実行中',
+  'tui.state.waiting': '待機中',
+  'tui.state.done': '完了',
+  'tui.state.failed': '失敗',
+  'tui.state.declined': '拒否',
+  'tui.state.blocked': '禁止',
+  'tui.queued': '送信待ち: {text}',
+  'tui.queue_full': '送信待ちのメッセージが多すぎます。ターンが終わるまでお待ちください。',
+  'tui.input_truncated': 'メッセージが長すぎるため、残りを切り捨てました。',
+  'tui.status.busy': 'Ctrl-C でターンを止める',
+  'tui.status.ctrl_c_again': 'もう一度 Ctrl-C で終了',
+  'tui.status.idle': 'Enter で送信   / でコマンド   Ctrl-D で終了',
+  'tui.status.queue': '送信待ち {count} 件',
+  'tui.status.tokens': '{tokens} トークン',
+  'tui.status.elapsed': '{seconds} 秒',
+  'tui.status.estimated': '約 {tokens} トークン',
+  'tui.retrying':
+    '応答が途中で切れたため、もう一度要求しています（{reason}）。この行より上の文章が繰り返されることがあります。',
+  'tui.stopped': '停止しました。',
+  'tui.stop.max_tool_calls':
+    '停止しました: 1 ターンのツール呼び出し回数の上限に達しました。続けるにはメッセージを送ってください。',
+  'tui.stop.budget': '停止しました: トークンの予算に達しました。',
+  'tui.error.stream_dropped': '応答の受信中に Relay との接続が切れました。',
+  'tui.error.stream_idle': 'Relay からの応答が止まりました。',
+  'tui.error.stream_first_byte': 'Relay が時間内に応答を始めませんでした。',
+  'tui.error.stream_invalid': 'Relay から読み取れない応答が届きました。',
+  'tui.error.stream_too_large': '応答が上限より大きくなりました。',
+  'tui.error.stream_incomplete': '応答が完了する前に終わりました。',
+  'tui.error.relay_http': 'Relay がリクエストを拒否しました。',
+  'tui.error.relay_network':
+    'Relay に接続できません。"frapto-relay serve" で起動してから、もう一度送ってください。',
+  'tui.error.session_log':
+    'セッションファイルに書き込めないため、このセッションを止めます。/new で新しく始めてください。',
+  'tui.error.hook_failed':
+    '元に戻すためのチェックポイントを作れなかったため、ターンを開始しませんでした。',
+  'tui.error.internal': '内部エラーでターンが止まりました。',
+  'tui.error.unknown_outcome': 'Relay がすでにリクエストを受け取っている可能性があります。',
+  'tui.cmd.busy': 'ターンが終わるまで待つか、Ctrl-C で止めてから、もう一度実行してください。',
+  'tui.cmd.unknown': '/{name} というコマンドはありません。一覧は /help で確認できます。',
+  'tui.cmd.approval_current': '承認モード: {mode}',
+  'tui.cmd.approval_usage':
+    '/approval suggest、/approval auto-edit、/approval full-auto confirm のいずれかで指定してください。',
+  'tui.cmd.full_auto_confirm':
+    'full-auto は確認なしでコマンドを実行しファイルを編集します。有効にするには次のように入力してください: /approval full-auto confirm',
+  'tui.cmd.approval_set': '承認モードを {mode} にしました。',
+  'tui.cmd.route_current': 'ルート: {route}',
+  'tui.cmd.route_usage':
+    '/route <名前> の形で指定してください（空白なし・表示できる文字・100 文字まで）。',
+  'tui.cmd.route_set': '次のターンからルートは {route} です。',
+  'tui.cmd.failed': 'コマンドに失敗しました: {problem}',
+  'tui.help.title': 'コマンド',
+  'tui.help.help': 'この一覧を表示する',
+  'tui.help.new': '新しいセッションを始める（画面はそのまま）',
+  'tui.help.resume': 'このプロジェクトの以前のセッションを選ぶ',
+  'tui.help.undo': '直前のターンのファイル変更を元に戻す（シェルコマンドは戻せません）',
+  'tui.help.approval': '操作の前に確認する条件を表示・設定する',
+  'tui.help.route': 'Relay のルートを表示・設定する',
+  'tui.help.status': 'セッション・ルート・設定を表示する',
+  'tui.help.exit': '終了する（空の入力で Ctrl-D でも終了）',
+  'tui.help.keys':
+    'Enter: 送信   行末の \\ + Enter: 改行   上下: 以前のメッセージ   Ctrl-C: 停止、もう一度で終了',
+  'tui.status.session': 'セッション: {id}',
+  'tui.status.no_session': 'セッション: なし（何も保存されません）',
+  'tui.status.mode': '承認: {mode}   ルート: {route}',
+  'tui.status.undo_on': '元に戻す: 使えます',
+  'tui.status.undo_off': '元に戻す: このセッションでは使えません',
+  'tui.status.project_trusted': 'プロジェクト設定: 信頼済み',
+  'tui.status.project_untrusted':
+    'プロジェクト設定: 未信頼（プロジェクトの許可ルールは無視されます）',
+  'tui.status.tainted': '自動承認は停止中です: 会話に外部からの出力が含まれています。',
+  'tui.approval.title': '承認が必要です',
+  'tui.approval.allow_once': '今回だけ許可',
+  'tui.approval.deny': '拒否',
+  'tui.approval.always': '常に許可',
+  'tui.approval.hazards':
+    'この操作には非表示文字または制御文字が {count} 個含まれています（エスケープして表示）',
+  'tui.approval.non_ascii':
+    'ASCII 以外の文字が {count} 個含まれています。意図した文字か確認してください',
+  'tui.approval.incomplete': 'プレビューが不完全なため、この操作は記憶できません。',
+  'tui.approval.more': '表示していない行があと {count} 行あります',
+  'tui.approval.sr': '承認が必要です。{tool}。',
+  'tui.approval.sr_keys_always':
+    '今回だけ許可するには y、拒否するには n、常に許可するには a を押してください。',
+  'tui.approval.sr_keys': '今回だけ許可するには y、拒否するには n を押してください。',
+  'tui.approval.denied': '{tool} を拒否しました。',
+  'tui.undo.confirm':
+    '{path} は保護対象のファイルです（{flags}）。復元しますか？ y: はい   n: いいえ（Enter はいいえ）',
+  'tui.undo.outside':
+    '{path} はプロジェクトの外にあります（{flags}）。復元しますか？ y: はい   n: いいえ（Enter はいいえ）',
+  'tui.undo.running': '直前のターンを元に戻しています ...',
+  'tui.picker.title': 'このプロジェクトの以前のセッション',
+  'tui.picker.empty': '再開できる以前のセッションはありません。',
+  'tui.picker.keys': '上下: 選択   Enter: 再開   Esc: キャンセル',
+  'tui.picker.no_preview': '（メッセージなし）',
+  'tui.notice.error': 'エラー',
+  'tui.notice.warn': '警告',
+  'tui.partial': '応答はここで途切れました。',
+  'tui.bye': '終了します。',
+
   // ---- --help
   'help.text': [
     'frapto {version} - Frapto の Relay につながるターミナルのコーディングエージェント',
     '',
     '使い方:',
-    '  frapto                          対話モード（まだ使えません）',
+    '  frapto                          対話モード',
     '  frapto -p <プロンプト>          1 回だけ実行して答えを表示',
     '  frapto exec <プロンプト>        -p と同じ',
     '  echo <プロンプト> | frapto -p   標準入力からプロンプトを読む（1 MiB まで）',

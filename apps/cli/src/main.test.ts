@@ -96,10 +96,16 @@ describe('main: simple commands', () => {
     expect(c.se()).toMatch(/[ぁ-ん]/);
   });
 
-  it('rejects empty argv (the interactive mode is not available yet) and extra words after --version', async () => {
+  it('interactive mode without a terminal: exit 2 and the way out, in English and in Japanese; extra words after --version', async () => {
     const a = capture();
     expect(await main([], a.io)).toBe(2);
+    expect(a.se()).toMatch(/needs a terminal/);
     expect(a.se()).toMatch(/frapto -p/);
+    expect(a.out).toEqual([]);
+    const ja = capture({ env: { ...h.env, FRAPTO_LANG: 'ja' } });
+    expect(await main([], ja.io)).toBe(2);
+    expect(ja.se()).toContain('対話モードには端末が必要です。');
+    expect(ja.se()).toContain('frapto -p');
     const b = capture();
     expect(await main(['--version', 'extra'], b.io)).toBe(2);
     expect(b.out).toEqual([]);

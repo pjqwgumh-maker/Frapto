@@ -115,6 +115,22 @@ describe('compose: the wiring', () => {
     expect((await build({ args: { approval: 'full-auto' } })).engine.getMode()).toBe('full-auto');
   });
 
+  it('setApproval changes the engine and what the model is told; setRoute changes the next request', async () => {
+    h.relay.script([{ kind: 'text', text: 'a' }]);
+    const rt = await build();
+    const before = rt.deps.systemPrompt;
+    rt.setApproval('auto-edit');
+    expect(rt.engine.getMode()).toBe('auto-edit');
+    expect(rt.deps.systemPrompt).not.toBe(before);
+    expect(rt.deps.systemPrompt).toContain(h.workspace);
+    expect(rt.deps.approvalMode?.()).toBe('auto-edit');
+    expect(() => rt.setApproval('yolo' as never)).toThrow();
+    expect(rt.engine.getMode()).toBe('auto-edit');
+    rt.setRoute('other/route');
+    await say(rt, 'x');
+    expect((h.relay.requests.at(-1)!.body as { model: string }).model).toBe('other/route');
+  });
+
   it('config limits reach the loop, and --max-tool-calls lowers them further', async () => {
     mkdirSync(join(h.fraptoHome, 'config'), { recursive: true });
     writeFileSync(

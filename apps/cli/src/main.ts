@@ -29,11 +29,19 @@ export interface SignalProc {
   exit?(code: number): void;
 }
 
+/** A terminal the interactive mode may draw on: only given when standard input AND output are terminals. */
+export interface Terminal {
+  stdin: NodeJS.ReadStream;
+  stdout: NodeJS.WriteStream;
+}
+
 export interface Io {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
   stdin?: AsyncIterable<Buffer | string> & { destroy?: () => unknown };
   stdinIsTTY?: boolean;
+  /** Set (by bin.ts) only when both standard input and standard output are terminals; the TUI needs both. */
+  terminal?: Terminal;
   env?: Record<string, string | undefined>;
   cwd?: string;
   /** The process, or a stand-in in tests: where the stop signals come from. */
@@ -159,8 +167,20 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     return EXIT.ok;
   }
   if (args.mode === 'tui') {
-    say(`frapto: ${t('usage.tui_unavailable')}`);
-    return EXIT.usage;
+    if (io.terminal === undefined) {
+      say(`frapto: ${t('usage.tui_needs_terminal')}`);
+      return EXIT.usage;
+    }
+    return runInteractive(args, io, {
+      env,
+      redact,
+      version,
+      failure,
+      setLang: (l) => {
+        lang = l;
+        t = createTranslator(l);
+      },
+    });
   }
 
   // ---- print mode: stop signals first, so that nothing below can leave a child or a request behind
@@ -245,5 +265,40 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     io.setCleanup?.(undefined);
     rt?.dispose();
     for (const [sig, fn] of handlers) io.proc?.off(sig, fn);
+  }
+}
+
+/** The interactive mode. Ink and React are loaded here, on demand: `frapto -p` and `--version` never load them. */
+async function runInteractive(
+  args: CliArgs,
+  io: Io,
+  c: {
+    env: Record<string, string | undefined>;
+    redact: Redactor;
+    version: string;
+    failure: (e: unknown) => number;
+    setLang: (lang: Lang) => void;
+  },
+): Promise<number> {
+  const terminal = io.terminal;
+  if (terminal === undefined) return EXIT.usage;
+  try {
+    const { runTui } = await import('./tui/run.tsx');
+    return await runTui({
+      args,
+      env: c.env,
+      cwd: io.cwd ?? process.cwd(),
+      version: c.version,
+      redact: c.redact,
+      terminal,
+      proc: io.proc,
+      setCleanup: io.setCleanup,
+      home: io.home,
+      fetch: io.fetch,
+      discover: io.discover,
+      onLanguage: c.setLang,
+    });
+  } catch (e) {
+    return c.failure(e);
   }
 }

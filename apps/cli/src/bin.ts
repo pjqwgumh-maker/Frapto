@@ -36,6 +36,10 @@ const code = await main(process.argv.slice(2), {
   stderr: (s) => void process.stderr.write(s),
   stdin: process.stdin,
   stdinIsTTY: process.stdin.isTTY === true,
+  // the interactive mode needs both ends to be a terminal; without them main refuses it (exit 2)
+  ...(process.stdin.isTTY === true && process.stdout.isTTY === true
+    ? { terminal: { stdin: process.stdin, stdout: process.stdout } }
+    : {}),
   env,
   cwd: process.cwd(),
   proc: process as never,

@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// What the screen needs from the running agent, as an interface: the App never touches compose, the loop or the file
+// system directly. `createHost` (host-runtime.ts) implements it over a real Runtime; tests implement it with a script.
+import type {
+  AgentEvent,
+  ApprovalDecision,
+  ApprovalMode,
+  Approver,
+  Display,
+} from '@frapto/agent-core';
+import type { Translator } from '../messages/index.ts';
+import type { UndoOutcome } from '../undo.ts';
+
+export type ApprovalRequest = Parameters<Approver['request']>[0];
+
+/** What answers the loop's approval requests. Absent: every request is rejected. */
+export type ApprovalHandler = (
+  req: ApprovalRequest,
+  signal: AbortSignal,
+) => Promise<ApprovalDecision>;
+
+export interface SessionListing {
+  id: string;
+  createdAt: string;
+  preview: string;
+}
+
+export interface HostStatus {
+  sessionId?: string;
+  undo: boolean;
+  relay?: string;
+  project: { trusted: boolean; ignoredAllowCount: number };
+  userRules: number;
+  tainted: boolean;
+}
+
+export interface UndoPrompts {
+  confirm: (req: { path: string; flags: readonly string[] }) => Promise<boolean>;
+  restoreOutside: (req: { path: string; flags: readonly string[] }) => Promise<boolean>;
+}
+
+export interface TuiHost {
+  readonly version: string;
+  /** The project directory, for the welcome line. */
+  readonly cwd: string;
+  readonly t: Translator;
+  readonly display: Display;
+  readonly initial: {
+    mode: ApprovalMode;
+    route: string;
+    warnings: readonly string[];
+    sessionId?: string;
+    resumed?: { messages: number };
+  };
+  /** One turn. Resolves when it has ended (the events say how). Never rejects. */
+  run(prompt: string, signal: AbortSignal, emit: (e: AgentEvent) => void): Promise<void>;
+  undo(prompts: UndoPrompts): Promise<UndoOutcome>;
+  setMode(mode: ApprovalMode): void;
+  setRoute(route: string): void;
+  /** A fresh session (history, taint and journal are new). Resolves with the lines to show. */
+  newSession(): Promise<{ sessionId?: string; warnings: string[] }>;
+  listSessions(): Promise<SessionListing[]>;
+  resume(id: string): Promise<{ sessionId?: string; warnings: string[]; messages: number }>;
+  status(): HostStatus;
+  /** The App registers who answers approvals (and removes itself on unmount). */
+  attachApprover(handler: ApprovalHandler | undefined): void;
+  /** Closes the session files and stops running commands. Idempotent. */
+  dispose(): void;
+}

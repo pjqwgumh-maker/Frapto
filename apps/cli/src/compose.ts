@@ -107,6 +107,13 @@ export interface Runtime {
   project: { trusted: boolean; ignoredAllowCount: number };
   userRuleCount: number;
   reservedTokens: number;
+  /**
+   * Changes the approval mode of the running session: the engine decides by it from the next request on, and the
+   * system prompt (which tells the model the mode) is rebuilt for the next turn.
+   */
+  setApproval(mode: ApprovalMode): void;
+  /** The route (model) the next turn asks the relay for. */
+  setRoute(route: string): void;
   /** Everything worth telling the person that is not an error (already localised, redacted, sanitised). */
   warnings: string[];
   dispose(): void;
@@ -344,14 +351,14 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     if (untrusted && /not trusted yet$/.test(s)) continue;
     warnings.push(t('warn.instructions_skipped', { problem: display.render(s) }));
   }
-  const systemPrompt = buildSystemPrompt({
+  const promptParts = {
     cwd: workspace.root,
     platform,
     date: new Date().toISOString().slice(0, 10),
     tools: tools.specs(),
     instructions: { text: instructions.text, sources: instructions.sources },
-    approval: mode,
-  });
+  };
+  const systemPrompt = buildSystemPrompt({ ...promptParts, approval: mode });
   // a resumed history is trimmed to fit the WHOLE request: what is sent besides it counts too
   const reservedTokens =
     estimateTokens(systemPrompt) + estimateTokens(JSON.stringify(tools.specs()));
@@ -433,8 +440,17 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     project: { trusted: project.trusted, ignoredAllowCount: project.ignoredAllowCount },
     userRuleCount: user.rules.deny.length + user.rules.allow.length,
     reservedTokens,
+    setApproval: () => undefined,
+    setRoute: () => undefined,
     warnings,
     dispose: () => undefined,
+  };
+  rt.setApproval = (m: ApprovalMode): void => {
+    engine.setMode(m);
+    rt.deps = { ...rt.deps, systemPrompt: buildSystemPrompt({ ...promptParts, approval: m }) };
+  };
+  rt.setRoute = (r: string): void => {
+    rt.deps = { ...rt.deps, model: r };
   };
   const backend = createRelayBackend(connection, {
     refresh: async () => {

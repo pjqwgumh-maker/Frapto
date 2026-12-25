@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// `TuiHost` over a real `Runtime`: runs turns, undoes, and replaces the runtime for /new and /resume.
+//
+//  - the approver the loop holds is a bridge: it forwards to whoever the App attached, and says "no" when nobody is
+//    attached (so a request can never be answered by default)
+//  - /undo also takes the undone turn out of the in-memory history, so the model is not told about work that was
+//    taken back (a resumed session does the same from the undo record in the session file)
+//  - a new runtime is composed BEFORE the old one is closed: a failure leaves the session as it was
+import {
+  listSessions,
+  runTurn,
+  type AgentEvent,
+  type ApprovalDecision,
+  type Approver,
+} from '@frapto/agent-core';
+import type { Runtime } from '../compose.ts';
+import type { Translator } from '../messages/index.ts';
+import { runUndo, type UndoOutcome } from '../undo.ts';
+import type {
+  ApprovalHandler,
+  ApprovalRequest,
+  HostStatus,
+  SessionListing,
+  TuiHost,
+  UndoPrompts,
+} from './host.ts';
+
+export interface ApproverBridge {
+  approver: Approver;
+  attach(handler: ApprovalHandler | undefined): void;
+}
+
+export function createApproverBridge(): ApproverBridge {
+  let handler: ApprovalHandler | undefined;
+  return {
+    approver: {
+      request(req: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision> {
+        const h = handler;
+        if (h === undefined || signal.aborted) return Promise.resolve('reject');
+        return h(req, signal).catch((): ApprovalDecision => 'reject');
+      },
+    },
+    attach(h) {
+      handler = h;
+    },
+  };
+}
+
+export interface HostOptions {
+  rt: Runtime;
+  version: string;
+  /** The directory shown in the welcome line. */
+  cwd: string;
+  t: Translator;
+  bridge: ApproverBridge;
+  /** Composes a replacement runtime: `resume` is a session id, or absent for a new session. */
+  recompose(o: { resume?: string; approval: string; route: string }): Promise<Runtime>;
+  resumed?: { messages: number };
+}
+
+export function createHost(o: HostOptions): TuiHost {
+  let rt = o.rt;
+  /** Where each turn's messages start in `rt.state.history` (recorded when the turn starts). */
+  let turnStart = new Map<number, number>();
+  let disposed = false;
+
+  const host: TuiHost = {
+    version: o.version,
+    cwd: o.cwd,
+    t: o.t,
+    get display() {
+      return rt.display;
+    },
+    initial: {
+      mode: rt.engine.getMode(),
+      route: rt.deps.model,
+      warnings: rt.warnings,
+      ...(rt.session !== undefined ? { sessionId: rt.session.id } : {}),
+      ...(o.resumed !== undefined ? { resumed: o.resumed } : {}),
+    },
+    async run(prompt: string, signal: AbortSignal, emit: (e: AgentEvent) => void): Promise<void> {
+      const current = rt;
+      try {
+        await runTurn(current.deps, current.state, prompt, signal, (e) => {
+          if (e.type === 'turn_started') turnStart.set(e.turn, current.state.history.length);
+          emit(e);
+        });
+      } catch {
+        // runTurn does not throw for ordinary failures; a bug in it must not take the screen down
+      }
+    },
+    async undo(prompts: UndoPrompts): Promise<UndoOutcome> {
+      const out = await runUndo(
+        rt,
+        {
+          confirm: (req) => prompts.confirm({ path: req.path, flags: req.flags }),
+          restoreOutside: (req) => prompts.restoreOutside({ path: req.path, flags: req.flags }),
+        },
+        o.t,
+      );
+      if (out.kind === 'undone' && out.report !== undefined) {
+        const from = turnStart.get(out.report.turn);
+        if (from !== undefined && from <= rt.state.history.length) {
+          rt.state.history.length = from;
+          for (const k of [...turnStart.keys()]) if (k >= out.report.turn) turnStart.delete(k);
+        }
+      }
+      return out;
+    },
+    setMode(mode) {
+      rt.setApproval(mode);
+    },
+    setRoute(route) {
+      rt.setRoute(route);
+    },
+    async newSession() {
+      return swap(undefined);
+    },
+    async listSessions(): Promise<SessionListing[]> {
+      const list = await listSessions({ dataDir: rt.dirs.data, root: rt.workspace.root });
+      const own = rt.session?.id;
+      return list
+        .filter((s) => s.id !== own)
+        .map((s) => ({
+          id: s.id,
+          createdAt: s.createdAt,
+          preview: rt.display.render(s.preview),
+        }));
+    },
+    async resume(id: string) {
+      const r = await swap(id);
+      return { ...r, messages: rt.state.history.length };
+    },
+    status(): HostStatus {
+      return {
+        ...(rt.session !== undefined ? { sessionId: rt.session.id } : {}),
+        undo: rt.checkpointer.enabled,
+        project: rt.project,
+        userRules: rt.userRuleCount,
+        tainted: rt.state.tainted,
+      };
+    },
+    attachApprover(h) {
+      o.bridge.attach(h);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      o.bridge.attach(undefined);
+      rt.dispose();
+    },
+  };
+
+  async function swap(resume: string | undefined) {
+    const next = await o.recompose({
+      ...(resume !== undefined ? { resume } : {}),
+      approval: rt.engine.getMode(),
+      route: rt.deps.model,
+    });
+    const old = rt;
+    rt = next;
+    turnStart = new Map();
+    old.dispose();
+    return {
+      ...(next.session !== undefined ? { sessionId: next.session.id } : {}),
+      warnings: next.warnings.slice(),
+    };
+  }
+
+  return host;
+}
