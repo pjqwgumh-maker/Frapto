@@ -24,6 +24,7 @@
     "smol-toml": "1.9.1"
   },
   "devDependencies": {
+    "@frapto/relay-testkit": "workspace:*",
     "@types/node": "22.20.8",
     "@types/react": "19.3.4",
     "typescript": "5.9.3",

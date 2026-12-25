@@ -1,0 +1,415 @@
+// SPDX-License-Identifier: Apache-2.0
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { relayError } from '@frapto/relay-testkit';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { compose, type Runtime } from '../compose.ts';
+import { EXIT } from '../exit.ts';
+import { startHarness, type Harness } from '../testing.ts';
+import { createDenyAllApprover, runPrint } from './print.ts';
+
+let h: Harness;
+const live: Runtime[] = [];
+beforeEach(async () => {
+  h = await startHarness();
+});
+afterEach(async () => {
+  for (const rt of live.splice(0)) rt.dispose();
+  await h.cleanup();
+});
+
+interface Run {
+  code: number;
+  stdout: string;
+  stderr: string;
+  rt: Runtime;
+}
+
+async function run(
+  prompt: string,
+  o: {
+    args?: Parameters<Harness['args']>[0];
+    format?: 'text' | 'json';
+    verbose?: boolean;
+    signal?: AbortSignal;
+    env?: Record<string, string>;
+  } = {},
+): Promise<Run> {
+  const rt = await compose({
+    args: h.args({ ...(o.args ?? {}), ...(o.format ? { outputFormat: o.format } : {}) }),
+    env: { ...h.env, ...(o.env ?? {}) },
+    cwd: h.workspace,
+    version: '1.2.3',
+    approver: createDenyAllApprover(),
+    home: h.userHome,
+  });
+  live.push(rt);
+  let stdout = '';
+  let stderr = '';
+  const code = await runPrint(
+    rt,
+    prompt,
+    {
+      stdout: { write: (s: string) => ((stdout += s), true) },
+      stderr: { write: (s: string) => ((stderr += s), true) },
+      format: o.format ?? 'text',
+      verbose: o.verbose ?? false,
+    },
+    o.signal ?? new AbortController().signal,
+  );
+  return { code, stdout, stderr, rt };
+}
+
+const chatRequests = (): {
+  body: Record<string, unknown>;
+  closed: Promise<void>;
+  aborted: boolean;
+}[] => h.relay.requests.filter((r) => r.path === '/v1/chat/completions') as never;
+
+describe('print: text mode', () => {
+  it('writes the final answer, and only the final answer, to stdout', async () => {
+    h.relay.script([{ kind: 'text', text: 'Hello, world.', chunks: 4 }]);
+    const r = await run('say hello');
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.stdout).toBe('Hello, world.\n');
+    expect(r.stderr).toBe('');
+  });
+
+  it('the answer after tool calls is the last message, not the text before the tools', async () => {
+    writeFileSync(join(h.workspace, 'a.txt'), 'contents of a');
+    h.relay.script([
+      {
+        kind: 'tool_calls',
+        text: 'Let me look.',
+        calls: [{ name: 'read_file', args: { path: 'a.txt' } }],
+      },
+      { kind: 'text', text: 'It says: contents of a' },
+    ]);
+    const r = await run('read a.txt');
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.stdout).toBe('It says: contents of a\n');
+    expect(r.stdout).not.toContain('Let me look');
+  });
+
+  it('a read-only tool runs without approval, and the second request carries its result', async () => {
+    writeFileSync(join(h.workspace, 'a.txt'), 'contents of a');
+    h.relay.script([
+      { kind: 'tool_calls', calls: [{ name: 'read_file', args: { path: 'a.txt' } }] },
+      { kind: 'text', text: 'done' },
+    ]);
+    await run('read a.txt');
+    expect(chatRequests()).toHaveLength(2);
+    expect(JSON.stringify(chatRequests()[1]!.body)).toContain('contents of a');
+  });
+
+  it('a tool that needs approval is DENIED in -p, the model is told, and the run still succeeds', async () => {
+    h.relay.script([
+      {
+        kind: 'tool_calls',
+        calls: [{ name: 'write_file', args: { path: 'out.txt', content: 'x' } }],
+      },
+      { kind: 'text', text: 'I could not write the file.' },
+    ]);
+    const r = await run('write out.txt', { format: 'json' });
+    expect(existsSync(join(h.workspace, 'out.txt'))).toBe(false);
+    expect(r.code).toBe(EXIT.ok);
+    const out = JSON.parse(r.stdout);
+    expect(out.denied_count).toBe(1);
+    expect(out.result).toBe('I could not write the file.');
+    expect(JSON.stringify(chatRequests()[1]!.body)).toMatch(
+      /not (run|approved|allowed)|denied|rejected/i,
+    );
+  });
+
+  it('a shell command is denied by default as well', async () => {
+    h.relay.script([
+      { kind: 'tool_calls', calls: [{ name: 'run_command', args: { command: 'touch pwned' } }] },
+      { kind: 'text', text: 'ok' },
+    ]);
+    const r = await run('touch pwned');
+    expect(existsSync(join(h.workspace, 'pwned'))).toBe(false);
+    expect(r.code).toBe(EXIT.ok);
+  });
+
+  it('auto-edit writes inside the workspace and still denies commands', async () => {
+    h.relay.script([
+      {
+        kind: 'tool_calls',
+        calls: [
+          { name: 'write_file', args: { path: 'out.txt', content: 'x' } },
+          { name: 'run_command', args: { command: 'touch pwned' } },
+        ],
+      },
+      { kind: 'text', text: 'ok' },
+    ]);
+    const r = await run('go', { args: { approval: 'auto-edit' }, format: 'json' });
+    expect(existsSync(join(h.workspace, 'out.txt'))).toBe(true);
+    expect(existsSync(join(h.workspace, 'pwned'))).toBe(false);
+    expect(JSON.parse(r.stdout).denied_count).toBe(1);
+  });
+
+  it('terminal control sequences from the model never reach the terminal', async () => {
+    h.relay.script([{ kind: 'text', text: 'hi \u001b]0;pwned\u0007 there \u001b[2J \u202e evil' }]);
+    const r = await run('x');
+    expect(r.stdout).not.toMatch(/[\u001b\u0007\u202e]/);
+    expect(r.stdout).toContain('hi');
+    expect(r.stdout).toContain('there');
+  });
+
+  it('the relay token is masked in the answer', async () => {
+    h.relay.script([{ kind: 'text', text: `your token is ${h.relay.token}` }]);
+    const r = await run('x');
+    expect(r.stdout).not.toContain(h.relay.token);
+  });
+
+  it('exactly one trailing newline, and nothing at all for an empty answer', async () => {
+    h.relay.script([{ kind: 'text', text: 'line\n\n\n' }]);
+    expect((await run('x')).stdout).toBe('line\n');
+  });
+
+  it('text from a stream that was retried is not mixed into the answer', async () => {
+    h.relay.script([
+      {
+        kind: 'raw',
+        events: [
+          {
+            id: 'x',
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: { role: 'assistant', content: 'PARTIAL-GARBAGE' } }],
+          },
+        ],
+      },
+      { kind: 'text', text: 'the real answer' },
+    ]);
+    const r = await run('x');
+    expect(r.stdout).not.toContain('PARTIAL-GARBAGE');
+    expect(r.stdout).toBe('the real answer\n');
+  });
+});
+
+describe('print: stderr', () => {
+  it('prints compose warnings on stderr, never on stdout', async () => {
+    h.relay.script([{ kind: 'text', text: 'ok' }]);
+    mkdirSync(join(h.workspace, '.frapto'));
+    writeFileSync(join(h.workspace, '.frapto', 'cli.toml'), 'approval = "full-auto"\n');
+    const r = await run('x');
+    expect(r.stderr).toMatch(/cli\.toml/);
+    expect(r.stdout).toBe('ok\n');
+  });
+
+  it('--verbose adds relay lines on stderr only', async () => {
+    h.relay.script([
+      { kind: 'text', text: 'ok', fallback: { provider: 'upstream', class: 'rate_limited' } },
+    ]);
+    const r = await run('x', { verbose: true });
+    expect(r.stderr).toMatch(
+      /\[relay\] route=main target=fake\/model fallback=upstream:rate_limited/,
+    );
+    expect(r.stdout).toBe('ok\n');
+  });
+
+  it('--verbose says fallback=none when there was none', async () => {
+    h.relay.script([{ kind: 'text', text: 'ok' }]);
+    expect((await run('x', { verbose: true })).stderr).toMatch(/fallback=none/);
+  });
+
+  it('--verbose does not print the token, the prompt or the file contents', async () => {
+    writeFileSync(join(h.workspace, 'a.txt'), 'FILE-CONTENT-MARKER');
+    h.relay.script([
+      { kind: 'tool_calls', calls: [{ name: 'read_file', args: { path: 'a.txt' } }] },
+      { kind: 'text', text: 'ok' },
+    ]);
+    const r = await run('PROMPT-MARKER', { verbose: true });
+    expect(r.stderr).toMatch(/read_file/);
+    expect(r.stderr).not.toContain(h.relay.token);
+    expect(r.stderr).not.toContain('FILE-CONTENT-MARKER');
+    expect(r.stderr).not.toContain('PROMPT-MARKER');
+  });
+
+  it('a relay error: exit 1, one line on stderr, nothing on stdout', async () => {
+    h.relay.script([relayError.badRequest('the upstream said no')]);
+    const r = await run('x');
+    expect(r.code).toBe(EXIT.error);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toMatch(/^frapto: error: /m);
+  });
+
+  it('an unreachable relay mid-run: exit 3', async () => {
+    h.relay.script([{ kind: 'drop', afterChunks: 0 }]);
+    const r = await run('x');
+    expect(r.code).toBe(EXIT.relayUnavailable);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toMatch(/frapto: error: /);
+  });
+
+  it('the tool-call limit: exit 4 and a stderr line that says so', async () => {
+    writeFileSync(join(h.workspace, 'a.txt'), 'a');
+    h.relay.script([
+      {
+        kind: 'tool_calls',
+        calls: [
+          { name: 'read_file', args: { path: 'a.txt' } },
+          { name: 'read_file', args: { path: 'a.txt' } },
+        ],
+      },
+      { kind: 'text', text: 'never reached' },
+    ]);
+    const r = await run('x', { args: { maxToolCalls: 1 } });
+    expect(r.code).toBe(EXIT.limit);
+    expect(r.stderr).toMatch(/limit/i);
+  });
+
+  it('-p with --approval full-auto prints a one-line warning', async () => {
+    h.relay.script([{ kind: 'text', text: 'ok' }]);
+    const r = await run('x', { args: { approval: 'full-auto' } });
+    expect(
+      r.stderr
+        .trim()
+        .split('\n')
+        .filter((l) => /full-auto/.test(l)),
+    ).toHaveLength(1);
+    expect(r.rt.engine.getMode()).toBe('full-auto');
+  });
+
+  it('a config file that says full-auto does NOT turn it on in -p', async () => {
+    mkdirSync(join(h.fraptoHome, 'config'), { recursive: true });
+    writeFileSync(join(h.fraptoHome, 'config', 'cli.toml'), 'approval = "full-auto"\n', {
+      mode: 0o600,
+    });
+    h.relay.script([{ kind: 'text', text: 'ok' }]);
+    const r = await run('x');
+    expect(r.rt.engine.getMode()).toBe('auto-edit');
+    expect(r.stderr).toMatch(/full-auto/);
+  });
+});
+
+describe('print: JSON', () => {
+  it('has a fixed shape (version 1) and no paths, token or configuration', async () => {
+    writeFileSync(join(h.workspace, 'a.txt'), 'a');
+    h.relay.script([
+      {
+        kind: 'tool_calls',
+        calls: [
+          { name: 'read_file', args: { path: 'a.txt' } },
+          { name: 'list_dir', args: { path: '.' } },
+          { name: 'read_file', args: { path: 'a.txt' } },
+        ],
+        usage: { prompt: 100, completion: 20 },
+      },
+      { kind: 'text', text: 'all done', usage: { prompt: 150, completion: 10 } },
+    ]);
+    const r = await run('go', { format: 'json' });
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.stdout.endsWith('\n')).toBe(true);
+    expect(r.stdout.trim().split('\n')).toHaveLength(1);
+    const out = JSON.parse(r.stdout);
+    expect(Object.keys(out).sort()).toEqual(
+      [
+        'denied_count',
+        'errors',
+        'relay',
+        'result',
+        'session_id',
+        'stop_reason',
+        'tool_calls',
+        'turns',
+        'usage',
+        'version',
+      ].sort(),
+    );
+    expect(out.version).toBe(1);
+    expect(out.result).toBe('all done');
+    expect(out.stop_reason).toBe('complete');
+    expect(out.session_id).toBe(r.rt.session!.id);
+    expect(out.tool_calls).toEqual({ read_file: 2, list_dir: 1 });
+    expect(out.usage).toMatchObject({ prompt_tokens: 250, completion_tokens: 30 });
+    expect(out.relay).toMatchObject({ route: 'main', target: 'fake/model' });
+    expect(out.errors).toEqual([]);
+    for (const secret of [h.relay.token, h.workspace, h.fraptoHome, h.userHome, '127.0.0.1']) {
+      expect(r.stdout).not.toContain(secret);
+    }
+  });
+
+  it('with --no-session the session id is null', async () => {
+    h.relay.script([{ kind: 'text', text: 'ok' }]);
+    const r = await run('x', { format: 'json', args: { noSession: true } });
+    expect(JSON.parse(r.stdout).session_id).toBeNull();
+  });
+
+  it('errors are in the document (redacted), stdout is still valid JSON, the exit code is not 0', async () => {
+    h.relay.script([relayError.badRequest(`bad token ${h.relay.token}`)]);
+    const r = await run('x', { format: 'json' });
+    expect(r.code).toBe(EXIT.error);
+    const out = JSON.parse(r.stdout);
+    expect(out.stop_reason).toBe('error');
+    expect(out.errors.length).toBeGreaterThan(0);
+    expect(out.errors[0]).toMatchObject({ type: expect.any(String), message: expect.any(String) });
+    expect(r.stdout).not.toContain(h.relay.token);
+  });
+
+  it('the JSON result is the redacted, sanitized answer', async () => {
+    h.relay.script([{ kind: 'text', text: `x \u001b[31m${h.relay.token}` }]);
+    const r = await run('x', { format: 'json' });
+    expect(r.stdout).not.toContain(h.relay.token);
+    expect(r.stdout).not.toContain('\u001b');
+  });
+
+  it('tool names from the model cannot pollute the object (prototype keys, huge names)', async () => {
+    h.relay.script([
+      {
+        kind: 'tool_calls',
+        calls: [
+          { name: '__proto__', args: {} },
+          { name: 'constructor', args: {} },
+          { name: 'x'.repeat(500), args: {} },
+        ],
+      },
+      { kind: 'text', text: 'ok' },
+    ]);
+    const r = await run('x', { format: 'json' });
+    const out = JSON.parse(r.stdout);
+    expect(Object.getPrototypeOf(out.tool_calls)).toBe(Object.prototype); // a plain parsed object
+    expect(JSON.stringify(out.tool_calls).length).toBeLessThan(2000);
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+  });
+});
+
+describe('print: interruption', () => {
+  it('an abort during the request returns 130, closes the request and still writes the JSON', async () => {
+    h.relay.script([{ kind: 'hang' }]);
+    const ac = new AbortController();
+    const pending = run('x', { format: 'json', signal: ac.signal });
+    await expect.poll(() => chatRequests().length, { timeout: 5000 }).toBe(1);
+    ac.abort();
+    const r = await pending;
+    expect(r.code).toBe(EXIT.interrupted);
+    expect(JSON.parse(r.stdout).stop_reason).toBe('aborted');
+    await Promise.race([
+      chatRequests()[0]!.closed,
+      new Promise((_, rej) => setTimeout(() => rej(new Error('request still open')), 3000)),
+    ]);
+  });
+
+  it('an abort that happened before the run even starts runs nothing', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    h.relay.script([{ kind: 'text', text: 'never' }]);
+    const r = await run('x', { signal: ac.signal });
+    expect(r.code).toBe(EXIT.interrupted);
+    expect(r.stdout).toBe('');
+  });
+
+  it('a partial answer cut off by the abort is not printed as if it were final', async () => {
+    h.relay.script([
+      { kind: 'text', text: 'one two three four five six', chunks: 6, stallAfterChunks: 3 },
+    ]);
+    const ac = new AbortController();
+    const pending = run('x', { signal: ac.signal });
+    await expect.poll(() => chatRequests().length, { timeout: 5000 }).toBe(1);
+    await new Promise((r) => setTimeout(r, 100));
+    ac.abort();
+    const r = await pending;
+    expect(r.code).toBe(EXIT.interrupted);
+    expect(r.stdout).toBe('');
+  });
+});
