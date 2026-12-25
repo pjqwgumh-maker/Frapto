@@ -68,3 +68,17 @@ export type {
   TurnCheckpoint,
   WorkspaceLike,
 } from './types.js';
+export { parseCommand, splitCommand, normalizeCommand } from './shell/split.js';
+export type { UnsafeReason, ParsedCommand, ParsedSegment, ParsedWord } from './shell/split.js';
+export {
+  parseRules,
+  globMatch as ruleGlobMatch,
+  emptyRules,
+  MAX_RULES,
+} from './permissions/rules.js';
+export type { Rule, RuleSet } from './permissions/rules.js';
+export { BUILTIN_DENY, RISKY, SENSITIVE_NAMES } from './permissions/destructive.js';
+export { PermissionEngine, APPROVAL_MODES, isApprovalMode } from './permissions/engine.js';
+export type { ApprovalMode, AuditEntry, PermissionEngineOptions } from './permissions/engine.js';
+export { openTrustStore, loadProjectRules, loadUserRules } from './permissions/trust.js';
+export type { TrustStore } from './permissions/trust.js';

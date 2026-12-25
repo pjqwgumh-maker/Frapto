@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@frapto/api-client": "workspace:*",
-    "@frapto/relay-client": "workspace:*"
+    "@frapto/relay-client": "workspace:*",
+    "smol-toml": "1.9.1"
   },
   "devDependencies": {
     "@frapto/relay-testkit": "workspace:*",
