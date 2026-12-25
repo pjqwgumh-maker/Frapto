@@ -2,9 +2,11 @@
 import { Secret, type ConnectionInfo, type ConnectionSource } from '@frapto/api-client';
 import { parseLoopbackUrl } from './manualSource';
 
-// UNVERIFIED: not built or run in the authoring environment. The Rust side
-// (`relay_connection`, `relay_reconnect`) is Task 14; this is written against
-// the contract in the plan: {base_url, token, mode, owned}.
+// UNVERIFIED: not built or run in the authoring environment. The Rust side is
+// src-tauri/src/lib.rs (`relay_connection`, `relay_reconnect`); both return
+// {base_url, token, mode, owned}. A failed command rejects with a fixed code
+// (`relay_missing` / `start_failed`) that is dropped here: any rejection means
+// "no relay" to the gate, and `owned` says whether this app started the relay.
 
 export type Invoke = (cmd: string) => Promise<unknown>;
 

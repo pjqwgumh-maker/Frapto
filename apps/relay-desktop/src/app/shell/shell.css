@@ -433,3 +433,21 @@
   overflow: hidden;
   clip-path: inset(50%);
 }
+
+/* Quit / reload confirmation: same layout as the route leave dialog. */
+.exit-dialog {
+  display: grid;
+  gap: 16px;
+  min-inline-size: 0;
+}
+.exit-dialog__note {
+  margin: 0;
+  max-inline-size: var(--measure);
+  font-size: var(--fs-sm);
+}
+.exit-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}

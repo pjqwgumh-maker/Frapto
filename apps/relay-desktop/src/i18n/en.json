@@ -713,5 +713,13 @@
   "onboarding.manualLink": "Open the config editor",
   "test.result.idle": "The answer and the path it took appear here.",
   "onboarding.state.skipped": "Skipped",
-  "onboarding.key.skip": "My provider needs no key"
+  "onboarding.key.skip": "My provider needs no key",
+  "shell.exit.quitTitle": "Quit with unsaved changes?",
+  "shell.exit.quitBody": "Some edits are not saved. Quitting discards them.",
+  "shell.exit.reloadTitle": "Reload with unsaved changes?",
+  "shell.exit.reloadBody": "Some edits are not saved. Reloading discards them.",
+  "shell.exit.stay": "Keep editing",
+  "shell.exit.quitGo": "Discard and quit",
+  "shell.exit.reloadGo": "Discard and reload",
+  "shell.exit.close": "Close"
 }

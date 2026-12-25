@@ -7,3 +7,7 @@ apps/relay-desktop/dist/
 apps/relay-desktop/e2e/__shots__/
 apps/relay-desktop/test-results/
 apps/relay-desktop/src-tauri/target/
+# Tauri shell: the sidecar is built by scripts/prepare-sidecar.mjs; gen/ and permissions/ are written by tauri-build
+apps/relay-desktop/src-tauri/binaries/
+apps/relay-desktop/src-tauri/gen/
+apps/relay-desktop/src-tauri/permissions/

@@ -61,3 +61,75 @@ describe('csp', () => {
     expect(changed.sort()).toEqual(['script-src', 'style-src']);
   });
 });
+
+const tauriDir = join(root, 'src-tauri');
+const readJson = (rel: string) => JSON.parse(readFileSync(join(tauriDir, rel), 'utf8')) as unknown;
+
+describe('tauri shell configuration', () => {
+  type Conf = {
+    productName?: string;
+    app?: { withGlobalTauri?: boolean; security?: Record<string, unknown> };
+    bundle?: { externalBin?: string[]; targets?: unknown };
+  };
+  type Cap = { windows?: string[]; permissions?: unknown[]; remote?: unknown; webviews?: unknown };
+
+  it('capabilities grant only core and the shell’s own relay commands (no fs/shell/http/opener/dialog)', () => {
+    const cap = readJson('capabilities/default.json') as Cap;
+    const perms = (cap.permissions ?? []).map((p) => (typeof p === 'string' ? p : '<object>'));
+    expect(perms.every((p) => typeof p === 'string' && p !== '<object>')).toBe(true);
+    for (const p of perms) {
+      expect(p).not.toMatch(/^(fs|shell|http|opener|dialog|process|os|clipboard|updater)[:-]/);
+      expect(p).not.toMatch(/shell|execute|spawn|scope/);
+      expect(p === 'core:default' || /^allow-[a-z-]+$/.test(p)).toBe(true);
+    }
+    expect(perms).toContain('core:default');
+    expect(cap.windows).toEqual(['main']);
+    // A remote origin would hand these commands to a web page.
+    expect(cap.remote).toBeUndefined();
+  });
+
+  it('the granted commands are exactly the ones build.rs declares and the page invokes', () => {
+    const cap = readJson('capabilities/default.json') as Cap;
+    const granted = (cap.permissions as string[])
+      .filter((p) => p.startsWith('allow-'))
+      .map((p) => p.slice('allow-'.length).replaceAll('-', '_'))
+      .sort();
+    const build = readFileSync(join(tauriDir, 'build.rs'), 'utf8');
+    const declared = [...build.matchAll(/^\s*"([a-z_]+)",$/gm)].map((m) => m[1]).sort();
+    expect(granted).toEqual(declared);
+    const rust = readFileSync(join(tauriDir, 'src/lib.rs'), 'utf8');
+    for (const c of declared) expect(rust).toContain(`fn ${c}(`);
+    const used = ['connection/tauriSource.ts', 'shell/desktopBridge.ts']
+      .map((f) => readFileSync(join(root, 'src/app', f), 'utf8'))
+      .join('\n');
+    for (const m of used.matchAll(/(?:invoke|read)\(\s*'([a-z_]+)'/g)) {
+      expect(declared).toContain(m[1]);
+    }
+  });
+
+  it('tauri.conf.json has no asset protocol and no dangerous CSP flags', () => {
+    const conf = readJson('tauri.conf.json') as Conf;
+    const sec = conf.app?.security ?? {};
+    expect(JSON.stringify(sec)).not.toMatch(/dangerous/i);
+    expect(sec['assetProtocol']).toEqual({ enable: false });
+    expect(sec['dangerousDisableAssetCspModification']).toBeUndefined();
+    expect(conf.app?.withGlobalTauri).toBe(false);
+    expect(JSON.stringify(conf)).not.toMatch(/dangerous/i);
+  });
+
+  it('names the product and bundles the relay as a sidecar', () => {
+    const conf = readJson('tauri.conf.json') as Conf;
+    expect(conf.productName).toBe('Frapto Relay');
+    expect(conf.bundle?.externalBin).toEqual(['binaries/frapto-relay']);
+    expect(conf.bundle?.targets).toBe('all');
+  });
+
+  it('the Cargo manifest does not pull in the fs, http or dialog plugins', () => {
+    const toml = readFileSync(join(tauriDir, 'Cargo.toml'), 'utf8');
+    expect(toml).not.toMatch(/tauri-plugin-(fs|http|dialog|opener|process|os)/);
+    expect(toml).toMatch(/tauri-plugin-shell/); // Rust-side sidecar start only
+    const lib = readFileSync(join(tauriDir, 'src/lib.rs'), 'utf8');
+    // Output macros may print fixed text only: no interpolation, no token.
+    expect(lib).not.toMatch(/dbg!|e?println!\([^)]*(\{|token|path)/i);
+  });
+});

@@ -10,6 +10,7 @@ import { EventsProvider } from './app/events/EventsProvider';
 import { SetupStoreProvider } from './features/onboarding/setupStore';
 import { ConfigStoreProvider } from './features/config/configStore';
 import { EditorStoreProvider } from './features/routes/editorStore';
+import { QuitGuard } from './app/shell/QuitGuard';
 import { createQueryClient } from './app/queries/queryClient';
 import { AppRoutes } from './app/router/routes';
 import { AuthFailed } from './features/connect/AuthFailed';
@@ -54,6 +55,7 @@ export function App({ queryClient }: { queryClient?: QueryClient }) {
             <ConfigStoreProvider>
               <SetupStoreProvider>
                 <RouterProvider router={router} />
+                <QuitGuard />
               </SetupStoreProvider>
             </ConfigStoreProvider>
           </EditorStoreProvider>

@@ -713,5 +713,13 @@
   "onboarding.manualLink": "設定エディタを開く",
   "test.result.idle": "返答と、たどった経路がここに表示されます。",
   "onboarding.state.skipped": "省略",
-  "onboarding.key.skip": "このプロバイダーはキー不要"
+  "onboarding.key.skip": "このプロバイダーはキー不要",
+  "shell.exit.quitTitle": "保存せずに終了しますか?",
+  "shell.exit.quitBody": "保存されていない編集があります。終了すると破棄されます。",
+  "shell.exit.reloadTitle": "保存せずに再読み込みしますか?",
+  "shell.exit.reloadBody": "保存されていない編集があります。再読み込みすると破棄されます。",
+  "shell.exit.stay": "編集を続ける",
+  "shell.exit.quitGo": "破棄して終了",
+  "shell.exit.reloadGo": "破棄して再読み込み",
+  "shell.exit.close": "閉じる"
 }

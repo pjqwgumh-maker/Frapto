@@ -61,8 +61,10 @@ jobs:
         run: pnpm --filter relay-desktop e2e
 
   tauri:
-    # UNVERIFIED: not built or run in the authoring environment. This job is
-    # where the Tauri shell is first compiled; the shell itself arrives in a later task.
+    # UNVERIFIED: the Tauri shell was written without being built or run in the
+    # authoring environment (no WebKit/GTK). This job is where it is first compiled
+    # and where `relay-link` is tested on all three OSes. If it updates
+    # apps/relay-desktop/src-tauri/Cargo.lock, commit that file.
     strategy:
       fail-fast: false
       matrix:
@@ -70,29 +72,31 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Detect Tauri shell
-        id: gate
-        shell: bash
-        run: |
-          if [ -f apps/relay-desktop/src-tauri/Cargo.toml ]; then echo "run=true" >> "$GITHUB_OUTPUT"; fi
       - name: Linux system libraries
-        if: steps.gate.outputs.run == 'true' && runner.os == 'Linux'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
-      - if: steps.gate.outputs.run == 'true'
-        uses: dtolnay/rust-toolchain@stable
-      - if: steps.gate.outputs.run == 'true'
-        uses: pnpm/action-setup@v4
-      - if: steps.gate.outputs.run == 'true'
-        uses: actions/setup-node@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: relay/go.mod
+          cache-dependency-path: relay/go.sum
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - if: steps.gate.outputs.run == 'true'
-        run: pnpm install --frozen-lockfile
-      - if: steps.gate.outputs.run == 'true'
-        run: cargo test -p relay-link
+      - run: pnpm install --frozen-lockfile
+      - name: Build the relay as the sidecar
+        run: node scripts/prepare-sidecar.mjs
+      - name: relay-link tests (the real-relay test runs where FRAPTO_RELAY_BIN is set; Unix only)
+        shell: bash
         working-directory: apps/relay-desktop/src-tauri
-      - if: steps.gate.outputs.run == 'true'
-        run: pnpm --filter relay-desktop exec tauri build --no-bundle
+        run: |
+          bin=$(ls binaries/frapto-relay-* | head -n 1)
+          FRAPTO_RELAY_BIN="$PWD/$bin" cargo test -p relay-link --locked
+      - run: pnpm --filter relay-desktop exec tauri build --no-bundle
+      - name: Cargo.lock is unchanged by the build
+        shell: bash
+        run: git diff --exit-code -- apps/relay-desktop/src-tauri/Cargo.lock

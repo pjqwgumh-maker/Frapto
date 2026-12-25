@@ -1,0 +1,27 @@
+# UNVERIFIED: the Tauri shell was written without being built or run (no
+# WebKit/GTK in the authoring environment); CI is the first verification.
+# Only `relay-link` is built and tested here.
+[workspace]
+members = [".", "relay-link"]
+resolver = "2"
+
+[package]
+name = "frapto-relay-desktop"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+default-run = "frapto-relay-desktop"
+
+[lib]
+name = "frapto_relay_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "=2.13.1", features = ["tray-icon"] }
+tauri-plugin-shell = "=2.6.0"
+relay-link = { path = "relay-link" }
+serde = { version = "=1.0.230", features = ["derive"] }
