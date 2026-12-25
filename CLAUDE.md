@@ -3,7 +3,7 @@
 Local AI ecosystem: Relay (Go API router with fallback), CLI agent (TS), two Tauri desktop apps.
 
 - Design spec: `docs/superpowers/specs/2026-12-18-frapto-design.md`
-- Current plan: `docs/superpowers/plans/2026-12-20-relay-phase-2a-2-desktop-ui.md` (Phase 2a-2, Relay Desktop web UI). Status: all 16 tasks written; the page is verified against the real relay (Vitest, Playwright, axe, keyboard flow). The Tauri shell (`apps/relay-desktop/src-tauri`) is UNVERIFIED: it has never been built or run here, CI and the manual checklist decide. Open items, relay followups and the acceptance checklist: `docs/superpowers/plans/2026-12-20-relay-phase-2a-2-desktop-ui-followups.md`. How to run it: `docs/relay-desktop.md`.
+- Current plan: `docs/superpowers/plans/2026-12-25-frapto-cli-phase-3a.md` (Phase 3a, Frapto CLI agent in TypeScript). Status: planned, not started (18 tasks; nothing implemented yet). Previous phase 2a-2 (Relay Desktop web UI): `docs/superpowers/plans/2026-12-20-relay-phase-2a-2-desktop-ui.md`, its Tauri shell is UNVERIFIED; open items, relay followups and the acceptance checklist: `docs/superpowers/plans/2026-12-20-relay-phase-2a-2-desktop-ui-followups.md`. How to run the desktop UI: `docs/relay-desktop.md`.
 - License: Apache-2.0. Every Go file starts with `// SPDX-License-Identifier: Apache-2.0`.
 
 ## Commands (run in `relay/`)
