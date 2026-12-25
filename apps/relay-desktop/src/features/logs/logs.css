@@ -1,0 +1,395 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* Logs: a list of strips, and one request followed down a single cord. */
+.logs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+  max-inline-size: 1280px;
+}
+.logs-pane {
+  display: grid;
+  gap: 16px;
+  min-inline-size: 0;
+  align-content: start;
+  container-type: inline-size;
+}
+@media (min-width: 1200px) {
+  .logs[data-detail='true'] {
+    grid-template-columns: minmax(0, 1fr) minmax(360px, 440px);
+  }
+  .logs-side {
+    position: sticky;
+    inset-block-start: 16px;
+    max-block-size: calc(100vh - 32px);
+    overflow-y: auto;
+  }
+}
+/* Narrow: the detail takes the whole width; the list waits behind it, state kept. */
+@media (max-width: 1199px) {
+  .logs[data-detail='true'] .logs-pane {
+    display: none;
+  }
+}
+
+/* Head: the title, and the tail's honest state ------------------------------------ */
+.logs-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+.logs-title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+}
+.logs-live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 16px;
+  min-inline-size: 0;
+}
+.logs-live__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0;
+  min-inline-size: 0;
+}
+.logs-live__hint {
+  max-inline-size: 44ch;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+.logs-live__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Filters -------------------------------------------------------------------------- */
+.logs-filters {
+  display: grid;
+  grid-template-columns: minmax(10rem, 14rem) minmax(14rem, 1fr) auto;
+  gap: 12px 20px;
+  align-items: start;
+}
+.logs-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 36px;
+  margin-block-start: 26px;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.logs-check input {
+  inline-size: 18px;
+  block-size: 18px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+@media (max-width: 1100px) {
+  .logs-filters {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .logs-check {
+    grid-column: 1 / -1;
+    margin-block-start: 0;
+  }
+}
+.logs-count,
+.logs-loading,
+.logs-note {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+.logs-note {
+  max-inline-size: var(--measure);
+}
+
+/* The list ------------------------------------------------------------------------- */
+.logs-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+/* A long tail stays cheap: rows off screen are not laid out until they are near. */
+.log-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
+}
+.logs .log-item .log-row {
+  display: grid;
+  grid-template-columns: 8rem 6.5rem minmax(4rem, 9rem) minmax(0, 1fr) 3rem 6.5rem;
+  column-gap: 14px;
+  row-gap: 3px;
+  align-items: baseline;
+  padding-block: 10px;
+  border-radius: 0;
+  border-block-end: 1px solid var(--line);
+  font-size: var(--fs-sm);
+}
+.logs .log-item:last-child .log-row {
+  border-block-end-color: transparent;
+}
+.logs .log-row:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: -2px;
+}
+.log-row > * {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.log-row__kind {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+.log-row__kind > span:first-child {
+  flex: none;
+  line-height: 0;
+}
+.log-row__target--none {
+  color: var(--ink-muted);
+}
+.log-row__status,
+.log-row__ms {
+  text-align: end;
+}
+.log-row__ms {
+  color: var(--ink-muted);
+}
+.log-row__why {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  font-size: var(--fs-xs);
+}
+.log-row__trail {
+  color: var(--ink-muted);
+}
+/* The list is narrow (a detail beside it, or a small window): two lines per request. */
+@container (max-width: 700px) {
+  .logs .log-item .log-row {
+    grid-template-columns: 7.5rem minmax(0, 1fr) auto;
+    grid-template-areas:
+      'kind time ms'
+      'route target status'
+      '. why why';
+  }
+  .log-row__kind {
+    grid-area: kind;
+  }
+  .log-row__time {
+    grid-area: time;
+  }
+  .log-row__ms {
+    grid-area: ms;
+  }
+  .log-row__route {
+    grid-area: route;
+  }
+  .log-row__target {
+    grid-area: target;
+  }
+  .log-row__status {
+    grid-area: status;
+  }
+  .log-row__why {
+    grid-area: why;
+  }
+}
+.logs-foot {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+/* Detail ---------------------------------------------------------------------------- */
+.logs-detail {
+  display: grid;
+  gap: 14px;
+  padding: 16px 20px 20px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  min-inline-size: 0;
+}
+.logs-detail__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.logs-detail__title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  line-height: var(--leading-tight);
+}
+.logs-detail__title:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+.logs-detail__id {
+  margin: -6px 0 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.logs-detail__result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0;
+}
+.logs-detail__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 10px 20px;
+  margin: 0;
+}
+.logs-fact {
+  min-inline-size: 0;
+}
+.logs-fact dt {
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+}
+.logs-fact dd {
+  margin: 0;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.logs-detail__sub {
+  margin: 6px 0 0;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--line);
+  font-size: var(--fs-base);
+  font-weight: 600;
+}
+.logs-detail__note,
+.logs-detail__loading {
+  margin: 0;
+  max-inline-size: var(--measure);
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+
+/* The trace: one cord, a jack per attempt ---------------------------------------- */
+.trace-wrap {
+  min-inline-size: 0;
+}
+.trace {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.trace__step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 12px;
+  padding-block-end: 18px;
+}
+.trace__step[data-last='true'] {
+  padding-block-end: 0;
+}
+/* The cord to the next jack. */
+.trace__step:not([data-last='true'])::before {
+  content: '';
+  position: absolute;
+  inset-block: 26px -2px;
+  inset-inline-start: 12px;
+  inline-size: 2px;
+  background: var(--brass);
+}
+.trace__jack {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  inline-size: 26px;
+  block-size: 26px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 2px solid var(--brass);
+  border-radius: 50%;
+  font-size: var(--fs-xs);
+}
+/* The attempt that served the request: a heavy jack and a bar, like a selection. */
+.trace__step[data-final='true'] .trace__jack {
+  border-width: 4px;
+}
+.trace__body {
+  display: grid;
+  gap: 4px;
+  min-inline-size: 0;
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid transparent;
+}
+.trace__step[data-final='true'] .trace__body {
+  border-inline-start-color: var(--brass);
+}
+.trace__target {
+  display: block;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.trace__facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  font-size: var(--fs-sm);
+}
+.trace__facts > * {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.trace__key,
+.trace__ms,
+.trace__raw {
+  color: var(--ink-muted);
+}
+.trace__end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.trace__end svg {
+  flex: none;
+  color: var(--lamp-red);
+}
+.trace__empty {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+
+/* Last known values (connection lost): dashed edges say "not live" in form. */
+.logs[data-stale='true'] .logs-list,
+.logs[data-stale='true'] .logs-detail {
+  border-style: dashed;
+}

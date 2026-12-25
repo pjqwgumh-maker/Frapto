@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: Apache-2.0
+import { Secret } from '@frapto/api-client';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import i18n from '../../i18n';
+import { LogsScreen } from './LogsScreen';
+import { LOG_MAX } from './logFilters';
+import { completed, log, many, renderLogs } from './testkit';
+
+const css = readFileSync(join(import.meta.dirname, 'logs.css'), 'utf8');
+
+beforeEach(async () => {
+  await i18n.changeLanguage('en');
+  Object.defineProperty(window, 'scrollY', { value: 0, configurable: true, writable: true });
+});
+afterEach(() => vi.restoreAllMocks());
+
+const items = async () =>
+  within(await screen.findByRole('list', { name: 'Requests, newest first' })).findAllByRole(
+    'listitem',
+  );
+const rowsIn = () => within(screen.getByRole('list', { name: 'Requests, newest first' }));
+const scrollTo = (y: number) => {
+  (window as unknown as { scrollY: number }).scrollY = y;
+  fireEvent.scroll(window);
+};
+const fresh = (id: string, over = {}) => log(id, { received_at: '2026-12-21T00:00:00Z', ...over });
+
+describe('LogsScreen live rows', () => {
+  it('puts a live row at the top when the list is at the top', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(3) });
+    await items();
+    h.emit(completed(fresh('live1', { route: 'brand-new' })));
+    await waitFor(() =>
+      expect(rowsIn().getAllByRole('listitem')[0]).toHaveTextContent('brand-new'),
+    );
+  });
+
+  it('prepends live rows without moving the scroll when the user is reading', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(30) });
+    await items();
+    const before = rowsIn()
+      .getAllByRole('listitem')
+      .map((li) => li.textContent);
+    scrollTo(600);
+    h.emit(completed(fresh('live1', { route: 'brand-new' })));
+    // nothing was inserted above what the user is reading
+    expect(
+      rowsIn()
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual(before);
+    expect(rowsIn().queryByText('brand-new')).toBeNull();
+  });
+
+  it('shows a "N new" button instead of jumping, and the button brings them in', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(30) });
+    await items();
+    scrollTo(600);
+    h.emit(completed(fresh('live1', { route: 'brand-new' }), 1));
+    h.emit(completed(fresh('live2', { route: 'brand-two' }), 2));
+    const btn = await screen.findByRole('button', { name: 'Show new requests (2)' });
+    const scrollSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    await userEvent.click(btn);
+    expect(scrollSpy).toHaveBeenCalled();
+    scrollTo(0);
+    await waitFor(() => expect(rowsIn().getByText('brand-new')).toBeInTheDocument());
+    expect(rowsIn().getByText('brand-two')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Show new requests/ })).toBeNull();
+  });
+
+  it('holds rows while paused by hand, and resumes with them', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(3) });
+    await items();
+    await userEvent.click(screen.getByRole('button', { name: 'Pause live updates' }));
+    expect(screen.getAllByText('Paused').length).toBeGreaterThan(0);
+    h.emit(completed(fresh('live1', { route: 'brand-new' })));
+    expect(rowsIn().queryByText('brand-new')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Resume live updates' }));
+    await waitFor(() => expect(rowsIn().getByText('brand-new')).toBeInTheDocument());
+  });
+
+  it('never calls itself live while the connection is down', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(3) });
+    await items();
+    expect(screen.getAllByText('Live').length).toBeGreaterThan(0);
+    h.rerenderState({
+      kind: 'lost',
+      since: 1,
+      lastGood: { baseUrl: 'http://127.0.0.1:4141', token: new Secret('t') },
+    });
+    expect(screen.queryAllByText('Live')).toHaveLength(0);
+    expect(screen.getAllByText('Not live').length).toBeGreaterThan(0);
+    // the last rows are still there, labelled as the last known
+    expect(rowsIn().getAllByRole('listitem')).toHaveLength(3);
+  });
+
+  it('does not announce each request in its own live region', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(3) });
+    await items();
+    const region = document.querySelector('[data-live-region]') as HTMLElement;
+    expect(region).toHaveAttribute('aria-live', 'polite');
+    const before = region.textContent;
+    for (let i = 0; i < 20; i++) h.emit(completed(fresh(`l${i}`), i));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 1200));
+    });
+    expect(region.textContent).toBe(before);
+  });
+
+  it('keeps at most LOG_MAX rows and says older ones are dropped', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(LOG_MAX), ignoreLimit: true });
+    await items();
+    h.emit(completed(fresh('live1', { route: 'brand-new' })));
+    await waitFor(() => expect(rowsIn().getByText('brand-new')).toBeInTheDocument());
+    expect(rowsIn().getAllByRole('listitem')).toHaveLength(LOG_MAX);
+    expect(screen.getByText(/Narrow with the filters to see older requests/)).toBeInTheDocument();
+  }, 30_000);
+
+  it('unsubscribes on unmount', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(1) });
+    await items();
+    expect(h.listenerCount()).toBeGreaterThan(0);
+    h.unmount();
+    expect(h.listenerCount()).toBe(0);
+  });
+});
+
+describe('LogsScreen rows', () => {
+  const failing = log('bad', {
+    status: 503,
+    class: 'all_targets_failed',
+    target: '',
+    attempts: [
+      { seq: 1, target: 'a/m', key_name: 'k', class: 'rate_limited', duration_ms: 3 },
+      { seq: 2, target: 'b/m', key_name: 'k', class: 'server', duration_ms: 4 },
+    ],
+  });
+  const fork = log('fork', {
+    attempts: [
+      { seq: 1, target: 'bad/m', key_name: 'k', class: 'rate_limited', duration_ms: 3 },
+      { seq: 2, target: 'good/m', key_name: 'k', duration_ms: 4 },
+    ],
+  });
+
+  it('failed rows have a × shape and a class label', async () => {
+    renderLogs(<LogsScreen />, { logs: [failing] });
+    const row = (await items())[0] as HTMLElement;
+    expect(row.querySelector('[data-shape="failed"]')).not.toBeNull();
+    expect(row).toHaveTextContent('Failed');
+    expect(row).toHaveTextContent('All targets failed');
+    expect(row).toHaveTextContent('503');
+  });
+
+  it('fallback rows show the fork marker', async () => {
+    renderLogs(<LogsScreen />, { logs: [fork] });
+    const row = (await items())[0] as HTMLElement;
+    expect(row.querySelector('[data-shape="fallback"]')).not.toBeNull();
+    expect(row).toHaveTextContent('Fallback');
+    expect(row).toHaveTextContent('bad/m rate_limited → good/m ok');
+  });
+
+  it('a canceled request does not read "ok" in its trail', async () => {
+    renderLogs(<LogsScreen />, {
+      logs: [
+        log('c', {
+          status: 499,
+          class: 'client_canceled',
+          attempts: [{ seq: 1, target: 'a/m', key_name: 'k', duration_ms: 1 }],
+        }),
+      ],
+    });
+    const row = (await items())[0] as HTMLElement;
+    expect(row).toHaveTextContent('a/m client_canceled');
+    expect(row).not.toHaveTextContent('a/m ok');
+  });
+
+  it('shows server strings as text, never as markup', async () => {
+    const evil = log('x', { route: '<b id="pwn">r</b>', target: '<img src=x onerror=alert(1)>' });
+    renderLogs(<LogsScreen />, { logs: [evil] });
+    await items();
+    expect(document.querySelector('#pwn, img')).toBeNull();
+    expect(rowsIn().getByText('<b id="pwn">r</b>')).toBeInTheDocument();
+  });
+
+  it('2000 rows render under the content-visibility rule without layout overflow', async () => {
+    renderLogs(<LogsScreen />, { logs: many(2000), ignoreLimit: true });
+    await items();
+    expect(rowsIn().getAllByRole('listitem')).toHaveLength(2000);
+    expect(css).toMatch(/content-visibility:\s*auto/);
+    expect(css).toMatch(/contain-intrinsic-size/);
+    expect(css).not.toMatch(/white-space:\s*nowrap/);
+  }, 30_000);
+
+  it('moves along the list with the arrow keys and opens a row with Enter', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(5) });
+    const rows = await items();
+    const first = within(rows[0] as HTMLElement).getByRole('button');
+    first.focus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(within(rows[1] as HTMLElement).getByRole('button')).toHaveFocus();
+    await userEvent.keyboard('{End}');
+    expect(within(rows[4] as HTMLElement).getByRole('button')).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(h.path()).toBe('/logs/r1');
+  });
+
+  it('the list is one tab stop', async () => {
+    renderLogs(<LogsScreen />, { logs: many(5) });
+    await items();
+    const stops = rowsIn()
+      .getAllByRole('button')
+      .filter((b) => b.tabIndex === 0);
+    expect(stops).toHaveLength(1);
+  });
+
+  it('never writes to the console', async () => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) =>
+      vi.spyOn(console, m).mockImplementation(() => undefined),
+    );
+    const h = renderLogs(<LogsScreen />, { logs: many(3) });
+    await items();
+    h.emit(completed(fresh('l1')));
+    for (const s of spies) expect(s).not.toHaveBeenCalled();
+  });
+});
+
+describe('LogsScreen states', () => {
+  it('empty state links to the test chat', async () => {
+    renderLogs(<LogsScreen />, { logs: [] });
+    await screen.findByText('No requests logged yet');
+    await userEvent.click(screen.getByRole('button', { name: 'Send a test chat' }));
+    await screen.findByTestId('test-chat');
+  });
+
+  it('offers to read again when the list cannot be read', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: null });
+    await screen.findByText('The request log could not be read');
+    h.client.listLogs.mockResolvedValue({ requests: many(2) });
+    await userEvent.click(screen.getByRole('button', { name: 'Read the log again' }));
+    await items();
+  });
+
+  it('asks the relay for failed requests only, and says when nothing matches', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(3) });
+    await items();
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Failed requests only' }));
+    await waitFor(() =>
+      expect(h.client.listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ errors: true })),
+    );
+    await screen.findByText('No request matches these filters');
+    await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    await items();
+  });
+
+  it('searches route, target and id on the client only', async () => {
+    const h = renderLogs(<LogsScreen />, {
+      logs: [log('aaa', { target: 'groq/x' }), log('bbb', { target: 'gemini/y' })],
+    });
+    await items();
+    const calls = h.client.listLogs.mock.calls.length;
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Search' }), 'gemini');
+    await waitFor(() => expect(rowsIn().getAllByRole('listitem')).toHaveLength(1));
+    expect(h.client.listLogs.mock.calls.length).toBe(calls);
+  });
+
+  it('deep link #/logs/:id opens the detail and fetches getLog', async () => {
+    const r = log('req_deep', {
+      status: 503,
+      class: 'all_targets_failed',
+      attempts: [{ seq: 1, target: 'a/m', key_name: 'k', class: 'server', duration_ms: 3 }],
+    });
+    const h = renderLogs(<LogsScreen />, { logs: [], one: r, at: '/logs/req_deep' });
+    await screen.findByRole('heading', { name: 'Request details' });
+    await waitFor(() =>
+      expect(h.client.getLog).toHaveBeenCalledWith('req_deep', expect.anything()),
+    );
+    await screen.findByText('No target served this request.');
+    expect(screen.getByText(/Prompts and replies are never stored/)).toBeInTheDocument();
+  });
+
+  it('says a request that left the log is gone, and goes back to the list', async () => {
+    const { AdminApiError } = await import('@frapto/api-client');
+    const h = renderLogs(<LogsScreen />, {
+      logs: many(2),
+      at: '/logs/old',
+      getLog: async () => {
+        throw new AdminApiError({ status: 404, type: 'not_found', message: 'not found' });
+      },
+    });
+    await screen.findByText('This request is no longer in the log');
+    await userEvent.click(screen.getByRole('button', { name: 'Back to the list' }));
+    expect(h.path()).toBe('/logs');
+  });
+});

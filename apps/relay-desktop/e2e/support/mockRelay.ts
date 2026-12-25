@@ -164,9 +164,19 @@ export async function mockRelay(page: Page, data: MockData = {}): Promise<MockRe
       );
     }
     if (u.pathname === '/admin/v1/logs') {
-      return json(route, 200, {
-        requests: data.logs ?? [log('r1', 200), log('r2', 200), log('r3', 502), log('r4', 200)],
-      });
+      let rows = (data.logs ?? [
+        log('r1', 200),
+        log('r2', 200),
+        log('r3', 502),
+        log('r4', 200),
+      ]) as { route?: string; status?: number }[];
+      // As the relay does: route and errors are asked of the server (limit is not honoured,
+      // so a test can put thousands of rows on screen).
+      const wantRoute = u.searchParams.get('route');
+      if (wantRoute) rows = rows.filter((r) => r.route === wantRoute);
+      if (u.searchParams.get('errors') === 'true')
+        rows = rows.filter((r) => (r.status ?? 0) >= 400);
+      return json(route, 200, { requests: rows });
     }
     if (data.handle) {
       const raw = req.postData();

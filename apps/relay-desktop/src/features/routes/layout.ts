@@ -112,7 +112,14 @@ export const providerOf = (id: string): string => id.split('/')[0] ?? id;
 
 /** Why a jack shows its lamp. Each reason has its own wording (routes.state.<reason>). */
 export type JackReason =
-  'ok' | 'unknown' | 'breaker' | 'noKey' | 'allDisabled' | 'allInvalid' | 'allCooling' | 'noUsable';
+  | 'ok'
+  | 'unknown'
+  | 'breaker'
+  | 'noKey'
+  | 'allDisabled'
+  | 'allInvalid'
+  | 'allCooling'
+  | 'noUsable';
 
 export interface JackStatus {
   state: LampState;

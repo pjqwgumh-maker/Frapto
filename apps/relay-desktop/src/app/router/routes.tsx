@@ -7,6 +7,7 @@ import { DashboardScreen } from '../../features/dashboard/DashboardScreen';
 import { ProvidersScreen } from '../../features/providers/ProvidersScreen';
 import { RoutesScreen } from '../../features/routes/RoutesScreen';
 import { ConfigScreen } from '../../features/config/ConfigScreen';
+import { LogsScreen } from '../../features/logs/LogsScreen';
 import { KeysScreen } from '../../features/keys/KeysScreen';
 import { screens } from './meta';
 
@@ -31,12 +32,15 @@ export function AppRoutes() {
             <Route key={s.path} path="routes" element={<RoutesScreen />} />
           ) : s.path === '/settings' ? (
             <Route key={s.path} path="settings" element={<ConfigScreen />} />
+          ) : s.path === '/logs' ? (
+            // One element for the list and for #/logs/<id>, so the list keeps its state
+            // (filters, held rows, scroll) while a request is open.
+            <Route key={s.path} path="logs/*" element={<LogsScreen />} />
           ) : (
             <Route key={s.path} path={s.path.slice(1)} element={<Pending />} />
           ),
         )}
         <Route path="routes/:name" element={<RoutesScreen />} />
-        <Route path="logs/:id" element={<Pending />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
