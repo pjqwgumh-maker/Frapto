@@ -173,13 +173,13 @@ function elementsBelow(p: string, root: string, ci: boolean): string[] {
   return isUnder(c, r) ? raw.slice(r.parts.length) : raw;
 }
 
-function isDotenvName(name: string, win: boolean): boolean {
+export function isDotenvName(name: string, win: boolean): boolean {
   let n = fold(name);
   if (win) n = n.replace(/[. ]+$/, '');
   return n === '.env' || (n.startsWith('.env.') && !DOTENV_EXEMPT.has(n));
 }
 
-function isGitElement(name: string, win: boolean): boolean {
+export function isGitElement(name: string, win: boolean): boolean {
   const n = fold(name);
   return n === '.git' || (win && /^git~\d+$/.test(n));
 }

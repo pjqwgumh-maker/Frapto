@@ -15,6 +15,11 @@ export {
   wrapToolResult,
 } from './loop.js';
 export { ToolRegistry } from './tools/registry.js';
+export { readFileTool } from './tools/readFile.js';
+export { listDirTool } from './tools/listDir.js';
+export { globTool, compileGlob, globMatch, GlobError } from './tools/glob.js';
+export type { GlobMatcher } from './tools/glob.js';
+export { grepTool, createGrepTool } from './tools/grep.js';
 export {
   FsError,
   NotRegularFileError,
