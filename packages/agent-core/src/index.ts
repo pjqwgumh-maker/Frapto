@@ -7,6 +7,7 @@ export type { Redactor, SecretLike } from './redact.js';
 export { capText } from './terminal.js';
 export {
   estimateTokens,
+  NO_REPLY_MARKER,
   pickBoundary,
   runTurn,
   TOOL_RESULT_END_OPEN,
@@ -82,3 +83,22 @@ export { PermissionEngine, APPROVAL_MODES, isApprovalMode } from './permissions/
 export type { ApprovalMode, AuditEntry, PermissionEngineOptions } from './permissions/engine.js';
 export { openTrustStore, loadProjectRules, loadUserRules } from './permissions/trust.js';
 export type { TrustStore } from './permissions/trust.js';
+export { projectHash } from './session/projectHash.js';
+export {
+  SessionWriter,
+  SessionError,
+  SESSION_ID_RE,
+  MAX_SESSION_FILE_BYTES,
+  listSessions,
+  loadSession,
+} from './session/store.js';
+export type {
+  CreateOptions as SessionCreateOptions,
+  LoadedSession,
+  ResumeOptions as SessionResumeOptions,
+  SessionErrorCode,
+} from './session/store.js';
+export { repairHistory, trimHistory, INTERRUPTED_TEXT } from './session/history.js';
+export { loadInstructions, instructionsTrustKey, MAX_INSTRUCTION_BYTES } from './instructions.js';
+export type { InstructionsResult } from './instructions.js';
+export { buildSystemPrompt } from './prompt.js';

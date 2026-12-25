@@ -237,7 +237,7 @@ const TOOL_NAME_CHARS = 128;
 const ID_CHARS = 64;
 /** The request carries `maxTokens` only when the session budget leaves less than this for the answer. */
 const BUDGET_BINDS_BELOW_TOKENS = 65_536;
-const NO_REPLY_MARKER = '[No reply was recorded for this turn.]';
+export const NO_REPLY_MARKER = '[No reply was recorded for this turn.]';
 const LOG_BROKEN_DETAIL =
   'The session log could not be written, so the turn was stopped (nothing may run that cannot be recorded).';
 
