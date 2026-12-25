@@ -196,7 +196,12 @@ export function parseRules(
   } catch (e) {
     // smol-toml's message quotes the source around the error: say where, never what
     const line = e instanceof TomlError && Number.isInteger(e.line) ? ` (line ${e.line})` : '';
-    return { rules, problems: [`the rules file is not valid TOML${line}`] };
+    return {
+      rules,
+      problems: [
+        `the rules file is not valid TOML${line}; all of its rules, the deny rules too, are ignored`,
+      ],
+    };
   }
   for (const key of Object.keys(doc)) {
     if (key !== 'allow' && key !== 'deny')

@@ -37,16 +37,24 @@ interface TrustEntry {
 }
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+// opening a FIFO for reading blocks until someone writes to it: O_NONBLOCK makes the open return at once (and
+// changes nothing for a regular file), and the type is then checked on the open descriptor
+const NONBLOCK = constants.O_NONBLOCK ?? 0;
 
 /** The bytes of a regular file read without following a link at the end, or why not. */
 async function readRegular(
   path: string,
   max: number,
   needPrivate: boolean,
-): Promise<{ ok: true; data: Buffer } | { ok: false; missing: boolean; why: string }> {
+  /** with `loose`, a file others can write is read and reported (`loose`) instead of refused */
+  mode: 'refuse' | 'report' = 'refuse',
+): Promise<
+  { ok: true; data: Buffer; loose?: string } | { ok: false; missing: boolean; why: string }
+> {
   try {
     const before = await lstat(path);
     if (before.isSymbolicLink()) return { ok: false, missing: false, why: 'is a symbolic link' };
+    if (!before.isFile()) return { ok: false, missing: false, why: 'is not a regular file' };
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT')
       return { ok: false, missing: true, why: 'is missing' };
@@ -54,7 +62,7 @@ async function readRegular(
   }
   let fh;
   try {
-    fh = await open(path, constants.O_RDONLY | NOFOLLOW);
+    fh = await open(path, constants.O_RDONLY | NOFOLLOW | NONBLOCK);
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return { ok: false, missing: true, why: 'is missing' };
@@ -68,17 +76,22 @@ async function readRegular(
     const st = await fh.stat();
     if (!st.isFile()) return { ok: false, missing: false, why: 'is not a regular file' };
     if (st.size > max) return { ok: false, missing: false, why: 'is too large' };
+    let loose: string | undefined;
     if (needPrivate && process.platform !== 'win32') {
-      if ((st.mode & 0o022) !== 0)
-        return { ok: false, missing: false, why: 'is writable by others' };
       const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
-      if (uid !== undefined && st.uid !== uid)
-        return { ok: false, missing: false, why: 'belongs to another user' };
+      if ((st.mode & 0o022) !== 0) loose = 'is writable by others';
+      else if (uid !== undefined && st.uid !== uid) loose = 'belongs to another user';
+      if (loose !== undefined && mode === 'refuse')
+        return { ok: false, missing: false, why: loose };
     }
     const buf = Buffer.alloc(Math.min(st.size, max) + 1);
     const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
     if (bytesRead > max) return { ok: false, missing: false, why: 'is too large' };
-    return { ok: true, data: buf.subarray(0, bytesRead) };
+    return {
+      ok: true,
+      data: buf.subarray(0, bytesRead),
+      ...(loose !== undefined ? { loose } : {}),
+    };
   } catch {
     return { ok: false, missing: false, why: 'cannot be read' };
   } finally {
@@ -172,14 +185,17 @@ interface LoadedFile {
   rules: RuleSet;
   problems: string[];
   sha256: string | undefined;
+  /** the file is writable by others or owned by another user (only checked for the user's own file) */
+  loose?: string;
 }
 
 async function readRulesFile(
   path: string,
   source: Rule['source'],
   label: string,
+  private_ = false,
 ): Promise<LoadedFile> {
-  const r = await readRegular(path, MAX_RULES_FILE_BYTES, false);
+  const r = await readRegular(path, MAX_RULES_FILE_BYTES, private_, 'report');
   if (!r.ok) {
     return {
       rules: emptyRules(),
@@ -199,7 +215,12 @@ async function readRulesFile(
   }
   const sha256 = createHash('sha256').update(r.data).digest('hex');
   const parsed = parseRules(text, source);
-  return { rules: parsed.rules, problems: parsed.problems.map((p) => `${label}: ${p}`), sha256 };
+  return {
+    rules: parsed.rules,
+    problems: parsed.problems.map((p) => `${label}: ${p}`),
+    sha256,
+    ...(r.loose !== undefined ? { loose: r.loose } : {}),
+  };
 }
 
 /**
@@ -209,27 +230,47 @@ async function readRulesFile(
 export async function loadUserRules(o: {
   file: string;
 }): Promise<{ rules: RuleSet; problems: string[] }> {
-  const f = await readRulesFile(o.file, 'user', 'the user permissions file');
+  const f = await readRulesFile(o.file, 'user', 'the user permissions file', true);
+  // a file that others could have written is not the user's word: its allow rules are dropped (its deny rules,
+  // which can only make things stricter, are kept)
+  if (f.loose !== undefined) {
+    f.problems.push(`the user permissions file ${f.loose}; its allow rules are ignored`);
+  }
   if (f.problems.length > 0) f.rules.allow = [];
   return { rules: f.rules, problems: f.problems };
 }
 
-const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}...` : s);
+const MAX_SUMMARY_CHARS = 8000;
+const MAX_SHOWN_PATTERN = 1024;
+const collapseBlanks = (t: string): string => t.replace(/[ \t]+/g, ' ').trim();
 
-/** What the person is asked to trust: escaped, capped, built from the parsed rules only. */
-function summarise(root: string, sha256: string, allow: Rule[]): string {
+/**
+ * What the person is asked to trust: every rule, every pattern in full (blanks collapsed so padding cannot
+ * push text out of view), escaped, built from the parsed rules only; patterns that start with a star (they
+ * match any program) are marked. Returns undefined when it cannot be shown in full: then the person is not
+ * asked and the allow rules stay off (a summary that hides something is worse than none).
+ */
+function summarise(root: string, sha256: string, allow: Rule[]): string | undefined {
   const show = (s: string): string => escapeForDisplay(s).text;
   const lines = [
-    `Project: ${show(clip(root, 300))}`,
+    `Project: ${show(root.length > 300 ? `${root.slice(0, 300)}...` : root)}`,
     `File: .frapto/permissions.toml (sha256 ${sha256.slice(0, 16)}...)`,
     `Allow rules that would apply without asking (${allow.length}):`,
   ];
-  for (const r of allow.slice(0, 40)) {
-    const broad = r.match.some((m) => /^[*]+$/.test(m.trim())) ? '  [matches everything]' : '';
-    lines.push(`  ${show(r.tool)}: ${r.match.map((m) => show(clip(m, 200))).join(', ')}${broad}`);
+  for (const r of allow) {
+    const parts: string[] = [];
+    let broad = '';
+    for (const m of r.match) {
+      const t = collapseBlanks(m);
+      if (t.length > MAX_SHOWN_PATTERN) return undefined;
+      if (/^\*+$/.test(t)) broad = '  [matches everything]';
+      else if (t.startsWith('*') && broad === '') broad = '  [matches any program]';
+      parts.push(show(t));
+    }
+    lines.push(`  ${show(r.tool)}: ${parts.join(', ')}${broad}`);
   }
-  if (allow.length > 40) lines.push(`  ... and ${allow.length - 40} more`);
-  return lines.join('\n');
+  const text = lines.join('\n');
+  return text.length > MAX_SUMMARY_CHARS ? undefined : text;
 }
 
 /**
@@ -297,10 +338,17 @@ export async function loadProjectRules(o: {
   }
   if (!trusted && o.ask !== undefined) {
     let answer: unknown = false;
-    try {
-      answer = await o.ask(summarise(real, f.sha256, f.rules.allow));
-    } catch {
-      answer = false;
+    const summary = summarise(real, f.sha256, f.rules.allow);
+    if (summary === undefined) {
+      problems.push(
+        'the project permission file is too large to show in full; its allow rules are ignored',
+      );
+    } else {
+      try {
+        answer = await o.ask(summary);
+      } catch {
+        answer = false;
+      }
     }
     if (answer === true) {
       try {

@@ -18,8 +18,22 @@
 //     shell / `eval` / `env` / assignment, and EVERY segment matches; for a file tool when the real path of
 //     every path matches                                                                               -> allow
 //  5. the mode's default (the plan's table)
+//     Also asked, in EVERY mode and never remembered: a command that cannot be read (too big, a work budget spent,
+//     a command word built at run time such as `$x -rf /`), a command that mentions a file that makes something
+//     run later (destructive.ts, `execConfig`), a WRITE to a project file that decides what a later command
+//     runs (`package.json`, `Makefile`, `Dockerfile`, ... see SCRIPT_CONFIG), and every command on Windows.
 //  6. a session that has taken in an `external` tool result: every allow of a write / exec / network call
 //     becomes an ask (reads stay)
+//
+// FULL-AUTO IS A BEST-EFFORT TEXT POLICY. It runs what the engine can read and finds harmless; it asks about
+// what it cannot read (`$'..'` strings, complex `${..}`, unbalanced quotes, hidden characters, a command word
+// built at run time, too much text). It cannot know what a script the model wrote earlier will do, what an alias
+// or a function from a startup file means, or what a program does with its arguments. The sandbox of Phase 3b
+// is the real bound of full-auto; until then it is for people who accept that (docs/cli.md says so).
+//
+// WINDOWS is UNVERIFIED: the command splitter reads POSIX `sh` syntax, and `cmd.exe` / PowerShell read other
+// things (`^`, `%VAR%`, backtick escapes). On win32 every command is asked about (never remembered, no allow rule
+// applies); deny rules and the built-in deny list still win. File tools are not affected.
 //
 // The text of an ask reason is FIXED text chosen here ("flag: ...", "rule: ...", "mode: ...", "taint: ...",
 // "preview: ..."), never a piece of the command, the path or anything a model wrote: an approval screen cannot be
@@ -31,7 +45,8 @@
 // `ask`. There is no persistent writer: a permission file is only ever written by a person (and
 // `.frapto/permissions.toml` is `exec_config`, so the agent's own edit of it always asks).
 
-import { isAbsolute, relative, sep } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { basename, isAbsolute, relative, sep } from 'node:path';
 import { parseCommand, type ParsedCommand, type ParsedSegment } from '../shell/split.js';
 import type {
   AgentState,
@@ -75,6 +90,8 @@ export interface PermissionEngineOptions {
   root: string;
   /** Told about every decision; errors thrown by it are ignored. */
   audit?: (entry: AuditEntry) => void;
+  /** The platform the commands run on (default: this process's). `win32` makes every command ask. */
+  platform?: NodeJS.Platform;
 }
 
 interface Assessed {
@@ -122,6 +139,40 @@ const REASON_TAINT =
   'taint: this session has read content from an external source; automatic approval is off until /new';
 const REASON_TOOL_UNREADABLE = 'flag: this tool runs something the permission rules cannot read';
 const REASON_UNSAFE_PREFIX = 'flag: shell syntax the rules cannot check';
+const REASON_UNREADABLE = 'flag: a command the permission rules cannot read';
+const REASON_EXEC_CONFIG =
+  'flag: the command names a file or setting that makes something run later (hooks, startup files, CI, git settings)';
+const REASON_SCRIPT_CONFIG = 'flag: a project file that decides what a later command runs';
+const REASON_WIN32 = 'flag: command checks are not verified on Windows; every command asks';
+
+/**
+ * Files a WRITE to which changes what a later command does (`npm test` runs the "test" script of package.json).
+ * The workspace's own flags (exec_config, shell_startup) do not cover them: a project is full of them, and
+ * reading them is harmless. Matched on the base name of the real path and of the typed path, ignoring case.
+ */
+const SCRIPT_CONFIG_NAMES = new RegExp(
+  '^(?:package\\.json|makefile|gnumakefile|justfile|taskfile\\.ya?ml|rakefile|gemfile|pyproject\\.toml|setup\\.py|' +
+    'setup\\.cfg|tox\\.ini|noxfile\\.py|conftest\\.py|cargo\\.toml|build\\.rs|dockerfile.*|' +
+    'docker-compose.*\\.ya?ml|\\.gitmodules|\\.gitattributes|lefthook\\.yml|\\.gitlab-ci\\.yml|jenkinsfile|' +
+    'azure-pipelines\\.yml)$',
+  'i',
+);
+const SCRIPT_CONFIG_DIRS = new Set(['.devcontainer', '.circleci']);
+
+function isScriptConfig(path: string): boolean {
+  const posix = toPosix(path);
+  if (SCRIPT_CONFIG_NAMES.test(basename(posix))) return true;
+  return posix.split('/').some((part) => SCRIPT_CONFIG_DIRS.has(part.toLowerCase()));
+}
+
+/** Unsafe constructs that `full-auto` does not run, because what they do cannot be told from the text. */
+const FULL_AUTO_ASKS = new Set([
+  'ansi_c_quote',
+  'expansion',
+  'unbalanced_quote',
+  'malformed',
+  'hidden_char',
+]);
 
 const UNSAFE_TEXT: Record<string, string> = {
   command_substitution: 'command substitution',
@@ -147,7 +198,8 @@ export class PermissionEngine implements PermissionGate {
   private readonly rememberedCommands = new Set<string>();
   private readonly rememberedPaths = new Set<string>();
   /** call id -> may this call be remembered (the answer decide gave). Bounded; consulted by `remember`. */
-  private readonly decided = new Map<string, boolean>();
+  private readonly decided = new Map<string, Assessed['memory'] | undefined>();
+  private readonly platform: NodeJS.Platform;
 
   constructor(o: PermissionEngineOptions) {
     if (!isApprovalMode(o.mode)) throw new TypeError('unknown approval mode');
@@ -155,7 +207,14 @@ export class PermissionEngine implements PermissionGate {
       throw new TypeError('the permission engine needs the absolute workspace root');
     }
     this.mode = o.mode;
-    this.root = o.root;
+    // Path rules are relative to the real root (the workspace's verdicts carry real paths). A root that cannot
+    // be resolved is an error here, not a rule set that silently matches nothing.
+    try {
+      this.root = realpathSync(o.root);
+    } catch {
+      throw new TypeError('the workspace root of the permission engine does not exist');
+    }
+    this.platform = o.platform ?? process.platform;
     this.audit = o.audit;
     // The list a rule arrives in decides where it came from; its own `source` field is not believed.
     this.denyRules = [
@@ -179,17 +238,17 @@ export class PermissionEngine implements PermissionGate {
     // a missing state is treated as the most cautious one
     const tainted = (state as AgentState | undefined)?.tainted !== false;
     let out: Decision;
-    let remembers = false;
+    let memory: Assessed['memory'] | undefined;
     let cause: string;
     try {
       const a = this.assess(p);
       out = a.decision;
-      remembers = out.kind === 'ask' && out.canRemember && a.memory !== undefined;
+      memory = out.kind === 'ask' && out.canRemember ? a.memory : undefined;
       cause = out.kind === 'allow' ? 'allowed' : out.reason;
       if (out.kind === 'allow' && tainted && p.tool.kind !== 'read') {
         out = { kind: 'ask', reason: REASON_TAINT, canRemember: false };
         cause = REASON_TAINT;
-        remembers = false;
+        memory = undefined;
       }
     } catch {
       out = { kind: 'deny', reason: 'the permission check failed' };
@@ -199,7 +258,7 @@ export class PermissionEngine implements PermissionGate {
       const id = p.call.id;
       if (typeof id === 'string') {
         this.decided.delete(id);
-        this.decided.set(id, remembers);
+        this.decided.set(id, memory);
         if (this.decided.size > MAX_DECIDED_IDS) {
           const first = this.decided.keys().next();
           if (!first.done) this.decided.delete(first.value);
@@ -225,19 +284,21 @@ export class PermissionEngine implements PermissionGate {
   }
 
   remember(p: PlannedCall): void {
+    // What is remembered is what `decide` judged for this call id, not what the caller supplies now: a call that
+    // `decide` never saw, or judged not rememberable, remembers nothing; and an id is used once.
     try {
-      const prior = this.decided.get(p.call.id);
-      if (prior === false) return; // decide said this one may not be remembered
-      const a = this.assess(p);
-      if (a.decision.kind !== 'ask' || !a.decision.canRemember || a.memory === undefined) return;
-      if (a.memory.kind === 'command') {
+      const id = p.call.id;
+      if (typeof id !== 'string' || !this.decided.has(id)) return;
+      const memory = this.decided.get(id);
+      this.decided.delete(id);
+      if (memory === undefined) return;
+      if (memory.kind === 'command') {
         if (this.rememberedCommands.size >= MAX_REMEMBERED) return;
-        this.rememberedCommands.add(a.memory.key);
+        this.rememberedCommands.add(memory.key);
       } else {
-        if (this.rememberedPaths.size + a.memory.keys.length > MAX_REMEMBERED) return;
-        for (const k of a.memory.keys) this.rememberedPaths.add(k);
+        if (this.rememberedPaths.size + memory.keys.length > MAX_REMEMBERED) return;
+        for (const k of memory.keys) this.rememberedPaths.add(k);
       }
-      this.decided.delete(p.call.id);
     } catch {
       /* nothing is remembered when anything is unclear */
     }
@@ -300,6 +361,9 @@ export class PermissionEngine implements PermissionGate {
       }
     }
 
+    // Windows: nothing here is verified, so a person decides every command (the denies above still apply)
+    if (this.platform === 'win32') return ask(REASON_WIN32, false);
+
     const userAllows = this.allowsEverySegment(p.tool.name, parsed, [this.allowUser]);
     const anyAllows = this.allowsEverySegment(p.tool.name, parsed, [
       this.allowUser,
@@ -314,6 +378,8 @@ export class PermissionEngine implements PermissionGate {
       return ask(FLAG_REASONS['outside_workspace'] as string, false);
     }
     if (a.sensitive) return ask(REASON_SENSITIVE, false);
+    if (a.execConfig) return ask(REASON_EXEC_CONFIG, false);
+    if (a.unreadable) return ask(REASON_UNREADABLE, false);
     if (a.risky && !userAllows) return ask(REASON_RISKY, false);
 
     // 4. allow
@@ -327,7 +393,12 @@ export class PermissionEngine implements PermissionGate {
       this.mayRememberBase(p) &&
       parsed.normalized.length <= MAX_REMEMBER_COMMAND_CHARS &&
       parsed.segments.length > 0;
-    if (this.mode === 'full-auto') return allow();
+    if (this.mode === 'full-auto') {
+      const hard = parsed.unsafe.filter((u) => FULL_AUTO_ASKS.has(u));
+      if (hard.length === 0) return allow();
+      const names = hard.map((u) => UNSAFE_TEXT[u] ?? u).join(', ');
+      return ask(`${REASON_UNSAFE_PREFIX} (${names}); even full-auto asks`, false);
+    }
     if (!clean) {
       const names = parsed.unsafe.map((u) => UNSAFE_TEXT[u] ?? u).join(', ');
       return ask(`${REASON_UNSAFE_PREFIX} (${names}); allow rules do not apply`, false);
@@ -409,6 +480,12 @@ export class PermissionEngine implements PermissionGate {
             ? !v.inside || v.flags.includes(flag)
             : v.flags.includes(flag);
         if (hit) return ask(FLAG_REASONS[flag] as string, false);
+      }
+    }
+    if (kind === 'write') {
+      for (const v of oks) {
+        if (isScriptConfig(v.real) || isScriptConfig(v.abs))
+          return ask(REASON_SCRIPT_CONFIG, false);
       }
     }
     if (oks.length === 0) {

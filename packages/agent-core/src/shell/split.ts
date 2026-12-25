@@ -16,7 +16,12 @@
 // the user allowed is the rule's business. Where the shell's grammar is richer than this reader (a nested quote in
 // `${x:-"a"}`, `$'\''`, a here-document body, a `(` group) the reader REPORTS and the engine asks.
 //
-// No regular expression with backtracking runs over the command; the scan is linear.
+// Comments: a `#` that begins a word (after a blank, an operator or the start) comments out the rest of the LINE;
+// a quote or a backslash in it is inert (a reader that paired a quote in a comment with one on the next line
+// would see one segment where the shell runs two). `a#b` and `"a"#b` are words.
+//
+// No regular expression with backtracking runs over the command; the scan is linear, and a command longer than
+// 64 KiB is not read at all (`malformed`).
 
 import { escapeForDisplay } from '../terminal.js';
 
@@ -64,8 +69,11 @@ export interface ParsedCommand {
   normalized: string;
 }
 
-/** Longest command line the reader accepts (the tool refuses longer ones; this is a second fence). */
-export const MAX_COMMAND_CHARS = 200_000;
+/**
+ * Longest command line the reader reads (64 KiB). `decide` is synchronous and cannot be interrupted, so the work
+ * done for one command is bounded by its size; a longer line is `malformed`, which the engine always asks about.
+ */
+export const MAX_COMMAND_CHARS = 65_536;
 const MAX_SEGMENTS = 2000;
 
 const isBlank = (c: string | undefined): boolean => c === ' ' || c === '\t';
@@ -101,23 +109,23 @@ function trimBlanks(s: string): string {
 class Builder {
   out = '';
   private pending = false;
+  /** Whether `out` ends with a newline (kept as a flag: asking the growing string each time would be quadratic). */
+  private endsNl = false;
   blank(): void {
     this.pending = true;
   }
   add(s: string): void {
     if (s === '') return;
-    if (this.pending && this.out !== '' && !this.out.endsWith('\n')) this.out += ' ';
+    if (this.pending && this.out !== '' && !this.endsNl) this.out += ' ';
     this.pending = false;
     this.out += s;
+    this.endsNl = s.charCodeAt(s.length - 1) === 10;
   }
   /** Adds text with no blank collapsing before it (an operator that must stay glued). */
   addNoSpace(s: string): void {
     this.pending = false;
     this.out += s;
-  }
-  reset(): void {
-    this.out = '';
-    this.pending = false;
+    if (s !== '') this.endsNl = s.charCodeAt(s.length - 1) === 10;
   }
 }
 
@@ -336,6 +344,10 @@ export function parseCommand(cmd: string): ParsedCommand {
     whole.add(opText);
     const before = i;
     const can = skipBlanks();
+    if (i < n && cmd[i] === '#') {
+      // `> #x`: whether the shell calls this a comment or a file name depends on the shell; not guessed at
+      unsafe.add('malformed');
+    }
     if (!can) {
       if (kind === 'write' || kind === 'dup_out') unsafe.add('redirect_write');
       return;
@@ -444,6 +456,13 @@ export function parseCommand(cmd: string): ParsedCommand {
       i++;
       continue;
     }
+    if (c === '#') {
+      // a word that STARTS with # is a comment up to the next newline: nothing in it counts (a quote in it opens
+      // nothing, a backslash before the newline continues nothing)
+      const end = cmd.indexOf('\n', i);
+      i = end < 0 ? n : end;
+      continue;
+    }
     takeWord();
   }
   endSegment('');
@@ -451,7 +470,11 @@ export function parseCommand(cmd: string): ParsedCommand {
   if (unsafe.has('unbalanced_quote') || unsafe.has('malformed')) {
     return finish(segments, cmd);
   }
-  return finish(segments, trimBlanks(whole.out).replace(/\n+$/, ''));
+  let normalized = trimBlanks(whole.out);
+  let cut = normalized.length;
+  while (cut > 0 && normalized.charCodeAt(cut - 1) === 10) cut--;
+  normalized = normalized.slice(0, cut);
+  return finish(segments, normalized);
 }
 
 /** The plan's interface: the segments and the reasons the split cannot be trusted. */

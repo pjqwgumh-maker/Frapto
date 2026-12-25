@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -13,6 +16,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { constants as fsc } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -317,11 +321,9 @@ describe('loadProjectRules', () => {
     },
   );
 
-  it('what the person is shown is escaped and capped', async () => {
-    const hostile = 'x\u202e\u001b[31m' + 'y'.repeat(5000);
-    put(
-      `[[allow]]\ntool = "run_command"\nmatch = [${JSON.stringify(hostile.replace(/\u001b/g, ''))}]\n`,
-    );
+  it('what the person is shown is escaped, and a pattern with a control character is refused', async () => {
+    const hostile = 'x\u202e' + 'y'.repeat(50);
+    put(`[[allow]]\ntool = "run_command"\nmatch = [${JSON.stringify(hostile)}]\n`);
     let shown = '';
     await loadProjectRules({
       root: proj,
@@ -331,22 +333,8 @@ describe('loadProjectRules', () => {
         return Promise.resolve(false);
       },
     });
-    // pattern with a control char is refused by the parser (a problem), so the person is not asked at all
-    expect(shown).toBe('');
-    put(
-      `[[allow]]\ntool = "run_command"\nmatch = [${JSON.stringify('a\u202eb' + 'y'.repeat(900))}]\n`,
-    );
-    await loadProjectRules({
-      root: proj,
-      store: openTrustStore(data),
-      ask: (s) => {
-        shown = s;
-        return Promise.resolve(false);
-      },
-    });
     expect(shown).not.toContain('\u202e');
-    expect(shown.length).toBeLessThan(1500);
-    expect(shown).toContain('...');
+    expect(shown).toContain('yyyy');
   });
 
   it('says when a rule matches everything', async () => {
@@ -420,5 +408,144 @@ describe('loadUserRules', () => {
     const r = await loadUserRules({ file: f });
     expect(r.rules.allow).toEqual([]);
     expect(r.problems).toHaveLength(1);
+  });
+});
+
+describe('what the person is asked to trust is complete and says what is broad', () => {
+  const ask = async (
+    toml: string,
+  ): Promise<{
+    shown: string;
+    asked: boolean;
+    r: Awaited<ReturnType<typeof loadProjectRules>>;
+  }> => {
+    put(toml);
+    let shown = '';
+    let asked = false;
+    const r = await loadProjectRules({
+      root: proj,
+      store: openTrustStore(data),
+      ask: (s) => {
+        asked = true;
+        shown = s;
+        return Promise.resolve(true);
+      },
+    });
+    return { shown, asked, r };
+  };
+  const allow = (...m: string[]): string =>
+    `[[allow]]\ntool = "run_command"\nmatch = ${JSON.stringify(m)}\n`;
+
+  it('a 900-character pattern is shown in full', async () => {
+    const pat = `npm run ${'a'.repeat(900)}`;
+    const { shown } = await ask(allow(pat));
+    expect(shown).toContain(pat);
+  });
+
+  it.each([
+    ['*', /matches everything/],
+    ['**', /matches everything/],
+    ['* *', /matches any program/],
+    ['*x', /matches any program/],
+    ['** **', /matches any program/],
+    ['   *   rm', /matches any program/],
+  ])('the pattern %j is marked as broad', async (pat, mark) => {
+    const { shown } = await ask(allow(pat));
+    expect(shown).toMatch(mark);
+  });
+
+  it('blanks inside a pattern are collapsed, so padding cannot push text out of sight', async () => {
+    const { shown } = await ask(allow(`npm${' '.repeat(300)}test`));
+    expect(shown).toContain('npm test');
+    expect(shown).not.toContain('npm  test');
+  });
+
+  it('a narrow pattern is not marked as broad', async () => {
+    const { shown } = await ask(allow('npm test', 'git status'));
+    expect(shown).not.toMatch(/matches/);
+  });
+
+  it('every rule is listed (none is hidden behind "and N more")', async () => {
+    const toml = Array.from({ length: 60 }, (_, i) => allow(`npm run task${i}`)).join('\n');
+    const { shown } = await ask(toml);
+    expect(shown).toContain('task59');
+    expect(shown).not.toMatch(/and \d+ more/);
+  });
+
+  it('a pattern beyond the length the parser accepts is not offered for trust, and its allow rules are ignored', async () => {
+    const { asked, r } = await ask(allow(`npm ${'a'.repeat(3000)}`));
+    expect(asked).toBe(false);
+    expect(r.rules.allow).toEqual([]);
+    expect(r.trusted).toBe(false);
+    expect(r.problems.length).toBeGreaterThan(0);
+  });
+
+  it('a file whose summary is too big is not offered either', async () => {
+    const toml = Array.from({ length: 200 }, (_, i) =>
+      allow(`npm run ${'b'.repeat(200)}${i}`),
+    ).join('\n');
+    const { asked, r } = await ask(toml);
+    expect(asked).toBe(false);
+    expect(r.rules.allow).toEqual([]);
+  });
+});
+
+describe.skipIf(!posix)('a permission file that is not a regular file', () => {
+  it('a FIFO as .frapto/permissions.toml is refused and does not hang the loader', async () => {
+    const fifo = join(proj, '.frapto', 'permissions.toml');
+    execFileSync('mkfifo', [fifo]);
+    let timer: NodeJS.Timeout | undefined;
+    const hang = new Promise<'hung'>((res) => {
+      timer = setTimeout(() => res('hung'), 3000);
+    });
+    const load = loadProjectRules({ root: proj, store: openTrustStore(data) });
+    const first = await Promise.race([load, hang]);
+    clearTimeout(timer);
+    if (first === 'hung') {
+      // release the blocked reader (an open for writing wakes it) so nothing is left running, then fail
+      try {
+        closeSync(openSync(fifo, fsc.O_WRONLY | fsc.O_NONBLOCK));
+      } catch {
+        /* nobody was reading */
+      }
+      await load.catch(() => undefined);
+      expect.fail('loadProjectRules hung on a FIFO');
+    }
+    expect(first.problems.join(' ')).toMatch(/not a regular file/);
+    expect(first.rules.allow).toEqual([]);
+  });
+});
+
+describe.skipIf(!posix)('the user permissions file must be private to the user', () => {
+  it.each([0o666, 0o664, 0o646])(
+    'mode %o: a problem is reported and allow rules are dropped',
+    async (mode) => {
+      const f = join(base, 'permissions.toml');
+      writeFileSync(f, FILE);
+      chmodSync(f, mode);
+      const r = await loadUserRules({ file: f });
+      expect(r.rules.allow).toEqual([]);
+      expect(r.rules.deny).toHaveLength(1);
+      expect(r.problems.join(' ')).toMatch(/writable by others/);
+    },
+  );
+  it('mode 0600 and 0644 are fine', async () => {
+    const f = join(base, 'permissions.toml');
+    writeFileSync(f, FILE);
+    for (const mode of [0o600, 0o644]) {
+      chmodSync(f, mode);
+      const r = await loadUserRules({ file: f });
+      expect(r.problems).toEqual([]);
+      expect(r.rules.allow).toHaveLength(1);
+    }
+  });
+});
+
+describe('a file that is not valid TOML', () => {
+  it('says that its deny rules are ignored too', async () => {
+    const f = join(base, 'permissions.toml');
+    writeFileSync(f, '[[deny]]\ntool = "run_command\n');
+    const r = await loadUserRules({ file: f });
+    expect(r.problems.join(' ')).toMatch(/deny rules .*ignored/);
   });
 });
