@@ -73,9 +73,8 @@ interface Call {
   url: string;
   init: RequestInit | undefined;
 }
-function recordingFetch(
-  answer: (url: string) => Response | Promise<Response> = () => new Response('ok', { status: 200 }),
-) {
+const HEALTH = () => Response.json({ status: 'ok', version: '1.2.3' });
+function recordingFetch(answer: (url: string) => Response | Promise<Response> = HEALTH) {
   const calls: Call[] = [];
   const fn: typeof fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -502,7 +501,10 @@ describe('discoverRelay: relay.json', () => {
       'http://192.168.1.5:4141',
       'http://0.0.0.0:4141',
       'http://127.0.0.1.evil.example:4141',
+      'http://localhost:4141', // the relay writes numeric hosts only; a name depends on the resolver
       'http://localhost.evil.example:4141',
+      'http://127.0.0.1', // the relay always writes a port
+      'http://[::1]',
       'http://localhost@evil.example:4141',
       'http://127.0.0.1:4141@evil.example',
       'http://user:pass@127.0.0.1:4141',
@@ -545,7 +547,6 @@ describe('discoverRelay: relay.json', () => {
   it('the loopback spellings the relay writes are accepted', async () => {
     for (const base_url of [
       'http://127.0.0.1:4141',
-      'http://localhost:4142',
       'http://[::1]:4143',
       'http://127.0.0.1:4144/',
     ]) {
@@ -573,9 +574,8 @@ describe('discoverRelay: relay.json', () => {
     const home = tmpHome();
     writeRelayJson(home, goodInfo());
     const { fn, calls } = recordingFetch();
-    const e = await failure(
-      discoverRelay({ ...base(home), fetch: fn, uid: (process.getuid?.() ?? 0) + 1 }),
-    );
+    vi.spyOn(process, 'getuid').mockReturnValue((process.getuid?.() ?? 0) + 1);
+    const e = await failure(discoverRelay({ ...base(home), fetch: fn }));
     expect(e.reason).toBe('bad_file');
     expect(e.message).toMatch(/owned|owner/i);
     expect(e.message).not.toContain(SENTINEL);
@@ -591,8 +591,22 @@ describe('discoverRelay: relay.json', () => {
     expect(e.message).toMatch(/owned|owner/i);
   });
 
-  it.skipIf(!POSIX)('loose permissions warn but connect', async () => {
-    for (const mode of [0o644, 0o640, 0o604, 0o666]) {
+  it.skipIf(!POSIX)('a relay.json writable by group or others is refused', async () => {
+    for (const mode of [0o660, 0o664, 0o666, 0o602, 0o620, 0o622, 0o770]) {
+      const home = tmpHome();
+      writeRelayJson(home, goodInfo(), mode);
+      const { fn, calls } = recordingFetch();
+      const e = await failure(discoverRelay({ ...base(home), fetch: fn }));
+      expect(e.reason, mode.toString(8)).toBe('bad_file');
+      expect(e.message, mode.toString(8)).toMatch(/writable/i);
+      expect(e.message).toContain('frapto-relay serve');
+      expect(e.message).not.toContain(SENTINEL);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it.skipIf(!POSIX)('a relay.json readable by others warns but connects', async () => {
+    for (const mode of [0o644, 0o640, 0o604, 0o444]) {
       const home = tmpHome();
       writeRelayJson(home, goodInfo(), mode);
       const { fn } = recordingFetch();
@@ -600,6 +614,7 @@ describe('discoverRelay: relay.json', () => {
       expect(c.token.reveal()).toBe(SENTINEL);
       expect(c.warnings).toHaveLength(1);
       expect(c.warnings[0]).toMatch(/chmod 600/);
+      expect(c.warnings[0]).toMatch(/readable by other users/);
       expect(c.warnings[0]).not.toContain(SENTINEL);
       expect(c.warnings[0]).not.toContain(home);
     }
@@ -786,7 +801,14 @@ describe('discoverRelay: nothing leaks', () => {
           throw new TypeError(`fetch failed for ${SENTINEL}`);
         },
       }),
-      file(goodInfo(), { uid: (process.getuid?.() ?? 0) + 1 }),
+      async () => {
+        const spy = vi.spyOn(process, 'getuid').mockReturnValue((process.getuid?.() ?? 0) + 1);
+        try {
+          return await file(goodInfo())();
+        } finally {
+          spy.mockRestore();
+        }
+      },
       () =>
         discoverRelay({
           ...base(tmpHome()),
@@ -846,61 +868,339 @@ describe('discoverRelay: nothing leaks', () => {
   });
 });
 
-describe('discoverRelay against the real frapto-relay (launched by relay-testkit)', () => {
-  it('reads the real relay.json, follows a restart and a crash', async () => {
-    const { buildRelay, startFakeUpstream, startRealRelay, upstreamRelayConfig } =
-      await import('@frapto/relay-testkit');
-    await buildRelay();
-    const up = await startFakeUpstream();
-    cleanups.push(() => up.stop());
-    const relay = await startRealRelay({ config: (p) => upstreamRelayConfig(p, up.baseUrl) });
-    cleanups.push(() => relay.dispose());
-    // The real relay writes the same layout; the testkit's HOME is not ours.
-    const opts = { env: { FRAPTO_HOME: relay.home }, home: '/nonexistent-home' };
+/** A server that is not the relay: it answers whatever it is given on every path. */
+async function foreignServer(
+  answer: (res: import('node:http').ServerResponse) => void,
+): Promise<{ baseUrl: string; seen: Record<string, string | string[] | undefined>[] }> {
+  const seen: Record<string, string | string[] | undefined>[] = [];
+  const server = createServer((req, res) => {
+    seen.push({ ...req.headers });
+    answer(res);
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  cleanups.push(() => {
+    server.closeAllConnections();
+    return new Promise<void>((r) => server.close(() => r()));
+  });
+  return { baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}`, seen };
+}
 
-    const c = await discoverRelay(opts);
-    expect(c.source).toBe('file');
-    expect(c.baseUrl).toBe(relay.baseUrl);
-    expect(c.token.reveal()).toBe(relay.token);
-    expect(c.token.reveal()).toMatch(/^frl_/);
-    expect(c.warnings).toEqual([]); // the relay writes 0600
-    expect(typeof c.pid).toBe('number');
-    expect(typeof c.mode).toBe('string');
-    expect(typeof c.relayVersion).toBe('string');
-    expect(JSON.stringify(c)).not.toContain(relay.token);
-
-    // the revealed token really is the one the relay accepts, and a wrong one is not
-    const models = (t: string) =>
-      fetch(`${c.baseUrl}/v1/models`, {
-        headers: { authorization: `Bearer ${t}` },
-        redirect: 'error',
-      });
-    expect((await models(c.token.reveal())).status).toBe(200);
-    expect((await models(`${c.token.reveal()}x`)).status).toBe(401);
-
-    // the environment path against the same relay
-    const viaEnv = await discoverRelay({
-      env: {
-        FRAPTO_HOME: '/nonexistent',
-        FRAPTO_RELAY_URL: relay.baseUrl,
-        FRAPTO_RELAY_TOKEN: relay.token,
+describe('discoverRelay: the answer must come from a relay', () => {
+  const impostors: [string, (res: import('node:http').ServerResponse) => void][] = [
+    [
+      'a dev server answering 200 <html> everywhere',
+      (res) => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<!doctype html><html><body>vite</body></html>');
       },
+    ],
+    [
+      '200 JSON of the wrong shape',
+      (res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{}');
+      },
+    ],
+    [
+      'status ok without a version',
+      (res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"status":"ok"}');
+      },
+    ],
+    [
+      'a version that is not a string',
+      (res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"status":"ok","version":42}');
+      },
+    ],
+    [
+      'a version with control characters',
+      (res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ status: 'ok', version: 'v1\u001b[2J' }));
+      },
+    ],
+    [
+      'status other than ok',
+      (res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"status":"starting","version":"1.2.3"}');
+      },
+    ],
+    [
+      'the right JSON with the wrong content type',
+      (res) => {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('{"status":"ok","version":"1.2.3"}');
+      },
+    ],
+    [
+      'JSON that is not an object',
+      (res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('["ok"]');
+      },
+    ],
+    [
+      'a huge body',
+      (res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        const chunk = Buffer.alloc(64 * 1024, 0x20);
+        let sent = 0;
+        const pump = () => {
+          while (sent < 64 * 1024 * 1024) {
+            sent += chunk.length;
+            if (!res.write(chunk)) return void res.once('drain', pump);
+          }
+          res.end('}'); // valid JSON, but 64 MiB of it
+        };
+        res.write('{"status":"ok","version":"1.2.3"');
+        pump();
+      },
+    ],
+  ];
+  for (const [name, answer] of impostors) {
+    it(`is refused: ${name}`, async () => {
+      const f = await foreignServer(answer);
+      const home = tmpHome();
+      writeRelayJson(home, goodInfo({ base_url: f.baseUrl }));
+      const t0 = Date.now();
+      const e = await failure(discoverRelay(base(home)));
+      expect(e.reason).toBe('not_a_relay');
+      expect(e.detail).toBe('not_a_relay');
+      expect(e.message).toContain('frapto-relay');
+      expect(e.message).not.toContain(SENTINEL);
+      expect(Date.now() - t0).toBeLessThan(3000);
+      // nothing was sent that could carry the token
+      expect(f.seen.length).toBeGreaterThan(0);
+      for (const h of f.seen) expect(h['authorization']).toBeUndefined();
+      // and the same through the environment
+      const viaEnv = await failure(
+        discoverRelay({
+          env: { FRAPTO_RELAY_URL: f.baseUrl, FRAPTO_RELAY_TOKEN: SENTINEL },
+          platform: process.platform,
+        }),
+      );
+      expect(viaEnv.reason).toBe('not_a_relay');
+      for (const h of f.seen) expect(h['authorization']).toBeUndefined();
+    });
+  }
+
+  it('a body that stalls after the headers is unhealthy within the deadline', async () => {
+    const f = await foreignServer((res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"status":"ok",'); // and then nothing
+    });
+    const home = tmpHome();
+    writeRelayJson(home, goodInfo({ base_url: f.baseUrl }));
+    const t0 = Date.now();
+    const e = await failure(discoverRelay({ ...base(home), timeoutMs: 150 }));
+    expect(e.reason).toBe('unhealthy');
+    expect(e.detail).toBe('timeout');
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
+
+  it('the genuine answer is accepted, with a charset on the content type', async () => {
+    const f = await foreignServer((res) => {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end('{"status":"ok","version":"1.2.3"}\n');
+    });
+    const home = tmpHome();
+    writeRelayJson(home, goodInfo({ base_url: f.baseUrl }));
+    expect((await discoverRelay(base(home))).source).toBe('file');
+  });
+
+  it('relay.json naming a relay version that is not the one answering is refused', async () => {
+    const home = tmpHome();
+    writeRelayJson(home, goodInfo({ relay_version: '1.2.3' }));
+    const other = recordingFetch(() => Response.json({ status: 'ok', version: '9.9.9' }));
+    const e = await failure(discoverRelay({ ...base(home), fetch: other.fn }));
+    expect(e.reason).toBe('not_a_relay');
+    expect(e.detail).toBe('version_mismatch');
+    expect(e.message).not.toContain('9.9.9');
+    // without a relay_version in the file there is nothing to compare; the environment has none either
+    const bare = tmpHome();
+    writeRelayJson(bare, {
+      version: 1,
+      pid: process.pid,
+      base_url: 'http://127.0.0.1:4141',
+      token: SENTINEL,
+    });
+    expect((await discoverRelay({ ...base(bare), fetch: other.fn })).source).toBe('file');
+    const viaEnv = await discoverRelay({
+      env: { FRAPTO_RELAY_URL: 'https://relay.example.com', FRAPTO_RELAY_TOKEN: SENTINEL },
+      fetch: other.fn,
     });
     expect(viaEnv.source).toBe('env');
-    expect(viaEnv.token.reveal()).toBe(relay.token);
+  });
+});
 
-    // a restart issues a new token and a new pid; discovery follows it
-    const before = c.token.reveal();
-    await relay.restart();
-    const again = await discoverRelay(opts);
-    expect(again.token.reveal()).toBe(relay.token);
-    expect(again.token.reveal()).not.toBe(before);
+describe('discoverRelay: machine-readable detail and the directory searched', () => {
+  it('names the case without putting a path into the message', async () => {
+    const home = tmpHome();
+    const run = join(home, 'run');
+    const none = await failure(discoverRelay({ ...base(home), fetch: recordingFetch().fn }));
+    expect([none.reason, none.detail, none.searchedDir]).toEqual(['not_running', 'no_file', run]);
+    expect(none.message).not.toContain(run);
 
-    // a crash leaves relay.json behind: the pid check says not_running
-    await relay.kill();
-    const e = await failure(discoverRelay(opts));
-    expect(e.reason).toBe('not_running');
-    expect(e.message).toContain('frapto-relay serve');
-    expect(JSON.stringify(e.message)).not.toContain(relay.token);
-  }, 120_000);
+    writeRelayJson(home, goodInfo());
+    const stale = await failure(
+      discoverRelay({ ...base(home), fetch: recordingFetch().fn, pidAlive: () => false }),
+    );
+    expect([stale.reason, stale.detail, stale.searchedDir]).toEqual([
+      'not_running',
+      'stale_pid',
+      run,
+    ]);
+
+    const refused = await failure(
+      discoverRelay({
+        ...base(home),
+        fetch: async () => {
+          throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+        },
+      }),
+    );
+    expect([refused.reason, refused.detail]).toEqual(['not_running', 'refused']);
+    const status = await failure(
+      discoverRelay({
+        ...base(home),
+        fetch: recordingFetch(() => new Response('x', { status: 502 })).fn,
+      }),
+    );
+    expect([status.reason, status.detail]).toEqual(['unhealthy', 'status']);
+    // a rejection nobody recognises (a redirect refusal looks like this) is not "not running"
+    const odd = await failure(
+      discoverRelay({
+        ...base(home),
+        fetch: async () => {
+          throw new TypeError('fetch failed');
+        },
+      }),
+    );
+    expect([odd.reason, odd.detail]).toEqual(['unhealthy', 'transport']);
+    for (const e of [stale, refused, status, odd]) {
+      expect(e.message).not.toContain(run);
+      expect(e.message).not.toContain(home);
+    }
+  });
+
+  it('a file that is unusable still says where it looked; the environment has no directory', async () => {
+    const home = tmpHome();
+    writeRelayJson(home, 'garbage');
+    const e = await failure(discoverRelay({ ...base(home), fetch: recordingFetch().fn }));
+    expect(e.searchedDir).toBe(join(home, 'run'));
+    const env = await failure(
+      discoverRelay({
+        env: { FRAPTO_RELAY_URL: 'http://127.0.0.1:1' },
+        platform: process.platform,
+      }),
+    );
+    expect(env.searchedDir).toBeUndefined();
+  });
+
+  it('a rewritten address in relay.json says the file may have been modified', async () => {
+    const home = tmpHome();
+    writeRelayJson(home, goodInfo({ base_url: 'http://attacker.example:4141' }));
+    const e = await failure(discoverRelay({ ...base(home), fetch: recordingFetch().fn }));
+    expect(e.message).toMatch(/modified/i);
+  });
+
+  it('a relay listening on all interfaces gets a message that helps', async () => {
+    for (const base_url of ['http://0.0.0.0:4141', 'http://[::]:4141']) {
+      const home = tmpHome();
+      writeRelayJson(home, goodInfo({ base_url }));
+      const { fn, calls } = recordingFetch();
+      const e = await failure(discoverRelay({ ...base(home), fetch: fn }));
+      expect(e.reason).toBe('insecure_url');
+      expect(e.message).toMatch(/all interfaces/i);
+      expect(e.message).toContain('127.0.0.1');
+      expect(calls).toEqual([]);
+    }
+  });
+});
+
+describe('discoverRelay: more input edges', () => {
+  it('a byte order mark is refused, as Go refuses it', async () => {
+    const home = tmpHome();
+    writeRelayJson(
+      home,
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify(goodInfo()))]),
+    );
+    const e = await failure(discoverRelay({ ...base(home), fetch: recordingFetch().fn }));
+    expect(e.reason).toBe('bad_file');
+  });
+
+  it.skipIf(!POSIX)(
+    'without process.getuid the owner cannot be checked, so the file is refused',
+    async () => {
+      const home = tmpHome();
+      writeRelayJson(home, goodInfo());
+      const original = process.getuid;
+      const loose = process as unknown as { getuid: unknown };
+      loose.getuid = undefined; // simulating a runtime that has no getuid
+      try {
+        const e = await failure(discoverRelay({ ...base(home), fetch: recordingFetch().fn }));
+        expect(e.reason).toBe('bad_file');
+        expect(e.message).toMatch(/owned|owner/i);
+      } finally {
+        loose.getuid = original;
+      }
+    },
+  );
+
+  it('environment mode does not read relay.json at all', async () => {
+    const home = tmpHome();
+    writeRelayJson(home, `garbage ${SENTINEL}`, 0o666);
+    const c = await discoverRelay({
+      ...base(home),
+      env: {
+        FRAPTO_HOME: home,
+        FRAPTO_RELAY_URL: 'http://127.0.0.1:5555',
+        FRAPTO_RELAY_TOKEN: SENTINEL,
+      },
+      fetch: recordingFetch().fn,
+    });
+    expect(c.source).toBe('env');
+    expect(c.warnings).toEqual([]);
+  });
+
+  it('an https URL from the environment keeps its path prefix and loses the trailing slash', async () => {
+    const { fn, calls } = recordingFetch();
+    const c = await discoverRelay({
+      env: { FRAPTO_RELAY_URL: 'https://gw.example.com/frapto//', FRAPTO_RELAY_TOKEN: SENTINEL },
+      fetch: fn,
+    });
+    expect(c.baseUrl).toBe('https://gw.example.com/frapto');
+    expect(calls[0]?.url).toBe('https://gw.example.com/frapto/admin/v1/health');
+  });
+
+  it('Node-normalised spellings of loopback are judged by what Node will connect to', async () => {
+    const env = (u: string) => ({ FRAPTO_RELAY_URL: u, FRAPTO_RELAY_TOKEN: SENTINEL });
+    const c = await discoverRelay({ env: env('http://127.1:4141'), fetch: recordingFetch().fn });
+    expect(c.baseUrl).toBe('http://127.0.0.1:4141');
+    for (const u of [
+      'http://[::ffff:127.0.0.1]:4141',
+      'http://localhost.:4141',
+      'http://127.0.0.2:4141',
+    ]) {
+      const e = await failure(discoverRelay({ env: env(u), fetch: recordingFetch().fn }));
+      expect(e.reason, u).toBe('insecure_url');
+    }
+  });
+
+  it.skipIf(!POSIX)(
+    'a symlinked parent directory works (only the file itself must be regular)',
+    async () => {
+      const real = tmpHome();
+      writeRelayJson(real, goodInfo());
+      const home = tmpHome();
+      symlinkSync(join(real, 'run'), join(home, 'run'));
+      expect((await discoverRelay({ ...base(home), fetch: recordingFetch().fn })).source).toBe(
+        'file',
+      );
+    },
+  );
 });

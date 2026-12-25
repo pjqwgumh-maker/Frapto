@@ -7,6 +7,17 @@
 //   2. <run>/relay.json (the relay writes it 0600, by rename, so a reader never sees half of it)
 //   3. GET <base_url>/admin/v1/health must answer 200
 //
+// Identity: a 200 is not enough. The health body (capped, inside the same deadline) must be the
+// relay's own {"status":"ok","version":<string>} with a JSON content type, and for relay.json the
+// version must equal its relay_version. This stops the token going to whatever else owns the port of
+// a dead relay (a dev server answers 200 everywhere). It is not proof against a deliberate impostor
+// (shape and version are public); that needs a relay change (pid / HMAC challenge), see the followups.
+//
+// For the chat client (Task 5): send the token only after discoverRelay has succeeded, re-run it on a
+// 401 (the token rotates at every relay start), and keep the token off any proxy: with
+// NODE_USE_ENV_PROXY=1 and HTTP_PROXY set, Node would route even http://127.0.0.1 through the proxy
+// unless NO_PROXY covers loopback, so use an explicit proxy-less dispatcher for http targets.
+//
 // Nothing in an error, a warning or a connection's JSON may contain the token,
 // the file's text, or a full path. Error text is fixed per failure; values read
 // from the environment or the file are never interpolated except a version
@@ -18,7 +29,11 @@ import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { Secret } from '@frapto/api-client';
 import { dirFile, resolveDirs } from './dirs';
-import { RelayUnavailableError, type RelayUnavailableReason } from './errors';
+import {
+  RelayUnavailableError,
+  type RelayUnavailableDetail,
+  type RelayUnavailableReason,
+} from './errors';
 
 export interface RelayConnection {
   baseUrl: string;
@@ -30,29 +45,55 @@ export interface RelayConnection {
   warnings: string[];
 }
 
+/**
+ * `platform`, `home`, `fetch` and `pidAlive` are test seams (@internal): `platform: 'win32'` switches the
+ * owner and permission checks off. Nothing user-controlled (a flag, a config key) may be wired to them.
+ */
 export interface DiscoverOptions {
   env?: Record<string, string | undefined>;
+  /** @internal */
   platform?: NodeJS.Platform;
+  /** @internal */
   home?: string;
+  /** @internal */
   fetch?: typeof fetch;
+  /** @internal */
   pidAlive?: (pid: number) => boolean;
   /** Health check budget; default 2000 (as Go). */
   timeoutMs?: number;
-  /** The uid relay.json must belong to (POSIX); default `process.getuid()`. A seam for tests. */
-  uid?: number;
 }
 
 /** Same cap as apps/relay-desktop's relay-link (MAX_DISCOVERY_BYTES). */
-export const MAX_DISCOVERY_BYTES = 64 * 1024;
+const MAX_DISCOVERY_BYTES = 64 * 1024;
+/** The relay's health answer is ~40 bytes; anything past this is not a relay. */
+const MAX_HEALTH_BYTES = 4 * 1024;
 const DEFAULT_TIMEOUT_MS = 2000;
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+/** What the relay writes into relay.json: `"http://" + listener.Addr()`, a numeric address. */
+const FILE_LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]']);
+/** The environment may also name it (it is the user's own value). */
+const ENV_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 /** A bearer credential: visible ASCII, no space. Anything else could end up splitting a header. */
 const TOKEN_SHAPE = /^[\x21-\x7e]{1,4096}$/;
+/** A version string worth showing: short, printable. */
+const VERSION_SHAPE = /^[\x21-\x7e]{1,64}$/;
+/** Failures that mean "nothing is listening there", as opposed to "something answered oddly". */
+const NETWORK_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
 
 const START = 'Start it with: frapto-relay serve';
 const OR_ENV = 'or set FRAPTO_RELAY_URL and FRAPTO_RELAY_TOKEN to use a relay elsewhere.';
-const fail = (reason: RelayUnavailableReason, message: string): never => {
-  throw new RelayUnavailableError(reason, message);
+type Extra = { detail?: RelayUnavailableDetail };
+const fail = (reason: RelayUnavailableReason, message: string, extra: Extra = {}): never => {
+  throw new RelayUnavailableError(reason, message, extra);
 };
 const badFile = (what: string): never =>
   fail(
@@ -105,8 +146,7 @@ interface Target {
   token: string;
 }
 
-type Parsed = URL | undefined;
-function parseUrl(raw: string): Parsed {
+function parseUrl(raw: string): URL | undefined {
   try {
     return new URL(raw);
   } catch {
@@ -115,11 +155,11 @@ function parseUrl(raw: string): Parsed {
 }
 
 /**
- * Where the token may go. `loopbackOnly` (relay.json): http on this machine, nothing else
- * (the same set as relay-link's validate_loopback). Otherwise (environment): https anywhere, or
- * http on this machine, or http elsewhere only with `allowInsecure`. Credentials, query and
- * fragment are never allowed. The result is the *normalised* origin, so what is checked is
- * what is later used.
+ * Where the token may go. `file` (relay.json): http on this machine at the numeric address the
+ * relay writes, with a port and no path (stricter than relay-link, which also takes `localhost`).
+ * `env`: https anywhere, or http on this machine (127.0.0.1, localhost, [::1]), or http elsewhere
+ * only with `allowInsecure`. Credentials, query and fragment are never allowed. The result is the
+ * *normalised* origin, so what is checked is what is later used.
  */
 function checkTarget(
   raw: string,
@@ -130,8 +170,8 @@ function checkTarget(
     where === 'file'
       ? fail(
           'insecure_url',
-          'The relay address in relay.json is not on this machine, so the relay token is not sent to it. ' +
-            `Restart the relay: ${START}; ${OR_ENV}`,
+          'The relay address in relay.json is not on this machine, so the relay token is not sent to it ' +
+            `(the file may have been modified). Restart the relay: ${START}; ${OR_ENV}`,
         )
       : fail(
           'insecure_url',
@@ -155,10 +195,19 @@ function checkTarget(
     return refuse();
   }
   if (url.port !== '' && !(Number(url.port) >= 1 && Number(url.port) <= 65535)) return refuse();
-  const loopback = LOOPBACK_HOSTS.has(url.hostname);
   if (where === 'file') {
-    if (url.protocol !== 'http:' || !loopback || url.pathname !== '/') return refuse();
-  } else if (url.protocol === 'http:' && !loopback && !allowInsecure) {
+    if (url.protocol !== 'http:' || url.pathname !== '/') return refuse();
+    if (url.hostname === '0.0.0.0' || url.hostname === '[::]') {
+      // `frapto-relay serve --listen 0.0.0.0:...` writes this; it is not an address to connect to.
+      return fail(
+        'insecure_url',
+        'The relay listens on all interfaces, so relay.json holds an address the token is not sent to. ' +
+          'Start it on 127.0.0.1 (frapto-relay serve --listen 127.0.0.1:4141), ' +
+          'or set FRAPTO_RELAY_URL and FRAPTO_RELAY_TOKEN.',
+      );
+    }
+    if (!FILE_LOOPBACK_HOSTS.has(url.hostname) || url.port === '') return refuse();
+  } else if (url.protocol === 'http:' && !ENV_LOOPBACK_HOSTS.has(url.hostname) && !allowInsecure) {
     return refuse();
   }
   return { baseUrl: url.origin + url.pathname.replace(/\/+$/, '') };
@@ -206,11 +255,7 @@ interface FileData {
   warnings: string[];
 }
 
-async function readRelayJson(
-  path: string,
-  platform: NodeJS.Platform,
-  uid: number | undefined,
-): Promise<FileData> {
+async function readRelayJson(path: string, platform: NodeJS.Platform): Promise<FileData> {
   const posixChecks = isPosix(platform);
   // O_NOFOLLOW: the relay writes a regular file by rename, so a symlink here is
   // not the relay's. O_NONBLOCK: opening a FIFO must not hang the CLI.
@@ -223,7 +268,9 @@ async function readRelayJson(
   } catch (e) {
     const code = (e as { code?: string }).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') {
-      return fail('not_running', `No running Frapto relay was found. ${START}; ${OR_ENV}`);
+      return fail('not_running', `No running Frapto relay was found. ${START}; ${OR_ENV}`, {
+        detail: 'no_file',
+      });
     }
     if (code === 'ELOOP' || code === 'EMLINK') {
       return badFile('it is a symbolic link, not a regular file');
@@ -238,14 +285,17 @@ async function readRelayJson(
     if (!st.isFile()) return badFile('it is not a regular file');
     if (st.size > MAX_DISCOVERY_BYTES) return badFile('it is too large');
     if (posixChecks) {
-      const me = uid ?? process.getuid?.();
-      if (me !== undefined && st.uid !== me) {
+      const me = process.getuid?.();
+      if (me === undefined || st.uid !== me) {
         return badFile('it is not owned by you, so it is not trusted');
       }
+      // Another user who can write it can point base_url at their own listener.
+      if ((st.mode & 0o022) !== 0)
+        return badFile('it is writable by other users, who could redirect the CLI');
       if ((st.mode & 0o077) !== 0) {
         warnings.push(
-          'relay.json can be read by other users. Run: chmod 600 on relay.json in the Frapto run directory ' +
-            'and restart the relay, because it holds the relay token.',
+          'relay.json is readable by other users, and it holds the relay token. ' +
+            'Tighten it with chmod 600 (it is in the Frapto run directory) and restart the relay.',
         );
       }
     }
@@ -258,10 +308,14 @@ async function readRelayJson(
     }
     if (n > MAX_DISCOVERY_BYTES) return badFile('it is too large');
     try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(0, n));
+      // ignoreBOM: the BOM stays in the text and JSON.parse refuses it, as Go's json does.
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf.subarray(0, n));
     } catch {
       return badFile('it is not valid text');
     }
+  } catch (e) {
+    if (e instanceof RelayUnavailableError) throw e;
+    return badFile('it cannot be read'); // EIO and the like: the raw error is not forwarded
   } finally {
     await fh.close().catch(() => undefined);
   }
@@ -309,34 +363,98 @@ async function readRelayJson(
 
 const NOT_HEALTHY =
   'The relay did not answer its health check. Check that it is running, or restart it with: frapto-relay serve';
+const NOT_A_RELAY =
+  'Something answered at the relay address, but it is not a Frapto relay (the token was not sent to it). ' +
+  `Another program may be using that port. ${START}; ${OR_ENV}`;
 
-/** GET /admin/v1/health, no credentials, no redirects, one deadline. */
+/** Reads at most `cap` bytes; null when the body is longer. Throws what the stream throws (timeout). */
+async function readCapped(res: Response, cap: number): Promise<Uint8Array | null> {
+  if (res.body === null) return new Uint8Array(0);
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > cap) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch (e) {
+    await reader.cancel().catch(() => undefined);
+    throw e;
+  }
+  return Buffer.concat(chunks);
+}
+
+const isTimeout = (e: unknown): boolean => {
+  const name = (e as { name?: string } | null)?.name;
+  return name === 'TimeoutError' || name === 'AbortError';
+};
+
+/**
+ * GET /admin/v1/health: no credentials, no redirects, one deadline for headers and body. Only the
+ * relay's own answer passes: 200, a JSON content type, {"status":"ok","version":<string>}, and (relay.json)
+ * a version equal to the file's relay_version.
+ */
 async function checkHealth(
   baseUrl: string,
   doFetch: typeof fetch,
   timeoutMs: number,
+  expectVersion: string | undefined,
 ): Promise<void> {
-  let res: Response;
+  let body: Uint8Array | null;
+  let contentType: string;
   try {
-    res = await doFetch(`${baseUrl}/admin/v1/health`, {
+    const res = await doFetch(`${baseUrl}/admin/v1/health`, {
       method: 'GET',
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     });
+    if (res.status !== 200) {
+      await res.body?.cancel().catch(() => undefined);
+      return fail('unhealthy', NOT_HEALTHY, { detail: 'status' });
+    }
+    contentType = res.headers.get('content-type') ?? '';
+    body = await readCapped(res, MAX_HEALTH_BYTES);
   } catch (e) {
-    // The transport error is not forwarded: it can quote the request.
-    const err = e as { name?: string; cause?: { message?: unknown } };
-    const timedOut = err.name === 'TimeoutError' || err.name === 'AbortError';
-    const redirected =
-      typeof err.cause?.message === 'string' && /redirect/i.test(err.cause.message);
-    if (timedOut || redirected) return fail('unhealthy', NOT_HEALTHY);
-    return fail(
-      'not_running',
-      `No running Frapto relay answered at the address that was found. ${START}; ${OR_ENV}`,
-    );
+    if (e instanceof RelayUnavailableError) throw e;
+    // The transport error's text is not forwarded: it can quote the request.
+    if (isTimeout(e)) return fail('unhealthy', NOT_HEALTHY, { detail: 'timeout' });
+    const code = (e as { cause?: { code?: unknown } } | null)?.cause?.code;
+    if (typeof code === 'string' && NETWORK_CODES.has(code)) {
+      return fail(
+        'not_running',
+        `No running Frapto relay answered at the address that was found. ${START}; ${OR_ENV}`,
+        { detail: 'refused' },
+      );
+    }
+    // Anything else (a refused redirect, a protocol error): something answered, but not as a relay does.
+    return fail('unhealthy', NOT_HEALTHY, { detail: 'transport' });
   }
-  await res.body?.cancel().catch(() => undefined);
-  if (res.status !== 200) fail('unhealthy', NOT_HEALTHY);
+  const notARelay = (detail: 'not_a_relay' | 'version_mismatch' = 'not_a_relay'): never =>
+    fail('not_a_relay', NOT_A_RELAY, { detail });
+  if (body === null || !/^application\/(?:[\w.+-]+\+)?json\s*(?:;|$)/i.test(contentType)) {
+    return notARelay();
+  }
+  let doc: unknown;
+  try {
+    doc = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
+  } catch {
+    return notARelay();
+  }
+  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return notARelay();
+  const h = doc as Record<string, unknown>;
+  const version = h['version'];
+  if (h['status'] !== 'ok' || typeof version !== 'string' || !VERSION_SHAPE.test(version)) {
+    return notARelay();
+  }
+  if (expectVersion !== undefined && version !== expectVersion)
+    return notARelay('version_mismatch');
 }
 
 export async function discoverRelay(opts: DiscoverOptions = {}): Promise<RelayConnection> {
@@ -348,7 +466,7 @@ export async function discoverRelay(opts: DiscoverOptions = {}): Promise<RelayCo
 
   const fromEnvironment = fromEnv(env);
   if (fromEnvironment !== undefined) {
-    await checkHealth(fromEnvironment.baseUrl, doFetch, timeoutMs);
+    await checkHealth(fromEnvironment.baseUrl, doFetch, timeoutMs, undefined);
     return {
       baseUrl: fromEnvironment.baseUrl,
       token: new Secret(fromEnvironment.token),
@@ -358,21 +476,33 @@ export async function discoverRelay(opts: DiscoverOptions = {}): Promise<RelayCo
   }
 
   const run = requireAbsoluteRunDir(env, platform, opts.home ?? safeHome());
-  const file = await readRelayJson(dirFile(run, 'relay.json', platform), platform, opts.uid);
-  if (!pidAlive(file.pid)) {
-    fail(
-      'not_running',
-      `The relay that wrote relay.json is no longer running. ${START}; ${OR_ENV}`,
-    );
+  try {
+    const file = await readRelayJson(dirFile(run, 'relay.json', platform), platform);
+    if (!pidAlive(file.pid)) {
+      fail(
+        'not_running',
+        `The relay that wrote relay.json is no longer running. ${START}; ${OR_ENV}`,
+        { detail: 'stale_pid' },
+      );
+    }
+    await checkHealth(file.target.baseUrl, doFetch, timeoutMs, file.relayVersion);
+    return {
+      baseUrl: file.target.baseUrl,
+      token: new Secret(file.target.token),
+      source: 'file',
+      ...(file.mode !== undefined ? { mode: file.mode } : {}),
+      ...(file.relayVersion !== undefined ? { relayVersion: file.relayVersion } : {}),
+      pid: file.pid,
+      warnings: file.warnings,
+    };
+  } catch (e) {
+    // Say where relay.json was looked for (most "not running" reports are an environment mismatch).
+    if (e instanceof RelayUnavailableError && e.searchedDir === undefined) {
+      throw new RelayUnavailableError(e.reason, e.message, {
+        ...(e.detail !== undefined ? { detail: e.detail } : {}),
+        searchedDir: run,
+      });
+    }
+    throw e;
   }
-  await checkHealth(file.target.baseUrl, doFetch, timeoutMs);
-  return {
-    baseUrl: file.target.baseUrl,
-    token: new Secret(file.target.token),
-    source: 'file',
-    ...(file.mode !== undefined ? { mode: file.mode } : {}),
-    ...(file.relayVersion !== undefined ? { relayVersion: file.relayVersion } : {}),
-    pid: file.pid,
-    warnings: file.warnings,
-  };
 }
