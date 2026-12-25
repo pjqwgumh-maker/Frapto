@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveDirs } from '@frapto/relay-client';
 import { DEFAULT_LIMITS, type Limits } from '../limits.js';
-import type { CheckpointHook, ToolContext } from '../types.js';
+import type { ActionSummary, CheckpointHook, Tool, ToolContext, ToolOutput } from '../types.js';
 import { Workspace, type WorkspaceOptions } from '../workspace.js';
 
 export interface Box {
@@ -76,4 +76,41 @@ export async function makeCtx(
     limits: { ...DEFAULT_LIMITS, ...opts.limits },
     env: { passthrough: [] },
   };
+}
+
+/** A checkpoint hook that records what it was told (`log`), with optional behaviour per call. */
+export function recordingCheckpoint(
+  log: string[],
+  over: Partial<CheckpointHook> = {},
+): CheckpointHook {
+  return {
+    beforeWrite: (p) => {
+      log.push(`before:${p}`);
+      return Promise.resolve();
+    },
+    afterWrite: (p) => {
+      log.push(`after:${p}`);
+      return Promise.resolve();
+    },
+    noteDirCreated: (p) => {
+      log.push(`dir:${p}`);
+    },
+    noteShell: () => undefined,
+    ...over,
+  };
+}
+
+/** What the loop does for a call that is approved: describe, then run with the fingerprint of the preview. */
+export async function describeAndRun<A>(
+  tool: Tool<A>,
+  rawArgs: unknown,
+  ctx: ToolContext,
+): Promise<{ summary: ActionSummary; result: ToolOutput }> {
+  const args = tool.parse(rawArgs);
+  const summary = await tool.describe(args, ctx);
+  const result = await tool.run(args, {
+    ...ctx,
+    ...(summary.fingerprint !== undefined ? { fingerprint: summary.fingerprint } : {}),
+  });
+  return { summary, result };
 }

@@ -20,6 +20,9 @@ export { listDirTool } from './tools/listDir.js';
 export { globTool, compileGlob, globMatch, GlobError } from './tools/glob.js';
 export type { GlobMatcher } from './tools/glob.js';
 export { grepTool, createGrepTool } from './tools/grep.js';
+export { writeFileTool } from './tools/writeFile.js';
+export { editFileTool } from './tools/editFile.js';
+export { makeDiff } from './tools/diff.js';
 export {
   FsError,
   NotRegularFileError,

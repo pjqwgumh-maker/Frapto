@@ -62,6 +62,23 @@ export function escapeText(s: string): string {
   return s.replace(UNSAFE_IN_TEXT, escapeChar);
 }
 
+/**
+ * How many hidden, invisible, bidirectional or control characters `s` holds (what `escapeText` would escape),
+ * not counting the CR of a CRLF line end: a write tool says so in its preview, also for text its preview cuts off.
+ */
+export function countUnsafeChars(s: string): number {
+  if (s === '') return 0;
+  const t = s.includes('\r\n') ? s.replaceAll('\r\n', '\n') : s;
+  return (t.match(UNSAFE_IN_TEXT) ?? []).length;
+}
+
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+/** False when `s` holds a lone surrogate (it cannot be written as UTF-8: it would silently become U+FFFD). */
+export function isWellFormedText(s: string): boolean {
+  return !LONE_SURROGATE.test(s);
+}
+
 /** `s` cut to at most `max` UTF-16 units without leaving half of a surrogate pair. */
 export function cutText(s: string, max: number): string {
   if (s.length <= max) return s;

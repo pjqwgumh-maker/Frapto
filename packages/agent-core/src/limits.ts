@@ -14,6 +14,12 @@ export const CHARS_PER_TOKEN = 4;
 
 /** Largest file `read_file` will open. */
 export const MAX_READ_BYTES = 1024 * 1024;
+/**
+ * Largest text `write_file` writes, largest file `edit_file` changes (before and after the edit) and largest
+ * existing file `write_file` replaces: a person has to be able to judge the change, and a file this size is
+ * held in memory twice.
+ */
+export const MAX_WRITE_BYTES = 2 * 1024 * 1024;
 /** Lines `read_file` returns when no window is given. */
 export const READ_DEFAULT_LINES = 2_000;
 /** Characters kept from one line before it is cut. */
