@@ -1485,9 +1485,13 @@ describe('tool output is untrusted data', () => {
       'env',
       'limits',
       'signal',
+      'toolCallId',
+      'turn',
       'workspace',
     ]);
     expect(received!.cwd).toBe('/work');
+    expect(received!.turn).toBe(1);
+    expect(received!.toolCallId).toBe('c1');
   });
 });
 

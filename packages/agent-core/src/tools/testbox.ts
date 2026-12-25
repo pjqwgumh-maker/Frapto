@@ -75,6 +75,8 @@ export async function makeCtx(
     checkpoint: noopCheckpoint,
     limits: { ...DEFAULT_LIMITS, ...opts.limits },
     env: { passthrough: [] },
+    turn: 1,
+    toolCallId: 'call_test',
   };
 }
 

@@ -750,7 +750,7 @@ async function executeCall(t: TurnCtx, prepared: PreparedCall): Promise<'ok' | '
     }
 
     // describe + the workspace's verdicts on the paths: the input of the decision and of the approval screen
-    const baseCtx = { ...deps.context, signal: t.signal };
+    const baseCtx = { ...deps.context, signal: t.signal, turn: t.turn, toolCallId: call.id };
     let summary: ActionSummary;
     let verdicts: PathVerdict[];
     try {
@@ -844,9 +844,25 @@ async function executeCall(t: TurnCtx, prepared: PreparedCall): Promise<'ok' | '
       record(recorded);
     }
 
-    // run
+    // run. The checkpoint the tool sees is bound to THIS call's turn (a write of an abandoned tool that lands after
+    // the next turn began is still journaled under the turn it belongs to).
+    let checkpoint = baseCtx.checkpoint;
+    try {
+      const bound = deps.checkpoint?.hookFor?.(t.turn, call.id);
+      if (bound !== undefined) checkpoint = bound;
+    } catch {
+      completeCall(
+        t,
+        call,
+        tool.name,
+        `${tool.name} was not run: the checkpoint for this call could not be prepared, so its changes could not be undone.`,
+        true,
+      );
+      return 'ok';
+    }
     const runCtx = {
       ...baseCtx,
+      checkpoint,
       ...(summary.fingerprint !== undefined ? { fingerprint: summary.fingerprint } : {}),
     };
     if (t.signal.aborted) throw new Aborted();

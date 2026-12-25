@@ -106,3 +106,14 @@ export type {
   ProjectInstructionsOffer,
 } from './instructions.js';
 export { buildSystemPrompt } from './prompt.js';
+export { Journal, JournalError, NOOP_CHECKPOINT, DEFAULT_JOURNAL_LIMITS } from './checkpoint.js';
+export type {
+  Checkpointer,
+  ConflictReason,
+  JournalErrorCode,
+  JournalLimits,
+  JournalOptions,
+  UndoConflict,
+  UndoOptions,
+  UndoReport,
+} from './checkpoint.js';

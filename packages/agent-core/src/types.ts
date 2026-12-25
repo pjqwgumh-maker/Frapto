@@ -55,9 +55,10 @@
 // Time: `limits.turnWallClockMs` counts everything, including the time a person takes to answer an approval.
 //
 // A tool that was abandoned after an abort (it did not stop within the grace period) may still be running when
-// the next turn starts and may call the checkpoint (`beforeWrite`) after `beginTurn` of the NEXT turn: Task 13
-// must journal such a write under the turn that was current when the tool call started (`ToolContext` of that
-// call), not under "the latest turn".
+// the next turn starts and may call the checkpoint (`beforeWrite`) after `beginTurn` of the NEXT turn: such a
+// write is journaled under the turn that was current when the tool call started, because the loop gives every
+// call `ToolContext.turn` / `toolCallId` and, when `AgentDeps.checkpoint.hookFor` exists, a checkpoint hook bound
+// to that turn.
 // ---------------------------------------------------------------------------------------------------------
 
 import type {
@@ -140,6 +141,13 @@ export interface WorkspaceLike {
  */
 export interface TurnCheckpoint {
   beginTurn(turn: number): void | Promise<void>;
+  /**
+   * The hook a tool call of turn `turn` must use (`ToolContext.checkpoint` of that call). A write is journaled under
+   * THIS turn even when it happens late, after the next `beginTurn` (a tool that was abandoned after an abort).
+   * When absent, the loop hands the tools `AgentDeps.context.checkpoint` unchanged. A throw makes the call fail
+   * without running the tool.
+   */
+  hookFor?(turn: number, toolCallId: string): CheckpointHook;
 }
 
 /** Task 13 implements this (the journal behind `/undo`). */
@@ -223,6 +231,10 @@ export interface ToolContext {
   env: ChildEnvPolicy;
   /** `ActionSummary.fingerprint` of the call being run. */
   fingerprint?: string;
+  /** The turn this call belongs to (the number `AgentState.turn` had when it started). */
+  turn: number;
+  /** The id of the tool call (unique for the session, see the event contract). */
+  toolCallId: string;
 }
 
 /** `Tool.parse` throws this for arguments it refuses. The message must be short and safe to show the model. */
@@ -397,7 +409,7 @@ export interface AgentDeps {
   /** Applied to everything that enters the history or an event. Must be the session's redactor. */
   redact: Redactor;
   systemPrompt: string;
-  context: Omit<ToolContext, 'signal' | 'fingerprint'>;
+  context: Omit<ToolContext, 'signal' | 'fingerprint' | 'turn' | 'toolCallId'>;
   sink?: SessionSink;
   /** The current approval mode, for the session's approval records. */
   approvalMode?: () => string;
