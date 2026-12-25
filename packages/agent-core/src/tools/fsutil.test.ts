@@ -5,6 +5,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  lstatSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -21,6 +22,7 @@ import {
   NotRegularFileError,
   PathChangedError,
   atomicWrite,
+  describeFsError,
   isProbablyBinary,
   openRegularRead,
   sha256,
@@ -107,6 +109,47 @@ describe('atomicWrite', () => {
     expect(readdirSync(dir)).toEqual(['keep.txt']);
   });
 
+  it('removes the temp file when the failure happens AFTER it was created', async () => {
+    const p = join(dir, 'late.txt');
+    writeFileSync(p, 'original');
+    // passes the type check, then fails inside writeFile once the temp file exists
+    const hostile = new Proxy(new Uint8Array(8), {});
+    await expect(atomicWrite(p, hostile)).rejects.toThrow();
+    expect(readFileSync(p, 'utf8')).toBe('original');
+    expect(readdirSync(dir)).toEqual(['late.txt']);
+  });
+
+  it.skipIf(isWin)(
+    `new files follow the umask (0666 & ~umask); an existing file keeps its mode${POSIX_ONLY}`,
+    async () => {
+      await atomicWrite(join(dir, 'a'), 'x', undefined, { umask: 0o077 });
+      expect(mode(join(dir, 'a'))).toBe(0o600);
+      await atomicWrite(join(dir, 'b'), 'x', undefined, { umask: 0o022 });
+      expect(mode(join(dir, 'b'))).toBe(0o644);
+      await atomicWrite(join(dir, 'c'), 'x', undefined, { umask: 0o002 });
+      expect(mode(join(dir, 'c'))).toBe(0o664);
+      writeFileSync(join(dir, 'd'), 'old');
+      chmodSync(join(dir, 'd'), 0o640);
+      await atomicWrite(join(dir, 'd'), 'new', undefined, { umask: 0o077 });
+      expect(mode(join(dir, 'd'))).toBe(0o640);
+      // an explicit mode is not filtered by the umask (callers ask for exactly 0600 for secrets)
+      await atomicWrite(join(dir, 'e'), 'x', 0o640, { umask: 0o077 });
+      expect(mode(join(dir, 'e'))).toBe(0o640);
+    },
+  );
+
+  it.skipIf(isWin)(
+    `writing to the real path of a symlink's target updates the target and leaves the link${POSIX_ONLY}`,
+    async () => {
+      writeFileSync(join(dir, 'target.txt'), 'old');
+      symlinkSync(join(dir, 'target.txt'), join(dir, 'link.txt'));
+      await atomicWrite(realpathSync(join(dir, 'link.txt')), 'new');
+      expect(readFileSync(join(dir, 'target.txt'), 'utf8')).toBe('new');
+      expect(lstatSync(join(dir, 'link.txt')).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(dir, 'link.txt'), 'utf8')).toBe('new');
+    },
+  );
+
   it('fails without a temp file when the parent directory does not exist', async () => {
     await expect(atomicWrite(join(dir, 'nope', 'x'), 'x')).rejects.toThrow();
     expect(readdirSync(dir)).toEqual([]);
@@ -153,6 +196,94 @@ describe('atomicWrite', () => {
     expect(readFileSync(a, 'utf8')).toBe('changed');
     expect(readFileSync(b, 'utf8')).toBe('shared');
   });
+});
+
+describe('errors carry a code and a fixed sentence, never the absolute path', () => {
+  it('ENOENT from the opener and from atomicWrite', async () => {
+    const secretDir = join(dir, 'private-dir-name');
+    for (const run of [
+      () => openRegularRead(join(secretDir, 'f')),
+      () => atomicWrite(join(secretDir, 'f'), 'x'),
+    ]) {
+      const e = await run().then(
+        () => undefined,
+        (err: unknown) => err as Error & { code?: string },
+      );
+      expect(e).toBeDefined();
+      expect(e?.code).toBe('ENOENT');
+      expect(e?.message).not.toContain('private-dir-name');
+      expect(e?.message).not.toContain(dir);
+      expect(e?.message).toBe(describeFsError(e));
+    }
+  });
+
+  it('describeFsError turns codes into fixed sentences and unknown input into a generic one', () => {
+    expect(describeFsError({ code: 'ENOENT' })).toMatch(/does not exist/);
+    expect(describeFsError({ code: 'EACCES' })).toMatch(/permission denied/);
+    expect(describeFsError({ code: 'EISDIR' })).toMatch(/directory/);
+    expect(describeFsError({ code: 'ELOOP' })).toMatch(/symbolic link/);
+    expect(describeFsError({ code: 'EWEIRD', message: "no such file '/x/y'" })).toBe(
+      'file system error (EWEIRD)',
+    );
+    expect(describeFsError(new Error("something '/abs/path'"))).toBe('file system error');
+    expect(describeFsError('str')).toBe('file system error');
+  });
+
+  it('our own errors (not regular file, path changed) carry no path either', async () => {
+    const e = await openRegularRead(dir).catch((x: unknown) => x as Error);
+    expect(e).toBeInstanceOf(NotRegularFileError);
+    expect((e as Error).message).not.toContain(dir);
+  });
+});
+
+// A directory that cannot be entered or written to. Root ignores permissions, so these run for any other user
+// (GitHub's runners, or `setpriv --reuid=65534 ...` locally) and print their skip reason as root.
+describe('permission errors (non-root only)', () => {
+  const asRoot = process.getuid?.() === 0 || isWin;
+  it.skipIf(asRoot)('EACCES on a directory is reported without the path', async () => {
+    mkdirSync(join(dir, 'locked'));
+    writeFileSync(join(dir, 'locked', 'f'), 'x');
+    chmodSync(join(dir, 'locked'), 0o000);
+    try {
+      const e = (await openRegularRead(join(dir, 'locked', 'f')).then(
+        () => new Error('no error'),
+        (x: unknown) => x,
+      )) as Error & { code?: string };
+      expect(e.code).toBe('EACCES');
+      expect(e.message).not.toContain(dir);
+      const w = (await atomicWrite(join(dir, 'locked', 'g'), 'x').then(
+        () => new Error('no error'),
+        (x: unknown) => x,
+      )) as Error & { code?: string };
+      expect(w.code).toBe('EACCES');
+      expect(w.message).not.toContain(dir);
+    } finally {
+      chmodSync(join(dir, 'locked'), 0o700);
+    }
+  });
+  it.skipIf(asRoot)(
+    'a file in a non-writable directory cannot be replaced, and no temp file is left',
+    async () => {
+      mkdirSync(join(dir, 'ro'));
+      writeFileSync(join(dir, 'ro', 'f'), 'old');
+      chmodSync(join(dir, 'ro'), 0o500);
+      try {
+        await expect(atomicWrite(join(dir, 'ro', 'f'), 'new')).rejects.toMatchObject({
+          code: 'EACCES',
+        });
+        expect(readFileSync(join(dir, 'ro', 'f'), 'utf8')).toBe('old');
+        expect(readdirSync(join(dir, 'ro'))).toEqual(['f']);
+      } finally {
+        chmodSync(join(dir, 'ro'), 0o700);
+      }
+    },
+  );
+  it.runIf(asRoot)(
+    'is skipped for root: permission bits do not bind uid 0 (the suite also runs as a normal user in CI)',
+    () => {
+      expect(asRoot).toBe(true);
+    },
+  );
 });
 
 describe('sha256 and isProbablyBinary', () => {

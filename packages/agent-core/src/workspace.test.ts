@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, sep } from 'node:path';
+import { delimiter, join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveDirs } from '@frapto/relay-client';
 import { Workspace, windowsPathProblem } from './workspace.js';
@@ -347,6 +347,22 @@ describe('Workspace.resolve: symlinks', () => {
     expect(v.real).toBe(join(box.proj, 'd', 'f.txt'));
   });
 
+  it.skipIf(isWin)(
+    `a -> missing/../a loops in the walk (the kernel says ENOENT, not ELOOP) and the hop guard ends it${WIN_SKIP}`,
+    async () => {
+      symlinkSync('missing/../a', join(box.proj, 'a'));
+      symlinkSync('missing/../c', join(box.proj, 'b'));
+      const ws = await open();
+      const t0 = Date.now();
+      const v = denied(await ws.resolve('a', 'write'), 'invalid');
+      expect(v.message).toMatch(/symbolic link/);
+      expect(Date.now() - t0).toBeLessThan(2000);
+      denied(await ws.resolve('a/child', 'write'), 'invalid');
+      // a link that merely contains a missing/.. detour but ends somewhere is fine
+      expect(ok(await ws.resolve('b', 'write')).real).toBe(join(box.proj, 'c'));
+    },
+  );
+
   it.skipIf(isWin)(`a chain of more than 40 symlinks is refused${WIN_SKIP}`, async () => {
     symlinkSync(join(box.proj, 'target.txt'), join(box.proj, 'l0'));
     for (let i = 1; i <= 45; i++) symlinkSync(`l${i - 1}`, join(box.proj, `l${i}`));
@@ -356,15 +372,16 @@ describe('Workspace.resolve: symlinks', () => {
   });
 
   it.skipIf(isWin)(
-    `.. after a symlinked directory is resolved on the path as written, and the verdict is about the result${WIN_SKIP}`,
+    `.. after a symlinked directory is collapsed on the path as written: lnk/../x is <root>/x${WIN_SKIP}`,
     async () => {
       mkdirSync(join(box.outside, 'deep'));
       symlinkSync(join(box.outside, 'deep'), join(box.proj, 'lnk'));
       const ws = await open();
+      // deliberate (see the header of workspace.ts): the kernel would say outside/x, we say proj/x; the verdict and
+      // the IO use the same `real`, so the difference cannot be turned into check-A-use-B
       const v = ok(await ws.resolve('lnk/../x', 'write'));
-      // whichever way .. is read, the verdict is about the `real` the tool will be handed
-      expect(v.real === join(box.proj, 'x') || v.real === join(box.outside, 'x')).toBe(true);
-      expect(v.inside).toBe(v.real.startsWith(box.proj + sep));
+      expect(v.real).toBe(join(box.proj, 'x'));
+      expect(v.inside).toBe(true);
     },
   );
 
@@ -433,7 +450,7 @@ describe('Workspace.resolve: special names', () => {
     expect(ok(await ws.resolve('.gitignore', 'write')).flags).toEqual([]);
     expect(ok(await ws.resolve('.github/ci.yml', 'write')).flags).toEqual([]);
     expect(ok(await ws.resolve('git/config', 'write')).flags).toEqual([]);
-    expect(ok(await ws.resolve('a.git/config', 'write')).flags).toEqual([]);
+    expect(ok(await ws.resolve('a.git/config', 'write')).flags).toEqual(['exec_config']); // bare repository
   });
 
   it('.git is recognised whatever its case, and below an outside path too', async () => {
@@ -466,11 +483,12 @@ describe('Workspace.resolve: special names', () => {
       '.env.template',
       'environment',
       'my.env',
-      '.envrc',
       'env',
     ]) {
       expect(ok(await ws.resolve(p, 'read')).flags, p).toEqual([]);
     }
+    // .envrc is not dotenv (it is exec_config, see workspace.flags.test.ts)
+    expect(ok(await ws.resolve('.envrc', 'read')).flags).toEqual(['exec_config']);
     // an .env that is only a directory name does not make its children dotenv files
     expect(ok(await ws.resolve('.env/readme.md', 'read')).flags).toEqual([]);
   });
@@ -506,6 +524,17 @@ describe('Workspace.resolve: protected paths', () => {
     '.netrc': join(b.home, '.netrc'),
     '.git-credentials': join(b.home, '.git-credentials'),
     '.npmrc': join(b.home, '.npmrc'),
+    '.pypirc': join(b.home, '.pypirc'),
+    '.azure/accessTokens.json': join(b.home, '.azure', 'accessTokens.json'),
+    '.pgpass': join(b.home, '.pgpass'),
+    '.kube/config': join(b.home, '.kube', 'config'),
+    '.config/gh/hosts.yml': join(b.home, '.config', 'gh', 'hosts.yml'),
+    '.terraform.d/credentials.tfrc.json': join(b.home, '.terraform.d', 'credentials.tfrc.json'),
+    '.cargo/credentials.toml': join(b.home, '.cargo', 'credentials.toml'),
+    '.vault-token': join(b.home, '.vault-token'),
+    '.config/rclone/rclone.conf': join(b.home, '.config', 'rclone', 'rclone.conf'),
+    '.password-store/x.gpg': join(b.home, '.password-store', 'x.gpg'),
+    '.gem/credentials': join(b.home, '.gem', 'credentials'),
   });
 
   it('relay.json, relay.lock, secrets.toml, cli.toml, ~/.ssh/id_rsa, ~/.aws/credentials, and the rest of the plan list are protected for read and for write (existing or not)', async () => {
@@ -527,6 +556,43 @@ describe('Workspace.resolve: protected paths', () => {
     const ws = await open();
     denied(await ws.resolve(join(box.home, '.netrc', 'child'), 'read'), 'protected');
     denied(await ws.resolve(join(box.home, '.netrc', 'a', 'b'), 'write'), 'protected');
+  });
+
+  it('locations moved by environment variables are protected too (XDG_CONFIG_HOME, GNUPGHOME, DOCKER_CONFIG, KUBECONFIG, AWS_*, CLOUDSDK_CONFIG)', async () => {
+    const e = (n: string) => join(box.base, 'env', n);
+    const ws = await open({
+      env: {
+        XDG_CONFIG_HOME: e('xdg'),
+        GNUPGHOME: e('gnupg'),
+        DOCKER_CONFIG: e('docker'),
+        KUBECONFIG: `${e('kube1')}${delimiter}${e('kube2')}`,
+        AWS_SHARED_CREDENTIALS_FILE: e('awscreds'),
+        AWS_CONFIG_FILE: e('awsconf'),
+        CLOUDSDK_CONFIG: e('gcloud'),
+        NPM_CONFIG_USERCONFIG: e('npmrc'),
+      },
+    });
+    for (const p of [
+      e('xdg/gh/hosts.yml'),
+      e('xdg/gcloud/credentials.db'),
+      e('gnupg/pubring.kbx'),
+      e('docker/config.json'),
+      e('kube1'),
+      e('kube2'),
+      e('awscreds'),
+      e('awsconf'),
+      e('gcloud/x'),
+      e('npmrc'),
+    ]) {
+      denied(await ws.resolve(p, 'read'), 'protected');
+    }
+    expect(ok(await ws.resolve(e('xdg/other/x'), 'read')).inside).toBe(false);
+    expect(ok(await ws.resolve(e('docker/other'), 'read')).inside).toBe(false);
+  });
+
+  it('relative or empty values in those variables are ignored (they would protect cwd-relative paths)', async () => {
+    const ws = await open({ env: { GNUPGHOME: 'rel/gnupg', KUBECONFIG: '', XDG_CONFIG_HOME: '' } });
+    expect(ok(await ws.resolve('rel/gnupg/x', 'read')).inside).toBe(true);
   });
 
   it('other files in the same neighbourhood are not protected', async () => {
@@ -618,6 +684,16 @@ describe('Workspace.resolve: protected paths', () => {
     denied(await ws.resolve('proc/self/environ', 'read'), 'protected');
   });
 
+  it.skipIf(isWin)(
+    'refuses a workspace root at /dev, /proc or /sys or below them (except below /dev/shm)',
+    async () => {
+      for (const r of ['/dev', '/proc', '/proc/self', '/sys', '/dev/pts']) {
+        if (!existsSync(r)) continue;
+        await expect(open({}, r), r).rejects.toThrow(/system directory/);
+      }
+    },
+  );
+
   it('a workspace the user placed below /dev (e.g. /dev/shm) is not locked out by the /dev rule', async (ctx) => {
     if (process.platform !== 'linux' || !existsSync('/dev/shm'))
       ctx.skip('no /dev/shm on this system');
@@ -632,12 +708,11 @@ describe('Workspace.resolve: protected paths', () => {
     }
   });
 
-  it('isProtected answers for real paths, for tools that walk a tree', async () => {
+  it('isProtectedPath answers for real paths, for tools that walk a tree', async () => {
     const ws = await open();
-    await ws.resolve('x', 'read'); // refreshes the snapshot
-    expect(ws.isProtected(join(box.home, '.ssh', 'id_rsa'))).toBe(true);
-    expect(ws.isProtected(join(box.fh, 'run'))).toBe(true);
-    expect(ws.isProtected(join(box.proj, 'a.txt'))).toBe(false);
+    expect(ws.isProtectedPath(join(box.home, '.ssh', 'id_rsa'))).toBe(true);
+    expect(ws.isProtectedPath(join(box.fh, 'run'))).toBe(true);
+    expect(ws.isProtectedPath(join(box.proj, 'a.txt'))).toBe(false);
   });
 
   it('error messages name a category, never the protected or outside absolute path, and never the input text for invalid input', async () => {

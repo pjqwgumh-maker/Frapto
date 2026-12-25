@@ -163,6 +163,9 @@ const allowGate = (): PermissionGate & { seen: boolean[]; remembered: PlannedCal
 
 const workspace: WorkspaceLike = {
   root: '/work',
+  prepare: async () => undefined,
+  isProtectedPath: () => false,
+  isProtectedFile: () => false,
   resolve: async (input) => ({
     ok: true,
     input,
@@ -631,6 +634,9 @@ describe('runTurn: the basic loop', () => {
     const accesses: string[] = [];
     const ws: WorkspaceLike = {
       root: '/work',
+      prepare: async () => undefined,
+      isProtectedPath: () => false,
+      isProtectedFile: () => false,
       resolve: async (input, access) => {
         accesses.push(`${access}:${input}`);
         return input.startsWith('..')
@@ -1217,7 +1223,14 @@ describe('runTurn: abort', () => {
         gate,
         approver,
       });
-      if (where === 'resolve') h.deps.context.workspace = { root: '/w', resolve: never };
+      if (where === 'resolve')
+        h.deps.context.workspace = {
+          root: '/w',
+          resolve: never,
+          prepare: async () => undefined,
+          isProtectedPath: () => false,
+          isProtectedFile: () => false,
+        };
       const p = h.run('go', ac.signal);
       await enteredP;
       ac.abort();

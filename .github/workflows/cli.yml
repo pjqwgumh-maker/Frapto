@@ -36,6 +36,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm -r typecheck
+      # Hosted runners are not root, so the permission tests (EACCES without a path in the message) run here; as
+      # root they skip. Locally: `setpriv --reuid=65534 --regid=65534 --clear-groups` with HOME and TMPDIR set to a
+      # world-writable temp dir runs agent-core's suite as `nobody`.
       - run: pnpm -r test
       - run: pnpm check:pins
       - run: pnpm test:scripts

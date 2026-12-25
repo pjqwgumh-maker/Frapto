@@ -63,6 +63,9 @@ function setup(r: FakeRelay, o: { limits?: Partial<Limits>; firstByteTimeoutMs?:
     context: {
       workspace: {
         root: '/w',
+        prepare: async () => undefined,
+        isProtectedPath: () => false,
+        isProtectedFile: () => false,
         resolve: async (input) => ({
           ok: true,
           input,

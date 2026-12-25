@@ -41,6 +41,51 @@ export class PathChangedError extends Error {
   }
 }
 
+const FS_MESSAGES: Record<string, string> = {
+  ENOENT: 'the file or directory does not exist',
+  EACCES: 'permission denied',
+  EPERM: 'operation not permitted',
+  EISDIR: 'it is a directory',
+  ENOTDIR: 'a parent of the path is not a directory',
+  ELOOP: 'too many levels of symbolic links',
+  ENAMETOOLONG: 'a path component is too long',
+  ENOSPC: 'no space left on the device',
+  EROFS: 'the file system is read-only',
+  EBUSY: 'the file is busy (mounted or in use)',
+  EMFILE: 'too many open files',
+  ENFILE: 'too many open files',
+  EXDEV: 'the path crosses file systems',
+  EIO: 'input/output error',
+};
+
+/**
+ * A fixed sentence for a file system error, from its code alone. Node's own messages contain the absolute path
+ * ("ENOENT: no such file or directory, open '/real/path'"), which can reveal where a symlink points; tool results go
+ * to the model, so tools say this instead. Anything without a string `code` becomes a generic sentence.
+ */
+export function describeFsError(e: unknown): string {
+  const code = (e as { code?: unknown } | null | undefined)?.code;
+  if (typeof code !== 'string') return 'file system error';
+  return FS_MESSAGES[code] ?? `file system error (${code})`;
+}
+
+/** An fs failure reduced to its code and a fixed sentence (no path). */
+export class FsError extends Error {
+  readonly code: string;
+  constructor(code: string) {
+    super(describeFsError({ code }));
+    this.name = 'FsError';
+    this.code = code;
+  }
+}
+
+/** Our own errors and programming errors pass; a system error (code `E...`) loses its path. */
+function pathless(e: unknown): unknown {
+  const code = (e as { code?: unknown } | null | undefined)?.code;
+  if (typeof code === 'string' && /^E[A-Z0-9]+$/.test(code)) return new FsError(code);
+  return e;
+}
+
 function kindOf(st: Stats): string {
   if (st.isDirectory()) return 'directory';
   if (st.isFIFO()) return 'fifo';
@@ -85,6 +130,17 @@ export function sha256(data: Uint8Array | string): string {
 export async function openRegularRead(
   realPath: string,
 ): Promise<{ handle: FileHandle; stat: Stats }> {
+  try {
+    return await openRegularReadUnsafe(realPath);
+  } catch (e) {
+    throw pathless(e);
+  }
+}
+
+async function openRegularReadUnsafe(
+  realPath: string,
+): Promise<{ handle: FileHandle; stat: Stats }> {
+  if (!isAbsolute(realPath)) throw new Error('openRegularRead needs an absolute path');
   const pre = await lstat(realPath);
   if (pre.isSymbolicLink()) throw new PathChangedError('the path is a symbolic link now');
   if (!pre.isFile()) throw new NotRegularFileError(kindOf(pre));
@@ -97,8 +153,18 @@ export async function openRegularRead(
     if (stat.ino !== pre.ino || stat.dev !== pre.dev)
       throw new PathChangedError('the file was replaced');
     const where = await pathOfFd(handle.fd);
-    if (where !== undefined && where !== realPath)
-      throw new PathChangedError('the file is not where its path says');
+    if (where !== undefined) {
+      if (where !== realPath) throw new PathChangedError('the file is not where its path says');
+    } else {
+      // No /proc: narrow the window as far as plain system calls allow. A directory swapped for a symlink BEFORE
+      // the lstat above passes the dev/ino comparison (both follow it), but not these two: the canonical path of
+      // what was opened must still be the path asked for, and the name must still lead to the same inode.
+      if (!sameDirectory(await realpath(realPath), realPath))
+        throw new PathChangedError('the file is not where its path says');
+      const again = await lstat(realPath);
+      if (again.ino !== stat.ino || again.dev !== stat.dev)
+        throw new PathChangedError('the file was replaced');
+    }
     return { handle, stat };
   } catch (e) {
     await handle.close().catch(() => undefined);
@@ -109,16 +175,34 @@ export async function openRegularRead(
 /**
  * Write `data` to `realPath` so that a reader sees the old file or the new one, never half: a 0600 temp file in
  * the same directory, fsync, rename. The mode of the result is `mode` when given, else the mode of the file it
- * replaces, else 0644 (only the permission bits: setuid / setgid / sticky are never set). A hard link is not
+ * replaces, else `0666 & ~umask` like any other new file (only the permission bits: setuid / setgid / sticky are
+ * never set, and an explicit `mode` is used as given, the umask does not filter it). A hard link is not
  * written through: the name gets a new file and the other names keep the old content.
  *
  * `realPath` must be a real path (what `Workspace.resolve` returned). The target must be absent or a regular
  * file; a symlink there is refused. Throws; on any failure the temp file is removed and the target is untouched.
+ * A read-only (0444) target IS replaced (rename needs the directory's permission, not the file's): callers that want
+ * the read-only bit to count must check it. Ownership, ACLs and xattrs of the old file are not carried over. Errors
+ * from the system carry a code and a fixed sentence, never the path (`FsError`).
  */
 export async function atomicWrite(
   realPath: string,
   data: Uint8Array | string,
   mode?: number,
+  opts: { umask?: number } = {},
+): Promise<void> {
+  try {
+    await atomicWriteUnsafe(realPath, data, mode, opts);
+  } catch (e) {
+    throw pathless(e);
+  }
+}
+
+async function atomicWriteUnsafe(
+  realPath: string,
+  data: Uint8Array | string,
+  mode: number | undefined,
+  opts: { umask?: number },
 ): Promise<void> {
   if (!isAbsolute(realPath)) throw new Error('atomicWrite needs an absolute path');
   if (realPath.includes('\0')) throw new Error('path contains a NUL byte');
@@ -135,7 +219,8 @@ export async function atomicWrite(
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
-  const finalMode = (mode ?? existingMode ?? 0o644) & 0o777;
+  const umask = opts.umask ?? (process.platform === 'win32' ? 0o022 : process.umask());
+  const finalMode = (mode ?? existingMode ?? 0o666 & ~umask) & 0o777;
 
   const dir = dirname(realPath);
   // The name is short and random whatever the target's name is (255-byte limit), and starts with a dot.

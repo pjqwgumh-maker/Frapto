@@ -39,16 +39,35 @@
 //   is where its path says. Node has no openat2/RESOLVE_NO_SYMLINKS, so on other platforms an intermediate
 //   directory swapped within the last microseconds before the open is not detected. This is a guard rail
 //   against a confused model, not a sandbox against a hostile local process (that is Phase 3b).
-//   Hard links: a hard link to a protected FILE is detected by inode (bounded scan of the protected trees, cached
-//   for 30 s); a hard link to a file that was never listed cannot be told from a normal file.
+//   Hard links: a hard link to a protected FILE is detected by inode. The table of protected inodes is built by a
+//   bounded scan per protected tree (home credential directories, Frapto config and run, `paths.protected`: 5,000
+//   entries each; the Frapto data tree, which only holds transcripts and checkpoints: 3,000 entries, two levels,
+//   top level first), shared by all concurrent callers (one scan at a time), cached for 30 s and rebuilt when a
+//   multiply-linked file is not in it and the table is older than 2 s. If a scan of a credential tree is cut
+//   short, a multiply-linked file that cannot be ruled out is refused (`unverifiable_hardlink`): protection
+//   never silently turns off. Not covered: a link made to a file in the data tree below the scanned part, and a
+//   link to any file that is not in a protected tree (indistinguishable from a normal file; the shell can read it
+//   anyway).
+//   Flags `exec_config` / `shell_startup` mark paths where a write is a code-execution write; this module only
+//   reports them, the permission engine decides (always confirm). Unflagged by design: package.json, Makefile,
+//   setup.py, conftest.py, build.rs (what an approved `npm test` runs).
 //   Windows: the rules are written (reserved names, trailing dots, device / UNC / stream paths) but UNVERIFIED.
 
 import { realpath as realpathCb } from 'node:fs';
 import { lstat, readdir, readlink, stat } from 'node:fs/promises';
 import { promisify } from 'node:util';
-import { dirname, basename, isAbsolute, join, parse, resolve as resolvePath, sep } from 'node:path';
+import {
+  basename,
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  parse,
+  resolve as resolvePath,
+  sep,
+} from 'node:path';
 import type { Dirs } from '@frapto/relay-client';
-import type { PathFlag, PathVerdict, WorkspaceLike } from './types.js';
+import type { FileIdentity, PathFlag, PathVerdict, WorkspaceLike } from './types.js';
 
 /** `fs.realpath.native` (the OS's realpath: canonical case, short names) as a promise. */
 const realpathNative = promisify(realpathCb.native);
@@ -56,17 +75,23 @@ const realpathNative = promisify(realpathCb.native);
 const MAX_INPUT_CHARS = 4096;
 const MAX_SYMLINK_HOPS = 40;
 const DOTENV_EXEMPT = new Set(['.env.example', '.env.sample', '.env.template']);
-const IDENTITY_MAX_ENTRIES = 4000;
-const IDENTITY_MAX_DEPTH = 5;
 const IDENTITY_TTL_MS = 30_000;
+const IDENTITY_MISS_RESCAN_MS = 2000;
+const DEFAULT_ENTRY_BUDGET = 5000;
+const DEFAULT_DATA_BUDGET = 3000;
+const ENTRY_MAX_DEPTH = 8;
+const DATA_MAX_DEPTH = 2;
 const SNAPSHOT_TTL_MS = 1000;
 
 // ------------------------------------------------------------------------------------------------ text rules
 
 /** Case and Unicode-normalisation folding (a path on macOS may be stored NFD, on Windows in any case). */
 function fold(s: string): string {
-  return s.normalize('NFD').toLowerCase().normalize('NFD');
+  return s.replace(IGNORED_BY_FILE_SYSTEMS, '').normalize('NFD').toLowerCase().normalize('NFD');
 }
+
+/** Code points HFS+ ignores in names (`.g\u200cit` is `.git` there), plus the BOM. */
+const IGNORED_BY_FILE_SYSTEMS = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
 
 /** Why `input` cannot be a path at all, or null. The messages never contain the input. */
 function inputProblem(input: unknown): string | null {
@@ -157,6 +182,77 @@ function isDotenvName(name: string, win: boolean): boolean {
 function isGitElement(name: string, win: boolean): boolean {
   const n = fold(name);
   return n === '.git' || (win && /^git~\d+$/.test(n));
+}
+
+const EXEC_ANY_ELEMENT = new Set(['.husky', '.frapto', '.envrc']);
+const EXEC_BASENAMES = new Set([
+  '.yarnrc.yml',
+  '.yarnrc',
+  '.npmrc',
+  '.pnpmfile.cjs',
+  '.pre-commit-config.yaml',
+  '.mise.toml',
+]);
+const VSCODE_EXEC = new Set(['tasks.json', 'launch.json', 'settings.json']);
+
+/** `rel`: folded elements of a path below the workspace root. See `PathFlag.exec_config`. */
+function isExecConfig(rel: readonly string[]): boolean {
+  for (let i = 0; i < rel.length; i++) {
+    const e = rel[i] as string;
+    const next = rel[i + 1];
+    if (EXEC_ANY_ELEMENT.has(e)) return true;
+    if (e === '.vscode' && next !== undefined && VSCODE_EXEC.has(next)) return true;
+    if (e === '.cargo' && (next === 'config.toml' || next === 'config')) return true;
+    if (e === '.github' && next === 'workflows') return true;
+    // a bare repository (`x.git/hooks/pre-receive`): hooks run when git operates on it
+    if (e.length > 4 && e.endsWith('.git') && (next === 'hooks' || next === 'config')) return true;
+  }
+  const last = rel[rel.length - 1];
+  return last !== undefined && EXEC_BASENAMES.has(last);
+}
+
+const STARTUP_FILES = new Set([
+  '.bashrc',
+  '.bash_profile',
+  '.bash_login',
+  '.bash_logout',
+  '.bash_aliases',
+  '.profile',
+  '.zshrc',
+  '.zshenv',
+  '.zprofile',
+  '.zlogin',
+  '.zlogout',
+  '.gitconfig',
+  '.tmux.conf',
+  '.xinitrc',
+  '.xprofile',
+  '.xsessionrc',
+  '.pam_environment',
+]);
+const WIN_STARTUP = [
+  'appdata',
+  'roaming',
+  'microsoft',
+  'windows',
+  'start menu',
+  'programs',
+  'startup',
+];
+
+/** `rel`: folded elements of a path below the user's home. See `PathFlag.shell_startup`. */
+function isShellStartup(rel: readonly string[]): boolean {
+  const [a, b, c] = rel;
+  if (a === undefined) return false;
+  if (STARTUP_FILES.has(a)) return true;
+  if (a === '.config' && b !== undefined) {
+    if (b === 'fish' || b === 'autostart' || b === 'environment.d') return true;
+    if (b === 'systemd' && c === 'user') return true;
+    if (b === 'git' && (c === 'config' || c === 'hooks')) return true;
+  }
+  if (a === '.local' && b === 'bin') return true;
+  if (a === 'library' && b === 'launchagents') return true;
+  return WIN_STARTUP.every((el, i) => rel[i] === el);
 }
 
 // -------------------------------------------------------------------------------- physical path resolution
@@ -288,6 +384,10 @@ interface ProtectedEntry {
   path: string;
   /** Paths below this one are not covered by this entry (a workspace the user put under /dev/shm). */
   except?: Split;
+  /** Holds transcripts and checkpoints, not credentials: its hard-link scan is shallow and never fails closed. */
+  lowValue?: boolean;
+  /** Not worth scanning for hard links (/dev, /proc, /sys). */
+  noScan?: boolean;
 }
 
 interface ProtectedForms {
@@ -297,52 +397,88 @@ interface ProtectedForms {
   /** The spellings as strings, for the inode scan. */
   paths: string[];
   except?: Split;
+  lowValue: boolean;
+  noScan: boolean;
 }
 
-function protectedEntries(
-  dirs: Dirs,
-  home: string,
-  root: string,
-  extra: readonly string[],
-  platform: NodeJS.Platform,
-): ProtectedEntry[] {
+interface EntryInputs {
+  dirs: Dirs;
+  home: string;
+  root: string;
+  extra: readonly string[];
+  platform: NodeJS.Platform;
+  env: Readonly<Record<string, string | undefined>>;
+}
+
+function protectedEntries(i: EntryInputs): ProtectedEntry[] {
+  const { dirs, home, root, platform, env } = i;
   const out: ProtectedEntry[] = [];
-  const add = (label: string, p: string | undefined, except?: Split): void => {
+  const add = (label: string, p: string | undefined, more: Partial<ProtectedEntry> = {}): void => {
     if (p === undefined || p === '') return;
-    out.push(
-      except === undefined
-        ? { label, path: resolvePath(p) }
-        : { label, path: resolvePath(p), except },
-    );
+    out.push({ label, path: resolvePath(p), ...more });
+  };
+  /** An environment variable that names a location: only an absolute value counts (a relative one would mean "relative to wherever we run"). */
+  const envPath = (name: string): string | undefined => {
+    const v = env[name];
+    return v !== undefined && v !== '' && isAbsolute(v) ? v : undefined;
   };
   add('the Frapto configuration directory', dirs.config);
-  add('the Frapto data directory', dirs.data);
+  add('the Frapto data directory', dirs.data, { lowValue: true });
   add('the Frapto relay run directory', dirs.run);
   const h = (...parts: string[]): string => join(home, ...parts);
   add('SSH keys', h('.ssh'));
   add('AWS credentials', h('.aws'));
+  add('AWS credentials', envPath('AWS_SHARED_CREDENTIALS_FILE'));
+  add('AWS credentials', envPath('AWS_CONFIG_FILE'));
+  add('Azure credentials', h('.azure'));
   add('GnuPG keys', h('.gnupg'));
-  add('Google Cloud credentials', h('.config', 'gcloud'));
+  add('GnuPG keys', envPath('GNUPGHOME'));
+  const configHomes = [h('.config')];
+  const xdg = envPath('XDG_CONFIG_HOME');
+  if (xdg !== undefined) configHomes.push(xdg);
+  for (const c of configHomes) {
+    add('Google Cloud credentials', join(c, 'gcloud'));
+    add('GitHub CLI credentials', join(c, 'gh'));
+    add('rclone credentials', join(c, 'rclone'));
+    add('1Password CLI credentials', join(c, 'op'));
+  }
+  add('Google Cloud credentials', envPath('CLOUDSDK_CONFIG'));
   add('Docker credentials', h('.docker', 'config.json'));
+  const dockerConfig = envPath('DOCKER_CONFIG');
+  if (dockerConfig !== undefined) add('Docker credentials', join(dockerConfig, 'config.json'));
+  add('Kubernetes credentials', h('.kube'));
+  for (const k of (env.KUBECONFIG ?? '').split(delimiter))
+    add('Kubernetes credentials', isAbsolute(k) ? k : undefined);
   add('netrc credentials', h('.netrc'));
   if (platform === 'win32') add('netrc credentials', h('_netrc'));
   add('git credentials', h('.git-credentials'));
   add('package registry credentials', h('.npmrc'));
+  add('package registry credentials', envPath('NPM_CONFIG_USERCONFIG'));
   add('package registry credentials', h('.pypirc'));
-  add('Kubernetes credentials', h('.kube'));
-  add('GitHub CLI credentials', h('.config', 'gh'));
-  // System files. A workspace the user deliberately put below one of them (/dev/shm) keeps working.
-  const rootSplit = split(root, true);
-  const system = (label: string, p: string): void =>
-    add(label, p, isUnder(rootSplit, split(p, true)) ? rootSplit : undefined);
+  add('package registry credentials', h('.cargo', 'credentials.toml'));
+  add('package registry credentials', h('.cargo', 'credentials'));
+  add('package registry credentials', h('.gem', 'credentials'));
+  add('package registry credentials', h('.m2', 'settings.xml'));
+  add('database credentials', h('.pgpass'));
+  add('Terraform credentials', h('.terraform.d', 'credentials.tfrc.json'));
+  add('Terraform credentials', h('.terraform.d', 'credentials'));
+  add('Vault credentials', h('.vault-token'));
+  add('a password store', h('.password-store'));
+  if (platform === 'darwin') add('the macOS keychains', h('Library', 'Keychains'));
+  // System files. /dev/shm is the one place under them that may be a workspace; only that subtree is exempt.
   if (platform !== 'win32') {
-    system('device files', '/dev');
+    const rootSplit = split(root, true);
+    const shm = split('/dev/shm', true);
+    add('device files', '/dev', {
+      noScan: true,
+      ...(isUnder(rootSplit, shm) ? { except: rootSplit } : {}),
+    });
     if (platform === 'linux') {
-      system('process and kernel files', '/proc');
-      system('process and kernel files', '/sys');
+      add('process and kernel files', '/proc', { noScan: true });
+      add('process and kernel files', '/sys', { noScan: true });
     }
   }
-  for (const x of extra) {
+  for (const x of i.extra) {
     if (x === '') continue;
     const tilde = x === '~' || x.startsWith('~/') || x.startsWith('~\\');
     add(
@@ -364,9 +500,14 @@ async function inventory(entries: readonly ProtectedEntry[]): Promise<ProtectedF
         /* unresolvable: the configured spelling still protects */
       }
       const forms = paths.map((p) => split(p, true));
-      return e.except === undefined
-        ? { label: e.label, forms, paths }
-        : { label: e.label, forms, paths, except: e.except };
+      return {
+        label: e.label,
+        forms,
+        paths,
+        ...(e.except === undefined ? {} : { except: e.except }),
+        lowValue: e.lowValue === true,
+        noScan: e.noScan === true,
+      };
     }),
   );
 }
@@ -380,35 +521,61 @@ function matchProtected(snapshot: readonly ProtectedForms[], path: string): stri
   return undefined;
 }
 
-/** dev:ino of the regular files below the protected locations (bounded). */
-async function scanIdentities(snapshot: readonly ProtectedForms[]): Promise<Map<string, string>> {
-  const ids = new Map<string, string>();
-  let budget = IDENTITY_MAX_ENTRIES;
-  const seen = new Set<string>();
-  const walk = async (label: string, p: string, depth: number): Promise<void> => {
-    if (budget <= 0 || seen.has(p)) return;
-    seen.add(p);
-    budget--;
-    let st;
-    try {
-      st = await lstat(p);
-    } catch {
-      return;
-    }
-    if (st.isFile()) {
-      ids.set(`${st.dev}:${st.ino}`, label);
-    } else if (st.isDirectory() && depth < IDENTITY_MAX_DEPTH) {
-      let names: string[] = [];
-      try {
-        names = await readdir(p);
-      } catch {
-        return;
+// ---------------------------------------------------------------------------------- hard-link identities
+
+type Identity = { dev: number | bigint; ino: number | bigint };
+const identityKey = (st: Identity): string => `${st.dev}:${st.ino}`;
+
+interface IdentityTable {
+  at: number;
+  /** dev:ino of the regular files below the protected locations -> the category. */
+  ids: Map<string, string>;
+  /** Set when the scan of a credential tree was cut short: a multiply-linked file cannot be ruled out. */
+  unverifiable: string | undefined;
+}
+
+/** Breadth first, so the top-level files (the valuable ones) are found before any budget runs out. */
+async function scanTree(
+  root: string,
+  label: string,
+  budgetLimit: number,
+  maxDepth: number,
+  ids: Map<string, string>,
+): Promise<boolean> {
+  let budget = budgetLimit;
+  let truncated = false;
+  let level: string[] = [root];
+  for (let depth = 0; level.length > 0; depth++) {
+    const next: string[] = [];
+    for (const p of level) {
+      if (budget <= 0) {
+        truncated = true;
+        break;
       }
-      for (const n of names) await walk(label, join(p, n), depth + 1);
+      budget--;
+      let st;
+      try {
+        st = await lstat(p, { bigint: true });
+      } catch {
+        continue;
+      }
+      if (st.isFile()) {
+        ids.set(identityKey(st), label);
+      } else if (st.isDirectory()) {
+        if (depth >= maxDepth) {
+          truncated = true;
+          continue;
+        }
+        try {
+          for (const n of await readdir(p)) next.push(join(p, n));
+        } catch {
+          /* unreadable: nothing in it can be read through us either */
+        }
+      }
     }
-  };
-  for (const e of snapshot) for (const p of e.paths) await walk(e.label, p, 0);
-  return ids;
+    level = next;
+  }
+  return truncated;
 }
 
 // ---------------------------------------------------------------------------------------------- Workspace
@@ -419,27 +586,50 @@ export interface WorkspaceOptions {
   home: string;
   /** `paths.protected` from cli.toml. Absolute, `~/...` (home), or relative to the workspace root. */
   extraProtected?: string[];
+  /**
+   * The environment, for the locations tools read from it (XDG_CONFIG_HOME, GNUPGHOME, DOCKER_CONFIG, KUBECONFIG,
+   * AWS_SHARED_CREDENTIALS_FILE, AWS_CONFIG_FILE, CLOUDSDK_CONFIG, NPM_CONFIG_USERCONFIG). Only absolute values
+   * count. Defaults to `process.env`.
+   */
+  env?: Record<string, string | undefined>;
   /** Test seam: which platform's name rules apply. Defaults to this process's platform. */
   platform?: NodeJS.Platform;
   /** Test seam: force the case sensitivity of the containment check. Default: Windows, or a probe of the root. */
   caseInsensitive?: boolean;
+  /** Test seam: the hard-link scan budgets (entries per protected tree; for the Frapto data tree). */
+  hardLinkScan?: { entryBudget?: number; dataBudget?: number };
+}
+
+/** Refuses roots in system file systems; `/dev/shm` (a RAM disk people do use) is the one exception. */
+function systemRootProblem(real: string, platform: NodeJS.Platform): string | null {
+  if (platform === 'win32') return null;
+  const c = split(real, true);
+  const under = (p: string): boolean => isUnder(c, split(p, true));
+  if ((under('/dev') && !under('/dev/shm')) || under('/proc') || under('/sys'))
+    return 'workspace root is in a system directory (/dev, /proc or /sys)';
+  return null;
 }
 
 export class Workspace implements WorkspaceLike {
   /** The real path of the workspace directory. */
   readonly root: string;
+  /** Counters for tests and for `frapto doctor`. */
+  readonly diagnostics = { identityScans: 0 };
   private readonly rootSplitCs: Split;
   private readonly rootSplitCi: Split;
   private snapshot: ProtectedForms[] = [];
   private snapshotAt = 0;
   private snapshotLoading: Promise<ProtectedForms[]> | undefined;
-  private identities: { at: number; ids: Map<string, string> } | undefined;
+  private identities: IdentityTable | undefined;
+  private identityLoading: Promise<IdentityTable> | undefined;
 
   private constructor(
     root: string,
     private readonly ci: boolean,
     private readonly platform: NodeJS.Platform,
     private readonly entries: ProtectedEntry[],
+    private readonly homes: Split[],
+    private readonly budgets: { entry: number; data: number },
   ) {
     this.root = root;
     this.rootSplitCs = split(root, false);
@@ -458,15 +648,36 @@ export class Workspace implements WorkspaceLike {
     }
     if (!(await stat(real)).isDirectory()) throw new Error('workspace root is not a directory');
     const platform = opts.platform ?? process.platform;
+    const problem = systemRootProblem(real, platform);
+    if (problem !== null) throw new Error(problem);
     const ci = opts.caseInsensitive ?? (platform === 'win32' || (await probeCaseInsensitive(real)));
-    const entries = protectedEntries(
-      opts.dirs,
-      resolvePath(opts.home),
-      real,
-      opts.extraProtected ?? [],
+    const home = resolvePath(opts.home);
+    const entries = protectedEntries({
+      dirs: opts.dirs,
+      home,
+      root: real,
+      extra: opts.extraProtected ?? [],
       platform,
+      env: opts.env ?? process.env,
+    });
+    const homePaths = [home];
+    try {
+      const realHome = await realpathNative(home);
+      if (realHome !== home) homePaths.push(realHome);
+    } catch {
+      /* a home that does not exist has nothing under it */
+    }
+    const ws = new Workspace(
+      real,
+      ci,
+      platform,
+      entries,
+      homePaths.map((p) => split(p, true)),
+      {
+        entry: opts.hardLinkScan?.entryBudget ?? DEFAULT_ENTRY_BUDGET,
+        data: opts.hardLinkScan?.dataBudget ?? DEFAULT_DATA_BUDGET,
+      },
     );
-    const ws = new Workspace(real, ci, platform, entries);
     await ws.refresh(true);
     return ws;
   }
@@ -492,11 +703,79 @@ export class Workspace implements WorkspaceLike {
   }
 
   /**
-   * Is this REAL path inside a protected location? Synchronous, for tools that walk a tree and must skip what
-   * they may not read (the answer is as of the last `resolve`).
+   * The table of protected inodes, built at most once at a time (every concurrent caller awaits the same scan)
+   * and reused while younger than `maxAge`.
    */
-  isProtected(realPath: string): boolean {
+  private async identityTable(maxAge: number): Promise<IdentityTable> {
+    const have = this.identities;
+    if (have !== undefined && Date.now() - have.at <= maxAge) return have;
+    this.identityLoading ??= this.scanIdentities()
+      .then((t) => {
+        this.identities = t;
+        return t;
+      })
+      .finally(() => {
+        this.identityLoading = undefined;
+      });
+    return this.identityLoading;
+  }
+
+  private async scanIdentities(): Promise<IdentityTable> {
+    this.diagnostics.identityScans++;
+    const snapshot = await this.refresh();
+    const ids = new Map<string, string>();
+    let unverifiable: string | undefined;
+    // Every tree has its own budget, and the trees are scanned side by side: a huge transcript directory cannot
+    // use up what the credential directories need. Whichever way it ends, the table says whether it is complete.
+    await Promise.all(
+      snapshot
+        .filter((e) => !e.noScan)
+        .map(async (e) => {
+          const where = e.paths[e.paths.length - 1] as string; // the real location when it differs
+          const cut = await scanTree(
+            where,
+            e.label,
+            e.lowValue ? this.budgets.data : this.budgets.entry,
+            e.lowValue ? DATA_MAX_DEPTH : ENTRY_MAX_DEPTH,
+            ids,
+          );
+          if (cut && !e.lowValue) unverifiable ??= e.label;
+        }),
+    );
+    return { at: Date.now(), ids, unverifiable };
+  }
+
+  /**
+   * Call once before walking a tree: refreshes where the protected locations are and builds the hard-link table
+   * if it is missing or older than 2 s. After it, `isProtectedPath` / `isProtectedFile` answer without I/O.
+   */
+  async prepare(): Promise<void> {
+    await this.refresh(true);
+    if (this.platform !== 'win32') await this.identityTable(IDENTITY_MISS_RESCAN_MS);
+  }
+
+  /**
+   * Is this REAL path inside a protected location? Synchronous, for tools that walk a tree and must skip what
+   * they may not read. The answer is as of the last `prepare()` / `resolve()` (the inventory is at most a second
+   * old; the configured spelling of each location is always checked regardless).
+   */
+  isProtectedPath(realPath: string): boolean {
     return matchProtected(this.snapshot, realPath) !== undefined;
+  }
+
+  /**
+   * `isProtectedPath` plus hard links: a file with more than one link is protected when its inode is in the table
+   * of protected files, and also when the table is missing (no `prepare()` yet) or incomplete (a credential tree
+   * was too large to scan): it cannot be ruled out. Pass the walker's own `lstat` (bigint stats are exact; a
+   * number inode above 2^53 is treated as unverifiable).
+   */
+  isProtectedFile(realPath: string, st: FileIdentity): boolean {
+    if (matchProtected(this.snapshot, realPath) !== undefined) return true;
+    if (this.platform === 'win32' || Number(st.nlink) < 2) return false;
+    const table = this.identities;
+    if (table === undefined) return true;
+    if (typeof st.ino === 'number' && !Number.isSafeInteger(st.ino)) return true;
+    return table.ids.has(identityKey(st)) || table.unverifiable !== undefined;
   }
 
   private inside(p: string): boolean {
@@ -505,34 +784,44 @@ export class Workspace implements WorkspaceLike {
       : isUnder(split(p, false), this.rootSplitCs);
   }
 
-  private async hardLinkOfProtected(
-    real: string,
-    snapshot: readonly ProtectedForms[],
-  ): Promise<string | undefined> {
+  /** Why a file with several links is refused, or undefined when it is fine. */
+  private async hardLinkProblem(real: string): Promise<string | undefined> {
     if (this.platform === 'win32') return undefined;
     let st;
     try {
-      st = await lstat(real);
+      st = await lstat(real, { bigint: true });
     } catch {
       return undefined;
     }
-    if (!st.isFile() || st.nlink < 2) return undefined;
-    const now = Date.now();
-    if (this.identities === undefined || now - this.identities.at > IDENTITY_TTL_MS) {
-      this.identities = { at: now, ids: await scanIdentities(snapshot) };
+    if (!st.isFile() || st.nlink < 2n) return undefined;
+    const key = identityKey(st);
+    let table = await this.identityTable(IDENTITY_TTL_MS);
+    let label = table.ids.get(key);
+    if (label === undefined) {
+      // A miss: the file may have been linked after the table was built. Look again, at most every 2 s.
+      table = await this.identityTable(IDENTITY_MISS_RESCAN_MS);
+      label = table.ids.get(key);
     }
-    return this.identities.ids.get(`${st.dev}:${st.ino}`);
+    if (label !== undefined)
+      return `this file is a hard link to a protected file (${label}); it is never read or written`;
+    if (table.unverifiable !== undefined)
+      return `this file has several hard links and cannot be checked against the protected files (unverifiable_hardlink: ${table.unverifiable} is too large to scan); it is not read or written`;
+    return undefined;
+  }
+
+  /** Folded elements of `p` below `base` (all of them when `p` is not below it). */
+  private relative(p: string, base: Split): string[] {
+    const c = split(p, true);
+    return isUnder(c, base) ? c.parts.slice(base.parts.length) : c.parts;
   }
 
   async resolve(input: string, access: 'read' | 'write'): Promise<PathVerdict> {
     void access; // read and write are judged by the same rules; the permission engine tells them apart
     const invalid = (message: string): PathVerdict => ({ ok: false, reason: 'invalid', message });
-    const protectedBy = (label: string, hard = false): PathVerdict => ({
+    const protectedBy = (label: string): PathVerdict => ({
       ok: false,
       reason: 'protected',
-      message: hard
-        ? `this file is a hard link to a protected file (${label}); it is never read or written`
-        : `this location is protected (${label}); it is never read or written`,
+      message: `this location is protected (${label}); it is never read or written`,
     });
 
     const bad = inputProblem(input);
@@ -555,8 +844,8 @@ export class Workspace implements WorkspaceLike {
     }
     const hit = matchProtected(snapshot, real);
     if (hit !== undefined) return protectedBy(hit);
-    const linked = await this.hardLinkOfProtected(real, snapshot);
-    if (linked !== undefined) return protectedBy(linked, true);
+    const linked = await this.hardLinkProblem(real);
+    if (linked !== undefined) return { ok: false, reason: 'protected', message: linked };
 
     const inside = this.inside(real);
     const lexicallyInside = this.inside(abs);
@@ -568,6 +857,14 @@ export class Workspace implements WorkspaceLike {
     if ([...below(abs), ...below(real)].some((el) => isGitElement(el, win)))
       flags.push('git_internal');
     if ([abs, real].some((p) => isDotenvName(basename(p), win))) flags.push('dotenv');
+    if ([abs, real].some((p) => isExecConfig(this.relative(p, this.rootSplitCi))))
+      flags.push('exec_config');
+    if (
+      [abs, real].some((p) =>
+        this.homes.some((h) => isUnder(split(p, true), h) && isShellStartup(this.relative(p, h))),
+      )
+    )
+      flags.push('shell_startup');
     return { ok: true, input, abs, real, inside, flags };
   }
 }

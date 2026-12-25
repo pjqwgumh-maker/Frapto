@@ -77,17 +77,59 @@ export type { Limits };
 
 // ---------------------------------------------------------------- declared here, implemented later
 
-export type PathFlag = 'outside_workspace' | 'git_internal' | 'dotenv' | 'symlink_escape';
+/**
+ * What is special about a path, besides being inside or outside the workspace.
+ *  - `git_internal`: a `.git` element (hooks, config, filters run code).
+ *  - `dotenv`: `.env` / `.env.*` (not .example / .sample / .template).
+ *  - `exec_config`: a project file that makes something run later without the user typing a command
+ *    (`.husky/`, `.envrc`, `.vscode/{tasks,launch,settings}.json`, `.cargo/config*`, `.yarnrc*`, `.npmrc`,
+ *    `.pnpmfile.cjs`, `.pre-commit-config.yaml`, `.mise.toml`, `.github/workflows/`, `.frapto/`, bare `x.git/hooks`).
+ *    The permission engine treats a write like `git_internal`: always confirm, never auto-allow, never remember.
+ *    `package.json`, `Makefile` and the like are NOT flagged (flagging them would make auto-edit useless): a
+ *    command the user approves may run what the model wrote there.
+ *  - `shell_startup`: a file below the user's HOME that runs at login or at the next git call (`.bashrc`,
+ *    `.zshrc`, `.profile`, `.gitconfig`, `~/.local/bin`, systemd user units, autostart, fish config, LaunchAgents).
+ */
+export type PathFlag =
+  | 'outside_workspace'
+  | 'git_internal'
+  | 'dotenv'
+  | 'symlink_escape'
+  | 'exec_config'
+  | 'shell_startup';
 
 /** What the workspace says about one path (Task 7). */
 export type PathVerdict =
   | { ok: true; input: string; abs: string; real: string; inside: boolean; flags: PathFlag[] }
   | { ok: false; reason: 'protected' | 'invalid'; message: string };
 
-/** What the loop needs of the workspace; Task 7's `Workspace` class satisfies it. */
+/** The part of an `lstat` result that identifies a file (number or bigint stats both fit). */
+export interface FileIdentity {
+  dev: number | bigint;
+  ino: number | bigint;
+  nlink: number | bigint;
+}
+
+/**
+ * What the loop and the tools need of the workspace; Task 7's `Workspace` class implements it.
+ *
+ * Tree walkers (list_dir, glob, grep) do NOT call `resolve` per file: they `await prepare()` once, then skip a
+ * directory when `isProtectedPath(dir)` is true and a file when `isProtectedFile(file, lstat)` is true, and open
+ * files only through `openRegularRead`. All three members are required, so an implementation that forgets one is a
+ * compile error and not a silent fail-open.
+ */
 export interface WorkspaceLike {
   readonly root: string;
   resolve(input: string, access: 'read' | 'write'): Promise<PathVerdict>;
+  /** Refresh where the protected locations really are and the hard-link table. Await once at the start of a walk. */
+  prepare(): Promise<void>;
+  /** Synchronous, no I/O: is this REAL path in a protected location? Do not descend into it / do not read it. */
+  isProtectedPath(real: string): boolean;
+  /**
+   * Synchronous, no I/O: path rules plus hard-link identity (from the table `prepare()` built). Pass the `lstat`
+   * the walker already has. A file with several links that cannot be ruled out is reported as protected.
+   */
+  isProtectedFile(real: string, st: FileIdentity): boolean;
 }
 
 /**

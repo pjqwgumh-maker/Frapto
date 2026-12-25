@@ -16,14 +16,16 @@ export {
 } from './loop.js';
 export { ToolRegistry } from './tools/registry.js';
 export {
+  FsError,
   NotRegularFileError,
   PathChangedError,
   atomicWrite,
+  describeFsError,
   isProbablyBinary,
   openRegularRead,
   sha256,
 } from './tools/fsutil.js';
-export { Workspace, windowsPathProblem } from './workspace.js';
+export { Workspace } from './workspace.js';
 export type { WorkspaceOptions } from './workspace.js';
 export { validateArgs } from './tools/schema.js';
 export { LOOP_ERROR_CODES, ToolArgError } from './types.js';
@@ -35,6 +37,7 @@ export type {
   ApprovalDecision,
   Approver,
   CheckpointHook,
+  FileIdentity,
   ChildEnvPolicy,
   Decision,
   LoopErrorCode,
