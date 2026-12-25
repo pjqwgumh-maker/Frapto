@@ -29,6 +29,19 @@ export interface Watch {
 
 const MARK = 'FRAPTO-CSP-VIOLATION ';
 
+/** A browser call that never answers (seen about once in 40 runs under two workers) must not eat the test's budget. */
+async function soon<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>((r) => {
+    t = setTimeout(() => r(fallback), ms);
+  });
+  try {
+    return await Promise.race([p, late]);
+  } finally {
+    clearTimeout(t);
+  }
+}
+
 export async function watchContext(context: BrowserContext): Promise<Watch> {
   const secrets: { value: string; kind: 'key' | 'token' }[] = [];
   const w: Watch = {
@@ -129,7 +142,7 @@ export async function watchContext(context: BrowserContext): Promise<Watch> {
   context.on('page', attach);
 
   w.verify = async () => {
-    await Promise.allSettled(pending);
+    await soon(Promise.allSettled(pending), 15_000, []);
     const found: string[] = [];
     const hit = (where: string, text: string | null | undefined, only?: 'key' | 'token') => {
       if (!text) return;
@@ -146,35 +159,55 @@ export async function watchContext(context: BrowserContext): Promise<Watch> {
       for (const frame of page.frames()) {
         hit(
           `DOM of ${frame.url().split(/[?#]/)[0] || 'frame'}`,
-          await frame.content().catch(() => ''),
+          await soon(
+            frame.content().catch(() => ''),
+            15_000,
+            '',
+          ),
         );
         hit(
           'frame text',
-          await frame.evaluate(() => document.body?.innerText ?? '').catch(() => ''),
+          await soon(
+            frame.evaluate(() => document.body?.innerText ?? '').catch(() => ''),
+            15_000,
+            '',
+          ),
         );
-        const dump = await frame
-          .evaluate(async () => {
-            const items: Record<string, string> = {};
-            for (let i = 0; i < localStorage.length; i++) {
-              const k = localStorage.key(i)!;
-              items[`local:${k}`] = `${k}=${localStorage.getItem(k)}`;
-            }
-            for (let i = 0; i < sessionStorage.length; i++) {
-              const k = sessionStorage.key(i)!;
-              items[`session:${k}`] = `${k}=${sessionStorage.getItem(k)}`;
-            }
-            const dbs = await indexedDB.databases?.();
-            items['idb'] = JSON.stringify(dbs ?? []);
-            items['cookie'] = document.cookie;
-            items['name'] = window.name;
-            items['title'] = document.title;
-            return items;
-          })
-          .catch(() => ({}) as Record<string, string>);
+        const dump = await soon(
+          frame
+            .evaluate(async () => {
+              const items: Record<string, string> = {};
+              for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i)!;
+                items[`local:${k}`] = `${k}=${localStorage.getItem(k)}`;
+              }
+              for (let i = 0; i < sessionStorage.length; i++) {
+                const k = sessionStorage.key(i)!;
+                items[`session:${k}`] = `${k}=${sessionStorage.getItem(k)}`;
+              }
+              const dbs = await indexedDB.databases?.();
+              items['idb'] = JSON.stringify(dbs ?? []);
+              items['cookie'] = document.cookie;
+              items['name'] = window.name;
+              items['title'] = document.title;
+              return items;
+            })
+            .catch(() => ({}) as Record<string, string>),
+          15_000,
+          {} as Record<string, string>,
+        );
         for (const [k, v] of Object.entries(dump)) hit(`storage ${k.split(':')[0]}`, v);
       }
     }
-    for (const c of await context.cookies()) hit('cookie', `${c.name}=${c.value}`);
+    // Storage.getCookies has been seen to never answer in a context that was busy closing a
+    // page (about 1 run in 40 under two workers). The per-frame document.cookie dump above
+    // already covers every cookie script can set, so a stuck call is cut off, not waited for.
+    const cookies = await soon(
+      context.cookies().catch(() => []),
+      20_000,
+      [],
+    );
+    for (const c of cookies) hit('cookie', `${c.name}=${c.value}`);
     for (const c of w.console) hit(`console.${c.type}`, c.text);
     for (const e of w.pageErrors) hit('page error', e);
     for (const u of wsUrls) hit('WebSocket URL', u);

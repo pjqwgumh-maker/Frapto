@@ -13,6 +13,12 @@ targets = [{ model = "a/m" }, { model = "b/m" }, { model = "c/m" }]
 
 test.use({ relayExtra: three });
 
+/** Two frames and the fonts: row positions are final (dnd-kit measures the rows once per lift). */
+const settled = (page: Page) =>
+  page.evaluate(async () => {
+    await document.fonts.ready;
+    for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
+  });
 const names = (page: Page) =>
   page.locator('.pb-jacks').first().locator('.pb-jack__name').allTextContents();
 const grip = (page: Page, id: string) =>
@@ -32,9 +38,9 @@ test('keyboard-only reorder persists through the ETag save', async ({ connected:
   await expect(first).toBeFocused();
   await page.keyboard.press('Space');
   await expect(page.locator('.pb-jack[data-dragging="true"]')).toHaveCount(1);
-  await page.waitForTimeout(150); // dnd-kit measures the rows after the lift
+  await settled(page); // dnd-kit measures the rows after the lift
   await page.keyboard.press('ArrowDown');
-  await page.waitForTimeout(150);
+  await settled(page);
   await page.keyboard.press('Space');
   await expect.poll(() => names(page)).toEqual(['b/m', 'a/m', 'c/m']);
   await expect(page.getByText(/Unsaved changes/)).toBeVisible();
@@ -48,6 +54,7 @@ test('dragging with the pointer reorders and saves', async ({ connected: page, r
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.goto('/#/routes');
   await expect.poll(() => names(page)).toEqual(['a/m', 'b/m', 'c/m']);
+  await settled(page);
   const handle = grip(page, 'c/m');
   const box = (await handle.boundingBox())!;
   const top = (await page.locator('.pb-jack[data-sid="a/m"]').boundingBox())!;
