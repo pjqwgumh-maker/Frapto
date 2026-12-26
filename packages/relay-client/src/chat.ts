@@ -791,7 +791,10 @@ export function createRelayBackend(
     };
     // The total deadline: its own timer, separate from the one above (which is re-armed at every read) and from
     // the caller's signal (which is the caller stopping). Armed once, when the call starts; it runs while the
-    // caller is busy too. Cleared as soon as nothing more is read, so it never outlives the answer.
+    // caller is busy too, so time the consumer spends between two reads counts against the deadline (a consumer
+    // that is busy for longer than the deadline gets total_timeout on its next read, even when the answer is
+    // already buffered). It runs on setTimeout, i.e. monotonic time that does not advance while the machine is
+    // suspended. Cleared as soon as nothing more is read, so it never outlives the answer.
     let totalTimer: ReturnType<typeof setTimeout> | undefined;
     const disarmTotal = () => {
       clearTimeout(totalTimer);
@@ -820,6 +823,9 @@ export function createRelayBackend(
         fired ??= 'total_timeout';
         ac.abort();
       }, totalMs);
+      // not ref'd: a caller that abandons the generator without calling return() must not be kept alive for the
+      // rest of the deadline by this timer alone (the idle timer and the socket keep a live call alive)
+      totalTimer.unref?.();
       // ---- send (once, and once more after a 401)
       let res: Response;
       let refreshed = false;

@@ -1106,6 +1106,49 @@ describe('createRelayBackend: the total deadline', () => {
     expect(vi.getTimerCount()).toBe(0); // and nothing is left running
   });
 
+  it('when two timers fire in the same tick the first cause is reported (a first-byte timeout is not rewritten as the total deadline)', async () => {
+    const hang = ((_url: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('aborted', 'AbortError')),
+          {
+            once: true,
+          },
+        );
+      })) as unknown as typeof fetch;
+    const b = createRelayBackend(tconn, {
+      fetch: hang,
+      limits: { firstByteTimeoutMs: 1_000, totalTimeoutMs: 5_000 },
+    });
+    const h = start(b);
+    // both timers are due before any promise callback can run
+    vi.advanceTimersByTime(5_000);
+    await advance(0);
+    const err = h.out?.error as StreamInterrupted;
+    expect(err).toBeInstanceOf(StreamInterrupted);
+    expect(err.reason).toBe('first_byte');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("the total timer does not keep the process alive (it is unref'd)", async () => {
+    const spy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const p = plannedFetch({ every: 1000 });
+      const b = createRelayBackend(tconn, { fetch: p.fetch, limits: { totalTimeoutMs: 123_456 } });
+      const h = start(b);
+      await advance(10);
+      const i = spy.mock.calls.findIndex((c) => c[1] === 123_456);
+      expect(i).toBeGreaterThanOrEqual(0);
+      const handle = spy.mock.results[i]!.value as { hasRef?: () => boolean };
+      expect(handle.hasRef?.()).toBe(false);
+      await advance(130_000);
+      expect(h.out?.error).toBeDefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('the default total deadline is 20 minutes: a 19 minute answer completes, a stream that never ends is cut at 20', async () => {
     expect(DEFAULT_TOTAL_TIMEOUT_MS).toBe(1_200_000);
     const long = plannedFetch({

@@ -216,4 +216,38 @@ describe('isContextOverflow', () => {
     const big = await fail(answer(413, { type: 'request_too_large', message: 'too big' }));
     expect(isContextOverflow(big)).toBe(true);
   });
+
+  it('reads only own data properties of `name`, and refuses an attempts list of more than 1000 entries', () => {
+    const base = () => new RelayHttpError(400, 'context_length', 'x');
+    // an inherited `name` (a subclass or a prototype) is not the relay's error
+    const inherited = Object.assign(Object.create({ name: 'RelayHttpError' }), {
+      status: 400,
+      type: 'context_length',
+    });
+    expect(isContextOverflow(inherited)).toBe(false);
+    const viaProto = Object.create(base());
+    expect(isContextOverflow(viaProto)).toBe(false);
+    // a getter is never run
+    let ran = false;
+    const getter = { status: 400, type: 'context_length' } as Record<string, unknown>;
+    Object.defineProperty(getter, 'name', {
+      get() {
+        ran = true;
+        return 'RelayHttpError';
+      },
+      enumerable: true,
+    });
+    expect(isContextOverflow(getter)).toBe(false);
+    expect(ran).toBe(false);
+    // the cap: 1000 attempts are read, 1001 are not
+    const many = (n: number) =>
+      new RelayHttpError(
+        503,
+        'all_targets_failed',
+        'x',
+        Array.from({ length: n }, () => ctx('context_length')),
+      );
+    expect(isContextOverflow(many(1000))).toBe(true);
+    expect(isContextOverflow(many(1001))).toBe(false);
+  });
 });
