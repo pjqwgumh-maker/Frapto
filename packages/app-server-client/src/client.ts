@@ -41,6 +41,7 @@ import {
   SESSION_ID_PATTERN,
   clientMethodSpecs,
   isSendTextWithinLimit,
+  utf8ByteLength,
   validate,
   type MethodName,
   type MethodParams,
@@ -84,7 +85,12 @@ export type ProtocolError =
   | { code: 'invalid_notification'; method: NotificationName; sessionId?: string; path: string }
   | { code: 'seq_gap'; sessionId: string; expected: number; got: number }
   | { code: 'unexpected_notification'; method: NotificationName; sessionId: string }
-  | { code: 'invalid_response'; method: MethodName; path: string };
+  | { code: 'invalid_response'; method: MethodName; path: string }
+  | { code: 'seq_regress'; sessionId: string; expected: number; got: number }
+  /** A server request (an approval) for a session or turn the client does not have open: answered "reject", nobody asked. */
+  | { code: 'unexpected_request'; method: 'approval.request'; sessionId: string }
+  /** A line of the server that is not a valid frame (not JSON, too long, not UTF-8 ...): the stdout of the server is not clean. */
+  | { code: 'invalid_frame' };
 
 export interface ClientOptions {
   clientInfo: { name: string; version: string };
@@ -96,8 +102,17 @@ export interface ClientOptions {
   onApprovalRequest: (req: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalDecision>;
   /** Called (at most 100 times) for what the client dropped or refused; see `ProtocolError`. Must not throw. */
   onProtocolError?: (e: ProtocolError) => void;
-  /** How long a request waits for its answer. Default DEFAULT_REQUEST_TIMEOUT_MS (30 s). */
+  /**
+   * How long EVERY request waits for its answer. Without it each method has its own default: 30 s
+   * (DEFAULT_REQUEST_TIMEOUT_MS), 60 s for `session.undo`, COMPACT_REQUEST_TIMEOUT_MS for `session.compact`.
+   * A timeout here does not stop the work on the server.
+   */
   requestTimeoutMs?: number;
+  /**
+   * A turn in which the server says nothing (no notification, no question) for this long fails with `timeout`, the server
+   * is asked to interrupt it and the session can send again. Not counted while an approval waits. Default 15 minutes.
+   */
+  turnIdleTimeoutMs?: number;
   /** Events of one turn that may wait unread. Default 10,000. */
   maxBufferedEvents?: number;
   /** An estimate (characters of JSON) of what may wait unread in one turn. Default 16 MiB. */
@@ -119,6 +134,12 @@ export interface ClientStats {
   bufferedBytes: number;
   /** Everything reported to `onProtocolError`, and what was counted after its cap. */
   protocolErrors: number;
+  /** Sessions the client follows or has heard of (bounded). */
+  trackers: number;
+  /** Notifications waiting for a session the host has not been given yet (bounded). */
+  earlyEvents: number;
+  /** Closed session ids remembered so that their late notifications are ignored (bounded). */
+  retired: number;
 }
 
 export interface Turn {
@@ -161,6 +182,14 @@ export interface ResumedSession extends Session {
 
 // ---------- limits of the client itself ----------
 
+/**
+ * `session.compact` may run the summariser (120 s by default in agent-core) and the server cuts a handler after
+ * SERVER_HANDLER_TIMEOUT_MS (150 s, apps/cli): the client waits a little longer than the server does, so the server's own
+ * answer (not a local timeout) is what the host sees.
+ */
+export const COMPACT_REQUEST_TIMEOUT_MS = 180_000;
+const UNDO_REQUEST_TIMEOUT_MS = 60_000;
+const DEFAULT_TURN_IDLE_TIMEOUT_MS = 900_000;
 const DEFAULT_MAX_BUFFERED_EVENTS = 10_000;
 const DEFAULT_MAX_BUFFERED_BYTES = 16_777_216;
 /** Protocol errors handed to the callback; after it they are only counted. */
@@ -176,6 +205,12 @@ const MAX_WARNING_BACKLOG = 16;
 /** Server requests being handled at once (approvals wait for a person; MAX_PENDING_SERVER_REQUESTS of them are asked). */
 const MAX_INFLIGHT_SERVER_REQUESTS = MAX_PENDING_SERVER_REQUESTS * 2;
 const MAX_TIMER_MS = 2 ** 31 - 1;
+
+function defaultTimeoutOf(name: MethodName): number {
+  if (name === 'session.compact') return COMPACT_REQUEST_TIMEOUT_MS;
+  if (name === 'session.undo') return UNDO_REQUEST_TIMEOUT_MS;
+  return DEFAULT_REQUEST_TIMEOUT_MS;
+}
 const DECISIONS: ReadonlySet<unknown> = new Set(['approve', 'reject', 'approve_always']);
 
 const REAL_CLOCK: PeerClock = {
@@ -242,6 +277,9 @@ interface Host {
   cancelApprovals(sessionId: string): void;
   retire(session: SessionImpl): void;
   account(events: number, bytes: number): void;
+  hasApprovals(sessionId: string): boolean;
+  readonly clock: PeerClock;
+  readonly idleMs: number;
   readonly maxEvents: number;
   readonly maxBytes: number;
 }
@@ -269,6 +307,10 @@ class TurnImpl implements Turn {
   #finished = false;
   #consumerGone = false;
   #iterated = false;
+  /** `events` was asked for: from then on the buffer is a promise to the reader and overflowing it fails the turn. */
+  #attached = false;
+  /** Events that were not kept because nobody had asked for `events` and the buffer was full. */
+  #dropped = false;
 
   constructor(host: Host, session: SessionImpl) {
     this.#host = host;
@@ -286,12 +328,18 @@ class TurnImpl implements Turn {
   }
 
   get events(): AsyncIterable<SessionEvent> {
+    this.#attached = true;
     return { [Symbol.asyncIterator]: () => this.#iterator() };
   }
 
   #iterator(): AsyncIterator<SessionEvent> {
     if (this.#iterated) throw new AppServerClientError('invalid_argument', { path: '/events' });
     this.#iterated = true;
+    if (this.#dropped && !this.#finished) {
+      // what was lost is told, after what was kept
+      this.#finished = true;
+      this.#error = new AppServerClientError('client_overflow');
+    }
     return {
       next: () => this.#next(),
       return: () => {
@@ -351,6 +399,11 @@ class TurnImpl implements Turn {
       !terminal &&
       (queued + 1 > this.#host.maxEvents || this.#bytes + size > this.#host.maxBytes)
     ) {
+      if (!this.#attached) {
+        // nobody reads the events (the host waits for `completed`): they are not worth stopping the turn for
+        this.#dropped = true;
+        return;
+      }
       this.fail(new AppServerClientError('client_overflow'));
       this.#session.askInterrupt();
       return;
@@ -424,6 +477,7 @@ class SessionImpl implements Session {
     compaction: new Set(),
   };
   #closedFired = false;
+  #idle: unknown;
   #closedReason: SessionEventMap['closed']['reason'] | undefined;
   /** Warnings that came before anybody listened (the first ones can arrive with the answer that made the session). */
   #warningBacklog: SessionEventMap['warning'][] = [];
@@ -455,6 +509,7 @@ class SessionImpl implements Session {
       return turn;
     }
     this.active = turn;
+    this.touchIdle();
     this.#host.call('session.send', params).then(
       (r) => {
         if (!turn.setNumber(r.turn)) {
@@ -464,7 +519,7 @@ class SessionImpl implements Session {
       },
       (e: unknown) => {
         turn.abandon(e as AppServerClientError);
-        if (this.active === turn) this.active = undefined;
+        if (this.active === turn) this.endTurn();
       },
     );
     return turn;
@@ -475,6 +530,30 @@ class SessionImpl implements Session {
     // whoever is being asked is told "no" at once: the turn is being stopped
     this.#host.cancelApprovals(this.id);
     return (await this.#host.call('session.interrupt', { sessionId: this.id }, o)).interrupted;
+  }
+
+  /** The turn is over (completed, failed or abandoned): no turn runs, no watchdog waits. */
+  endTurn(): void {
+    this.active = undefined;
+    if (this.#idle !== undefined) this.#host.clock.clearTimeout(this.#idle);
+    this.#idle = undefined;
+  }
+
+  /** The server did something for the running turn (or was asked a question of it): the idle deadline moves. */
+  touchIdle(): void {
+    if (this.#idle !== undefined) this.#host.clock.clearTimeout(this.#idle);
+    this.#idle = undefined;
+    if (this.active === undefined || this.active.serverDone || this.isClosed) return;
+    this.#idle = this.#host.clock.setTimeout(() => {
+      this.#idle = undefined;
+      // someone is being asked: the silence is the person's, not the server's
+      if (this.#host.hasApprovals(this.id)) return this.touchIdle();
+      const turn = this.active;
+      if (turn === undefined) return;
+      turn.abandon(new AppServerClientError('timeout'));
+      this.endTurn();
+      this.askInterrupt();
+    }, this.#host.idleMs);
   }
 
   /** Overflow: tell the server to stop the turn. The answer does not matter. */
@@ -556,7 +635,7 @@ class SessionImpl implements Session {
     this.isClosed = true;
     this.#host.cancelApprovals(this.id);
     this.active?.abandon(why);
-    this.active = undefined;
+    this.endTurn();
     this.emit('closed', { reason });
   }
 
@@ -601,7 +680,7 @@ export class AppServerClient {
   readonly #transport: Transport;
   readonly #opts: ClientOptions;
   readonly #clock: PeerClock;
-  readonly #requestTimeoutMs: number;
+  readonly #requestTimeoutMs: number | undefined;
   readonly #peer: RpcPeer;
   readonly #writer: FrameWriter;
   readonly #splitter: LineSplitter;
@@ -614,17 +693,17 @@ export class AppServerClient {
   #bufferedBytes = 0;
   #protocolErrors = 0;
   #ended = false;
+  #ready = false;
   #resolveClosed!: (v: { reason: string; code?: number }) => void;
 
   private constructor(transport: Transport, o: ClientOptions) {
     this.#transport = transport;
     this.#opts = o;
     this.#clock = o.clock ?? REAL_CLOCK;
-    this.#requestTimeoutMs = positive(
-      'requestTimeoutMs',
-      o.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
-      MAX_TIMER_MS,
-    );
+    this.#requestTimeoutMs =
+      o.requestTimeoutMs === undefined
+        ? undefined
+        : positive('requestTimeoutMs', o.requestTimeoutMs, MAX_TIMER_MS);
     const maxEvents = positive(
       'maxBufferedEvents',
       o.maxBufferedEvents ?? DEFAULT_MAX_BUFFERED_EVENTS,
@@ -649,6 +728,13 @@ export class AppServerClient {
         this.#bufferedEvents += events;
         this.#bufferedBytes += bytes;
       },
+      hasApprovals: (id) => [...this.#approvals.values()].some((a) => a.sessionId === id),
+      clock: this.#clock,
+      idleMs: positive(
+        'turnIdleTimeoutMs',
+        o.turnIdleTimeoutMs ?? DEFAULT_TURN_IDLE_TIMEOUT_MS,
+        MAX_TIMER_MS,
+      ),
       maxEvents,
       maxBytes,
     };
@@ -720,6 +806,9 @@ export class AppServerClient {
       bufferedEvents: this.#bufferedEvents,
       bufferedBytes: this.#bufferedBytes,
       protocolErrors: this.#protocolErrors,
+      trackers: this.#trackers.size,
+      earlyEvents: [...this.#trackers.values()].reduce((n, t) => n + t.early.length, 0),
+      retired: this.#retired.size,
     };
   }
 
@@ -790,7 +879,7 @@ export class AppServerClient {
   async #request(name: MethodName, params: unknown, o?: CallOptions): Promise<unknown> {
     try {
       return await this.#peer.request(name, params, {
-        timeoutMs: o?.timeoutMs ?? this.#requestTimeoutMs,
+        timeoutMs: o?.timeoutMs ?? this.#requestTimeoutMs ?? defaultTimeoutOf(name),
         ...(o?.signal !== undefined ? { signal: o.signal } : {}),
       });
     } catch (e) {
@@ -804,6 +893,9 @@ export class AppServerClient {
     o?: CallOptions,
   ): Promise<MethodResult<N>> {
     const clean = this.#prepare(name, params);
+    // the schema counts characters, the line limit counts bytes of the escaped JSON: refused here, nothing is written
+    if (utf8ByteLength(JSON.stringify(clean)) + 256 > MAX_LINE_BYTES_IN)
+      throw new AppServerClientError('invalid_argument', { path: '/text' });
     const raw = await this.#request(name, clean, o);
     const v = validate(METHODS[name].result, raw);
     if (!v.ok) {
@@ -857,6 +949,7 @@ export class AppServerClient {
     this.#serverInfo = v.value.serverInfo;
     this.#capabilities = v.value.capabilities;
     this.#serverLimits = v.value.limits;
+    this.#ready = true;
   }
 
   // ---------- bytes in ----------
@@ -875,7 +968,12 @@ export class AppServerClient {
       this.#end('invalid_chunk');
       return;
     }
-    for (const ev of events) this.#peer.receive(ev);
+    for (const ev of events) {
+      const before = this.#peer.stats.protocolErrors;
+      this.#peer.receive(ev);
+      // the stdout of the server is the protocol and nothing else: a line that is not a frame is reported (the peer counts it)
+      if (this.#peer.stats.protocolErrors > before) this.#report({ code: 'invalid_frame' });
+    }
   }
 
   // ---------- sessions and their notifications ----------
@@ -953,10 +1051,29 @@ export class AppServerClient {
     const p = v.value as { sessionId: string; seq: number };
     const t = this.#tracker(p.sessionId);
     if (t === undefined) return;
-    if (p.seq !== t.expected) {
+    if (p.seq > t.expected)
       this.#report({ code: 'seq_gap', sessionId: p.sessionId, expected: t.expected, got: p.seq });
-      // a repeat or a step back is not delivered twice
-      if (p.seq < t.expected) return;
+    if (p.seq !== t.expected) {
+      // a repeat or a step back: the stream cannot be followed (it may have lost the end of a turn); the session ends
+      if (p.seq < t.expected) {
+        this.#report({
+          code: 'seq_regress',
+          sessionId: p.sessionId,
+          expected: t.expected,
+          got: p.seq,
+        });
+        const session = t.session;
+        if (session !== undefined) {
+          session.terminate('disconnected', new AppServerClientError('protocol_violation'));
+          this.#retire(session);
+          // the server's side of the session is not kept either
+          this.#call('session.close', { sessionId: session.id }).then(
+            () => undefined,
+            () => undefined,
+          );
+        }
+        return;
+      }
     }
     t.expected = p.seq + 1;
     const ev = { method: name, params: p } as unknown as SessionEvent;
@@ -973,6 +1090,7 @@ export class AppServerClient {
   }
 
   #route(session: SessionImpl, ev: SessionEvent): void {
+    session.touchIdle();
     switch (ev.method) {
       case 'session.warning':
         session.emit('warning', ev.params);
@@ -1006,7 +1124,7 @@ export class AppServerClient {
         turn.number ??= n;
         if (ev.method === 'turn.completed') {
           turn.push(ev, true);
-          session.active = undefined;
+          session.endTurn();
           turn.complete(ev.params);
         } else turn.push(ev);
       }
@@ -1028,6 +1146,25 @@ export class AppServerClient {
     if (this.#approvals.size >= MAX_PENDING_SERVER_REQUESTS || this.#approvals.has(req.approvalId))
       return Promise.resolve(reject);
     if (typeof handler !== 'function') return Promise.resolve(reject);
+    // only what this client has open: a session that is not (or no longer) there, another turn than the running one,
+    // a question before the handshake: nobody is asked to consent to something they did not start
+    const session = this.#sessions.get(req.sessionId);
+    const turn = session?.active;
+    if (
+      !this.#ready ||
+      session === undefined ||
+      session.isClosed ||
+      turn === undefined ||
+      turn.serverDone ||
+      (turn.number !== undefined && turn.number !== req.turn)
+    ) {
+      this.#report({
+        code: 'unexpected_request',
+        method: 'approval.request',
+        sessionId: req.sessionId,
+      });
+      return Promise.resolve(reject);
+    }
     return new Promise((resolve) => {
       const controller = new AbortController();
       let done = false;
@@ -1039,11 +1176,13 @@ export class AppServerClient {
         this.#approvals.delete(req.approvalId);
         if (!controller.signal.aborted) controller.abort();
         resolve({ decision: d });
+        this.#sessions.get(req.sessionId)?.touchIdle();
       };
       this.#approvals.set(req.approvalId, {
         sessionId: req.sessionId,
         cancel: () => finish('reject'),
       });
+      session.touchIdle();
       timer = this.#clock.setTimeout(() => {
         timer = undefined;
         finish('reject');
@@ -1056,7 +1195,15 @@ export class AppServerClient {
         return;
       }
       Promise.resolve(answer).then(
-        (d) => finish(DECISIONS.has(d) ? (d as ApprovalDecision) : 'reject'),
+        (d) =>
+          // what is not to be remembered cannot be approved "always" (the server downgrades it too)
+          finish(
+            !DECISIONS.has(d)
+              ? 'reject'
+              : d === 'approve_always' && !req.canRemember
+                ? 'approve'
+                : (d as ApprovalDecision),
+          ),
         () => finish('reject'),
       );
     });

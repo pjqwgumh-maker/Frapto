@@ -3,6 +3,7 @@
 // it does when the child dies. Nothing here waits for a wall-clock time: every wait is for an event.
 import { afterEach, describe, expect, it } from 'vitest';
 import { spawnAppServer } from './node';
+import { FakeClock, settle, until } from './testkit';
 import type { Transport, TransportCloseInfo } from './transport';
 
 const kills: (() => void)[] = [];
@@ -129,5 +130,103 @@ describe('spawnAppServer', () => {
     const c = collect(h.transport);
     await c.closed;
     expect(c.text()).not.toContain('tok-not-in-argv');
+  });
+
+  it('NODE_OPTIONS, NODE_PATH, LD_* and DYLD_* are not passed on (unless asked for)', async () => {
+    const env = {
+      NODE_OPTIONS: '--no-warnings',
+      NODE_PATH: '/x',
+      LD_PRELOAD: '/y',
+      DYLD_INSERT_LIBRARIES: '/z',
+      KEEP: 'yes',
+    };
+    const script = 'process.stdout.write(JSON.stringify(Object.keys(process.env).sort()))';
+    const c = collect(start(script, { env }).transport);
+    await c.closed;
+    expect(JSON.parse(c.text())).toEqual(['KEEP']);
+    const h = spawnAppServer({
+      command: process.execPath,
+      args: ['-e', script],
+      env,
+      allowUnsafeEnv: true,
+    });
+    kills.push(() => h.kill('SIGKILL'));
+    const c2 = collect(h.transport);
+    await c2.closed;
+    expect(JSON.parse(c2.text())).toEqual([
+      'DYLD_INSERT_LIBRARIES',
+      'KEEP',
+      'LD_PRELOAD',
+      'NODE_OPTIONS',
+      'NODE_PATH',
+    ]);
+  });
+
+  it('stderr is text without terminal control sequences, and a long line is cut', async () => {
+    const h = start(
+      'process.stderr.write("a\\u001b]0;pwn\\u0007b\\u001b[2Jc\\u009b31md\\r\\n" + "x".repeat(20000) + "\\n"); process.stderr.write("tail")',
+    );
+    const lines: string[] = [];
+    for await (const part of h.stderr) lines.push(part);
+    const text = lines.join('');
+    // eslint-disable-next-line no-control-regex
+    expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+    expect(text.startsWith('abcd\n')).toBe(true);
+    expect(text.endsWith('tail')).toBe(true);
+    expect(Math.max(...text.split('\n').map((l) => l.length))).toBeLessThanOrEqual(4096);
+  });
+
+  it('the transport closes when the child exits even if a grandchild keeps stdout open', async () => {
+    const clock = {
+      setTimeout: (cb: () => void) => void queueMicrotask(cb),
+      clearTimeout: () => undefined,
+    };
+    const script =
+      'const c = require("child_process").spawn(process.execPath, ["-e", "setTimeout(()=>{},20000)"], {stdio: ["ignore", "inherit", "inherit"]});' +
+      'process.stdout.write(String(c.pid) + "\\n"); setTimeout(() => process.exit(0), 50)';
+    const h = spawnAppServer({ command: process.execPath, args: ['-e', script], env: {}, clock });
+    let pid = 0;
+    try {
+      const c = collect(h.transport);
+      const info = await c.closed;
+      pid = Number(c.text().trim());
+      expect(info).toEqual({ reason: 'exit', code: 0 });
+      expect(() => process.kill(pid, 0)).not.toThrow(); // the grandchild still lives: the close did not wait for it
+    } finally {
+      if (pid > 0) process.kill(pid, 'SIGKILL');
+    }
+  });
+
+  it('close() ends stdin; a child that ignores it gets SIGTERM after the grace, then SIGKILL', async () => {
+    const clock = new FakeClock();
+    const script =
+      'process.on("SIGTERM", () => { process.stdout.write("term"); process.exit(0) }); process.stdout.write("up\\n"); setInterval(() => {}, 1000)';
+    const h = spawnAppServer({ command: process.execPath, args: ['-e', script], env: {}, clock });
+    kills.push(() => h.kill('SIGKILL'));
+    const c = collect(h.transport);
+    await until(() => c.text().includes('up'));
+    h.transport.close();
+    expect(clock.timers).toBe(1);
+    clock.advance(5_000);
+    expect(await c.closed).toEqual({ reason: 'exit', code: 0 });
+    expect(c.text()).toContain('term');
+
+    const h2 = spawnAppServer({
+      command: process.execPath,
+      args: [
+        '-e',
+        'process.on("SIGTERM", () => {}); process.stdout.write("up\\n"); setInterval(() => {}, 1000)',
+      ],
+      env: {},
+      clock,
+    });
+    kills.push(() => h2.kill('SIGKILL'));
+    const c2 = collect(h2.transport);
+    await until(() => c2.text().includes('up'));
+    h2.transport.close();
+    clock.advance(5_000); // SIGTERM: ignored
+    await settle(20);
+    clock.advance(5_000); // SIGKILL
+    expect((await c2.closed).reason).toBe('exit');
   });
 });

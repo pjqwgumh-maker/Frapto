@@ -22,7 +22,9 @@ export type ClientErrorCode =
   /** A turn runs in this session already (checked locally, nothing was written). */
   | 'turn_in_progress'
   /** The session is closed (by `close()`, by the server, or with the connection). */
-  | 'session_closed';
+  | 'session_closed'
+  /** The server broke the protocol in a way that cannot be followed (a seq that goes back); the session was ended. */
+  | 'protocol_violation';
 
 const MESSAGES: Readonly<Record<ClientErrorCode, string>> = Object.freeze({
   closed: 'The connection to the app-server is closed',
@@ -35,6 +37,7 @@ const MESSAGES: Readonly<Record<ClientErrorCode, string>> = Object.freeze({
   client_overflow: 'The turn produced events faster than they were read',
   turn_in_progress: 'A turn is already running in this session',
   session_closed: 'The session is closed',
+  protocol_violation: 'The app-server broke the protocol and the session was ended',
 });
 
 export interface ClientErrorDetails {

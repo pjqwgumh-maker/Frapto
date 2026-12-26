@@ -107,4 +107,18 @@ describe('createMemoryTransportPair', () => {
     await tick();
     expect(got).toEqual(['2']);
   });
+
+  it('many small writes are delivered in order without a quadratic queue', async () => {
+    const [a, b] = createMemoryTransportPair({ highWaterBytes: 1 << 30 });
+    let n = 0;
+    let inOrder = true;
+    b.onData((c) => {
+      if (c[0] !== n % 251) inOrder = false;
+      n++;
+    });
+    for (let i = 0; i < 200_000; i++) a.write(Uint8Array.of(i % 251));
+    await tick();
+    expect(n).toBe(200_000);
+    expect(inOrder).toBe(true);
+  });
 });

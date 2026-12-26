@@ -11,14 +11,18 @@ import {
   AppServerClientError,
   type ApprovalDecision,
   type ApprovalRequest,
+  COMPACT_REQUEST_TIMEOUT_MS,
   type ClientOptions,
   type ProtocolError,
+  type Session,
   type SessionEvent,
+  type Turn,
 } from './client';
 import { createMemoryTransportPair } from './memory';
 import {
   FakeClock,
   FakeServer,
+  type Frame,
   Fail,
   INIT_RESULT,
   SID_A,
@@ -78,6 +82,18 @@ async function rig(
   });
   cleanup.push(() => client.close());
   return { client, server, clock, clientSide, reported, asked, signals };
+}
+
+/** Opens SID_A with a running turn 1, as the server's approvals need one. */
+async function openTurn(r: Rig, id = SID_A): Promise<{ session: Session; turn: Turn }> {
+  r.server.on('session.start', () => startResult(id));
+  r.server.on('session.send', () => ({ turn: 1 }));
+  const session = await r.client.startSession({ cwd: '/work' });
+  const turn = session.send('go');
+  await until(() => r.server.requests('session.send').length >= 1);
+  r.server.note(id, 'turn.started', { turn: 1 });
+  await settle();
+  return { session, turn };
 }
 
 const turnScript = (s: FakeServer, id = SID_A): void => {
@@ -421,24 +437,20 @@ describe('what the server sends is checked before it is handed on', () => {
     ]);
   });
 
-  it('a seq gap is reported (the notification is still delivered); a repeated seq is reported and dropped', async () => {
+  it('a seq gap is reported and the notification still delivered; a repeated or backward seq is reported as seq_regress and fails the session', async () => {
     const r = await rig({ script: (s) => turnScript(s) });
     const session = await r.client.startSession({ cwd: '/work' });
     const turn = session.send('x');
-    const events = collect(turn.events);
+    const events = collect(turn.events).catch((e: unknown) => e);
     await until(() => r.server.requests('session.send').length === 1);
     r.server.note(SID_A, 'turn.started', { turn: 1 }, 1);
     r.server.note(SID_A, 'message.delta', { turn: 1, text: 'a' }, 3); // 2 is missing
     r.server.note(SID_A, 'message.delta', { turn: 1, text: 'dup' }, 3); // repeated
-    r.server.note(SID_A, 'message.delta', { turn: 1, text: 'back' }, 1); // backwards
-    r.server.note(SID_A, 'turn.completed', completedParams(1), 4);
-    await turn.completed;
-    const seen = await events;
-    expect(seen.map((e) => e.params.seq)).toEqual([1, 3, 4]);
+    await expect(turn.completed).rejects.toMatchObject({ code: 'protocol_violation' });
+    expect(((await events) as AppServerClientError).code).toBe('protocol_violation');
     expect(r.reported).toEqual([
       { code: 'seq_gap', sessionId: SID_A, expected: 2, got: 3 },
-      { code: 'seq_gap', sessionId: SID_A, expected: 4, got: 3 },
-      { code: 'seq_gap', sessionId: SID_A, expected: 4, got: 1 },
+      { code: 'seq_regress', sessionId: SID_A, expected: 4, got: 3 },
     ]);
   });
 
@@ -504,6 +516,7 @@ describe('approvals', () => {
           return Promise.resolve(decision);
         },
       });
+      await openTurn(r);
       const q = r.server.ask('approval.request', approvalParams(SID_A, { extra: 'ignored' }));
       const a = await q.answer;
       expect(a.result).toEqual({ decision });
@@ -518,6 +531,7 @@ describe('approvals', () => {
         throw new Error('ui crashed TOKEN123');
       },
     });
+    await openTurn(r);
     const a = await r.server.ask('approval.request', approvalParams(SID_A)).answer;
     expect(a.result).toEqual({ decision: 'reject' });
   });
@@ -541,6 +555,11 @@ describe('approvals', () => {
         clock: new FakeClock(),
       });
       cleanup.push(() => client.close());
+      server.on('session.start', () => startResult(SID_A));
+      server.on('session.send', () => ({ turn: 1 }));
+      const sess = await client.startSession({ cwd: '/work' });
+      sess.send('go');
+      await until(() => server.requests('session.send').length === 1);
       const a = await server.ask('approval.request', approvalParams(SID_A)).answer;
       expect(a.result, `case ${i}`).toEqual({ decision: expected[i] });
     }
@@ -563,6 +582,7 @@ describe('approvals', () => {
   it("the handler times out on the injected clock after the request's timeoutMs: reject, signal aborted", async () => {
     const never = deferred<ApprovalDecision>();
     const r = await rig({ approve: () => never.promise });
+    await openTurn(r);
     const q = r.server.ask('approval.request', approvalParams(SID_A, { timeoutMs: 1_000 }));
     await until(() => r.client.stats.approvals === 1);
     r.clock.advance(999);
@@ -570,7 +590,7 @@ describe('approvals', () => {
     r.clock.advance(1);
     expect((await q.answer).result).toEqual({ decision: 'reject' });
     expect(r.client.stats.approvals).toBe(0);
-    expect(r.clock.timers).toBe(0);
+    expect(r.clock.timers).toBe(1); // the turn's idle watchdog only
     never.resolve('approve');
     await settle();
     expect(r.server.answersTo(q.id)).toHaveLength(1);
@@ -585,6 +605,7 @@ describe('approvals', () => {
         return late.promise;
       },
     });
+    await openTurn(r);
     const q = r.server.ask('approval.request', approvalParams(SID_A));
     await until(() => signals.length === 1);
     // another session cannot cancel it
@@ -648,6 +669,7 @@ describe('approvals', () => {
         return new Promise<ApprovalDecision>(() => undefined);
       },
     });
+    await openTurn(r);
     for (let i = 1; i <= 8; i++)
       r.server.ask('approval.request', approvalParams(SID_A, { approvalId: `ap_${i}` }));
     await until(() => asked.length === 8);
@@ -667,6 +689,7 @@ describe('approvals', () => {
         return new Promise<ApprovalDecision>(() => undefined);
       },
     });
+    await openTurn(r);
     r.server.ask('approval.request', approvalParams(SID_A));
     await until(() => asked.length === 1);
     const dup = await r.server.ask('approval.request', approvalParams(SID_A)).answer;
@@ -802,6 +825,7 @@ describe('failures, limits and closing', () => {
     });
     const session = await r.client.startSession({ cwd: '/work' });
     const turn = session.send('x');
+    const attached = turn.events; // asking for the events makes the buffer a promise to the reader
     const ended = turn.completed.catch((x: unknown) => x);
     await until(() => r.server.requests('session.send').length === 1);
     r.server.note(SID_A, 'turn.started', { turn: 1 });
@@ -813,7 +837,7 @@ describe('failures, limits and closing', () => {
     const got: string[] = [];
     let thrown: unknown;
     try {
-      for await (const e of turn.events) got.push(e.method);
+      for await (const e of attached) got.push(e.method);
     } catch (e) {
       thrown = e;
     }
@@ -844,6 +868,7 @@ describe('failures, limits and closing', () => {
     });
     const session = await r.client.startSession({ cwd: '/work' });
     const turn = session.send('x');
+    void turn.events; // asked for: the buffer is a promise to a reader
     const ended = turn.completed.catch((x: unknown) => x);
     await until(() => r.server.requests('session.send').length === 1);
     for (let i = 0; i < 5; i++)
@@ -1111,3 +1136,262 @@ const UNDO = {
   fullyUndone: true,
   truncated: false,
 };
+
+// ---------- the review round ----------
+
+describe('approvals are only for what the client has open (I1)', () => {
+  it('a request for a session the client does not have is rejected, the handler is not called, once reported', async () => {
+    const r = await rig();
+    const a = await r.server.ask('approval.request', approvalParams(SID_B, { turn: 99 })).answer;
+    expect(a.result).toEqual({ decision: 'reject' });
+    expect(r.asked).toEqual([]);
+    expect(r.reported.filter((e) => e.code === 'unexpected_request')).toHaveLength(1);
+  });
+
+  it('a request for another turn than the running one is rejected without asking', async () => {
+    const r = await rig();
+    await openTurn(r);
+    const a = await r.server.ask('approval.request', approvalParams(SID_A, { turn: 2 })).answer;
+    expect(a.result).toEqual({ decision: 'reject' });
+    expect(r.asked).toEqual([]);
+  });
+
+  it('a request after the turn was abandoned (send timed out) or the session closed is rejected without asking', async () => {
+    const r = await rig();
+    r.server.on('session.start', () => startResult(SID_A));
+    r.server.on('session.send', () => undefined);
+    const session = await r.client.startSession({ cwd: '/work' });
+    const turn = session.send('x');
+    const failed = turn.completed.catch((e: unknown) => e);
+    await until(() => r.server.requests('session.send').length === 1);
+    r.clock.advance(30_000);
+    expect(((await failed) as AppServerClientError).code).toBe('timeout');
+    const a = await r.server.ask('approval.request', approvalParams(SID_A, { turn: 1 })).answer;
+    expect(a.result).toEqual({ decision: 'reject' });
+    expect(r.asked).toEqual([]);
+    r.server.note(SID_A, 'session.closed', { reason: 'closed' });
+    await settle();
+    const b = await r.server.ask('approval.request', approvalParams(SID_A, { approvalId: 'ap_2' }))
+      .answer;
+    expect(b.result).toEqual({ decision: 'reject' });
+    expect(r.asked).toEqual([]);
+  });
+
+  it('a request that arrives before initialize has answered is rejected without asking', async () => {
+    const [c, sv] = createMemoryTransportPair();
+    const server = new FakeServer(sv);
+    let early: Promise<Frame> | undefined;
+    server.on('initialize', () => {
+      early = server.ask('approval.request', approvalParams(SID_A)).answer;
+      return INIT_RESULT;
+    });
+    const asked: string[] = [];
+    const client = await AppServerClient.connect(c, {
+      clientInfo,
+      onApprovalRequest: (req) => {
+        asked.push(req.approvalId);
+        return Promise.resolve('approve');
+      },
+      clock: new FakeClock(),
+    });
+    cleanup.push(() => client.close());
+    expect((await early)?.result).toEqual({ decision: 'reject' });
+    expect(asked).toEqual([]);
+  });
+
+  it('approve_always is sent as approve when the request cannot be remembered', async () => {
+    const r = await rig({ approve: () => Promise.resolve('approve_always') });
+    await openTurn(r);
+    const a = await r.server.ask('approval.request', approvalParams(SID_A, { canRemember: false }))
+      .answer;
+    expect(a.result).toEqual({ decision: 'approve' });
+  });
+});
+
+describe('a broken sequence or a silent server ends the turn loudly (I2)', () => {
+  it('a seq that goes back fails the session with a typed error, settles the turn, cancels its approvals', async () => {
+    const pending = deferred<ApprovalDecision>();
+    const r = await rig({ approve: () => pending.promise });
+    const { session, turn } = await openTurn(r);
+    const ended = turn.completed.catch((e: unknown) => e);
+    const closed: string[] = [];
+    session.on('closed', (c) => void closed.push(c.reason));
+    r.server.note(SID_A, 'turn.delta', { turn: 1 }); // not a notification name: ignored
+    const q = r.server.ask('approval.request', approvalParams(SID_A));
+    await until(() => r.client.stats.approvals === 1);
+    r.server.note(SID_A, 'turn.completed', completedParams(1), 1); // seq 1 again
+    expect(((await ended) as AppServerClientError).code).toBe('protocol_violation');
+    expect(closed).toEqual(['disconnected']);
+    expect(r.client.stats.approvals).toBe(0);
+    expect((await q.answer).result).toEqual({ decision: 'reject' });
+    expect(r.reported.some((e) => e.code === 'seq_regress')).toBe(true);
+    await expect(session.send('again').completed).rejects.toMatchObject({ code: 'session_closed' });
+  });
+
+  it('a turn that is silent for turnIdleTimeoutMs fails with timeout, the server is asked to interrupt, a new send works', async () => {
+    const r = await rig({ options: { turnIdleTimeoutMs: 1_000 } });
+    const { session, turn } = await openTurn(r);
+    const ended = turn.completed.catch((e: unknown) => e);
+    r.clock.advance(999);
+    r.server.note(SID_A, 'message.delta', { turn: 1, text: 'x' }); // activity moves the deadline
+    await settle();
+    r.clock.advance(999);
+    await settle();
+    r.server.on('session.interrupt', () => ({ interrupted: true }));
+    r.clock.advance(1);
+    expect(((await ended) as AppServerClientError).code).toBe('timeout');
+    await until(() => r.server.requests('session.interrupt').length === 1);
+    r.server.on('session.send', () => ({ turn: 2 }));
+    const next = session.send('again');
+    await until(() => r.server.requests('session.send').length === 2);
+    r.server.note(SID_A, 'turn.started', { turn: 2 });
+    r.server.note(SID_A, 'turn.completed', completedParams(2));
+    expect((await next.completed).turn).toBe(2);
+    expect(r.clock.timers).toBe(0);
+  });
+
+  it('the idle watchdog waits while an approval is pending', async () => {
+    const pending = deferred<ApprovalDecision>();
+    const r = await rig({ approve: () => pending.promise, options: { turnIdleTimeoutMs: 1_000 } });
+    const { turn } = await openTurn(r);
+    let settled = false;
+    void turn.completed.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+    r.server.ask('approval.request', approvalParams(SID_A));
+    await until(() => r.client.stats.approvals === 1);
+    r.clock.advance(5_000);
+    await settle();
+    expect(settled).toBe(false);
+    pending.resolve('reject');
+    await settle();
+  });
+});
+
+describe('timeouts per method (I3)', () => {
+  it('compact waits for the summariser (COMPACT_REQUEST_TIMEOUT_MS), other requests for 30 s; requestTimeoutMs overrides all', async () => {
+    const r = await rig({
+      script: (s) => {
+        s.on('session.start', () => startResult(SID_A));
+        s.on('session.compact', () => undefined);
+        s.on('session.undo', () => undefined);
+      },
+    });
+    const session = await r.client.startSession({ cwd: '/work' });
+    const c = session.compact().catch((e: unknown) => e);
+    await until(() => r.server.requests('session.compact').length === 1);
+    r.clock.advance(COMPACT_REQUEST_TIMEOUT_MS - 1);
+    expect(r.client.stats.pendingRequests).toBe(1);
+    r.clock.advance(1);
+    expect(((await c) as AppServerClientError).code).toBe('timeout');
+    const u = session.undo().catch((e: unknown) => e);
+    await until(() => r.server.requests('session.undo').length === 1);
+    r.clock.advance(59_999);
+    expect(r.client.stats.pendingRequests).toBe(1);
+    r.clock.advance(1);
+    expect(((await u) as AppServerClientError).code).toBe('timeout');
+  });
+});
+
+describe('small defences (minors)', () => {
+  it('a line that is too long once escaped is invalid_argument, not an rpc error', async () => {
+    const r = await rig({ script: (s) => s.on('session.start', () => startResult(SID_A)) });
+    const session = await r.client.startSession({ cwd: '/work' });
+    const text = '\u0001'.repeat(300_000); // 300k characters, 6 bytes each once escaped
+    await expect(session.send(text).completed).rejects.toMatchObject({
+      code: 'invalid_argument',
+      path: '/text',
+    });
+    expect(r.server.requests('session.send')).toHaveLength(0);
+  });
+
+  it('waiting only for turn.completed does not overflow: events nobody asked for are not kept', async () => {
+    const r = await rig({ options: { maxBufferedEvents: 5 } });
+    const { turn } = await openTurn(r);
+    for (let i = 0; i < 20; i++) r.server.note(SID_A, 'message.delta', { turn: 1, text: 'x' });
+    r.server.note(SID_A, 'turn.completed', completedParams(1));
+    expect((await turn.completed).turn).toBe(1);
+    expect(r.client.stats.bufferedEvents).toBeLessThanOrEqual(6); // the cap and the last event
+    expect(r.server.requests('session.interrupt')).toHaveLength(0);
+  });
+
+  it('events read after an unread overflow end with client_overflow (typed), not silently', async () => {
+    const r = await rig({ options: { maxBufferedEvents: 5 } });
+    const { turn } = await openTurn(r);
+    const it = turn.events; // asked for: from now on the buffer counts
+    for (let i = 0; i < 20; i++) r.server.note(SID_A, 'message.delta', { turn: 1, text: 'x' });
+    await settle();
+    await expect(
+      (async () => {
+        for await (const e of it) void e;
+      })(),
+    ).rejects.toMatchObject({ code: 'client_overflow' });
+  });
+
+  it('server junk is reported to onProtocolError (still capped)', async () => {
+    const r = await rig();
+    r.server.line('not json');
+    r.server.line('{"a":');
+    await settle();
+    expect(r.reported.filter((e) => e.code === 'invalid_frame').length).toBe(2);
+    expect(r.client.stats.protocolErrors).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('the resource bounds are observable', () => {
+  it('notifications for a session the host has not been given are kept up to a cap (early events)', async () => {
+    const r = await rig();
+    for (let i = 0; i < 400; i++) r.server.note(SID_B, 'message.delta', { turn: 1, text: 'x' });
+    await settle();
+    expect(r.client.stats.earlyEvents).toBe(256);
+  });
+
+  it('only a few unknown sessions are tracked at once', async () => {
+    const r = await rig();
+    for (let i = 0; i < 40; i++) {
+      const id = `s_${'a'.repeat(15)}${'abcdefghijklmnopqrstuvwxyz234567'[i % 32]}`;
+      r.server.note(id, 'session.warning', { text: 'w' });
+    }
+    await settle();
+    expect(r.client.stats.trackers).toBeLessThanOrEqual(16);
+    expect(r.client.stats.trackers).toBeGreaterThan(0);
+  });
+
+  it('a closed session is forgotten, its late notifications are ignored, and the memory of closed ids is bounded', async () => {
+    let n = 0;
+    const idOf = (i: number): string => {
+      const a = 'abcdefghijklmnopqrstuvwxyz234567';
+      return `s_${'a'.repeat(13)}${a[(i >> 5) & 31]}${a[i & 31]}c`;
+    };
+    const r = await rig({
+      script: (s) => {
+        s.on('session.start', () => startResult(idOf(n++)));
+        s.on('session.close', () => ({}));
+      },
+    });
+    const first = await r.client.startSession({ cwd: '/work' });
+    await first.close();
+    expect(r.client.stats).toMatchObject({ sessions: 0, trackers: 0, retired: 1 });
+    r.server.note(first.id, 'message.delta', { turn: 1, text: 'late' }, 1);
+    await settle();
+    expect(r.client.stats).toMatchObject({ trackers: 0, earlyEvents: 0 });
+    for (let i = 0; i < 300; i++) await (await r.client.startSession({ cwd: '/work' })).close();
+    expect(r.client.stats.retired).toBe(256);
+  });
+
+  it('closing a session the server already forgot is not an error', async () => {
+    const r = await rig({
+      script: (s) => {
+        s.on('session.start', () => startResult(SID_A));
+        s.on(
+          'session.close',
+          () => new Fail(RPC_ERRORS.unknownSession, 'x', { code: 'unknown_session' }),
+        );
+      },
+    });
+    const session = await r.client.startSession({ cwd: '/work' });
+    await expect(session.close()).resolves.toBeUndefined();
+    expect(session.isClosed).toBe(true);
+  });
+});

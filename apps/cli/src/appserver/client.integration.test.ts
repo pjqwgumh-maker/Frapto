@@ -6,6 +6,7 @@
 import {
   AppServerClient,
   createMemoryTransportPair,
+  COMPACT_REQUEST_TIMEOUT_MS,
   type ApprovalDecision,
   type ProtocolError,
   type SessionEvent,
@@ -20,6 +21,7 @@ import {
   MAX_QUEUE_BYTES,
 } from '@frapto/app-server-protocol';
 import { afterEach, describe, expect, it } from 'vitest';
+import { SERVER_HANDLER_TIMEOUT_MS } from './server.ts';
 import { makeRig, settle, until, type Rig } from './testkit.ts';
 import { answer, call, makeTool, scenario, toolCalls, type Scenario } from './turnkit.ts';
 
@@ -220,5 +222,11 @@ describe('the client against the real server', () => {
     expect(s.client.stats.sessions).toBe(0);
     await s.client.shutdown();
     expect((await s.client.closed).reason).toBe('shutdown');
+  });
+
+  it('the timeouts agree: the summariser (120 s) fits in the server handler limit, which fits in the client wait for compact', () => {
+    const SUMMARISER_DEFAULT_MS = 120_000; // agent-core context/settings.ts
+    expect(SERVER_HANDLER_TIMEOUT_MS).toBeGreaterThan(SUMMARISER_DEFAULT_MS);
+    expect(COMPACT_REQUEST_TIMEOUT_MS).toBeGreaterThan(SERVER_HANDLER_TIMEOUT_MS);
   });
 });

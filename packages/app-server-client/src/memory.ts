@@ -16,6 +16,8 @@ class Endpoint implements Transport {
   readonly #highWater: number;
   /** Bytes this end wrote that the other end has not taken yet. */
   #queue: Uint8Array[] = [];
+  /** The first chunk of `#queue` not delivered yet (a head index: taking from the front of an array is O(n)). */
+  #head = 0;
   #queued = 0;
   #scheduled = false;
   #full = false;
@@ -78,8 +80,8 @@ class Endpoint implements Transport {
   #pump(): void {
     const reader = this.peer.#onData;
     if (reader !== undefined) {
-      while (this.#queue.length > 0) {
-        const chunk = this.#queue.shift() as Uint8Array;
+      while (this.#head < this.#queue.length) {
+        const chunk = this.#queue[this.#head++] as Uint8Array;
         this.#queued -= chunk.length;
         try {
           reader(chunk);
@@ -88,7 +90,12 @@ class Endpoint implements Transport {
         }
       }
     }
-    if (this.#queue.length === 0 && this.#full) {
+    if (this.#head >= this.#queue.length && reader !== undefined) {
+      this.#queue = [];
+      this.#head = 0;
+    }
+    const empty = this.#head >= this.#queue.length;
+    if (empty && this.#full) {
       this.#full = false;
       const waiting = this.#drain;
       this.#drain = [];
@@ -100,7 +107,7 @@ class Endpoint implements Transport {
         }
       }
     }
-    if (this.#closing && this.#queue.length === 0) {
+    if (this.#closing && empty) {
       this.peer.#end({ reason: 'eof' });
       this.#end({ reason: 'eof' });
     }

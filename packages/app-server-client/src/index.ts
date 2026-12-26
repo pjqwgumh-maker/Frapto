@@ -7,6 +7,7 @@ export { createMemoryTransportPair, type MemoryTransportOptions } from './memory
 export {
   AppServerClient,
   AppServerClientError,
+  COMPACT_REQUEST_TIMEOUT_MS,
   type ApprovalDecision,
   type ApprovalMode,
   type ApprovalRequest,

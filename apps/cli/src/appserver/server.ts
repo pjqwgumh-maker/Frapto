@@ -132,8 +132,12 @@ export const SERVER_PEER_LIMITS: NonNullable<RpcPeerOptions['limits']> = {
   maxConsecutiveErrors: MAX_CONSECUTIVE_PROTOCOL_ERRORS,
   maxStuckHandlers: 8,
 };
-/** A handler that has not answered in this time is cut (and its `signal` aborted). */
-export const SERVER_HANDLER_TIMEOUT_MS = 60_000;
+/**
+ * A handler that has not answered in this time is cut (and its `signal` aborted). It must outlast the slowest handler,
+ * `session.compact`, which may wait for the summariser (120 s by default in agent-core); the client waits a little
+ * longer still (COMPACT_REQUEST_TIMEOUT_MS, 180 s), so a slow compaction is answered by the server, not by a local timeout.
+ */
+export const SERVER_HANDLER_TIMEOUT_MS = 150_000;
 
 const CLOSED_MEMORY = 256;
 /** The requests whose answer waits until the notifications queued before it have been handed to the peer. */

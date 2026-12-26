@@ -533,6 +533,8 @@ Each example below is a message as it appears in `params` or `result`; the tests
 
 #### `session.compact`
 
+Compaction may wait for the summariser (up to 120 s by default), so a handler is cut only after 150 s (the server's handler limit) and the TypeScript client waits 180 s for this method (30 s for the others, 60 s for `session.undo`). A client-side timeout does not stop the work on the server.
+
 <!-- example: request session.compact params -->
 ```json
 {
