@@ -1,75 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // The JSON Schema that `toJsonSchema` emits is what Frapto Desktop (and anyone else) reads, so it must mean what
-// `validate` means. This test reads the emitted schema with a SEPARATE, minimal evaluator (written here, knowing only
-// the documented vocabulary, sharing no code with schema.ts) and checks that the two agree on thousands of generated
+// `validate` means. This test reads the emitted schema with a SEPARATE, minimal evaluator (jsonschema.evaluator.testkit.ts,
+// knowing only the documented vocabulary, sharing no code with schema.ts) and checks that the two agree on thousands of generated
 // values: valid ones, and ones with one random defect each. A disagreement is a bug in the DSL or in its output.
 import { describe, expect, test } from 'vitest';
+import { evalSchema, representable, type Obj } from './jsonschema.evaluator.testkit';
 import { s, toJsonSchema, validate, type Optional, type Schema } from './schema';
-
-// ---------- the independent evaluator (the vocabulary of the documented subset, nothing else) ----------
-
-type J = null | boolean | number | string | J[] | { [k: string]: J };
-type Obj = { [k: string]: J };
-
-/** What JSON can carry: no lone surrogate (in a string or a key) and no NaN or Infinity. JSON Schema has no way to say it. */
-function representable(v: unknown): boolean {
-  if (typeof v === 'string')
-    return !/[\ud800-\udfff]/.test(v.replace(/[\ud800-\udbff][\udc00-\udfff]/g, ''));
-  if (typeof v === 'number') return Number.isFinite(v);
-  if (Array.isArray(v)) return v.every(representable);
-  if (v !== null && typeof v === 'object')
-    return Object.entries(v).every(([k, x]) => representable(k) && representable(x));
-  return true;
-}
-
-function evalSchema(sc: Obj, v: unknown): boolean {
-  if (sc['oneOf'] !== undefined)
-    return (sc['oneOf'] as Obj[]).filter((x) => evalSchema(x, v)).length === 1;
-  if ('const' in sc && v !== sc['const']) return false;
-  if ('enum' in sc && !(sc['enum'] as J[]).includes(v as J)) return false;
-  const num = (x: number): boolean =>
-    (sc['minimum'] === undefined || x >= (sc['minimum'] as number)) &&
-    (sc['maximum'] === undefined || x <= (sc['maximum'] as number));
-  switch (sc['type']) {
-    case undefined:
-      return true;
-    case 'null':
-      return v === null;
-    case 'boolean':
-      return typeof v === 'boolean';
-    case 'number':
-      return typeof v === 'number' && Number.isFinite(v) && num(v);
-    case 'integer':
-      return typeof v === 'number' && Number.isInteger(v) && num(v);
-    case 'string': {
-      if (typeof v !== 'string') return false;
-      const n = [...v].length; // characters, as JSON Schema counts them
-      return (
-        n >= ((sc['minLength'] as number | undefined) ?? 0) &&
-        n <= ((sc['maxLength'] as number | undefined) ?? Infinity) &&
-        (sc['pattern'] === undefined || new RegExp(sc['pattern'] as string).test(v))
-      );
-    }
-    case 'array':
-      return (
-        Array.isArray(v) &&
-        v.length <= ((sc['maxItems'] as number | undefined) ?? Infinity) &&
-        v.every((x) => evalSchema(sc['items'] as Obj, x))
-      );
-    case 'object': {
-      if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
-      const props = (sc['properties'] ?? {}) as Record<string, Obj>;
-      if (!((sc['required'] ?? []) as string[]).every((k) => Object.hasOwn(v, k))) return false;
-      return Object.entries(v).every(([k, x]) =>
-        Object.hasOwn(props, k) ? evalSchema(props[k]!, x) : sc['additionalProperties'] !== false,
-      );
-    }
-    default:
-      throw new Error(
-        'the evaluator does not know this type: the output left the documented vocabulary',
-      );
-  }
-}
 
 /** Both sides read the same value; `representable` is the one rule JSON Schema cannot express (see schema.ts). */
 const agrees = (schema: Schema, value: unknown): { dsl: boolean; ref: boolean } => ({

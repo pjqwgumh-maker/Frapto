@@ -60,3 +60,48 @@ export const MAX_ERROR_DATA_CHARS = 8192;
 export const MAX_PATTERN_INPUT_CHARS = 1024;
 /** The most quantifiers (`* + ? {n,m}`) a pattern may have; with no quantified group the match costs at most length^this. */
 export const MAX_PATTERN_QUANTIFIERS = 3;
+
+// ---------- limits of the messages (methods.ts, notifications.ts) ----------
+// Every string and list of a message has one of these, so the worst case of a message is known and fits one line
+// (methods.test.ts adds them up). A limit of text counts characters (code points), as the schema does.
+
+/** Client name and version of `initialize`, in characters. */
+export const MAX_CLIENT_NAME_CHARS = 64;
+export const MAX_CLIENT_VERSION_CHARS = 32;
+/** The longest absolute path a client names (`cwd`), and a server reports, in characters. */
+export const MAX_CWD_CHARS = 1024;
+/** The longest route name, in characters (the same as `cli.toml`). */
+export const MAX_ROUTE_CHARS = 100;
+/** A tool name, in characters. */
+export const MAX_TOOL_NAME_CHARS = 128;
+/** The text of an action as the approval screen shows it: the summary line, one path, the command, the diff. */
+export const MAX_ACTION_SUMMARY_CHARS = 2_000;
+export const MAX_ACTION_PATH_CHARS = 1_024;
+export const MAX_ACTION_COMMAND_CHARS = 64_000;
+export const MAX_ACTION_DIFF_CHARS = 200_000;
+/** Paths an action may name; a server that has more shortens the list and sets `previewIncomplete`. */
+export const MAX_ACTION_PATHS = 50;
+/** Why a person is asked, in characters. */
+export const MAX_REASON_CHARS = 2_000;
+/** The result preview of a tool call, and the error / retry texts of a turn, in characters. */
+export const MAX_PREVIEW_CHARS = 500;
+/** The whole text of one assistant message (`message.completed`); a longer one is cut and marked `truncated`. */
+export const MAX_MESSAGE_TEXT_CHARS = 400_000;
+/** A warning of a session, a fixed sentence, in characters; and how many `session.start` may return. */
+export const MAX_WARNING_CHARS = 500;
+export const MAX_WARNINGS = 16;
+/** The transcript `session.resume` returns: the newest items, each cut to a length. */
+export const MAX_TRANSCRIPT_ITEMS = 100;
+export const MAX_TRANSCRIPT_ITEM_CHARS = 4_000;
+/** Sessions `session.list` returns, and the preview of one, in characters. */
+export const MAX_LISTED_SESSIONS = 50;
+export const MAX_SESSION_PREVIEW_CHARS = 200;
+/** The focus text of `session.compact`, in characters. */
+export const MAX_COMPACT_FOCUS_CHARS = 500;
+/** Paths in the lists of `session.undo` (the journal holds at most 300 files a turn), and one path of them, in characters. */
+export const MAX_UNDO_PATHS = 300;
+export const MAX_UNDO_PATH_CHARS = 400;
+/** Paths one `session.undo` request may name for confirmation (a person agrees to each one); the request must fit a line. */
+export const MAX_UNDO_CONFIRM_PATHS = 50;
+/** The text of a trust summary or preview, in characters. */
+export const MAX_TRUST_TEXT_CHARS = 2_000;

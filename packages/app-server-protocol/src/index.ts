@@ -6,4 +6,7 @@ export * from './errors';
 export * from './framing';
 export * from './jsonrpc';
 export * from './limits';
+export * from './methods';
+export * from './notifications';
+export * from './protocol';
 export * from './schema';
