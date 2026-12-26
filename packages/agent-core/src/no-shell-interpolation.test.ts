@@ -16,6 +16,10 @@ import { describe, expect, it } from 'vitest';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const ALLOWED = join('packages', 'agent-core', 'src', 'shell', 'exec.ts');
+// The app-server client's Node entry starts `frapto app-server` with an argv (never a shell string); like exec.ts it still
+// may not ask for a shell, and nothing else may import child_process.
+const ALLOWED_SPAWN = join('packages', 'app-server-client', 'src', 'node.ts');
+const allowedSet = [ALLOWED, ALLOWED_SPAWN].map((a) => a.split(sep).join('/'));
 
 const RULES: readonly { name: string; re: RegExp }[] = [
   { name: 'imports child_process', re: /child_process/ },
@@ -102,15 +106,15 @@ describe('no shell interpolation', () => {
       const rel = relative(ROOT, f).split(sep).join('/');
       const v = violations(readFileSync(f, 'utf8'));
       if (v.includes('imports child_process')) importers.push(rel);
-      if (rel === ALLOWED.split(sep).join('/')) {
-        // the one file that may start processes: it still may not ask for a shell string
+      if (allowedSet.includes(rel)) {
+        // the files that may start processes: it still may not ask for a shell string
         for (const name of v) if (name !== 'imports child_process') bad.push(`${rel}: ${name}`);
         continue;
       }
       for (const name of v) bad.push(`${rel}: ${name}`);
     }
     expect(bad).toEqual([]);
-    expect(importers).toEqual([ALLOWED.split(sep).join('/')]);
+    expect(importers.sort()).toEqual([...allowedSet].sort());
   });
 
   it('the scanner catches what it is meant to catch and ignores comments and regex .exec', () => {
