@@ -33,3 +33,16 @@ export const DEFAULT_APPROVAL_TIMEOUT_MS = 600_000;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 /** The longest string request id, in characters. */
 export const MAX_ID_LENGTH = 64;
+
+// ---- limits of the schema DSL (schema.ts) ----
+// A value arrives as one line, so none of these can be reached by a line within MAX_LINE_BYTES_OUT; they bound the
+// work `validate` does on a value that did NOT come through the framing layer (a bug, a test, a hostile caller).
+
+/** The most issues one `validate` call reports; the walk stops when it has this many. */
+export const MAX_SCHEMA_ISSUES = 16;
+/** The longest string `validate` accepts when the schema names no `max`, in characters (code points). */
+export const MAX_STRING_CHARS = MAX_LINE_BYTES_OUT;
+/** The longest array `validate` accepts, in elements, whatever the schema says. An element takes 2 bytes ("0,") at least. */
+export const MAX_ARRAY_ITEMS = MAX_LINE_BYTES_OUT / 2;
+/** The most values (strings, numbers, arrays, objects ...) one `validate` call visits; a shared sub-tree counts every time. */
+export const MAX_VALUE_NODES = MAX_LINE_BYTES_OUT / 2;
