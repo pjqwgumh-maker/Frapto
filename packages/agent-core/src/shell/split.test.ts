@@ -389,3 +389,34 @@ describe('work is bounded', () => {
     expect(t).toBeLessThan(100);
   });
 });
+
+describe('redirections are kept with their targets (final review, I-3)', () => {
+  const redirects = (cmd: string) =>
+    parseCommand(cmd).segments.map((s) => (s.redirects ?? []).map((r) => [r.op, r.text, r.kind]));
+
+  it('keeps the unquoted target of every kind, quote splitting undone', () => {
+    expect(redirects('printf x > permis""sions.toml')).toEqual([
+      [['>', 'permissions.toml', 'write']],
+    ]);
+    expect(redirects("echo a >> 'a b' 2> /dev/null < in.txt")).toEqual([
+      [
+        ['>>', 'a b', 'write'],
+        ['>', '/dev/null', 'write'],
+        ['<', 'in.txt', 'read'],
+      ],
+    ]);
+    expect(redirects('cmd &> out.log')).toEqual([[['&>', 'out.log', 'write']]]);
+    expect(redirects('cmd 2>&1')).toEqual([[['>&', '1', 'dup_out']]]);
+    expect(redirects('cat <<< "a b"')).toEqual([[['<<<', 'a b', 'read']]]);
+  });
+
+  it('one list per segment, and the words still leave the targets out', () => {
+    const p = parseCommand('a > x | b < y; c');
+    expect(p.segments.map((s) => (s.redirects ?? []).map((r) => r.text))).toEqual([
+      ['x'],
+      ['y'],
+      [],
+    ]);
+    expect(p.segments.map((s) => s.words.map((w) => w.text))).toEqual([['a'], ['b'], ['c']]);
+  });
+});

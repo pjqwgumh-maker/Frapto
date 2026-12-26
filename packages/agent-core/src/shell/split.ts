@@ -49,6 +49,16 @@ export interface ParsedWord {
   quoted: boolean;
 }
 
+export interface ParsedRedirect {
+  /** The operator as written: `>`, `>>`, `>|`, `&>`, `&>>`, `<>`, `>&`, `<`, `<<`, `<<-`, `<<<`, `<&`. */
+  op: string;
+  /** The target word with quotes and escapes removed, nothing expanded (`>"a""b"` is `ab`). */
+  text: string;
+  /** A quote or backslash was used in it. */
+  quoted: boolean;
+  kind: 'write' | 'read' | 'dup_out' | 'dup_in';
+}
+
 export interface ParsedSegment {
   /** The segment as written, runs of blanks outside quotes collapsed, ends trimmed. What a command rule is matched against. */
   text: string;
@@ -56,6 +66,8 @@ export interface ParsedSegment {
   op: Operator;
   /** Its words, without redirections and their targets. */
   words: ParsedWord[];
+  /** Its redirections with their targets, in order (absent on a segment the crude scan made up). */
+  redirects?: ParsedRedirect[];
 }
 
 export interface ParsedCommand {
@@ -146,6 +158,7 @@ export function parseCommand(cmd: string): ParsedCommand {
   let i = 0;
   const segments: ParsedSegment[] = [];
   let words: ParsedWord[] = [];
+  let redirects: ParsedRedirect[] = [];
   let seg = new Builder();
   const whole = new Builder();
   let op: Operator = '';
@@ -158,10 +171,11 @@ export function parseCommand(cmd: string): ParsedCommand {
       if (segments.length >= MAX_SEGMENTS) {
         unsafe.add('malformed');
         broken = true;
-      } else segments.push({ text, op, words });
+      } else segments.push({ text, op, words, redirects });
     }
     seg = new Builder();
     words = [];
+    redirects = [];
     op = next;
   };
 
@@ -356,6 +370,7 @@ export function parseCommand(cmd: string): ParsedCommand {
     const w = readWord();
     seg.addNoSpace(glue + w.raw);
     whole.addNoSpace(glue + w.raw);
+    redirects.push({ op: opText, text: w.text, quoted: w.quoted, kind });
     if (kind === 'write') {
       if (!(w.text === '/dev/null' && !w.raw.includes('$') && !w.raw.includes('`'))) {
         unsafe.add('redirect_write');

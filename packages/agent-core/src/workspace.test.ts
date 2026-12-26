@@ -661,8 +661,30 @@ describe('Workspace.resolve: protected paths', () => {
     denied(await ws.resolve('/dev/zero', 'read'), 'protected');
     denied(await ws.resolve('/dev/tty', 'write'), 'protected');
     denied(await ws.resolve('/dev/stdin', 'read'), 'protected');
+    denied(await ws.resolve('/dev/fd/3', 'read'), 'protected');
+    denied(await ws.resolve('/dev/mem', 'read'), 'protected');
     denied(await ws.resolve('/sys/kernel/notes', 'read'), 'protected');
   });
+
+  it.skipIf(isWin)(
+    'protectedLocations lists where the Frapto files and the credentials are',
+    async () => {
+      const dirs = {
+        config: join(box.base, 'cfg'),
+        data: join(box.base, 'dat'),
+        run: join(box.base, 'dat', 'run'),
+      };
+      const ws = await Workspace.open(box.proj, { dirs, home: box.home });
+      const locs = ws.protectedLocations();
+      expect(locs).toContain(dirs.config);
+      expect(locs).toContain(dirs.run);
+      expect(locs).toContain(join(box.home, '.ssh'));
+      expect(locs).toContain('/proc');
+      // /dev as a whole is not on the list (/dev/null is fine); the engine names the few device files itself
+      expect(locs).not.toContain('/dev');
+      expect(new Set(locs).size).toBe(locs.length);
+    },
+  );
 
   it('a protected root: when the workspace is HOME, ~/.ssh stays protected and the rest is inside', async () => {
     mkdirSync(join(box.home, '.ssh'));

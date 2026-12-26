@@ -70,7 +70,13 @@ export type {
   WorkspaceLike,
 } from './types.js';
 export { parseCommand, splitCommand, normalizeCommand } from './shell/split.js';
-export type { UnsafeReason, ParsedCommand, ParsedSegment, ParsedWord } from './shell/split.js';
+export type {
+  UnsafeReason,
+  ParsedCommand,
+  ParsedSegment,
+  ParsedWord,
+  ParsedRedirect,
+} from './shell/split.js';
 export {
   parseRules,
   globMatch as ruleGlobMatch,

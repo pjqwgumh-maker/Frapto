@@ -311,6 +311,9 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     project: project.rules,
     root: workspace.root,
     platform,
+    // shell commands are read as text: the engine matches their words (wildcards too) against these
+    homes: [home, ...extraHomes],
+    protectedPaths: [...workspace.protectedLocations(), dirs.config, dirs.data, dirs.run],
     audit:
       o.audit ??
       openAuditLog({

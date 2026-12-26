@@ -783,6 +783,20 @@ export class Workspace implements WorkspaceLike {
   }
 
   /**
+   * Where the protected locations are, as plain absolute paths (the configured spelling and, once the inventory
+   * has run, where each really is). For the permission engine, which reads shell commands as TEXT and matches
+   * the words in them (wildcards included) against these. `/dev` as a whole is left out: `/dev/null` and
+   * `/dev/urandom` are fine, and the engine names the few device files that are not.
+   */
+  protectedLocations(): string[] {
+    const out = new Set<string>();
+    for (const e of this.entries) if (e.path !== '' && e.path !== '/dev') out.add(e.path);
+    for (const e of this.snapshot)
+      for (const p of e.paths) if (p !== '' && p !== '/dev') out.add(p);
+    return [...out];
+  }
+
+  /**
    * `isProtectedPath` plus hard links: a file with more than one link is protected when its inode is in the table
    * of protected files, and also when the table is missing (no `prepare()` yet) or incomplete (a credential tree
    * was too large to scan): it cannot be ruled out. Pass the walker's own `lstat` (bigint stats are exact; a

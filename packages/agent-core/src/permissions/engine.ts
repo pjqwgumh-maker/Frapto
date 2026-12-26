@@ -46,7 +46,8 @@
 // `.frapto/permissions.toml` is `exec_config`, so the agent's own edit of it always asks).
 
 import { realpathSync } from 'node:fs';
-import { basename, isAbsolute, relative, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { isAbsolute, relative, sep } from 'node:path';
 import { parseCommand, type ParsedCommand, type ParsedSegment } from '../shell/split.js';
 import type {
   AgentState,
@@ -56,7 +57,14 @@ import type {
   PlannedCall,
   ToolKind,
 } from '../types.js';
-import { assessCommand, leadingProgram, OPAQUE_PROGRAMS } from './destructive.js';
+import {
+  assessCommand,
+  leadingProgram,
+  OPAQUE_PROGRAMS,
+  pathContext,
+  type PathContext,
+} from './destructive.js';
+import { isScriptConfigPath } from './shellPaths.js';
 import {
   compileRules,
   pathPatternMatches,
@@ -92,6 +100,17 @@ export interface PermissionEngineOptions {
   audit?: (entry: AuditEntry) => void;
   /** The platform the commands run on (default: this process's). `win32` makes every command ask. */
   platform?: NodeJS.Platform;
+  /**
+   * The home directories of the account (the first is what `~` means in a command). Default: os.homedir().
+   * Shell commands are read as text; these let `~/.local/*` be matched against what lives there.
+   */
+  homes?: readonly string[];
+  /**
+   * Absolute paths that no shell command may name, read or write without a question: where Frapto keeps its
+   * settings, data and relay token, credential directories (`Workspace.protectedLocations()`). The built-in
+   * list (credentials under each home, /proc, /sys, the run directory) always applies as well.
+   */
+  protectedPaths?: readonly string[];
 }
 
 interface Assessed {
@@ -143,27 +162,12 @@ const REASON_UNREADABLE = 'flag: a command the permission rules cannot read';
 const REASON_EXEC_CONFIG =
   'flag: the command names a file or setting that makes something run later (hooks, startup files, CI, git settings)';
 const REASON_SCRIPT_CONFIG = 'flag: a project file that decides what a later command runs';
+const REASON_WRITE_OUTSIDE =
+  'flag: the command writes a file outside the working directory (or one whose place cannot be told)';
 const REASON_WIN32 = 'flag: command checks are not verified on Windows; every command asks';
 
-/**
- * Files a WRITE to which changes what a later command does (`npm test` runs the "test" script of package.json).
- * The workspace's own flags (exec_config, shell_startup) do not cover them: a project is full of them, and
- * reading them is harmless. Matched on the base name of the real path and of the typed path, ignoring case.
- */
-const SCRIPT_CONFIG_NAMES = new RegExp(
-  '^(?:package\\.json|makefile|gnumakefile|justfile|taskfile\\.ya?ml|rakefile|gemfile|pyproject\\.toml|setup\\.py|' +
-    'setup\\.cfg|tox\\.ini|noxfile\\.py|conftest\\.py|cargo\\.toml|build\\.rs|dockerfile.*|' +
-    'docker-compose.*\\.ya?ml|\\.gitmodules|\\.gitattributes|lefthook\\.yml|\\.gitlab-ci\\.yml|jenkinsfile|' +
-    'azure-pipelines\\.yml)$',
-  'i',
-);
-const SCRIPT_CONFIG_DIRS = new Set(['.devcontainer', '.circleci']);
-
-function isScriptConfig(path: string): boolean {
-  const posix = toPosix(path);
-  if (SCRIPT_CONFIG_NAMES.test(basename(posix))) return true;
-  return posix.split('/').some((part) => SCRIPT_CONFIG_DIRS.has(part.toLowerCase()));
-}
+/** Files a WRITE to which changes what a later command does: the list lives in shellPaths.ts (the shell checks use it too). */
+const isScriptConfig = (path: string): boolean => isScriptConfigPath(toPosix(path));
 
 /** Unsafe constructs that `full-auto` does not run, because what they do cannot be told from the text. */
 const FULL_AUTO_ASKS = new Set([
@@ -188,6 +192,15 @@ const UNSAFE_TEXT: Record<string, string> = {
   malformed: 'text that is not valid',
 };
 
+function defaultHomes(): string[] {
+  try {
+    const h = homedir();
+    return isAbsolute(h) ? [h] : [];
+  } catch {
+    return [];
+  }
+}
+
 export class PermissionEngine implements PermissionGate {
   private mode: ApprovalMode;
   private readonly root: string;
@@ -200,6 +213,7 @@ export class PermissionEngine implements PermissionGate {
   /** call id -> may this call be remembered (the answer decide gave). Bounded; consulted by `remember`. */
   private readonly decided = new Map<string, Assessed['memory'] | undefined>();
   private readonly platform: NodeJS.Platform;
+  private readonly paths: PathContext;
 
   constructor(o: PermissionEngineOptions) {
     if (!isApprovalMode(o.mode)) throw new TypeError('unknown approval mode');
@@ -215,6 +229,12 @@ export class PermissionEngine implements PermissionGate {
       throw new TypeError('the workspace root of the permission engine does not exist');
     }
     this.platform = o.platform ?? process.platform;
+    this.paths = pathContext({
+      root: this.root,
+      homes: o.homes ?? defaultHomes(),
+      protectedPaths: o.protectedPaths ?? [],
+      uid: typeof process.getuid === 'function' ? process.getuid() : undefined,
+    });
     this.audit = o.audit;
     // The list a rule arrives in decides where it came from; its own `source` field is not believed.
     this.denyRules = [
@@ -349,7 +369,12 @@ export class PermissionEngine implements PermissionGate {
     if (found === undefined) return ask(REASON_TOOL_UNREADABLE, false);
     if ('mismatch' in found) return deny('the command shown differs from the command to run');
     const parsed = parseCommand(found.cmd);
-    const a = assessCommand(parsed);
+    const cwdVerdict = p.verdicts[0];
+    const a = assessCommand(
+      parsed,
+      this.paths,
+      cwdVerdict !== undefined && cwdVerdict.ok ? cwdVerdict.real : this.root,
+    );
 
     // 2. deny
     if (a.denied !== undefined)
@@ -379,6 +404,8 @@ export class PermissionEngine implements PermissionGate {
     }
     if (a.sensitive) return ask(REASON_SENSITIVE, false);
     if (a.execConfig) return ask(REASON_EXEC_CONFIG, false);
+    if (a.writesOutside) return ask(REASON_WRITE_OUTSIDE, false);
+    if (a.writesScript) return ask(REASON_SCRIPT_CONFIG, false);
     if (a.unreadable) return ask(REASON_UNREADABLE, false);
     if (a.risky && !userAllows) return ask(REASON_RISKY, false);
 

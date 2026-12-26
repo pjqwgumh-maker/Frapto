@@ -64,12 +64,27 @@ Every tool call goes through one permission decision. The mode only sets the def
 | `auto-edit`        | allowed                        | allowed                                   | asks                                     |
 | `full-auto`        | allowed                        | allowed                                   | allowed, unless the text of the command cannot be read or is flagged (below) |
 
-What asks **in every mode**, `full-auto` included, and cannot be turned into "allow" by a project file: a path outside
-the workspace or a symbolic link that leaves it; `.git` internals; `.env` files; files that make something run later
-(`package.json`, `Makefile`, `Dockerfile`, `.frapto/permissions.toml`, shell start-up files and similar); a command that
-names a credential file or Frapto's own files; a command the engine cannot read (an unbalanced quote, `$'...'`, a command
-word built at run time, too much text, hidden characters); a command it considers destructive or risky; every command
-on Windows. A small built-in list of commands is **denied** outright (for example `rm -rf /`).
+What asks **in every mode**, `full-auto` included, and cannot be turned into "allow" by a project file or by an allow
+rule: for the **file tools**, a path outside the workspace or a symbolic link that leaves it, `.git` internals, `.env`
+files, and a write to a file that makes something run later (`package.json`, `Makefile`, `Dockerfile`,
+`.frapto/permissions.toml`, shell start-up files and similar). For **commands**, the engine reads the text and asks
+about: a word, redirection target or wildcard that names or can reach a credential file, Frapto's own files (relay
+token, settings, trust list, audit log) or `/proc`, `/sys` and `/dev/fd` (`cat ~/.local/*/frapto/run/*` asks, so does
+`base64 /proc/$PPID/environ`); a redirection or `tee`, `touch`, `cp`, `mv`, `ln`, `install`, `mkdir`, `dd of=`,
+`sed -i`, `sort -o`, `tar`, `curl -o` ... that writes **outside the working directory** (or to a place it cannot work
+out, `> $OUT`); the same kinds of write to `package.json`, a `Makefile`, a `Dockerfile` and the like; a command it
+cannot read (an unbalanced quote, `$'...'`, a command word built at run time, too much text, hidden characters); a
+command it considers destructive or risky; every command on Windows. A small built-in list of commands is **denied**
+outright (for example `rm -rf /`, fork bombs).
+
+That is text matching, not a guarantee. The checks follow `cd`, `~`, `$HOME`, quote splitting (`permis""sions.toml`),
+`..`, wildcards, `sh -c` strings, `xargs` and `find -exec`. They do **not** see: what a program does with an argument
+(`node build.js`, `python x.py`, `make`, `npm test`), a path a program or an earlier command builds at run time, a
+symbolic link inside the workspace (the file tools check links, the shell checks do not), a script the model wrote
+and you let it run, `git` and package managers writing where their own configuration says. **A file written inside the
+workspace by an allowed command and run later (`echo ... > build.sh; sh build.sh`) is not asked about**; only
+`package.json`, `Makefile` and the other well-known files are, and what `make` or `npm` then runs from them is
+best effort. Run `full-auto` only where you accept that.
 
 In `-p` mode nobody can answer, so every action that would ask is **denied**, and the model is told so. `-p` never takes
 `full-auto` from `cli.toml`: pass `--approval full-auto` on the command line, each time, if you mean it.
@@ -255,22 +270,33 @@ in a script. What the CLI does and does not protect, stated plainly:
   (a throw-away checkout, a container or VM of your own).
 - **Prompt injection is expected, not solved.** Everything the model reads from files, command output and the relay is
   **untrusted data**: the system prompt says so and each tool result is fenced in a marked block with a random boundary
-  so text inside it cannot close the block. The permission decision, not the model's good behaviour, is the control:
-  once a session has taken in tool output from outside (`external` trust), every automatic allow of a write, a command
-  or a network call becomes an ask, so a poisoned file cannot talk the agent into running things in `auto-edit` or
-  `full-auto` without you seeing the question. This lowers the risk; it does not remove it, and in `-p` mode (where
-  nothing can ask) what would have asked is denied, so the model cannot be talked into it either. The screen never
-  shows a control character from the model or from a file (see [What the screen never does](#what-the-screen-never-does)).
-- **Destructive or surprising actions are never allowed by themselves.** `rm -rf`, `git push --force`, `sudo`,
-  `curl | sh`, a write outside the workspace and the like always ask (or are denied), in every mode, and no project file
-  can turn that off. An approval you give names a fixed description, never the model's own words.
+  so text inside it cannot close the block. The screen never shows a control character from the model or from a file
+  (see [What the screen never does](#what-the-screen-never-does)). The permission engine has a **taint** mechanism: a
+  session that has taken in output of a tool marked `external` downgrades every automatic allow of a write, a command
+  or a network call to an ask. **In this version it never engages:** none of the seven built-in tools
+  (`read_file`, `list_dir`, `glob`, `grep`, `write_file`, `edit_file`, `run_command`) is marked `external`, so reading
+  a poisoned file does not switch automatic approval off. The mechanism is plumbing for tools that come with Phase 3b
+  (relay-provided tools). Until then the protection against a poisoned file is the permission decision itself (what
+  asks in every mode, above) and your choice of mode; in `-p` mode (where nothing can ask) what would have asked is
+  denied.
+- **Destructive or surprising actions are asked about or denied, as far as the text shows it.** `rm -rf`, `git push
+  --force`, `sudo`, `curl | sh`, a redirection or `tee` outside the workspace and the like ask (or are denied) in
+  every mode, and no project file can turn that off. The list of what the engine cannot see is in
+  [Approval modes](#approval-modes). An approval you give names a fixed description, never the model's own words.
+- **The environment of the CLI is readable by the same user.** `/proc/<pid>/environ` of the CLI holds the relay token
+  when you passed it as `FRAPTO_RELAY_TOKEN`; any other process of your user can read it, and a command that spells
+  the path in a way the engine cannot see through could too. Prefer `relay.json` (a 0600 file) to the environment
+  variable, and note that `NODE_OPTIONS=--report-on-fatalerror` or a core dump can write the environment to disk.
+- **`localhost` is the system's to resolve.** A relay address given by `FRAPTO_RELAY_URL` as `localhost` goes through
+  the system resolver; the file written by the relay always says `127.0.0.1`. Use `127.0.0.1` or `[::1]` where the
+  resolver is not trusted.
 - **Your own `permissions.toml` can widen things**, and the CLI will honour it: a rule such as `find *` allows
   `find . -delete`. Write allow rules narrowly.
 - **Same-user attackers are out of scope.** Another process of your user can alter the files the CLI trusts (the trust
   list, the journal, `cli.toml`). The file tools re-check a path right before using it, and refuse a symbolic link at
   the last step, but an intermediate directory swapped at the last microsecond is not detected on every platform.
 - **Stopping.** A timeout or Ctrl-C stops a command's whole process group and, on Linux, the descendants found through
-  `/proc`. A program that starts a new session (`setsid`, a double fork, a daemon) escapes that. On macOS only the
+  `/proc`. A program that starts a new session (`setsid`, a double fork, a daemon: `setsid sleep 1000 &` outlives the CLI and is not listed anywhere) escapes that. On macOS only the
   process group is stopped. Run as PID 1 of a container, the CLI leaves zombies behind. Windows has not been tried
   (UNVERIFIED).
 - **Commands see a reduced environment.** Only a small allow-list of variables reaches a command (see

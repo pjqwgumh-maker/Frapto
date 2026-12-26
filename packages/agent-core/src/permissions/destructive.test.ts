@@ -684,3 +684,33 @@ describe('RISKY beyond the plan: one case per entry', () => {
     expect(assess(cmd).risky, cmd).toBe(false);
   });
 });
+
+describe('fork bombs in other shapes (final review)', () => {
+  it.each([
+    ':(){ :|:& };:',
+    'b(){ b|b& };b',
+    'f() { f | f & }; f',
+    'bomb(){ bomb|bomb& }; bomb',
+    'while true; do sh & done',
+    'while :; do bash -c : & done',
+    'until false; do sleep 1000 & done',
+    'yes | xargs -P 1000 sleep 1',
+    'seq 1 100000 | xargs -P0 -n1 sleep 100',
+    'yes | xargs --max-procs=500 sleep 1',
+  ])('refuses %j', (cmd) => {
+    expect(assess(cmd).denied, cmd).toBe('a fork bomb');
+  });
+
+  it.each([
+    'fact() { [ "$1" -le 1 ] && echo 1 || echo $(( $1 * $(fact $(( $1 - 1 ))) )); }; fact 5',
+    'walk() { ls "$1"; for d in "$1"/*/; do walk "$d"; done; }; walk .',
+    'while read l; do echo "$l"; done < in.txt',
+    'while true; do sleep 1; done',
+    'yes | head -n 3',
+    'ls | xargs -P 4 -n1 echo',
+    'seq 1 10 | xargs -P8 -n1 echo',
+    'npm test &',
+  ])('does not call %j a fork bomb', (cmd) => {
+    expect(assess(cmd).denied, cmd).toBeUndefined();
+  });
+});

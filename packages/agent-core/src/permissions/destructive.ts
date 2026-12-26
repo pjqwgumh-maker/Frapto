@@ -27,6 +27,20 @@
 import { expandBraces } from '../tools/glob.js';
 import { parseCommand, type ParsedCommand, type ParsedSegment } from '../shell/split.js';
 import { compileRules, type CompiledRule, type Rule } from './rules.js';
+import {
+  couldBeScriptConfig,
+  defaultLocations,
+  isHarmlessDevice,
+  isUnder,
+  reachesProtected,
+  resolveWord,
+  splitPath,
+  toLocations,
+  wildcardMatches,
+  wildcardTokens,
+  type BaseDirs,
+  type Location,
+} from './shellPaths.js';
 
 const rule = (...match: string[]): Rule => ({ tool: 'run_command', match, source: 'builtin' });
 /** One rule per program: the bare name and the name with arguments (not `dockerfile-lint`). */
@@ -162,59 +176,6 @@ function mentionsSensitiveText(text: string): boolean {
 const SENSITIVE_ELEMENTS = SENSITIVE_LITERALS.filter(
   (s) => !s.includes('/') && !s.includes(' ') && !/^[A-Z_]+$/.test(s),
 ).map((s) => s.toLowerCase());
-
-/**
- * Does the wildcard element `pat` (`*` any run, `?` and `[..]` one character, case-insensitive) match `text`?
- * The classic two-pointer match with one backtrack point: O(pattern x text), no regular expression, and runs of
- * `*` are one star, so a hostile element cannot make it slow.
- */
-function wildcardMatches(pat: readonly string[], text: string): boolean {
-  let p = 0;
-  let t = 0;
-  let star = -1;
-  let mark = 0;
-  while (t < text.length) {
-    const c = pat[p];
-    if (c === '*') {
-      star = p++;
-      mark = t;
-    } else if (c !== undefined && (c === '?' || c === text[t])) {
-      p++;
-      t++;
-    } else if (star >= 0) {
-      p = star + 1;
-      t = ++mark;
-    } else return false;
-  }
-  while (pat[p] === '*') p++;
-  return p === pat.length;
-}
-
-/** One path element of a word as a wildcard pattern: `?` and `[..]` are one character, runs of `*` one star. */
-function wildcardTokens(el: string): { tokens: string[]; literals: number } {
-  const tokens: string[] = [];
-  let literals = 0;
-  for (let i = 0; i < el.length; i++) {
-    const ch = el[i] as string;
-    if (ch === '*') {
-      if (tokens[tokens.length - 1] !== '*') tokens.push('*');
-    } else if (ch === '?') tokens.push('?');
-    else if (ch === '[') {
-      const close = el.indexOf(']', i + 2);
-      if (close > 0) {
-        tokens.push('?');
-        i = close;
-      } else {
-        tokens.push('[');
-        literals++;
-      }
-    } else {
-      tokens.push(ch.toLowerCase());
-      literals++;
-    }
-  }
-  return { tokens, literals };
-}
 
 const MAX_WILDCARD_WORD = 400;
 const MAX_WILDCARD_ELEMENT = 120;
@@ -499,6 +460,13 @@ export interface CommandAssessment {
   /** Names a file that makes something run later (a hook, a startup file, a CI workflow) or a git setting that runs code. */
   execConfig: boolean;
   /**
+   * Writes a file outside the workspace (a redirection, `tee`, `touch`, `cp`, `mv`, `sed -i` ...), or one whose
+   * place cannot be told (`> $OUT`). Only set when the engine gave the command's paths (`pathContext`).
+   */
+  writesOutside: boolean;
+  /** Writes a project file that decides what a later command runs (package.json, a Makefile, a Dockerfile ...). */
+  writesScript: boolean;
+  /**
    * The text could not be analysed: too big, a work budget spent, nesting too deep, or a command word built at
    * run time (`$x -rf /`). The engine asks about it in every mode and never remembers the answer.
    */
@@ -584,6 +552,504 @@ function bracesReachExecConfig(word: string): boolean {
   return safeBraces(word).some((alt) => alt !== word && mentionsExecConfig(alt));
 }
 
+// ------------------------------------------------------------------------------------------------ paths
+
+/**
+ * What the paths of a command look like from where it starts: the workspace, the home directories, the
+ * protected locations. Built once by the engine (`pathContext`), used for every command.
+ */
+export interface PathContext {
+  root: string[];
+  homes: string[][];
+  locs: Location[];
+}
+
+export function pathContext(o: {
+  root: string;
+  homes: readonly string[];
+  protectedPaths: readonly string[];
+  uid?: number | undefined;
+}): PathContext {
+  const homes = o.homes.filter((h) => h.startsWith('/')).map(splitPath);
+  const locs = [...defaultLocations(homes, o.uid), ...toLocations(o.protectedPaths)];
+  return { root: splitPath(o.root), homes, locs };
+}
+
+/** What the walk over a command found (the engine asks about each, in every mode). */
+interface PathFindings {
+  sensitive: boolean;
+  execConfig: boolean;
+  writesOutside: boolean;
+  writesScript: boolean;
+}
+
+interface PathScan {
+  ctx: PathContext;
+  /** `~/.local/*` after `shopt -s dotglob` matches dotted names. */
+  dotglob: boolean;
+  /** Where the command starts (elements). */
+  cwd0: string[];
+}
+
+/** The directory later words are relative to, followed through `cd` (null: it cannot be told). */
+interface CwdState {
+  cwd: string[] | null;
+}
+
+/** Programs that read the files they are given: a path built from an unknown variable is not given to them. */
+const FILE_READERS = new Set([
+  'cat',
+  'tac',
+  'head',
+  'tail',
+  'less',
+  'more',
+  'nl',
+  'base64',
+  'xxd',
+  'od',
+  'hexdump',
+  'strings',
+  'rev',
+  'sort',
+  'uniq',
+  'cut',
+  'paste',
+  'tr',
+  'wc',
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'ag',
+  'ack',
+  'awk',
+  'gawk',
+  'sed',
+  'cp',
+  'mv',
+  'tar',
+  'zip',
+  'gzip',
+  'gunzip',
+  'zcat',
+  'bzip2',
+  'xz',
+  'cmp',
+  'diff',
+  'file',
+  'stat',
+  'source',
+  '.',
+  'jq',
+  'column',
+  'fold',
+  'expand',
+  'openssl',
+  'sha256sum',
+  'md5sum',
+  'shasum',
+  'cksum',
+]);
+/** Programs whose first operand is a pattern or a script, not a file. */
+const PATTERN_FIRST = new Set([
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'ag',
+  'ack',
+  'sed',
+  'awk',
+  'gawk',
+  'tr',
+]);
+/** Programs that walk a directory they are given. */
+const RECURSIVE_ALWAYS = new Set([
+  'find',
+  'rg',
+  'ag',
+  'ack',
+  'tar',
+  'zip',
+  '7z',
+  '7za',
+  'rsync',
+  'du',
+  'tree',
+]);
+const FLAG_RECURSIVE: Record<string, RegExp> = {
+  grep: /^-[A-Za-z]*[rR]|^--(?:dereference-)?recursive$/,
+  egrep: /^-[A-Za-z]*[rR]|^--(?:dereference-)?recursive$/,
+  fgrep: /^-[A-Za-z]*[rR]|^--(?:dereference-)?recursive$/,
+  cp: /^-[A-Za-z]*[rRa]|^--(?:recursive|archive)$/,
+  ls: /^-[A-Za-z]*R|^--recursive$/,
+  scp: /^-[A-Za-z]*r/,
+  chmod: /^-[A-Za-z]*R|^--recursive$/,
+  chown: /^-[A-Za-z]*R|^--recursive$/,
+  chgrp: /^-[A-Za-z]*R|^--recursive$/,
+  mv: /^$/,
+};
+
+function isRecursive(words: readonly string[]): boolean {
+  for (let k = 0; k < words.length; k++) {
+    const exe = programName(words[k] as string);
+    if (RECURSIVE_ALWAYS.has(exe)) return true;
+    const re = FLAG_RECURSIVE[exe];
+    if (re !== undefined) {
+      for (let j = k + 1; j < words.length; j++) if (re.test(words[j] as string)) return true;
+    }
+  }
+  return false;
+}
+
+/** The words of a line that look like paths, out of a quoted string (`python3 -c "open('/proc/self/environ')"`). */
+const PATHISH = /(?:~|\$HOME|\$\{HOME\}|\.{0,2}\/)[^\s'"`;|&<>()]*/g;
+const MAX_PATHISH = 16;
+
+function pathCandidates(text: string): string[] {
+  if (!/[\s'"()]/.test(text) || text.length > MAX_WILDCARD_WORD * 4) return [text];
+  const out: string[] = [];
+  for (const m of text.matchAll(PATHISH)) {
+    out.push(m[0]);
+    if (out.length >= MAX_PATHISH) break;
+  }
+  return out;
+}
+
+const nonOptions = (
+  args: readonly string[],
+  valueOpts: ReadonlySet<string> = NO_VALUE_OPTS,
+): string[] => {
+  const out: string[] = [];
+  let end = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    if (!end && a === '--') {
+      end = true;
+      continue;
+    }
+    if (!end && a.startsWith('-') && a.length > 1) {
+      if (valueOpts.has(a)) i++;
+      continue;
+    }
+    out.push(a);
+  }
+  return out;
+};
+
+/** The value of `-t X` / `--target-directory=X` style options. */
+function optionValue(args: readonly string[], names: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    for (const n of names) {
+      if (a === n && args[i + 1] !== undefined) out.push(args[i + 1] as string);
+      else if (n.startsWith('--') && a.startsWith(`${n}=`)) out.push(a.slice(n.length + 1));
+      else if (
+        !n.startsWith('--') &&
+        a.startsWith(n) &&
+        a.length > n.length &&
+        !a.startsWith('--')
+      ) {
+        // `-ofile`, `-tdir`: only for the options that take a value
+        out.push(a.slice(n.length));
+      }
+    }
+  }
+  return out;
+}
+
+/** Options that take their value as the next word, by program (so the value is not read as a file). */
+const VALUE_OPTS: Record<string, ReadonlySet<string>> = {
+  truncate: new Set(['-s', '-r', '--size', '--reference']),
+  touch: new Set(['-d', '-t', '-r', '--date', '--reference']),
+  mkdir: new Set(['-m', '--mode']),
+  install: new Set([
+    '-m',
+    '-o',
+    '-g',
+    '-S',
+    '-t',
+    '--mode',
+    '--owner',
+    '--group',
+    '--suffix',
+    '--target-directory',
+  ]),
+  cp: new Set(['-t', '-S', '--target-directory', '--suffix']),
+  mv: new Set(['-t', '-S', '--target-directory', '--suffix']),
+  ln: new Set(['-t', '-S', '--target-directory', '--suffix']),
+  rsync: new Set(['-e', '--rsh', '--exclude', '--include', '--filter']),
+};
+const NO_VALUE_OPTS: ReadonlySet<string> = new Set();
+
+/** The files a program writes, changes or removes, by its arguments. Best effort, by the program's name. */
+function writeTargets(exe: string, args: readonly string[]): string[] {
+  switch (exe) {
+    case 'tee':
+    case 'touch':
+    case 'mkdir':
+    case 'truncate':
+    case 'rm':
+    case 'rmdir':
+    case 'unlink':
+    case 'shred':
+    case 'gzip':
+    case 'gunzip':
+    case 'bzip2':
+    case 'bunzip2':
+    case 'xz':
+    case 'unxz':
+    case 'chmod':
+    case 'chown':
+    case 'chgrp':
+      return nonOptions(args, VALUE_OPTS[exe] ?? NO_VALUE_OPTS);
+    case 'mv':
+      return [
+        ...optionValue(args, ['-t', '--target-directory']),
+        ...nonOptions(args, VALUE_OPTS['mv'] ?? NO_VALUE_OPTS),
+      ];
+    case 'cp':
+    case 'ln':
+    case 'install':
+    case 'rsync': {
+      const out = optionValue(args, ['-t', '--target-directory']);
+      const ops = nonOptions(args, VALUE_OPTS[exe] ?? NO_VALUE_OPTS);
+      if (exe === 'install' && args.includes('-d')) out.push(...ops);
+      else if (ops.length >= 2) out.push(ops[ops.length - 1] as string);
+      return out;
+    }
+    case 'dd':
+      return args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3));
+    case 'sed':
+      return args.some((a) => /^-[A-Za-z]*i/.test(a) || a.startsWith('--in-place'))
+        ? nonOptions(args)
+        : [];
+    case 'sort':
+      return optionValue(args, ['-o', '--output']);
+    case 'curl':
+      return optionValue(args, ['-o', '--output']);
+    case 'wget':
+      return [
+        ...optionValue(args, ['-O', '--output-document']),
+        ...optionValue(args, ['-P', '--directory-prefix']),
+      ].filter((t) => t !== '-');
+    case 'unzip':
+      return optionValue(args, ['-d']);
+    case 'zip':
+      return nonOptions(args).slice(0, 1);
+    case 'tar':
+      return tarTargets(args);
+    default:
+      return [];
+  }
+}
+
+function tarTargets(args: readonly string[]): string[] {
+  let create = false;
+  let extract = false;
+  let archive: string | undefined;
+  let dir: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const name = eq < 0 ? a : a.slice(0, eq);
+      const val = eq < 0 ? args[i + 1] : a.slice(eq + 1);
+      if (name === '--create' || name === '--append' || name === '--update') create = true;
+      else if (name === '--extract' || name === '--get') extract = true;
+      else if (name === '--file') archive = val;
+      else if (name === '--directory') dir = val;
+    } else if ((a.startsWith('-') && a.length > 1) || (i === 0 && !a.startsWith('-'))) {
+      const letters = a.replace(/^-/, '');
+      if (!/^[A-Za-z]+$/.test(letters)) continue;
+      for (const l of letters) {
+        if (l === 'c' || l === 'r' || l === 'u') create = true;
+        else if (l === 'x') extract = true;
+        else if (l === 'f') archive = args[i + 1];
+        else if (l === 'C') dir = args[i + 1];
+      }
+    }
+  }
+  const out: string[] = [];
+  if (create && archive !== undefined && archive !== '-') out.push(archive);
+  if (extract) out.push(dir ?? '.');
+  return out;
+}
+
+const DOTGLOB = /dotglob|globdots|glob_dots/i;
+
+/** Redirections of a segment (and the words of a here-string), by what they do to a path. */
+function scanRedirects(
+  seg: ParsedSegment,
+  st: CwdState,
+  scan: PathScan | undefined,
+  f: PathFindings,
+): void {
+  for (const r of seg.redirects ?? []) {
+    if (r.op === '<<' || r.op === '<<-') continue;
+    textChecks(r.text, f);
+    if (scan === undefined) continue;
+    if (r.kind === 'write' || (r.kind === 'dup_out' && !/^(?:-|[0-9]+)$/.test(r.text))) {
+      classifyWrite(r.text, st, scan, f);
+    } else if (r.kind === 'read') {
+      classifyRead(r.text, st, scan, f, false, r.op === '<');
+    }
+  }
+}
+
+function textChecks(text: string, f: PathFindings): void {
+  if (!f.sensitive && (mentionsSensitiveText(text) || globCouldReach(text))) f.sensitive = true;
+  if (!f.execConfig && (mentionsExecConfig(text) || bracesReachExecConfig(text)))
+    f.execConfig = true;
+}
+
+/** A path to read (or any word that may be a path): does it reach a protected location? */
+function classifyRead(
+  text: string,
+  st: CwdState,
+  scan: PathScan,
+  f: PathFindings,
+  recursive: boolean,
+  unknownIsSensitive: boolean,
+): void {
+  if (f.sensitive) return;
+  for (const cand of pathCandidates(text)) {
+    for (const alt of safeBraces(cand)) {
+      work.left -= alt.length + 8;
+      if (work.left < 0) {
+        work.exhausted = true;
+        return;
+      }
+      const base: BaseDirs = { homes: scan.ctx.homes, cwd: st.cwd };
+      const r = resolveWord(alt, base, st.cwd);
+      if (r === null) continue;
+      if (r.unknownBase) {
+        if (unknownIsSensitive) f.sensitive = true;
+        continue;
+      }
+      if (reachesProtected(r.elems, scan.ctx.locs, recursive, scan.dotglob)) {
+        f.sensitive = true;
+        return;
+      }
+    }
+  }
+}
+
+/** A path written to: protected, outside the workspace, a file that decides what runs next, or unknown. */
+function classifyWrite(text: string, st: CwdState, scan: PathScan, f: PathFindings): void {
+  for (const alt of safeBraces(text)) {
+    work.left -= alt.length + 8;
+    if (work.left < 0) {
+      work.exhausted = true;
+      return;
+    }
+    const base: BaseDirs = { homes: scan.ctx.homes, cwd: st.cwd };
+    // a write target that starts with `-` is still a path (`> -x`): look at it as one
+    const r = resolveWord(alt.startsWith('-') ? `./${alt}` : alt, base, st.cwd);
+    if (r === null) continue;
+    if (r.unknownBase) {
+      f.writesOutside = true;
+      continue;
+    }
+    if (reachesProtected(r.elems, scan.ctx.locs, false, scan.dotglob)) {
+      f.sensitive = true;
+      continue;
+    }
+    if (isHarmlessDevice(r.elems)) continue;
+    if (!isUnder(r.elems, scan.ctx.root)) {
+      f.writesOutside = true;
+      continue;
+    }
+    if (couldBeScriptConfig(r.elems)) f.writesScript = true;
+    if (mentionsExecConfig(r.elems.join('/'))) f.execConfig = true;
+  }
+}
+
+/** One segment: its words and redirections as paths, then what the program it runs does with them. */
+function scanSegment(
+  seg: ParsedSegment,
+  st: CwdState,
+  scan: PathScan | undefined,
+  f: PathFindings,
+  depth: number,
+): void {
+  const words = seg.words.map((w) => w.text);
+  work.left -= words.reduce((n, x) => n + x.length + 1, 0);
+  if (work.left < 0) {
+    work.exhausted = true;
+    return;
+  }
+  for (const w of words) textChecks(w, f);
+  scanRedirects(seg, st, scan, f);
+  if (scan !== undefined) {
+    const recursive = isRecursive(words);
+    for (const w of words) classifyRead(w, st, scan, f, recursive, false);
+  }
+  descend(words, depth, { n: MAX_VIEWS_PER_SEGMENT }, st, scan, f);
+}
+
+function descend(
+  words: string[],
+  depth: number,
+  budget: { n: number },
+  st: CwdState,
+  scan: PathScan | undefined,
+  f: PathFindings,
+): void {
+  if (depth > MAX_DEPTH || budget.n <= 0 || work.exhausted) return;
+  budget.n--;
+  let w = words;
+  while (w.length > 0 && ASSIGNMENT.test(w[0] as string)) w = w.slice(1);
+  if (w.length === 0) return;
+  const exe = programName(w[0] as string);
+  const args = w.slice(1);
+  if (scan !== undefined) {
+    const base: BaseDirs = { homes: scan.ctx.homes, cwd: st.cwd };
+    if (exe === 'cd' || exe === 'pushd') {
+      const target = args.find((a) => !a.startsWith('-') || a === '-');
+      if (target === undefined) st.cwd = scan.ctx.homes[0] ?? null;
+      else {
+        const r = target === '-' ? null : resolveWord(target, base, st.cwd);
+        st.cwd = r === null || r.unknownBase ? null : r.elems;
+      }
+    } else if (exe === 'popd') st.cwd = null;
+    if (FILE_READERS.has(exe)) {
+      const ops = nonOptions(args);
+      const skip = PATTERN_FIRST.has(exe) && !args.some((a) => /^-[A-Za-z]*[ef]$/.test(a)) ? 1 : 0;
+      for (const o of ops.slice(skip)) classifyRead(o, st, scan, f, false, true);
+    }
+    for (const t of writeTargets(exe, args)) classifyWrite(t, st, scan, f);
+  }
+  if (WRAPPERS.has(exe)) {
+    for (let k = 1; k < w.length; k++) descend(w.slice(k), depth + 1, budget, st, scan, f);
+  }
+  if (exe === 'find') {
+    for (let k = 1; k < w.length; k++) {
+      if (FIND_EXEC.has(w[k] as string)) descend(w.slice(k + 1), depth + 1, budget, st, scan, f);
+    }
+  }
+  const inner = (text: string): void => {
+    const p = parseCharged(text);
+    // what runs inside has a directory of its own: a `cd` there does not move the caller
+    const innerState: CwdState = { cwd: st.cwd };
+    for (const s of p.segments) scanSegment(s, innerState, scan, f, depth + 1);
+  };
+  if (SHELLS.has(exe)) {
+    for (let k = 1; k < w.length; k++) {
+      const a = w[k] as string;
+      if (a.startsWith('-') && !a.startsWith('--')) {
+        if (a.includes('c') && w[k + 1] !== undefined) {
+          inner(w[k + 1] as string);
+          break;
+        }
+      } else break;
+    }
+  }
+  if (exe === 'eval') inner(args.join(' '));
+}
+
 /**
  * Does this reading of a program run what it is fed (a shell, or an interpreter started with no script, or with
  * `-`)? `python3 -m json.tool` after a `curl` is a formatter, not a way to run the download.
@@ -596,13 +1062,82 @@ function runsPipedText(view: string): boolean {
   return parts.length === 1 || (parts.length === 2 && parts[1] === '-');
 }
 
+// ------------------------------------------------------------------------------------------ fork bombs
+
+const FUNCTION_DEF = /([A-Za-z_][\w.-]{0,40})\s*\(\s*\)\s*\{/g;
+const ENDLESS_LOOP =
+  /\b(?:while|until)\s+(?:true|:|false|\[\s*1\s*\]|!\s*false)\s*;\s*do\b|\bfor\s*\(\(\s*;\s*;\s*\)\)\s*;?\s*do\b/g;
+const MAX_SHAPES = 8;
+
+/** A single `|` or `&` (not `||`, `&&`, `>&`, `&>`): a pipe or a background job. */
+const PIPE_OR_BACKGROUND = /(?:^|[^|])\|(?!\|)|(?:^|[^&>])&(?![&>])/;
+
+function countWord(text: string, word: string): number {
+  let n = 0;
+  for (let i = text.indexOf(word); i >= 0; i = text.indexOf(word, i + word.length)) {
+    const before = text[i - 1];
+    const after = text[i + word.length];
+    if (
+      (before === undefined || !/[\w.-]/.test(before)) &&
+      (after === undefined || !/[\w.-]/.test(after))
+    )
+      n++;
+  }
+  return n;
+}
+
+/**
+ * Fork bombs that are not spelled `:(){ :|:& };:`: a function that calls itself and pipes or backgrounds the
+ * call (`b(){ b|b& };b`), and an endless loop whose only job is to start a background process
+ * (`while true; do sh & done`). Fixed patterns over windows of a few hundred characters: nothing here is built
+ * from the command, and the work is bounded.
+ */
+function forkBombShape(text: string): boolean {
+  let n = 0;
+  for (const m of text.matchAll(FUNCTION_DEF)) {
+    if (++n > MAX_SHAPES) break;
+    const name = m[1] as string;
+    const window = text.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 300);
+    const close = window.indexOf('}');
+    const body = close >= 0 ? window.slice(0, close) : window;
+    if (countWord(body, name) >= 1 && PIPE_OR_BACKGROUND.test(body)) return true;
+  }
+  n = 0;
+  for (const m of text.matchAll(ENDLESS_LOOP)) {
+    if (++n > MAX_SHAPES) break;
+    const window = text.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 200);
+    const done = window.search(/\bdone\b/);
+    const body = done >= 0 ? window.slice(0, done) : window;
+    if (/^[^;&|]{1,150}&\s*;?\s*$/.test(body) && !/>&|&>/.test(body)) return true;
+  }
+  return false;
+}
+
+/** `xargs -P 1000 ...`, `-P0` (as many as possible), `--max-procs=500`: a flood of processes. */
+function floodsProcesses(args: readonly string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    let v: string | undefined;
+    if (a === '-P' || a === '--max-procs') v = args[i + 1];
+    else if (a.startsWith('--max-procs=')) v = a.slice('--max-procs='.length);
+    else if (/^-P[0-9]+$/.test(a)) v = a.slice(2);
+    if (v !== undefined && /^[0-9]{1,9}$/.test(v)) {
+      const n = Number(v);
+      if (n === 0 || n >= 128) return true;
+    }
+  }
+  return false;
+}
+
 const DANGEROUS_RM_OPERAND = /^(\/|\/\*|~|~\/|~\/\*|\$HOME\/?\*?|\$\{HOME\}\/?\*?)$/;
 
 function structuralDeny(
   parsed: ParsedCommand,
   views: Map<ParsedSegment, string[]>,
 ): string | undefined {
-  if (/:\s*\(\s*\)\s*\{/.test(parsed.normalized)) return 'a fork bomb';
+  if (/:\s*\(\s*\)\s*\{/.test(parsed.normalized) || forkBombShape(parsed.normalized)) {
+    return 'a fork bomb';
+  }
   let pipelineFetch = false;
   for (const seg of parsed.segments) {
     const piped = seg.op === '|' || seg.op === '|&';
@@ -622,6 +1157,7 @@ function structuralDeny(
         if (parts.slice(2).some((o) => DANGEROUS_RM_OPERAND.test(o)))
           return 'a recursive delete of the root or home directory';
       }
+      if (exe === 'xargs' && floodsProcesses(parts.slice(1))) return 'a fork bomb';
       if (exe === 'dd' && parts.slice(1).some((a) => a.startsWith('of=/dev/')))
         return 'dd to a device';
       if (exe === 'git' && parts[1] === 'push') {
@@ -784,37 +1320,64 @@ export function substitutionBodies(text: string): string[] {
   return out;
 }
 
-export function assessCommand(parsed: ParsedCommand): CommandAssessment {
+/**
+ * `paths` and `cwd` (the real directory the command starts in) switch the path checks on: the words and
+ * redirections of the command are resolved and compared with the workspace and the protected locations.
+ */
+export function assessCommand(
+  parsed: ParsedCommand,
+  paths?: PathContext,
+  cwd?: string,
+): CommandAssessment {
   work = { left: WORK_BUDGET, exhausted: false };
   work.left -= parsed.normalized.length;
-  const a = assessDeep(parsed, 0);
+  const scan: PathScan | undefined =
+    paths === undefined
+      ? undefined
+      : {
+          ctx: paths,
+          dotglob: DOTGLOB.test(parsed.normalized),
+          cwd0: cwd !== undefined && cwd.startsWith('/') ? splitPath(cwd) : paths.root,
+        };
+  const a = assessDeep(parsed, 0, scan);
   if (work.exhausted) return { ...a, risky: true, unreadable: true };
   return a;
 }
 
-function assessDeep(parsed: ParsedCommand, depth: number): CommandAssessment {
-  const base = assessOne(parsed);
+function assessDeep(parsed: ParsedCommand, depth: number, scan?: PathScan): CommandAssessment {
+  const base = assessOne(parsed, scan);
   if (!parsed.unsafe.some((u) => u === 'command_substitution' || u === 'process_substitution')) {
     return base;
   }
   if (depth >= MAX_SUBSTITUTION_DEPTH) return { ...base, risky: true, unreadable: true };
   // what runs inside a substitution is judged as a command of its own and counts against the whole line
-  let { denied, risky, sensitive, execConfig, unreadable } = base;
+  let { denied, risky, sensitive, execConfig, writesOutside, writesScript, unreadable } = base;
   const candidates = new Set(base.candidates);
   for (const body of substitutionBodies(parsed.normalized)) {
-    const inner = assessDeep(parseCharged(body), depth + 1);
+    const inner = assessDeep(parseCharged(body), depth + 1, scan);
     denied ??= inner.denied;
     risky ||= inner.risky;
     sensitive ||= inner.sensitive;
     execConfig ||= inner.execConfig;
+    writesOutside ||= inner.writesOutside;
+    writesScript ||= inner.writesScript;
     unreadable ||= inner.unreadable;
     for (const c of inner.candidates) candidates.add(c);
     if (work.exhausted) break;
   }
-  return { denied, risky, sensitive, execConfig, unreadable, candidates: [...candidates] };
+  return {
+    denied,
+    risky,
+    sensitive,
+    execConfig,
+    writesOutside,
+    writesScript,
+    unreadable,
+    candidates: [...candidates],
+  };
 }
 
-function assessOne(parsed: ParsedCommand): CommandAssessment {
+function assessOne(parsed: ParsedCommand, pathScan?: PathScan): CommandAssessment {
   const candidates = new Set<string>([parsed.normalized]);
   const viewsBySeg = new Map<ParsedSegment, string[]>();
   let over = parsed.unsafe.includes('malformed');
@@ -822,6 +1385,13 @@ function assessOne(parsed: ParsedCommand): CommandAssessment {
   let sensitive = mentionsSensitiveText(parsed.normalized);
   let execConfig = mentionsExecConfig(parsed.normalized);
   const segments = parsed.segments;
+  const found: PathFindings = {
+    sensitive: false,
+    execConfig: false,
+    writesOutside: false,
+    writesScript: false,
+  };
+  const cwdState: CwdState = { cwd: pathScan?.cwd0 ?? null };
   if (segments.length > MAX_SEGMENTS_ANALYSED) over = true;
   const scan = (segs: readonly ParsedSegment[]): void => {
     for (const seg of segs) {
@@ -840,6 +1410,8 @@ function assessOne(parsed: ParsedCommand): CommandAssessment {
       ) {
         execConfig = true;
       }
+      // the words and redirections as PATHS (quote splitting, `~`, `cd`, wildcards), and what is written where
+      scanSegment(seg, cwdState, pathScan, found, 0);
     }
   };
   scan(segments.slice(0, MAX_SEGMENTS_ANALYSED));
@@ -883,5 +1455,14 @@ function assessOne(parsed: ParsedCommand): CommandAssessment {
       if (crudeDenied !== undefined || matchesAny(COMPILED_RISKY, all)) risky = true;
     }
   }
-  return { denied, risky, sensitive, execConfig, unreadable, candidates: [...candidates] };
+  return {
+    denied,
+    risky,
+    sensitive: sensitive || found.sensitive,
+    execConfig: execConfig || found.execConfig,
+    writesOutside: found.writesOutside,
+    writesScript: found.writesScript,
+    unreadable,
+    candidates: [...candidates],
+  };
 }
