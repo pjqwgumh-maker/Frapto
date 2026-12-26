@@ -36,3 +36,5 @@ Frapto Relay は、ローカルで動く単一バイナリの OpenAI 互換 LLM 
 クイックスタート: [docs/quickstart.md](docs/quickstart.md)
 
 設計と計画: [docs/superpowers/specs](docs/superpowers/specs) / [docs/superpowers/plans](docs/superpowers/plans)
+
+ターミナルのコーディングエージェント（Frapto CLI、Phase 3a、未公開）: [docs/cli.md](docs/cli.md)（セキュリティモデルと制限を必ず読んでください）

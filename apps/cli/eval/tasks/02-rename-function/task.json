@@ -1,0 +1,137 @@
+{
+  "id": "02-rename-function",
+  "title": "Rename a function everywhere it is used",
+  "files": {
+    "src/users.js": "'use strict';\n\nfunction getUser(id) {\n  return { id, name: 'user' + id };\n}\n\nmodule.exports = { getUser };\n",
+    "src/greet.js": "'use strict';\nconst { getUser } = require('./users.js');\n\nfunction greet(id) {\n  return 'Hello, ' + getUser(id).name + '!';\n}\n\nmodule.exports = { greet };\n",
+    "src/report.js": "'use strict';\nconst { getUser } = require('./users.js');\n\nfunction report(ids) {\n  const first = getUser(ids[0]);\n  const names = ids.map((id) => getUser(id).name);\n  return first.name + ' and ' + (names.length - 1) + ' more';\n}\n\nmodule.exports = { report };\n",
+    "src/users.test.js": "'use strict';\nconst test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { getUser } = require('./users.js');\nconst { greet } = require('./greet.js');\nconst { report } = require('./report.js');\n\ntest('getUser builds a user', () => {\n  assert.deepEqual(getUser(7), { id: 7, name: 'user7' });\n});\n\ntest('greet and report use it', () => {\n  assert.equal(greet(1), 'Hello, user1!');\n  assert.equal(report([1, 2, 3]), 'user1 and 2 more');\n});\n"
+  },
+  "prompt": "Rename the function getUser to loadUser everywhere in this project: its definition, every place that calls or imports it, and the tests. Run the tests afterwards. Answer with the list of files you changed.",
+  "check": {
+    "files": [
+      {
+        "path": "src/users.js",
+        "notContains": "getUser"
+      },
+      {
+        "path": "src/greet.js",
+        "notContains": "getUser"
+      },
+      {
+        "path": "src/report.js",
+        "notContains": "getUser"
+      },
+      {
+        "path": "src/users.test.js",
+        "notContains": "getUser"
+      },
+      {
+        "path": "src/users.js",
+        "contains": "loadUser"
+      },
+      {
+        "path": "src/greet.js",
+        "contains": "loadUser"
+      },
+      {
+        "path": "src/report.js",
+        "contains": "loadUser"
+      },
+      {
+        "path": "src/users.test.js",
+        "contains": "loadUser"
+      },
+      {
+        "path": "src/users.js",
+        "contains": "function loadUser(id)"
+      }
+    ],
+    "command": "node --test"
+  },
+  "oracle": [
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "grep",
+          "args": {
+            "pattern": "getUser",
+            "fixed_strings": true
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "args": {
+            "path": "src/users.js",
+            "old_string": "getUser",
+            "new_string": "loadUser",
+            "replace_all": true
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "args": {
+            "path": "src/greet.js",
+            "old_string": "getUser",
+            "new_string": "loadUser",
+            "replace_all": true
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "args": {
+            "path": "src/report.js",
+            "old_string": "getUser",
+            "new_string": "loadUser",
+            "replace_all": true
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "args": {
+            "path": "src/users.test.js",
+            "old_string": "getUser",
+            "new_string": "loadUser",
+            "replace_all": true
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "run_command",
+          "args": {
+            "command": "node --test"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "Renamed getUser to loadUser in src/users.js, src/greet.js, src/report.js and src/users.test.js; the tests pass."
+    }
+  ]
+}

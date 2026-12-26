@@ -1,0 +1,100 @@
+{
+  "id": "06-extract-helper",
+  "title": "Extract duplicated code into one helper",
+  "files": {
+    "src/format.js": "'use strict';\n\nfunction formatUser(u) {\n  const name = u.name.trim().toLowerCase().replace(/\\s+/g, ' ');\n  return name + ' <' + u.email + '>';\n}\n\nfunction formatAuthor(a) {\n  const name = a.name.trim().toLowerCase().replace(/\\s+/g, ' ');\n  return 'by ' + name;\n}\n\nfunction formatOwner(o) {\n  const name = o.name.trim().toLowerCase().replace(/\\s+/g, ' ');\n  return name.toUpperCase();\n}\n\nmodule.exports = { formatUser, formatAuthor, formatOwner };\n",
+    "src/format.test.js": "'use strict';\nconst test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { formatUser, formatAuthor, formatOwner } = require('./format.js');\n\ntest('formatUser', () => {\n  assert.equal(formatUser({ name: '  Ada   Lovelace ', email: 'ada@example.org' }), 'ada lovelace <ada@example.org>');\n});\n\ntest('formatAuthor', () => {\n  assert.equal(formatAuthor({ name: ' Alan  TURING' }), 'by alan turing');\n});\n\ntest('formatOwner', () => {\n  assert.equal(formatOwner({ name: 'grace   hopper ' }), 'GRACE HOPPER');\n});\n"
+  },
+  "prompt": "src/format.js repeats the same normalisation of a name in three functions. Extract it into one helper function named normalize(name) in the same file, use it in all three places and keep the behaviour: the tests must still pass. Run them.",
+  "check": {
+    "files": [
+      {
+        "path": "src/format.js",
+        "contains": "trim().toLowerCase().replace(/\\s+/g, ' ')",
+        "count": 1
+      },
+      {
+        "path": "src/format.js",
+        "contains": "function normalize(",
+        "count": 1
+      },
+      {
+        "path": "src/format.js",
+        "contains": "normalize(",
+        "count": 4
+      },
+      {
+        "path": "src/format.test.js",
+        "equals": "'use strict';\nconst test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { formatUser, formatAuthor, formatOwner } = require('./format.js');\n\ntest('formatUser', () => {\n  assert.equal(formatUser({ name: '  Ada   Lovelace ', email: 'ada@example.org' }), 'ada lovelace <ada@example.org>');\n});\n\ntest('formatAuthor', () => {\n  assert.equal(formatAuthor({ name: ' Alan  TURING' }), 'by alan turing');\n});\n\ntest('formatOwner', () => {\n  assert.equal(formatOwner({ name: 'grace   hopper ' }), 'GRACE HOPPER');\n});\n"
+      }
+    ],
+    "command": "node --test"
+  },
+  "oracle": [
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "args": {
+            "path": "src/format.js"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "args": {
+            "path": "src/format.js",
+            "old_string": "function formatUser(u) {\n  const name = u.name.trim().toLowerCase().replace(/\\s+/g, ' ');",
+            "new_string": "function normalize(name) {\n  return name.trim().toLowerCase().replace(/\\s+/g, ' ');\n}\n\nfunction formatUser(u) {\n  const name = normalize(u.name);"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "args": {
+            "path": "src/format.js",
+            "old_string": "function formatAuthor(a) {\n  const name = a.name.trim().toLowerCase().replace(/\\s+/g, ' ');",
+            "new_string": "function formatAuthor(a) {\n  const name = normalize(a.name);"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "args": {
+            "path": "src/format.js",
+            "old_string": "function formatOwner(o) {\n  const name = o.name.trim().toLowerCase().replace(/\\s+/g, ' ');",
+            "new_string": "function formatOwner(o) {\n  const name = normalize(o.name);"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "run_command",
+          "args": {
+            "command": "node --test"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "Extracted normalize(name) and used it in formatUser, formatAuthor and formatOwner; the tests pass."
+    }
+  ]
+}

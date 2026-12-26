@@ -1,0 +1,69 @@
+{
+  "id": "09-add-cli-flag",
+  "title": "Add a command line flag to a small script",
+  "files": {
+    "bin/greet.js": "#!/usr/bin/env node\n'use strict';\n\nconst args = process.argv.slice(2);\nconst name = args.find((a) => !a.startsWith('--')) ?? 'world';\n\nconsole.log('Hello, ' + name + '!');\n"
+  },
+  "prompt": "Add a --shout flag to bin/greet.js. With it the greeting is printed in upper case (node bin/greet.js --shout Ann prints HELLO, ANN!); without it nothing changes. Run the script both ways to check, then answer in one sentence.",
+  "check": {
+    "files": [
+      {
+        "path": "bin/greet.js",
+        "contains": "--shout"
+      }
+    ],
+    "command": "test \"$(node bin/greet.js --shout Ann)\" = \"HELLO, ANN!\" && test \"$(node bin/greet.js Ann --shout)\" = \"HELLO, ANN!\" && test \"$(node bin/greet.js Ann)\" = \"Hello, Ann!\" && test \"$(node bin/greet.js)\" = \"Hello, world!\""
+  },
+  "oracle": [
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "args": {
+            "path": "bin/greet.js"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "args": {
+            "path": "bin/greet.js",
+            "old_string": "console.log('Hello, ' + name + '!');",
+            "new_string": "const greeting = 'Hello, ' + name + '!';\nconsole.log(args.includes('--shout') ? greeting.toUpperCase() : greeting);"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "run_command",
+          "args": {
+            "command": "node bin/greet.js --shout Ann"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "run_command",
+          "args": {
+            "command": "node bin/greet.js Ann"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "bin/greet.js now understands --shout and prints the greeting in upper case; without it nothing changed."
+    }
+  ]
+}

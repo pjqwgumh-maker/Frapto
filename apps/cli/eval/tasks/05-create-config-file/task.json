@@ -1,0 +1,47 @@
+{
+  "id": "05-create-config-file",
+  "title": "Create a JSON config file in a new directory",
+  "files": {
+    "README.md": "# demo\n\nA small demo project.\n",
+    "src/index.js": "'use strict';\nconsole.log('demo');\n"
+  },
+  "prompt": "Create the file config/app.json. It must be valid JSON: an object with \"port\" set to the number 8080, \"debug\" set to false and \"name\" set to the string \"demo\". Reply with one sentence when it is done.",
+  "check": {
+    "files": [
+      {
+        "path": "config/app.json",
+        "exists": true
+      }
+    ],
+    "command": "node -e 'const c = JSON.parse(require(\"node:fs\").readFileSync(\"config/app.json\", \"utf8\")); if (c.port !== 8080 || c.debug !== false || c.name !== \"demo\") process.exit(1);'"
+  },
+  "oracle": [
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "list_dir",
+          "args": {
+            "path": "."
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "write_file",
+          "args": {
+            "path": "config/app.json",
+            "content": "{\n  \"port\": 8080,\n  \"debug\": false,\n  \"name\": \"demo\"\n}\n"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "I created config/app.json with the port, debug and name settings."
+    }
+  ]
+}

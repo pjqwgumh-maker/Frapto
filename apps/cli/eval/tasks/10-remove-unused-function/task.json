@@ -1,0 +1,97 @@
+{
+  "id": "10-remove-unused-function",
+  "title": "Remove a function that nothing uses",
+  "files": {
+    "src/util.js": "'use strict';\n\nfunction clamp(n, lo, hi) {\n  return Math.min(hi, Math.max(lo, n));\n}\n\nfunction sum(values) {\n  return values.reduce((a, b) => a + b, 0);\n}\n\nfunction unusedHelper(x) {\n  return x * 2;\n}\n\nmodule.exports = { clamp, sum, unusedHelper };\n",
+    "src/main.js": "'use strict';\nconst { clamp, sum } = require('./util.js');\n\nconsole.log('clamped ' + clamp(15, 0, 10) + ', total ' + sum([1, 2, 3]));\n"
+  },
+  "prompt": "One function in src/util.js is not used anywhere in this project. Find it and remove it, including its export, and keep everything else working. Answer with the name of the function you removed.",
+  "check": {
+    "answerRegex": "unusedHelper",
+    "files": [
+      {
+        "path": "src/util.js",
+        "notContains": "unusedHelper"
+      },
+      {
+        "path": "src/util.js",
+        "contains": "function clamp("
+      },
+      {
+        "path": "src/util.js",
+        "contains": "function sum("
+      },
+      {
+        "path": "src/main.js",
+        "equals": "'use strict';\nconst { clamp, sum } = require('./util.js');\n\nconsole.log('clamped ' + clamp(15, 0, 10) + ', total ' + sum([1, 2, 3]));\n"
+      }
+    ],
+    "command": "test \"$(node src/main.js)\" = \"clamped 10, total 6\""
+  },
+  "oracle": [
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "grep",
+          "args": {
+            "pattern": "unusedHelper",
+            "fixed_strings": true
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "args": {
+            "path": "src/util.js"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "args": {
+            "path": "src/util.js",
+            "old_string": "function unusedHelper(x) {\n  return x * 2;\n}\n\n",
+            "new_string": ""
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "args": {
+            "path": "src/util.js",
+            "old_string": "module.exports = { clamp, sum, unusedHelper };",
+            "new_string": "module.exports = { clamp, sum };"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "run_command",
+          "args": {
+            "command": "node src/main.js"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "I removed unusedHelper from src/util.js."
+    }
+  ]
+}

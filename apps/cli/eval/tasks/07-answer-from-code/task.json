@@ -1,0 +1,39 @@
+{
+  "id": "07-answer-from-code",
+  "title": "Answer a question about the code (read-only)",
+  "files": {
+    "src/queue.js": "'use strict';\n// A tiny retrying work queue.\n\nconst EXHAUSTED = Symbol('exhausted');\n\nfunction createQueue(options = {}) {\n  const maxRetries = options.maxRetries ?? 4;\n  const jobs = [];\n\n  async function run(job) {\n    for (let attempt = 0; attempt <= maxRetries; attempt++) {\n      try {\n        return await job();\n      } catch {\n        // try again\n      }\n    }\n    return EXHAUSTED;\n  }\n\n  return { add: (job) => jobs.push(job), drain: () => Promise.all(jobs.splice(0).map(run)) };\n}\n\nmodule.exports = { createQueue, EXHAUSTED };\n",
+    "src/notes.md": "The queue is used by the importer. Nothing else is documented here.\n"
+  },
+  "prompt": "Read src/queue.js and answer briefly: what is the default for maxRetries, and what does a job give back when every retry has been used up? Do not change any file.",
+  "check": {
+    "answerRegex": "(?=[\\s\\S]*\\b4\\b)(?=[\\s\\S]*EXHAUSTED)",
+    "files": [
+      {
+        "path": "src/queue.js",
+        "equals": "'use strict';\n// A tiny retrying work queue.\n\nconst EXHAUSTED = Symbol('exhausted');\n\nfunction createQueue(options = {}) {\n  const maxRetries = options.maxRetries ?? 4;\n  const jobs = [];\n\n  async function run(job) {\n    for (let attempt = 0; attempt <= maxRetries; attempt++) {\n      try {\n        return await job();\n      } catch {\n        // try again\n      }\n    }\n    return EXHAUSTED;\n  }\n\n  return { add: (job) => jobs.push(job), drain: () => Promise.all(jobs.splice(0).map(run)) };\n}\n\nmodule.exports = { createQueue, EXHAUSTED };\n"
+      },
+      {
+        "path": "src/notes.md",
+        "equals": "The queue is used by the importer. Nothing else is documented here.\n"
+      }
+    ]
+  },
+  "oracle": [
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "args": {
+            "path": "src/queue.js"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "maxRetries defaults to 4; when every retry has been used up the job gives back the EXHAUSTED symbol instead of throwing."
+    }
+  ]
+}

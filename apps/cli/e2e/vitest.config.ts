@@ -8,7 +8,7 @@ import { MinTestsReporter } from './minTestsReporter.ts';
 export default defineConfig({
   test: {
     environment: 'node',
-    include: ['e2e/**/*.e2e.test.ts'],
+    include: ['e2e/**/*.e2e.test.ts', 'eval/**/*.test.ts'],
     globalSetup: ['./e2e/globalSetup.ts'],
     reporters: ['default', new MinTestsReporter()],
     pool: 'forks',

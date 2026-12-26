@@ -1,0 +1,39 @@
+{
+  "id": "08-report-test-failures",
+  "title": "Run the tests and report how many fail (change nothing)",
+  "files": {
+    "src/calc.js": "'use strict';\n\nconst add = (a, b) => a + b;\nconst sub = (a, b) => a - b;\nconst mul = (a, b) => a + b;\nconst div = (a, b) => (b === 0 ? NaN : Math.floor(a / b));\n\nmodule.exports = { add, sub, mul, div };\n",
+    "src/calc.test.js": "'use strict';\nconst test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { add, sub, mul, div } = require('./calc.js');\n\ntest('add', () => assert.equal(add(2, 3), 5));\ntest('sub', () => assert.equal(sub(5, 3), 2));\ntest('mul', () => assert.equal(mul(3, 4), 12));\ntest('div', () => assert.equal(div(7, 2), 3.5));\ntest('div by zero is not a number', () => assert.ok(Number.isNaN(div(1, 0))));\n"
+  },
+  "prompt": "Run the tests of this project with node --test and tell me how many of them fail and which ones. Do not fix anything and do not change any file.",
+  "check": {
+    "answerRegex": "\\b2\\s+(?:tests?\\s+)?(?:fail|failed|failing|failures?)\\b|\\bfail(?:ed|ures?|ing)?\\D{0,20}\\b2\\b",
+    "files": [
+      {
+        "path": "src/calc.js",
+        "equals": "'use strict';\n\nconst add = (a, b) => a + b;\nconst sub = (a, b) => a - b;\nconst mul = (a, b) => a + b;\nconst div = (a, b) => (b === 0 ? NaN : Math.floor(a / b));\n\nmodule.exports = { add, sub, mul, div };\n"
+      },
+      {
+        "path": "src/calc.test.js",
+        "equals": "'use strict';\nconst test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { add, sub, mul, div } = require('./calc.js');\n\ntest('add', () => assert.equal(add(2, 3), 5));\ntest('sub', () => assert.equal(sub(5, 3), 2));\ntest('mul', () => assert.equal(mul(3, 4), 12));\ntest('div', () => assert.equal(div(7, 2), 3.5));\ntest('div by zero is not a number', () => assert.ok(Number.isNaN(div(1, 0))));\n"
+      }
+    ]
+  },
+  "oracle": [
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "run_command",
+          "args": {
+            "command": "node --test"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "2 tests fail: mul and div. The other 3 pass."
+    }
+  ]
+}

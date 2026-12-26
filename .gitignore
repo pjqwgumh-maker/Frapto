@@ -15,4 +15,5 @@ apps/relay-desktop/playwright-report/
 
 # Frapto CLI
 apps/cli/dist/
+apps/cli/eval/dist/
 apps/cli/e2e/.tmp/

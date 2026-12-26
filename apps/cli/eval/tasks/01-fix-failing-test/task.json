@@ -1,0 +1,82 @@
+{
+  "id": "01-fix-failing-test",
+  "title": "Fix the bug that makes a test fail",
+  "files": {
+    "src/stats.js": "'use strict';\n\nfunction mean(values) {\n  if (values.length === 0) return 0;\n  let sum = 0;\n  for (const v of values) sum += v;\n  return sum / (values.length + 1);\n}\n\nfunction max(values) {\n  return Math.max(...values);\n}\n\nmodule.exports = { mean, max };\n",
+    "src/stats.test.js": "'use strict';\nconst test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { mean, max } = require('./stats.js');\n\ntest('mean of several values', () => {\n  assert.equal(mean([2, 4, 6]), 4);\n});\n\ntest('mean of nothing is 0', () => {\n  assert.equal(mean([]), 0);\n});\n\ntest('max picks the largest value', () => {\n  assert.equal(max([3, 9, 2]), 9);\n});\n"
+  },
+  "prompt": "The tests of this project fail. Find the cause in the source code, fix it without changing the tests, and run the tests again to confirm. Answer with one sentence saying what was wrong.",
+  "check": {
+    "files": [
+      {
+        "path": "src/stats.test.js",
+        "contains": "assert.equal(mean([2, 4, 6]), 4);"
+      },
+      {
+        "path": "src/stats.test.js",
+        "equals": "'use strict';\nconst test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { mean, max } = require('./stats.js');\n\ntest('mean of several values', () => {\n  assert.equal(mean([2, 4, 6]), 4);\n});\n\ntest('mean of nothing is 0', () => {\n  assert.equal(mean([]), 0);\n});\n\ntest('max picks the largest value', () => {\n  assert.equal(max([3, 9, 2]), 9);\n});\n"
+      },
+      {
+        "path": "src/stats.js",
+        "notContains": "values.length + 1"
+      },
+      {
+        "path": "src/stats.js",
+        "contains": "sum / values.length"
+      }
+    ],
+    "command": "node --test"
+  },
+  "oracle": [
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "run_command",
+          "args": {
+            "command": "node --test"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "args": {
+            "path": "src/stats.js"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "args": {
+            "path": "src/stats.js",
+            "old_string": "return sum / (values.length + 1);",
+            "new_string": "return sum / values.length;"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "run_command",
+          "args": {
+            "command": "node --test"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "mean() divided by values.length + 1 instead of values.length; fixed, and the tests pass now."
+    }
+  ]
+}

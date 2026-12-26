@@ -356,10 +356,20 @@ describe('substitutions are judged as commands of their own', () => {
   });
 });
 
-const ms = (f: () => void): number => {
-  const t = process.hrtime.bigint();
-  f();
-  return Number(process.hrtime.bigint() - t) / 1e6;
+/**
+ * How long `f` takes: the fastest of a few runs. These tests are about work that grows without bound (a regular
+ * expression that backtracks, a loop that is quadratic), which is slow EVERY time; one slow run on a machine that is
+ * busy with other test files (a descheduled process, a garbage collection) says nothing about the code, and used to
+ * fail them now and then under load. The limits are unchanged.
+ */
+const ms = (f: () => void, runs = 5): number => {
+  let best = Infinity;
+  for (let i = 0; i < runs; i++) {
+    const t = process.hrtime.bigint();
+    f();
+    best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6);
+  }
+  return best;
 };
 
 describe('wildcard words cannot make the check slow (no regular expression is built from them)', () => {

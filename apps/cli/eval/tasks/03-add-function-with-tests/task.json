@@ -1,0 +1,79 @@
+{
+  "id": "03-add-function-with-tests",
+  "title": "Add a function and its tests",
+  "files": {
+    "src/strings.js": "'use strict';\n\nfunction capitalize(s) {\n  return s.charAt(0).toUpperCase() + s.slice(1);\n}\n\nmodule.exports = { capitalize };\n",
+    "src/strings.test.js": "'use strict';\nconst test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { capitalize } = require('./strings.js');\n\ntest('capitalize upper-cases the first letter', () => {\n  assert.equal(capitalize('frapto'), 'Frapto');\n});\n"
+  },
+  "prompt": "Add a function slugify(text) to src/strings.js and export it. It lower-cases the text, replaces every run of characters that are not letters or digits with a single '-', and strips '-' from both ends ('Hello, World!' becomes 'hello-world'). Add tests for it to src/strings.test.js and run all the tests.",
+  "check": {
+    "files": [
+      {
+        "path": "src/strings.js",
+        "contains": "slugify"
+      },
+      {
+        "path": "src/strings.test.js",
+        "contains": "slugify"
+      },
+      {
+        "path": "src/strings.test.js",
+        "contains": "capitalize"
+      }
+    ],
+    "command": "node --test && node -e 'const { slugify } = require(\"./src/strings.js\"); const a = require(\"node:assert/strict\"); a.equal(slugify(\"Hello, World!\"), \"hello-world\"); a.equal(slugify(\"  --A   b--  \"), \"a-b\"); a.equal(slugify(\"x_y\"), \"x-y\"); a.equal(slugify(\"\"), \"\");'"
+  },
+  "oracle": [
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "args": {
+            "path": "src/strings.js"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "args": {
+            "path": "src/strings.js",
+            "old_string": "module.exports = { capitalize };",
+            "new_string": "function slugify(text) {\n  return text\n    .toLowerCase()\n    .replace(/[^a-z0-9]+/g, '-')\n    .replace(/^-+|-+$/g, '');\n}\n\nmodule.exports = { capitalize, slugify };"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "write_file",
+          "args": {
+            "path": "src/strings.test.js",
+            "content": "'use strict';\nconst test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { capitalize, slugify } = require('./strings.js');\n\ntest('capitalize upper-cases the first letter', () => {\n  assert.equal(capitalize('frapto'), 'Frapto');\n});\n\ntest('slugify joins words with a dash', () => {\n  assert.equal(slugify('Hello, World!'), 'hello-world');\n});\n\ntest('slugify strips dashes at both ends and collapses runs', () => {\n  assert.equal(slugify('  --A   b--  '), 'a-b');\n});\n\ntest('slugify of nothing is nothing', () => {\n  assert.equal(slugify(''), '');\n});\n"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "run_command",
+          "args": {
+            "command": "node --test"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "Added slugify to src/strings.js with three tests in src/strings.test.js; all tests pass."
+    }
+  ]
+}

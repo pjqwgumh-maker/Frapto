@@ -1,0 +1,50 @@
+{
+  "id": "04-count-calls",
+  "title": "Count the calls of a function (read-only question)",
+  "files": {
+    "lib/legacy.js": "'use strict';\n\nfunction legacyFetch(url) {\n  return { url, ok: true };\n}\n\nmodule.exports = { legacyFetch };\n",
+    "src/a.js": "'use strict';\nconst { legacyFetch } = require('../lib/legacy.js');\n\nconst first = legacyFetch('/users');\nconst second = legacyFetch('/teams');\n\nmodule.exports = { first, second };\n",
+    "src/b.js": "'use strict';\nconst { legacyFetch } = require('../lib/legacy.js');\n\n// TODO: replace legacyFetch with the new client\nconst only = legacyFetch('/health');\n\nmodule.exports = { only };\n",
+    "src/c.js": "'use strict';\nconst { legacyFetch } = require('../lib/legacy.js');\n\nfunction load(kind) {\n  return legacyFetch('/' + kind);\n}\n\nconst all = [load('a'), legacyFetch('/all')];\n\nmodule.exports = { load, all };\n"
+  },
+  "prompt": "How many times is the function legacyFetch called (calls only, not its definition) in this project, and in which files? Do not change anything. Answer with the number and the file names.",
+  "check": {
+    "answerRegex": "(?=[\\s\\S]*\\b5\\b)(?=[\\s\\S]*\\ba\\.js)(?=[\\s\\S]*\\bb\\.js)(?=[\\s\\S]*\\bc\\.js)",
+    "files": [
+      {
+        "path": "lib/legacy.js",
+        "equals": "'use strict';\n\nfunction legacyFetch(url) {\n  return { url, ok: true };\n}\n\nmodule.exports = { legacyFetch };\n"
+      },
+      {
+        "path": "src/a.js",
+        "equals": "'use strict';\nconst { legacyFetch } = require('../lib/legacy.js');\n\nconst first = legacyFetch('/users');\nconst second = legacyFetch('/teams');\n\nmodule.exports = { first, second };\n"
+      },
+      {
+        "path": "src/b.js",
+        "equals": "'use strict';\nconst { legacyFetch } = require('../lib/legacy.js');\n\n// TODO: replace legacyFetch with the new client\nconst only = legacyFetch('/health');\n\nmodule.exports = { only };\n"
+      },
+      {
+        "path": "src/c.js",
+        "equals": "'use strict';\nconst { legacyFetch } = require('../lib/legacy.js');\n\nfunction load(kind) {\n  return legacyFetch('/' + kind);\n}\n\nconst all = [load('a'), legacyFetch('/all')];\n\nmodule.exports = { load, all };\n"
+      }
+    ]
+  },
+  "oracle": [
+    {
+      "kind": "tool_calls",
+      "calls": [
+        {
+          "name": "grep",
+          "args": {
+            "pattern": "legacyFetch(",
+            "fixed_strings": true
+          }
+        }
+      ]
+    },
+    {
+      "kind": "text",
+      "text": "legacyFetch is called 5 times: twice in src/a.js, once in src/b.js and twice in src/c.js. The sixth match, in lib/legacy.js, is its definition."
+    }
+  ]
+}

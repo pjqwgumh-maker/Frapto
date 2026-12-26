@@ -5,9 +5,15 @@ import type { Reporter, TestModule, Vitest } from 'vitest/node';
  * A full e2e run that ran (almost) nothing must not be green: a broken `include` glob, a renamed directory or a
  * setup that swallows the suite would otherwise pass in CI with zero tests. Applies to a FULL run only (a run
  * filtered by file or by test name, as when developing, is not judged), and counts passed + failed tests.
+ *
+ * What a full run on Linux counts (Task 18): 133 tests in 12 files with `bun` installed, 128 without it (the five
+ * tests of the single-file binary skip). eval/eval.test.ts, the evaluation harness's tests, is one of the 12 files:
+ * e2e/vitest.config.ts adds it to the include. The floor is the count without bun, so that CI, which has no bun, is not
+ * red for that, and it is raised with every test file that is added. Tests that skip for any other reason (a missing
+ * python3 for the pty tests) also lower the count and fail the run here on purpose rather than pass quietly.
  */
-export const MIN_E2E_TESTS = 85;
-export const MIN_E2E_FILES = 10;
+export const MIN_E2E_TESTS = 128;
+export const MIN_E2E_FILES = 12;
 
 export class MinTestsReporter implements Reporter {
   private vitest: Vitest | undefined;

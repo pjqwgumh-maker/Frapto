@@ -28,7 +28,8 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
-    "e2e": "vitest run --config e2e/vitest.config.ts"
+    "e2e": "vitest run --config e2e/vitest.config.ts",
+    "eval": "vite build --config eval/vite.config.ts --logLevel warn && node eval/dist/run.mjs"
   },
   "devDependencies": {
     "@frapto/agent-core": "workspace:*",
