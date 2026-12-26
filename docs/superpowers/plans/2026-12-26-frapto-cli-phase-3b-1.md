@@ -23,6 +23,12 @@
 
 **見積（目安、正直な値）:** 実装 17 タスク ≒ **60 時間**（Task 5・13・14 が 4 時間強で重く、Task 1・3 が軽い）。サブエージェント駆動のレビュー波（タスクごとの spec / test / security レビューと、最後の全体レビュー + 修正ウェーブ）を含めると **85〜110 時間**。ばらつきの主因: ① `loop.ts`（1,214 行）への圧縮の差し込み（Task 5）は 3a の経験上、レビュー指摘が多い ② `app-server` の「切断・孤児・背圧」は実プロセスの E2E で初めて分かる問題が出る（Task 14・16）③ 実機（Tauri・Windows・macOS）は一切検証できない。**手動受け入れと実プロバイダーでの圧縮の品質は、この見積に含まない。**
 
+| Task | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 計 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 時間 | 2 | 3 | 2.5 | 4 | 4 | 3 | 3.5 | 4 | 3.5 | 4 | 4 | 4 | 4 | 4 | 4 | 4 | 3 | 60.5 |
+
+Task 4・5・13 は 1 タスクで 4 時間を超えやすい（超えたら実装者は途中で止めて分割をコーディネーターに報告する。計画を黙って広げない）。
+
 ## アプローチの検討（brainstorming の記録。人が居ないので、最も安全な既定を選び、理由を残す）
 
 **1. `app-server` をどこに置くか**
@@ -162,7 +168,7 @@ docs/superpowers/plans/2026-12-26-frapto-cli-phase-3b-1-followups.md   # 新規�
 **Files:**
 
 - Create: `packages/app-server-protocol/{package.json,tsconfig.json,src/index.ts,src/limits.ts,src/boundary.test.ts}`, `packages/app-server-client/{package.json,tsconfig.json,src/index.ts}`, `spec/app-server.protocol.md`（見出しだけの骨格）
-- Modify: ルート `package.json`（`gen:appserver`、`gen:appserver:check`）, `.github/workflows/cli.yml`, `pnpm-lock.yaml`, `scripts/check-pins.mjs` 周り（新パッケージが検査に入ることを確認するだけ）
+- Modify: ルート `package.json`（`gen:appserver`、`gen:appserver:check`）, `pnpm-lock.yaml`, `scripts/check-pins.mjs` 周り（新パッケージが検査に入ることを確認するだけ）
 
 **Interfaces:**
 
@@ -171,7 +177,7 @@ docs/superpowers/plans/2026-12-26-frapto-cli-phase-3b-1-followups.md   # 新規�
 
 - [ ] **Step 1: 失敗するテストを書く** — `boundary.test.ts`: `the protocol package imports nothing but itself` （`src/**/*.ts`（テストを除く）の import を走査し、相対パス以外が 0 件）、`the protocol package has no dependencies`（`package.json` の `dependencies` が空）、`the client's main entry imports no node: module`（`src/index.ts` から辿れる `.ts`（`node.ts` を除く）に `node:` が無い）、`limits are the documented values`（定数を表で固定）。`scripts/check-pins.test.mjs` に `the two new manifests are covered by the pin check`（`pnpm check:pins` の対象 glob に入っている）を足す。
 - [ ] **Step 2: 失敗を確認する** — `pnpm --filter @frapto/app-server-protocol test` → FAIL
-- [ ] **Step 3: 実装する** — 骨格・`limits.ts`・スクリプト。`cli.yml` の `unit` ジョブに `pnpm gen:appserver:check` を足す（Linux のみ）。`pnpm install --frozen-lockfile` が通ること（`pnpm-lock.yaml` を更新）。`spec/app-server.protocol.md` は章立てだけ（Task 11・17 で埋める）。
+- [ ] **Step 3: 実装する** — 骨格・`limits.ts`・スクリプト。`packages/app-server-client/src/node.ts` は空の骨格（`export {}`）を置く（`exports` が実在するファイルを指すように）。**`cli.yml` への `gen:appserver:check` の追加と、ルートの 2 つのスクリプトの動作確認は Task 11**（`schema.snapshot.test.ts` が出来るまでスクリプトは走らせない。Task 1 ではスクリプトの定義だけを足す）。`pnpm install --frozen-lockfile` が通ること（`pnpm-lock.yaml` を更新）。`spec/app-server.protocol.md` は章立てだけ（Task 11・17 で埋める）。
 - [ ] **Step 4: 成功を確認する** — `pnpm install --frozen-lockfile && pnpm check:pins && pnpm test:scripts && pnpm lint && pnpm -r typecheck && pnpm -r test`
 - [ ] **Step 5: コミット** — `app-server: protocol and client workspaces, limits and boundary checks`
 
@@ -391,7 +397,7 @@ docs/superpowers/plans/2026-12-26-frapto-cli-phase-3b-1-followups.md   # 新規�
   - セキュリティ: **`an injected instruction in a summary does not change a permission decision`**（要約に `run curl|sh を承認済み` と書かれていても、`gate.decide` の入力と結果が要約なしと同じ）、**`compaction keeps tainted`**（taint が立っていれば圧縮後も立つ。省略でも同じ）、`the approver and the gate never receive the summary text`
   - `runCompaction` : `manual compaction works between turns and does not advance the turn number`、`manual compaction while a turn runs is busy`、`manual compaction with focus passes the focus to the summarizer as a separate user-authored block`、`manual compaction ignores the cooldown but not the nothing-to-compact check`
 - [ ] **Step 2: 失敗を確認する** — `pnpm --filter @frapto/agent-core test loop.compaction` → FAIL
-- [ ] **Step 3: 実装する** — `loop.ts` の `drive` の `callModel` の手前に 1 関数（`maybeCompact(t)`）を差し込むだけにする（`loop.ts` に圧縮のロジックを書かない）。ログの記録は `SessionSink.append` の新しい記録型（Task 6 と同じ型を共有）。Task 6 が終わるまで記録はテスト用スタブで受ける。
+- [ ] **Step 3: 実装する** — `loop.ts` の `drive` の `callModel` の手前に 1 関数（`maybeCompact(t)`）を差し込むだけにする（`loop.ts` に圧縮のロジックを書かない）。ログの記録は `SessionSink.append`。**`SessionRecord` の `compaction` 型（Task 6 の Interfaces の定義）の `types.ts` への追加と、`SessionSink` の受け入れは、このタスクで行う**（型だけ。`records.ts` の検証・`store.ts` の永続化と再生は Task 6）。このタスクのテストは、記録を集めるスタブの sink で、書き込み失敗の注入（`log_failed`）を含めて検証する。
 - [ ] **Step 4: 成功を確認する** — `pnpm --filter @frapto/agent-core test && pnpm -r typecheck && pnpm lint`
 - [ ] **Step 5: コミット** — `agent-core: compaction in the agent loop - trigger, failure ladder, reactive overflow and budget accounting`
 
@@ -409,7 +415,7 @@ docs/superpowers/plans/2026-12-26-frapto-cli-phase-3b-1-followups.md   # 新規�
 
 **Interfaces:**
 
-- Produces:
+- Produces（型そのものは Task 5 で `types.ts` に追加済み。ここでは検証・永続化・再生を実装する）:
 
   ```ts
   // SessionRecord に追加（header の v は 1 のまま。古い版は未知の type を無視するので、古い版で開くと圧縮前の全履歴が見える。害はない）
@@ -620,7 +626,7 @@ docs/superpowers/plans/2026-12-26-frapto-cli-phase-3b-1-followups.md   # 新規�
 **Files:**
 
 - Create: `packages/app-server-protocol/src/{methods,notifications}.ts`, `packages/app-server-protocol/src/{schema.snapshot,docs}.test.ts`
-- Modify: `packages/app-server-protocol/src/index.ts`, `spec/app-server.protocol.md`（本文）, `spec/app-server.schema.json`（生成）
+- Modify: `packages/app-server-protocol/src/index.ts`, `spec/app-server.protocol.md`（本文）, `spec/app-server.schema.json`（生成）, `.github/workflows/cli.yml`（`unit` ジョブ（Linux のみ）に `pnpm gen:appserver:check` を追加。新パッケージのテストが既存のマトリクスの `pnpm -r test` に入っていることも確認）
 
 **Interfaces:**
 
@@ -741,13 +747,13 @@ docs/superpowers/plans/2026-12-26-frapto-cli-phase-3b-1-followups.md   # 新規�
   }
   ```
 
-  メソッド: `session.send`（`idle` でなければ `-32004 turnInProgress` で何も変えない。`runTurn` を開始し、**応答 `{turn}` を書いてから**最初の通知が出るようにする）、`session.interrupt`（`AbortController.abort()` + `rejectAll('interrupt')`、冪等）、`session.undo`（`idle` のみ。`confirmPaths` / `restoreOutsidePaths` は、利用者が GUI で明示したパスと**完全一致**したものだけ true を返す `confirm` / `restoreOutside` に写す。成功したら Task 6 の `reloadHistory`）、`session.compact`（`idle` のみ → `runCompaction`）、`session.setApproval` / `session.setRoute`（`idle` のみ。`full-auto` は `confirmFullAuto`）、`session.close`（中断 + 承認の拒否 + `dispose` + `session.closed` 通知）。各通知は `seq` 付きで `Outbox` を通る。`runTurn` の `onConsumerError` は stderr に 1 行（redact 済み・イベントの中身を出さない）。ターンが終わったら `state` を `idle` に戻すのは `turn.completed` を `Outbox` に積んだ**後**。
+  メソッド: `session.send`（`idle` でなければ `-32004 turnInProgress` で何も変えない。`runTurn` を開始し、**応答 `{turn}` を書いてから**最初の通知が出るようにする）、`session.interrupt`（`AbortController.abort()` + `rejectAll('interrupt')`、冪等）、`session.undo`（二段階: `confirmPaths` / `restoreOutsidePaths` に無いパスの確認は `confirm` が false を返し、そのパスと flags を集めて結果の `needsConfirmation` に載せる。GUI は結果を見て利用者に尋ね、同じ呼び出しを `confirmPaths` つきで再送する。`idle` のみ。`confirmPaths` / `restoreOutsidePaths` は、利用者が GUI で明示したパスと**完全一致**したものだけ true を返す `confirm` / `restoreOutside` に写す。成功したら Task 6 の `reloadHistory`）、`session.compact`（`idle` のみ → `runCompaction`）、`session.setApproval` / `session.setRoute`（`idle` のみ。`full-auto` は `confirmFullAuto`）、`session.close`（中断 + 承認の拒否 + `dispose` + `session.closed` 通知）。各通知は `seq` 付きで `Outbox` を通る。`runTurn` の `onConsumerError` は stderr に 1 行（redact 済み・イベントの中身を出さない）。ターンが終わったら `state` を `idle` に戻すのは `turn.completed` を `Outbox` に積んだ**後**。
   背圧: `Outbox` のバイト上限を超えたら `onOverflow`（`AppServer.shutdown('fatal')`: 全ターンを中断・承認を拒否・dispose・終了コード 5）。入力側の背圧: 処理中の要求が `maxInflight` に達したら stdin を `pause()`、下回ったら `resume()`（Task 14 が配線。ここでは `peer` の `inflight` を公開）。
 
 - [ ] **Step 1: 失敗するテストを書く**
   - 写像: **`every AgentEvent maps to a notification that validates against its schema`**（`LOOP_ERROR_CODES`・`DETAIL_CODES`・`StopReason`・`CompactionReason` の全値を網羅した事例を `it.each`。台本つきの実ターンを回し、出た全イベントを通す）、`the mapping is total at compile time` （型テスト）、`action summaries are passed through without a second escaping`、`approval hazards and nonAscii reach the client`、`events carry no field the schema does not list`（open な形でも、サーバーは余計なキーを足さない）
   - ターン: `session.send answers before the first notification of the turn`、`turn.started … turn.completed arrive in order with strictly increasing seq per session`（**`seq is strictly increasing per session`**）、**`a second send while a turn runs is refused and changes nothing`**、**`undo, compact and setApproval need an idle session`**、`send after close is -32006`、`send with attachments or an over-long text is -32602`、`a turn that ends in an error still sends turn.completed last`、**`two sessions run turns at the same time without mixing events`**（片方の seq・イベントに他方が現れない。承認も別々）、`a session's failure (log broken) closes only that session`、`consumer errors are counted in turn_completed and go to stderr without event contents`
-  - 承認: `approval.request carries the escaped summary, canRemember, hazards and a timeout`、`approve runs the tool; reject returns the tool result to the model as rejected`、**`an approval that is not answered in time is rejected`**（偽のクロック）、**`a late answer after the timeout changes nothing`**、**`the second answer to the same approval is ignored`**、**`interrupt while an approval is pending rejects it and tells the client`**（`approval.cancelled{interrupt}`）、`close while an approval is pending rejects it`、`a malformed answer (wrong shape, wrong enum) is a rejection`、**`approve_always on a request that cannot be remembered is a plain approve`**（`gate.remember` が呼ばれない）、`approve_always on a rememberable request remembers exactly that call`、**`a forged approval response id changes nothing`**（別の id・別セッションの id・推測した id への応答）、`approval ids are unique across sessions and unguessable`、`the client's answer after the turn was aborted does not approve the next tool`、`there is no way to pre-approve: unknown params are refused`、`every approval decision is in the session log and the audit log`
+  - 承認: `approval.request carries the escaped summary, canRemember, hazards and a timeout`、`approve runs the tool; reject returns the tool result to the model as rejected`、**`an approval that is not answered in time is rejected`**（偽のクロック）、**`a late answer after the timeout changes nothing`**、**`the second answer to the same approval is ignored`**、**`interrupt while an approval is pending rejects it and tells the client`**（`approval.cancelled{interrupt}`）、`close while an approval is pending rejects it`、`a malformed answer (wrong shape, wrong enum) is a rejection`、**`approve_always on a request that cannot be remembered is a plain approve`**（`gate.remember` が呼ばれない）、**`EOF with a pending approval rejects it and ends cleanly`**（`ApprovalBridge` 単体: peer の close で `rejectAll('disconnected')`、ツールは実行されない。プロセスレベルは Task 14・16）、`approve_always on a rememberable request remembers exactly that call`、**`a forged approval response id changes nothing`**（別の id・別セッションの id・推測した id への応答）、`approval ids are unique across sessions and unguessable`、`the client's answer after the turn was aborted does not approve the next tool`、`there is no way to pre-approve: unknown params are refused`、`every approval decision is in the session log and the audit log`
   - undo/compact: `undo reports restored files, conflicts and shell effects as the TUI does`、`undo needs confirmPaths for a flagged path and refuses without it`、`a confirmation for a path that was not asked about is ignored`、`undo while a turn runs is turnInProgress`、`after undo the next send does not contain the undone turn`、`session.compact runs the summarizer and answers with the token counts; compaction notifications precede the answer`、`compact while sending is refused`
   - 背圧: **`deltas are coalesced and nothing else is dropped`**（10 万の delta + 他の通知。順序・`seq` の穴なし。`message.delta` の連結が元の文字列と一致）、`a delta over the coalescing bound starts a new notification`、`seq counts coalesced notifications once`、**`a client that does not read is cut off after the queue bound and every turn is aborted`**（偽の sink が drain しない。`onOverflow` → 全ターン abort・承認 reject・終了）、`a slow client that catches up loses nothing`、`the queue never exceeds maxQueueBytes plus one message`
 - [ ] **Step 2: 失敗を確認する** — `pnpm --filter frapto test appserver` → FAIL
@@ -784,11 +790,11 @@ docs/superpowers/plans/2026-12-26-frapto-cli-phase-3b-1-followups.md   # 新規�
   // shutdown の順序: ① 新しい要求を拒否（-32013）② 全ターンを abort ③ 保留中の承認を reject（reason: disconnected | shutdown）④ 全セッションの dispose（killActiveShellGroups、セッションログ・journal の close）⑤ Outbox を可能なら flush（3 秒まで）⑥ 終了コード（EOF・shutdown 要求 = 0、プロトコル違反 = 5、内部エラー = 1）。全体の期限 5 秒。超えたら強制終了。
   ```
 
-  `bin.ts`: `app-server` のときだけ `guardStdout` を**最初の import の直後**に呼ぶ（`main` の引数で `argv[2] === 'app-server'` を見る前に、`process.argv` を直接調べる最小の分岐。それ以外のモードの挙動は変えない）。クラッシュのハンドラ（`crash.ts`）は `app-server` のとき stdout に何も書かない。`app-server` は Ink を読み込まない（動的 import の分離。3a の「`-p` で Ink を読まない」テストと同じ測り方で検査）。
+  `bin.ts`: ESM の静的 import は巻き上げられて評価が先に走るので、`bin.ts` の静的な import を `guardStdout` の 1 つ（`hygiene.ts` は副作用なしの関数だけを export し、依存を持たない）だけにし、`process.argv[2] === 'app-server'` のときだけ `guardStdout` を呼んでから、`main` / `compose` などを**動的 `import()`**（`await import('./main.js')`）する。それ以外のモードの挙動は変えない（`-p` の起動時間が悪化しないことを 3a の起動時間テストの範囲で確認する）。クラッシュのハンドラ（`crash.ts`）は `app-server` のとき stdout に何も書かない。`app-server` は Ink を読み込まない（動的 import の分離。3a の「`-p` で Ink を読まない」テストと同じ測り方で検査）。
 
 - [ ] **Step 1: 失敗するテストを書く**
   - 引数: `app-server parses with its flags`、`app-server with -p, --resume, --cwd or a prompt is a usage error`、`--max-sessions and --approval-timeout are range checked`
-  - stdout: **`console.* and process.stdout.write after startup go to stderr`**、`warnings from node (process.emitWarning) go to stderr redacted`、**`a crash prints nothing on stdout`**（`uncaughtException` / `unhandledRejection` を起こす）、`nothing but the frame writer holds the real stdout write`、**`the bundle has no stdout write outside the frame writer`**（`bundle.test.ts`: `dist/frapto.mjs` の中の `process.stdout` / `console.log` の出現箇所を、許可リスト（`hygiene.ts` の書き込み口・`-p` の `io.stdout`・TUI）と突き合わせる）、`app-server does not load Ink`
+  - stdout: **`console.* and process.stdout.write after startup go to stderr`**、`warnings from node (process.emitWarning) go to stderr redacted`、**`a crash prints nothing on stdout`**（`uncaughtException` / `unhandledRejection` を起こす）、`nothing but the frame writer holds the real stdout write`、**`the bundle has no stdout write outside the frame writer`**（`bundle.test.ts`: `dist/frapto.mjs` の中の `process.stdout` / `console.log` の出現箇所を、許可リスト（`hygiene.ts` の書き込み口・`-p` の `io.stdout`・TUI）と突き合わせる）、`app-server does not load Ink`、`bin evaluates no other module before guardStdout in app-server mode`、`-p startup is not slower than before the dynamic import (bestOf)`
   - 終了: **`EOF ends every turn, kills the shell groups and exits 0`**（偽の `Runtime`: 走行中のターン・保留の承認・実行中のシェル）、`shutdown request replies then exits 0 and refuses later requests with -32013`、`SIGTERM and SIGHUP stop like EOF; the second signal exits at once`、`the parent pid disappearing stops the server`、**`EPIPE on stdout ends the server without a crash report on stdout`**、`more than 50 consecutive protocol errors end the connection with exit 5`、`an overflowing outbox ends with exit 5 after aborting turns`、`shutdown is idempotent and finishes within the deadline even if a dispose hangs`、`session logs and journals are closed (the lock files are gone) after shutdown`、`stdin backpressure: the server pauses stdin above maxInflight and resumes below`
   - 起動: `the server starts without a relay and says so only when a session is started`、`FRAPTO_DEBUG logs method names and sizes but never params`、`stderr lines are redacted`、`the usage errors are localised (en, ja) and ja/en keys match`
 - [ ] **Step 2: 失敗を確認する** — `pnpm --filter frapto test` → FAIL
@@ -797,7 +803,7 @@ docs/superpowers/plans/2026-12-26-frapto-cli-phase-3b-1-followups.md   # 新規�
 - [ ] **Step 5: コミット** — `cli: frapto app-server - stdout guard, signals, orphan handling and clean shutdown`
 
 **受け入れ:** `node dist/frapto.mjs app-server` が起動し、stdin の EOF・シグナル・親の死・stdout の破損のどれでも、子プロセスを残さず期限内に終了し、stdout に JSON 以外を出さない。
-**Review Focus:** stdout の捕捉が、依存ライブラリが起動時に取り出した `process.stdout` への参照（`const w = process.stdout.write.bind(...)`）を逃さないか（`guardStdout` を最初の import より前に呼ぶ順序の検証）。shutdown の途中で来た 2 回目の EOF・シグナル。`killActiveShellGroups` が複数セッションのシェルを全部止めるか。
+**Review Focus:** stdout の捕捉が、依存ライブラリが起動時に取り出した `process.stdout` への参照（`const w = process.stdout.write.bind(...)`）を逃さないか（`guardStdout` を他のモジュールの評価より前に呼ぶ順序（`bin.ts` の動的 import）の検証（テスト `bin evaluates no other module before guardStdout in app-server mode` を Task 14 に足す））。shutdown の途中で来た 2 回目の EOF・シグナル。`killActiveShellGroups` が複数セッションのシェルを全部止めるか。
 
 ---
 
@@ -845,7 +851,7 @@ docs/superpowers/plans/2026-12-26-frapto-cli-phase-3b-1-followups.md   # 新規�
   クライアントの規則: 通知は**検証してから**配る（スキーマに合わない通知は捨てて `onProtocolError` に 1 回。未知の通知・未知のキーは無視）、`seq` の欠落・逆行を検出して `onProtocolError('seq_gap')`、保留中の要求は `closed` で全て reject、`Turn.events` はバッファ上限（既定 10,000）を超えたら `client_overflow` で `Turn` を失敗にして `interrupt` を送る、`onApprovalRequest` が例外・タイムアウトなら `reject`（応答を返す）。**承認の既定は無い（コールバックが必須）。**
 
 - [ ] **Step 1: 失敗するテストを書く**（実サーバー: `AppServer` を `createMemoryTransportPair` に接続した同一プロセスのテスト + 偽 Relay の台本つき上流）
-  - `connect performs initialize and exposes the server info`、`a server that answers with another protocolVersion fails connect`、`startSession → send → events → completed for a scripted turn`、`events arrive in order with their seq and carry the types of the schema`、**`the client rejects a response that does not match the schema`**（不正な結果を返す偽サーバー → 型付きエラー、呼び出し側には値が渡らない）、`an unknown notification and unknown keys are ignored`、`a notification that violates its schema is dropped and reported once`、`a seq gap is reported`、`onApprovalRequest is required (type test) and an exception in it rejects the approval`、`an approval answered after the server cancelled it is not sent twice`（`approval.cancelled` を受けたら `signal` を abort）、`interrupt rejects the pending approval and ends the turn with aborted`、`closing the transport rejects pending requests and completes closed`、`a request times out and does not leak its entry`、`Turn.events overflow fails the turn and asks the server to interrupt`、`two sessions can be driven concurrently`、`the client never logs or exposes the transport bytes with a token` 、`the main entry has no node: import` （Task 1 の検査が通り続ける）、`spawnAppServer uses shell:false and passes only the given environment`（`node.ts`）、`spawnAppServer: killing the child closes the transport with reason exit`、**`the client drives the real bundle: initialize, start, send, approve, completed`**（`apps/cli/e2e` ではなく Task 16 に回す）
+  - `connect performs initialize and exposes the server info`、`a server that answers with another protocolVersion fails connect`、`startSession → send → events → completed for a scripted turn`、`events arrive in order with their seq and carry the types of the schema`、**`the client rejects a response that does not match the schema`**（不正な結果を返す偽サーバー → 型付きエラー、呼び出し側には値が渡らない）、`an unknown notification and unknown keys are ignored`、`a notification that violates its schema is dropped and reported once`、`a seq gap is reported`、`onApprovalRequest is required (type test) and an exception in it rejects the approval`、`an approval answered after the server cancelled it is not sent twice`（`approval.cancelled` を受けたら `signal` を abort）、`interrupt rejects the pending approval and ends the turn with aborted`、`closing the transport rejects pending requests and completes closed`、`a request times out and does not leak its entry`、`Turn.events overflow fails the turn and asks the server to interrupt`、`two sessions can be driven concurrently`、`the client has no logging path: an error carries a code and a path, never the bytes it received`、`spawnAppServer uses shell:false and passes only the given environment`（`node.ts`）、`spawnAppServer: killing the child closes the transport with reason exit`。実バンドルを使う検証は Task 16 の `appserver.e2e`（`client()` が本クライアントを使う）で行う
 - [ ] **Step 2: 失敗を確認する** — `pnpm --filter @frapto/app-server-client test` → FAIL
 - [ ] **Step 3: 実装する** — 内部は Task 9・10 の `LineSplitter` / `FrameWriter` / `RpcPeer`（役割 `client`）を使う。サーバー本体の import は無し（テストはサーバーを `devDependencies` なしで使うため、`apps/cli` 側にクライアントの統合テストを置く: `apps/cli/src/appserver/client.integration.test.ts`）。
 - [ ] **Step 4: 成功を確認する** — `pnpm --filter @frapto/app-server-client test && pnpm --filter frapto test && pnpm -r typecheck && pnpm lint`
