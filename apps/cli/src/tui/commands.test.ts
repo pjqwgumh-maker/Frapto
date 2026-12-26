@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { parseSlash, planCommand, type PlanContext } from './commands.ts';
+import { COMMANDS, parseSlash, planCommand, type PlanContext } from './commands.ts';
 
 const ctx = (over: Partial<PlanContext> = {}): PlanContext => ({
   busy: false,
@@ -108,5 +108,46 @@ describe('planCommand', () => {
     expect(
       String((long as { params?: { name?: string } }).params?.name ?? '').length,
     ).toBeLessThanOrEqual(24);
+  });
+});
+
+describe('/compact', () => {
+  it('/compact parses an optional focus and caps it', () => {
+    expect(plan('/compact')).toEqual({ do: 'compact' });
+    expect(plan('/compact keep the failing test names')).toEqual({
+      do: 'compact',
+      focus: 'keep the failing test names',
+    });
+    // whitespace between words is one space; the line is one line
+    expect(plan('/compact   a    b ')).toEqual({ do: 'compact', focus: 'a b' });
+    const long = plan(`/compact ${'word '.repeat(300)}`);
+    expect(long).toMatchObject({ do: 'compact', cut: true });
+    if (long.do !== 'compact') throw new Error('not a compact plan');
+    expect(long.focus?.length).toBeLessThanOrEqual(500);
+    expect(long.focus).toMatch(/^word word/);
+    // exactly 500 is not cut
+    const exact = plan(`/compact ${'x'.repeat(500)}`);
+    expect(exact).toEqual({ do: 'compact', focus: 'x'.repeat(500) });
+  });
+
+  it('control characters and format characters are removed from the focus', () => {
+    const p = plan('/compact keep\u001b[31m this\u0007 \u202e\u200bnow');
+    if (p.do !== 'compact') throw new Error('not a compact plan');
+    expect(p.focus).toBe('keep[31m this now');
+    // a focus that is only such characters is no focus
+    expect(plan('/compact \u001b \u0007')).toEqual({ do: 'compact' });
+  });
+
+  it('/compact while a turn runs says so and does nothing', () => {
+    expect(plan('/compact', { busy: true })).toEqual({
+      do: 'notice',
+      key: 'tui.cmd.busy',
+      tone: 'warn',
+    });
+    expect(plan('/compact focus', { busy: true }).do).toBe('notice');
+  });
+
+  it('is in the help list', () => {
+    expect(COMMANDS.map((c) => c.name)).toContain('compact');
   });
 });

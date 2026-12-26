@@ -52,6 +52,11 @@ export async function runPrint(
   let prompts = 0;
   let completions = 0;
   let estimated = false;
+  // compaction (agent-core's `compaction_*` events carry numbers and codes, never a word the summariser wrote)
+  let compactions = 0;
+  let sumPrompt = 0;
+  let sumCompletion = 0;
+  let sumEstimated = false;
   let relay: { route?: string; target?: string; fallback_reason?: string } = {};
   const tools = new Map<string, number>();
   const errors: { type: string; message: string; outcome_unknown?: boolean }[] = [];
@@ -106,6 +111,22 @@ export async function runPrint(
         if (e.code === 'relay_http' && e.httpStatus === 401 && rt.connection.source === 'env')
           err(`frapto: ${t('print.token_env_refused')}`);
         break;
+      case 'compaction_started':
+        break;
+      case 'compaction_completed':
+        compactions++;
+        sumPrompt += e.usage.promptTokens;
+        sumCompletion += e.usage.completionTokens;
+        if (e.usage.estimated === true) sumEstimated = true;
+        if (io.verbose)
+          err(
+            `[compaction] ${e.method} ${e.beforeTokens} -> ${e.afterTokens} tokens (${e.reason}, ${e.replacedMessages} messages, generation ${e.generation})`,
+          );
+        break;
+      case 'compaction_failed':
+        // the code only: the loop's own sentence is English and fixed, but a script wants the code
+        if (io.verbose) err(`[compaction] failed (${e.code}, ${e.fallback})`);
+        break;
       case 'turn_completed':
         stop = e.stopReason;
         detail = e.detail;
@@ -157,6 +178,10 @@ export async function runPrint(
     err(`frapto: ${t(`print.stop.${reported}`)}`);
   } else if (reported === 'incomplete') {
     err(`frapto: ${detail ?? ''}`);
+  } else if (stop === 'budget' && detailCode === 'context_full') {
+    // the conversation does not fit the model's window and compaction could not help: its own message, not the
+    // token budget's. Exit code 4 as for any limit.
+    err(`frapto: ${t('print.stop.context_full')}`);
   } else if (stop === 'max_tool_calls' || stop === 'budget' || stop === 'aborted') {
     const base = t(`print.stop.${stop}`);
     err(`frapto: ${base}${detail !== undefined && detail !== '' ? ` (${detail})` : ''}`);
@@ -191,6 +216,13 @@ export async function runPrint(
       tool_calls: Object.fromEntries([...tools].map(([k, v]) => [show(k), v])),
       denied_count: denied,
       usage: { prompt_tokens: prompts, completion_tokens: completions, estimated },
+      // added to version 1 (additions only): what compaction did in this run. `usage` already includes the summariser's tokens
+      compactions,
+      summarizer_usage: {
+        prompt_tokens: sumPrompt,
+        completion_tokens: sumCompletion,
+        estimated: sumEstimated,
+      },
       relay: Object.fromEntries(Object.entries(relay).map(([k, v]) => [k, show(String(v))])),
       errors: errors.map((x) => ({
         type: x.type,

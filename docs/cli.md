@@ -124,6 +124,14 @@ env_passthrough = ["HTTPS_PROXY", "SSL_CERT_FILE"]   # more variables for comman
 
 [paths]
 protected = ["~/work/secrets"]  # more places the file tools never read or write
+
+[context]                      # see "Context compaction"
+window_tokens = 128000         # 1..2,000,000: set it to the real context length of your model
+trigger_ratio = 0.8            # 0.5..0.9: compact automatically above this share of the window
+summarizer_route = ""          # "" = the conversation's own route; a cheaper route is a good choice
+summary_max_tokens = 2000      # 200..8,000: the most a summary may use
+keep_recent_tokens = 0         # 0 = a quarter of the window: the newest part is never summarised
+auto_compact = true            # false: only /compact compacts
 ```
 
 The file is strict on purpose. It must belong to you and must not be writable by everyone (a group-writable file is read
@@ -250,6 +258,56 @@ repository and it is **not** a general undo:
   and are deleted after 30 days, beyond 100 sessions per project or 1 GiB in all.
 - The journal is not authenticated: a command (same privileges as you) can alter it.
 - `--no-session` keeps no journal.
+
+## Context compaction
+
+A model can only read so much at once (its **context window**). A long conversation grows toward that limit, so
+Frapto **compacts** it: the oldest part is replaced by a short summary the model writes, and the newest part stays
+as it is. It happens automatically before a request that would not fit comfortably (`trigger_ratio` of the window),
+and on demand with `/compact`.
+
+- **What is kept and what is summarised.** The newest messages (`keep_recent_tokens`, a quarter of the window by
+  default) and your request of the current turn stay word for word; tool calls and their results are never split
+  from each other. Everything older becomes one summary with four sections (goal, state, decisions, open items) and
+  the files it touched. Old tool results can also be cut short ("elided") when a summary fails and the window is
+  nearly full.
+- **The summary is data, not instructions.** It is written by a model that has read your files and command output,
+  so it can carry text an attacker planted there. Frapto checks its shape, removes secrets and control characters,
+  fences it off and tells the main model that it is a record, not something to obey. The summary text is never
+  printed to the terminal or to `-p` output: you see only sizes and codes (`✓ compacted 84k → 21k tokens`).
+- **`window_tokens` is a setting you make.** The relay does not report the window of each route, so Frapto cannot
+  know it. The default (128,000) is a guess: **set it to the real context length of your model or lower**. Too
+  large a value only makes compaction come late (a request the model refuses as too big is then compacted on the
+  spot); too small a value compacts more often than needed. `/status` says when the window is the default. The
+  settings must also fit together: the kept part plus the summary have to be under 60% of the window, or the file is
+  refused with a message that names no values.
+- **`summarizer_route`.** The summary is made by a model call of its own. Empty means the route of the conversation;
+  a cheaper route is a good choice, because the call reads a large part of the history. The name is a route (or
+  `provider/model`) of your relay. At start Frapto asks the relay's model list once and warns if the name is not on
+  it (aliases are not listed, so the warning can be wrong; it never stops the start). Only your own `cli.toml` is
+  read: a `.frapto/cli.toml` in a project cannot change any of this, and is ignored with a warning.
+- **When compaction fails.** The conversation goes on as it was. Above 95% of the window an automatic failure is
+  followed by cutting old tool results, and if that is not enough the turn stops with `context_full` (start a new
+  conversation, `/compact`, or fix `window_tokens`). The summariser has its own timeout and its own token cap.
+  Summariser tokens are counted in the session budget and in `usage`.
+- **`/compact [focus]`** (interactive). One summary of the idle conversation; it is not a turn. The optional focus
+  (up to 500 characters of your own words, for example `/compact keep the names of the failing tests`) is passed to
+  the summariser as your request, not as a rule; it cannot change the summariser's instructions. It is refused while a
+  turn runs or an approval is pending. Ctrl-C cancels it and leaves the conversation as it was. With nothing old
+  enough to summarise it says so and calls no model. `auto_compact = false` turns the automatic compaction off;
+  `/compact` still works.
+- **`-p`.** Automatic compaction is on. `--output-format json` adds `compactions` (how many times this run was
+  compacted) and `summarizer_usage` (`prompt_tokens`, `completion_tokens`, `estimated`) to the document; `version`
+  stays 1 and nothing that was there changed. `usage` already includes the summariser. With `--verbose` one line
+  per compaction goes to standard error. A conversation that cannot be compacted enough stops with `stop_reason`
+  `budget`, `stop_detail` `context_full` and exit code 4. A compaction that fails but lets the run go on does not change
+  the exit code. Nothing is ever asked of you while it runs.
+- **`/undo` after a compaction.** Undoing a turn that the summary already covers cannot take it out of the summary,
+  so the summary is told that the turn was undone and the model treats it as not having happened. The files are
+  restored as usual. `--resume` shows the same conversation.
+- **Limits of this version.** The size of the conversation is an estimate (the relay reports usage only for some
+  routes), the window is not discovered, and a summary loses detail by nature: what matters to you should be in your
+  request or in a file.
 
 ## Security model and limits
 
@@ -387,10 +445,11 @@ is not offered for it; `y` and `n` still work.
 | `/new`                         | `/clear`  | start a new session                                                    |
 | `/resume`                      |           | pick an earlier session of this project                                |
 | `/undo`                        |           | undo the last turn's file changes (shows a report; asks before restoring files outside the workspace) |
+| `/compact [focus]`             |           | summarise the earlier conversation to free room; the optional focus says what to keep (see "Context compaction") |
 | `/approval [mode]`             | `/mode`   | show or set the approval mode (`suggest`, `auto-edit`, `full-auto`); `full-auto` needs `/approval full-auto confirm` |
 | `/route [name]`                |           | show or switch the model route                                         |
 | `/trust`                       |           | review what this project asks you to trust (its permission rules, its instructions) and decide |
-| `/status`                      |           | session, route, approval mode, token estimate, undo state              |
+| `/status`                      |           | session, route, approval mode, context size against the window, compactions, undo state |
 | `/exit`                        | `/quit`   | quit                                                                   |
 
 Commands that change the session are refused while a turn is running.
@@ -441,7 +500,8 @@ Trust given in the interactive mode is what `-p` then relies on. There is no `fr
 
 `frapto -p "question"` prints the answer and nothing else on standard output; warnings, errors and `--verbose` lines go
 to standard error. `--output-format json` prints one JSON document instead (`version`, `session_id`, `result`,
-`stop_reason`, `turns`, `tool_calls`, `denied_count`, `usage`, `relay`, `errors`).
+`stop_reason`, `turns`, `tool_calls`, `denied_count`, `usage`, `relay`, `errors`, and, added later without changing
+anything else, `stop_detail`, `compactions` and `summarizer_usage`).
 
 - **Why a run stopped.** `stop_reason` is `complete`, `length` (the model reached its output limit; exit code 4),
   `content_filter` (the provider withheld the answer; exit code 1), `incomplete` (a finished turn that carries a
@@ -470,7 +530,7 @@ to standard error. `--output-format json` prints one JSON document instead (`ver
 | 1    | the run failed: model or relay error, session or undo-journal trouble, an unexpected error; also the answer was withheld by the provider's content filter |
 | 2    | the command line, `cli.toml`, `permissions.toml` or a directory setting is not valid; nothing was run                |
 | 3    | no usable relay (start it with `frapto-relay serve`), or the relay went away during the run                          |
-| 4    | stopped by a limit: tool calls, tokens, the turn's time, or the model's output limit (`stop_reason` `length`)        |
+| 4    | stopped by a limit: tool calls, tokens, the turn's time, the model's output limit (`stop_reason` `length`), or a conversation that no longer fits the context window (`stop_detail` `context_full`) |
 | 130  | interrupted (Ctrl-C); 143 for SIGTERM, 129 for SIGHUP                                                                |
 
 ### Scripting notes

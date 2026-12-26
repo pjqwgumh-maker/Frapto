@@ -14,9 +14,11 @@ import { wrapProse } from './width.ts';
 import type { ActionSummary, AgentEvent, ApprovalMode, DetailCode } from '@frapto/agent-core';
 import type { RelayMeta, Usage } from '@frapto/relay-client';
 import type { MessageKey, Params } from '../messages/index.ts';
+import type { GlyphName } from './theme.ts';
 
 export type ToolStatus = 'running' | 'waiting' | 'ok' | 'failed' | 'rejected';
-export type Tone = 'info' | 'warn' | 'error';
+/** `ok` is a notice that says something worked (a ✓ line); the others are as they were. */
+export type Tone = 'info' | 'ok' | 'warn' | 'error';
 
 export type Item =
   | { kind: 'user'; key: number; text: string }
@@ -41,6 +43,8 @@ export type Item =
       tone: Tone;
       /** When present the view shows the localised sentence; `text` is the English fallback / detail. */
       msg?: { key: MessageKey; params?: Params };
+      /** A glyph other than the one the tone gets (the view still has the ASCII form of it). */
+      mark?: GlyphName;
     };
 
 export interface PendingApproval {
@@ -73,6 +77,8 @@ export interface UiState {
   callStart: number;
   /** The screen: how much of a live answer may stay in the redrawn part. */
   viewport: Viewport;
+  /** Set while a `/compact` that is no part of a turn runs (so the status line can say what Ctrl-C does). */
+  compacting?: boolean;
 }
 
 export interface Viewport {
@@ -285,6 +291,7 @@ const notice = (
   text: string,
   tone: Tone,
   msg?: { key: MessageKey; params?: Params },
+  mark?: GlyphName,
 ): UiState =>
   push(s, (key) => ({
     kind: 'notice',
@@ -292,7 +299,20 @@ const notice = (
     text,
     tone,
     ...(msg !== undefined ? { msg } : {}),
+    ...(mark !== undefined ? { mark } : {}),
   }));
+
+const withoutCompacting = (s: UiState): UiState => {
+  return s.compacting === true ? { ...s, compacting: false } : s;
+};
+
+/** 84_100 -> "84k", 9_540 -> "9.5k", 640 -> "640": a size for one short line, not a measurement. */
+export function shortTokens(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return '0';
+  if (n < 1000) return String(Math.round(n));
+  if (n < 10_000) return `${(Math.round(n / 100) / 10).toString()}k`;
+  return `${Math.round(n / 1000)}k`;
+}
 
 export function reduce(s: UiState, a: AgentEvent | UiAction): UiState {
   return settle(step(s, a));
@@ -456,6 +476,43 @@ function step(s: UiState, a: AgentEvent | UiAction): UiState {
       if (a.stopReason === 'complete' && a.detail !== undefined && a.detail !== '')
         return notice(next, a.detail, 'warn');
       return next;
+    }
+    // ---- compaction: numbers and codes only. The summary is never in an event, and the loop's own English
+    // sentence (`message`) is not shown: the sentence the person reads comes from the code, in their language.
+    case 'compaction_started':
+      return notice(
+        s.busy ? s : { ...s, compacting: true },
+        '',
+        'info',
+        { key: 'tui.compact.started' },
+        'compact',
+      );
+    case 'compaction_completed':
+      return notice(withoutCompacting(s), '', 'ok', {
+        key: a.method === 'elision' ? 'tui.compact.elided' : 'tui.compact.done',
+        params: { before: shortTokens(a.beforeTokens), after: shortTokens(a.afterTokens) },
+      });
+    case 'compaction_failed': {
+      const e = withoutCompacting(s);
+      if (a.code === 'nothing_to_compact')
+        return notice(e, '', 'info', { key: 'tui.compact.nothing' });
+      if (a.code === 'aborted')
+        return notice(e, '', 'warn', { key: 'tui.compact.aborted' }, 'failed');
+      return notice(
+        e,
+        '',
+        'warn',
+        {
+          key:
+            a.fallback === 'stopped'
+              ? 'tui.compact.failed_stopped'
+              : a.fallback === 'elided'
+                ? 'tui.compact.failed_elided'
+                : 'tui.compact.failed_continued',
+          params: { code: a.code },
+        },
+        'failed',
+      );
     }
     default:
       return s;

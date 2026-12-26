@@ -57,6 +57,8 @@ export const en = {
     'the environment variable {name} must be an absolute path (not relative, not starting with ~)',
   'config.dir_in_workspace':
     'the Frapto {what} directory is inside the working directory, where the project could change it; start frapto from another directory or point FRAPTO_HOME elsewhere',
+  'config.context_combination':
+    'cli.toml: the [context] settings do not fit together. Compaction keeps the newest part of the conversation and a summary, and both have to fit in 60% of window_tokens: make window_tokens larger, or keep_recent_tokens or summary_max_tokens smaller',
   'config.group_writable':
     'cli.toml is writable by its group; only you should be able to change it',
   'config.passthrough_secret':
@@ -73,6 +75,8 @@ export const en = {
     'The undo journal could not be opened: /undo is not available in this session.',
   'warn.project_cli_toml':
     'This project has .frapto/cli.toml. It is ignored: only your own cli.toml in the user configuration folder is read.',
+  'warn.summarizer_route_unknown':
+    'cli.toml [context] summarizer_route "{route}" is not in the relay\'s model list (aliases are not listed, so it may still work). If it does not, a compaction fails and the conversation goes on without one.',
   'warn.home_root':
     'The working directory is your home directory or contains it. Files there can include secrets and dotfiles; start frapto in a project directory.',
   'warn.project_allow_ignored':
@@ -112,6 +116,8 @@ export const en = {
   // ---- -p
   'print.stop.max_tool_calls': 'stopped: the limit of tool calls for one turn was reached',
   'print.stop.budget': 'stopped: the token or time budget is used up',
+  'print.stop.context_full':
+    "stopped: the conversation no longer fits the model's context window and could not be compacted. Start a new conversation, or check [context] window_tokens in cli.toml",
   'print.stop.length': 'the answer was cut off: the model reached its output limit',
   'print.stop.content_filter': 'the answer was withheld by the provider content filter',
   'print.stop.error': 'stopped: the request failed',
@@ -170,6 +176,7 @@ export const en = {
   'tui.input_truncated': 'The message is too long; the rest was cut.',
   'tui.status.busy': 'Ctrl-C stops the turn',
   'tui.status.ctrl_c_again': 'Ctrl-C again to quit',
+  'tui.status.compacting': 'Ctrl-C cancels the compaction',
   'tui.status.idle': 'Enter sends   / commands   Ctrl-D quits',
   'tui.status.queue': '{count} queued',
   'tui.status.tokens': '{tokens} tokens',
@@ -201,7 +208,8 @@ export const en = {
     'Stopped: the limit of tool calls for one turn was reached. Send a message to continue.',
   'tui.detail.token_budget': 'Stopped: the token budget was reached.',
   'tui.detail.wall_clock': 'Stopped: the time limit for one turn was reached.',
-  'tui.detail.context_full': 'Stopped: the conversation no longer fits in the model context.',
+  'tui.detail.context_full':
+    'Stopped: the conversation no longer fits in the model context. Try /compact or /new, or check [context] window_tokens in cli.toml.',
   'tui.error.unknown_outcome': 'The relay may already have received the request.',
   'tui.cmd.busy': 'Wait for the turn to finish (or press Ctrl-C), then try again.',
   'tui.cmd.unknown': 'Unknown command /{name}. Type /help for the list.',
@@ -227,6 +235,23 @@ export const en = {
   'tui.help.exit': 'leave (Ctrl-D on an empty line does the same)',
   'tui.help.keys':
     'Enter sends   \\ then Enter: new line   Up/Down: earlier messages   Ctrl-C: stop, again: quit',
+  'tui.help.compact':
+    'Summarise the earlier conversation to free room (add words to say what to keep)',
+  'tui.compact.started': 'compacting...',
+  'tui.compact.done': 'compacted {before} {arrow} {after} tokens',
+  'tui.compact.elided': 'trimmed old tool results, {before} {arrow} {after} tokens',
+  'tui.compact.failed_continued': 'compaction failed ({code}): continuing',
+  'tui.compact.failed_elided': 'compaction failed ({code}): trimming old tool results instead',
+  'tui.compact.failed_stopped': 'compaction failed ({code}): the turn stopped',
+  'tui.compact.nothing': 'nothing to compact yet: the conversation is still short',
+  'tui.compact.aborted': 'compaction cancelled: the conversation is unchanged',
+  'tui.compact.focus_cut': 'The focus was shortened to {max} characters.',
+  'tui.status.context': 'Context: about {used} of {window} tokens ({percent}%)',
+  'tui.status.window_default':
+    "The window is the built-in default. Set [context] window_tokens in cli.toml to your model's real context length.",
+  'tui.status.compactions': 'Compactions in this session: {count}',
+  'tui.status.auto_off':
+    'Automatic compaction is off ([context] auto_compact); /compact still works.',
   'tui.status.session': 'Session: {id}',
   'tui.status.no_session': 'Session: none (nothing is saved)',
   'tui.status.mode': 'Approval: {mode}   Route: {route}',

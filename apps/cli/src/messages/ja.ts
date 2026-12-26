@@ -56,6 +56,8 @@ export const ja: Record<keyof typeof en, string> = {
     '環境変数 {name} は絶対パスで指定してください（相対パスや ~ で始まる値は使えません）',
   'config.dir_in_workspace':
     'Frapto の {what} ディレクトリが作業ディレクトリの中にあります（プロジェクトが書き換えられます）。別のディレクトリで起動するか、FRAPTO_HOME を別の場所にしてください',
+  'config.context_combination':
+    'cli.toml: [context] の設定が両立しません。圧縮は直近のやり取りと要約を残し、その合計が window_tokens の 60% に収まる必要があります。window_tokens を大きくするか、keep_recent_tokens または summary_max_tokens を小さくしてください',
   'config.group_writable':
     'cli.toml がグループに書き込み可能です。変更できるのは自分だけにしてください',
   'config.passthrough_secret':
@@ -71,6 +73,8 @@ export const ja: Record<keyof typeof en, string> = {
     'undo ジャーナルを開けませんでした。このセッションでは /undo は使えません。',
   'warn.project_cli_toml':
     'このプロジェクトに .frapto/cli.toml があります。無視します。読むのはユーザー設定フォルダーの自分の cli.toml だけです。',
+  'warn.summarizer_route_unknown':
+    'cli.toml の [context] summarizer_route "{route}" はリレーのモデル一覧にありません（別名は一覧に出ないため、使えることもあります）。使えない場合、圧縮は失敗し、圧縮なしで会話を続けます。',
   'warn.home_root':
     '作業ディレクトリがホームディレクトリか、それを含んでいます。秘密を含むファイルがあるかもしれません。プロジェクトのディレクトリで frapto を起動してください。',
   'warn.project_allow_ignored':
@@ -117,6 +121,8 @@ export const ja: Record<keyof typeof en, string> = {
   // ---- -p
   'print.stop.max_tool_calls': '停止: 1 ターンのツール呼び出しの上限に達しました',
   'print.stop.budget': '停止: トークンまたは時間の予算を使い切りました',
+  'print.stop.context_full':
+    '停止: 会話がモデルのコンテキストウィンドウに収まらなくなり、圧縮もできませんでした。新しい会話を始めるか、cli.toml の [context] window_tokens を確認してください',
   'print.stop.length': '回答が途中で切れました: モデルが出力の上限に達しました',
   'print.stop.content_filter': '回答はプロバイダーのコンテンツフィルターにより差し止められました',
   'print.stop.error': '停止: リクエストが失敗しました',
@@ -175,6 +181,7 @@ export const ja: Record<keyof typeof en, string> = {
   'tui.input_truncated': 'メッセージが長すぎるため、残りを切り捨てました。',
   'tui.status.busy': 'Ctrl-C でターンを止める',
   'tui.status.ctrl_c_again': 'もう一度 Ctrl-C で終了',
+  'tui.status.compacting': 'Ctrl-C で圧縮を中止します',
   'tui.status.idle': 'Enter で送信   / でコマンド   Ctrl-D で終了',
   'tui.status.queue': '送信待ち {count} 件',
   'tui.status.tokens': '{tokens} トークン',
@@ -207,7 +214,8 @@ export const ja: Record<keyof typeof en, string> = {
     '停止しました: 1 ターンのツール呼び出し回数の上限に達しました。続けるにはメッセージを送ってください。',
   'tui.detail.token_budget': '停止しました: トークンの予算に達しました。',
   'tui.detail.wall_clock': '停止しました: 1 ターンの時間の上限に達しました。',
-  'tui.detail.context_full': '停止しました: 会話がモデルのコンテキストに収まらなくなりました。',
+  'tui.detail.context_full':
+    '停止しました: 会話がモデルのコンテキストに収まらなくなりました。/compact か /new を試すか、cli.toml の [context] window_tokens を確認してください。',
   'tui.error.unknown_outcome': 'Relay がすでにリクエストを受け取っている可能性があります。',
   'tui.cmd.busy': 'ターンが終わるまで待つか、Ctrl-C で止めてから、もう一度実行してください。',
   'tui.cmd.unknown': '/{name} というコマンドはありません。一覧は /help で確認できます。',
@@ -234,6 +242,21 @@ export const ja: Record<keyof typeof en, string> = {
   'tui.help.exit': '終了する（空の入力で Ctrl-D でも終了）',
   'tui.help.keys':
     'Enter: 送信   行末の \\ + Enter: 改行   上下: 以前のメッセージ   Ctrl-C: 停止、もう一度で終了',
+  'tui.help.compact': 'これまでの会話を要約して余裕をつくる（残したい内容を続けて書けます）',
+  'tui.compact.started': '圧縮しています...',
+  'tui.compact.done': '圧縮しました {before} {arrow} {after} トークン',
+  'tui.compact.elided': '古いツール結果を切り詰めました {before} {arrow} {after} トークン',
+  'tui.compact.failed_continued': '圧縮に失敗しました ({code}): 続行します',
+  'tui.compact.failed_elided': '圧縮に失敗しました ({code}): 代わりに古いツール結果を切り詰めます',
+  'tui.compact.failed_stopped': '圧縮に失敗しました ({code}): ターンを止めました',
+  'tui.compact.nothing': '圧縮するものはまだありません: 会話がまだ短いためです',
+  'tui.compact.aborted': '圧縮を中止しました: 会話は変わっていません',
+  'tui.compact.focus_cut': '残したい内容は {max} 文字に切り詰めました。',
+  'tui.status.context': 'コンテキスト: 約 {used} / {window} トークン ({percent}%)',
+  'tui.status.window_default':
+    'ウィンドウは組み込みの既定値です。cli.toml の [context] window_tokens をモデルの実際のコンテキスト長に合わせてください。',
+  'tui.status.compactions': 'このセッションの圧縮回数: {count}',
+  'tui.status.auto_off': '自動圧縮はオフです ([context] auto_compact)。/compact は使えます。',
   'tui.status.session': 'セッション: {id}',
   'tui.status.no_session': 'セッション: なし（何も保存されません）',
   'tui.status.mode': '承認: {mode}   ルート: {route}',

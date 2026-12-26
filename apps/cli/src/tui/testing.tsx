@@ -366,6 +366,7 @@ import type { TrustOffer } from './trust-offers.ts';
 import type {
   ApprovalHandler,
   ApprovalRequest,
+  HostStatus,
   SessionListing,
   TuiHost,
   UndoPrompts,
@@ -379,8 +380,22 @@ export interface FakeTurn {
   end(): void;
 }
 
+export interface FakeCompaction {
+  focus: string | undefined;
+  signal: AbortSignal;
+  emit(e: AgentEvent): void;
+  /** Ends the compaction (resolves `compact`). */
+  end(result?: Awaited<ReturnType<TuiHost['compact']>>): void;
+  /** Ends it as the host would when its promise rejects. */
+  fail(message: string): void;
+}
+
 export interface FakeHost extends TuiHost {
   turns: FakeTurn[];
+  /** Every /compact the App started, in order. */
+  compactions: FakeCompaction[];
+  /** What `status().context` says. */
+  context: HostStatus['context'];
   handler: ApprovalHandler | undefined;
   calls: string[];
   disposed: number;
@@ -411,6 +426,14 @@ export function createFakeHost(
       sessionId: 's_0123456789abcdef',
     },
     turns: [],
+    compactions: [],
+    context: {
+      estimatedTokens: 38_000,
+      windowTokens: 128_000,
+      windowSet: true,
+      generation: 0,
+      autoCompact: true,
+    },
     handler: undefined,
     calls: [],
     disposed: 0,
@@ -422,6 +445,18 @@ export function createFakeHost(
     run(prompt, signal, emit) {
       return new Promise<void>((resolve) => {
         host.turns.push({ prompt, signal, emit, end: resolve });
+      });
+    },
+    compact(focus, signal, emit) {
+      host.calls.push(focus === undefined ? 'compact' : `compact:${focus}`);
+      return new Promise((resolve, reject) => {
+        host.compactions.push({
+          focus,
+          signal,
+          emit,
+          end: (r = { status: 'compacted' }) => resolve(r),
+          fail: (m) => reject(new Error(m)),
+        });
       });
     },
     undo(prompts) {
@@ -446,6 +481,7 @@ export function createFakeHost(
       project: { trusted: false, ignoredAllowCount: 0 },
       userRules: 0,
       tainted: false,
+      context: host.context,
     }),
     trustOffers: () => host.offers.slice(),
     trust: () => {

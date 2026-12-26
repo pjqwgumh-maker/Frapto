@@ -47,7 +47,7 @@ export function StatusLine({
   theme: Theme;
   t: Translator;
   width: number;
-  hint: 'busy' | 'idle' | 'quit';
+  hint: 'busy' | 'compacting' | 'idle' | 'quit';
   elapsed: number | undefined;
 }): ReactElement {
   const total = state.usage.promptTokens + state.usage.completionTokens;
@@ -66,7 +66,9 @@ export function StatusLine({
       ? t('tui.status.ctrl_c_again')
       : hint === 'busy'
         ? t('tui.status.busy')
-        : t('tui.status.idle'),
+        : hint === 'compacting'
+          ? t('tui.status.compacting')
+          : t('tui.status.idle'),
   );
   const loud = state.mode === 'full-auto';
   const head = (loud ? theme.glyph('warn') + gap(1) : '') + state.mode;

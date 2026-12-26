@@ -33,6 +33,7 @@ export const COMMANDS: readonly CommandInfo[] = [
   { name: 'new', aliases: ['clear'], usage: '/new', help: 'tui.help.new' },
   { name: 'resume', aliases: [], usage: '/resume', help: 'tui.help.resume' },
   { name: 'undo', aliases: [], usage: '/undo', help: 'tui.help.undo' },
+  { name: 'compact', aliases: [], usage: '/compact [focus]', help: 'tui.help.compact' },
   {
     name: 'approval',
     aliases: ['mode'],
@@ -50,6 +51,8 @@ export type Plan =
   | { do: 'exit' }
   | { do: 'new' }
   | { do: 'undo' }
+  /** `focus`: what the person wants the summary to keep (one line, at most MAX_FOCUS_CHARS); `cut`: it was shortened. */
+  | { do: 'compact'; focus?: string; cut?: true }
   | { do: 'resume' }
   | { do: 'trust' }
   | { do: 'status' }
@@ -61,6 +64,19 @@ export interface PlanContext {
   busy: boolean;
   mode: ApprovalMode;
   route: string;
+}
+
+/** The most a /compact focus can be (agent-core caps it again, and puts it in the summariser's user message). */
+export const MAX_FOCUS_CHARS = 500;
+
+/** The focus is typed by the person (so it is theirs), but it is one plain line: no control or format characters. */
+function focusOf(args: readonly string[]): { focus: string; cut: boolean } | undefined {
+  const words = args.map((a) => a.replace(/[\p{C}]/gu, '')).filter((a) => a !== '');
+  if (words.length === 0) return undefined;
+  const all = words.join(' ');
+  const chars = [...all];
+  if (chars.length <= MAX_FOCUS_CHARS) return { focus: all, cut: false };
+  return { focus: chars.slice(0, MAX_FOCUS_CHARS).join('').trimEnd(), cut: true };
 }
 
 const ROUTE = /^[^\s\p{C}]{1,100}$/u;
@@ -81,6 +97,12 @@ export function planCommand(p: ParsedSlash, ctx: PlanContext): Plan {
       return ctx.busy ? busy : { do: 'resume' };
     case 'undo':
       return ctx.busy ? busy : { do: 'undo' };
+    case 'compact': {
+      if (ctx.busy) return busy;
+      const f = focusOf(p.args);
+      if (f === undefined) return { do: 'compact' };
+      return { do: 'compact', focus: f.focus, ...(f.cut ? { cut: true as const } : {}) };
+    }
     case 'trust':
       return ctx.busy ? busy : { do: 'trust' };
     case 'approval': {

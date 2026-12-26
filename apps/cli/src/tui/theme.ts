@@ -36,7 +36,8 @@ export type GlyphName =
   | 'ellipsis'
   | 'warn'
   | 'pointer'
-  | 'note';
+  | 'note'
+  | 'compact';
 
 const UNICODE_GLYPHS: Record<GlyphName, string> = {
   running: '●',
@@ -51,6 +52,7 @@ const UNICODE_GLYPHS: Record<GlyphName, string> = {
   warn: '!',
   pointer: '›',
   note: '·',
+  compact: '◇',
 };
 
 const ASCII_GLYPHS: Record<GlyphName, string> = {
@@ -66,6 +68,7 @@ const ASCII_GLYPHS: Record<GlyphName, string> = {
   warn: '!',
   pointer: '>',
   note: '-',
+  compact: '~',
 };
 
 const TRUECOLOR: Record<Role, Paint> = {

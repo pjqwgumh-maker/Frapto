@@ -395,3 +395,115 @@ describe('reduce', () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 });
+
+describe('compaction events', () => {
+  const started: AgentEvent = { type: 'compaction_started', reason: 'auto', beforeTokens: 84_100 };
+  const completed = (
+    over: Partial<Extract<AgentEvent, { type: 'compaction_completed' }>> = {},
+  ): AgentEvent => ({
+    type: 'compaction_completed',
+    reason: 'auto',
+    method: 'summary',
+    beforeTokens: 84_100,
+    afterTokens: 21_400,
+    replacedMessages: 30,
+    generation: 1,
+    usage: { promptTokens: 80_000, completionTokens: 900 },
+    ...over,
+  });
+  const notices = (s: UiState): Extract<Item, { kind: 'notice' }>[] =>
+    s.items.filter((i): i is Extract<Item, { kind: 'notice' }> => i.kind === 'notice');
+
+  it('started and completed are one notice line each, with the sizes as short numbers', () => {
+    const s = run(start(), started, completed());
+    const n = notices(s);
+    expect(n).toHaveLength(2);
+    expect(n[0]).toMatchObject({
+      tone: 'info',
+      mark: 'compact',
+      msg: { key: 'tui.compact.started' },
+    });
+    expect(n[1]).toMatchObject({
+      tone: 'ok',
+      msg: { key: 'tui.compact.done', params: { before: '84k', after: '21k' } },
+    });
+  });
+
+  it('small sizes keep one decimal below 10k and are exact below 1000', () => {
+    const s = run(start(), completed({ beforeTokens: 9_540, afterTokens: 640 }));
+    expect(notices(s)[0]).toMatchObject({ msg: { params: { before: '9.5k', after: '640' } } });
+  });
+
+  it('cutting old tool results says so and is not called a summary', () => {
+    const s = run(start(), completed({ method: 'elision' }));
+    expect(notices(s)[0]).toMatchObject({ tone: 'ok', msg: { key: 'tui.compact.elided' } });
+  });
+
+  it("a failure shows its code and what the turn does next; the loop's own sentence is not shown", () => {
+    const f = (fallback: 'continued' | 'elided' | 'stopped'): UiState =>
+      run(start(), {
+        type: 'compaction_failed',
+        reason: 'auto',
+        code: 'summarizer_failed',
+        message: 'ENGLISH SENTENCE FROM THE LOOP',
+        fallback,
+      });
+    expect(notices(f('continued'))[0]).toMatchObject({
+      tone: 'warn',
+      mark: 'failed',
+      msg: { key: 'tui.compact.failed_continued', params: { code: 'summarizer_failed' } },
+    });
+    expect(notices(f('elided'))[0]).toMatchObject({ msg: { key: 'tui.compact.failed_elided' } });
+    expect(notices(f('stopped'))[0]).toMatchObject({ msg: { key: 'tui.compact.failed_stopped' } });
+    expect(JSON.stringify(notices(f('continued')))).not.toContain('ENGLISH SENTENCE');
+  });
+
+  it('nothing to compact and an abort have their own plain sentences', () => {
+    const f = (code: 'nothing_to_compact' | 'aborted'): Item =>
+      notices(
+        run(start(), {
+          type: 'compaction_failed',
+          reason: 'manual',
+          code,
+          message: 'x',
+          fallback: 'continued',
+        }),
+      )[0]!;
+    expect(f('nothing_to_compact')).toMatchObject({
+      tone: 'info',
+      msg: { key: 'tui.compact.nothing' },
+    });
+    expect(f('aborted')).toMatchObject({ msg: { key: 'tui.compact.aborted' } });
+  });
+
+  it('a compaction does not start a turn, end one, or touch the busy flag and usage', () => {
+    const before = start();
+    const s = run(before, started, completed());
+    expect(s.busy).toBe(before.busy);
+    expect(s.usage).toEqual(before.usage);
+  });
+
+  it('a compaction in the middle of a turn keeps the turn going', () => {
+    let s = run(start(), { type: 'turn_started', turn: 1 }, started, completed());
+    expect(s.busy).toBe(true);
+    s = run(s, done());
+    expect(s.busy).toBe(false);
+  });
+
+  it('between started and the end of an idle compaction the screen is "compacting"; inside a turn it is not', () => {
+    let s = run(start(), started);
+    expect(s.compacting).toBe(true);
+    s = run(s, completed());
+    expect(s.compacting).not.toBe(true);
+    s = run(start(), started, {
+      type: 'compaction_failed',
+      reason: 'manual',
+      code: 'aborted',
+      message: 'x',
+      fallback: 'continued',
+    });
+    expect(s.compacting).not.toBe(true);
+    const inTurn = run(start(), { type: 'turn_started', turn: 1 }, started);
+    expect(inTurn.compacting).not.toBe(true);
+  });
+});

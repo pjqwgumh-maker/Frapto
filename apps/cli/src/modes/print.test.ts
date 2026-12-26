@@ -576,6 +576,9 @@ describe('print: JSON', () => {
     const out = JSON.parse(r.stdout);
     expect(Object.keys(out).sort()).toEqual(
       [
+        // added in Phase 3b-1 (additions only: nothing that was there changed)
+        'compactions',
+        'summarizer_usage',
         'denied_count',
         'errors',
         'relay',
@@ -804,5 +807,202 @@ describe('print: interruption', () => {
     const r = await pending;
     expect(r.code).toBe(EXIT.interrupted);
     expect(r.stdout).toBe('');
+  });
+});
+
+describe('print: context compaction', () => {
+  const GOOD = [
+    'Goal: read the big file three times.',
+    'State: two reads are done.',
+    'Decisions: none yet.',
+    'Open items: a last answer.',
+  ].join('\n');
+  const config = (text: string): void => {
+    mkdirSync(join(h.fraptoHome, 'config'), { recursive: true });
+    writeFileSync(join(h.fraptoHome, 'config', 'cli.toml'), text, { mode: 0o600 });
+  };
+  // 20000-token window, compaction from 70% (14000 tokens); the part that is kept is a quarter (5000)
+  const SMALL =
+    '[context]\nwindow_tokens = 20000\ntrigger_ratio = 0.7\nsummary_max_tokens = 300\nkeep_recent_tokens = 3000\n';
+  const read = (promptTokens: number): Parameters<typeof h.relay.script>[0][number] => ({
+    kind: 'tool_calls',
+    calls: [{ name: 'read_file', args: { path: 'big.txt' } }],
+    usage: { prompt: promptTokens, completion: 10 },
+  });
+  /** Three reads whose reported prompt size crosses the 10000 tokens, then the summariser, then the answer. */
+  const longRun = (summary: string = GOOD): void => {
+    writeFileSync(join(h.workspace, 'big.txt'), 'lorem ipsum dolor sit amet\n'.repeat(520));
+    h.relay.script([
+      read(5000),
+      read(8000),
+      read(12_000),
+      { kind: 'text', text: summary, usage: { prompt: 900, completion: 120 } },
+      { kind: 'text', text: 'all done', usage: { prompt: 4000, completion: 5 } },
+    ]);
+  };
+  const docOf = (r: Run): Record<string, unknown> =>
+    JSON.parse(r.stdout) as Record<string, unknown>;
+
+  it('a long scripted run compacts mid-run and still exits 0', async () => {
+    config(SMALL);
+    longRun();
+    const r = await run('read it three times', {});
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.stdout).toBe('all done\n');
+    expect(r.rt.state.summary?.generation).toBe(1);
+    // the summariser was called once, and with no tools to run
+    const bodies = chatRequests().map((c) => c.body as { tools?: unknown });
+    expect(bodies).toHaveLength(5);
+    expect(bodies[3]!.tools).toBeUndefined();
+  });
+
+  it('json has compactions and summarizer_usage and the version stays 1', async () => {
+    config(SMALL);
+    longRun();
+    const r = await run('read it three times', { format: 'json' });
+    expect(r.code).toBe(EXIT.ok);
+    const doc = docOf(r);
+    expect(doc['version']).toBe(1);
+    expect(doc['compactions']).toBe(1);
+    expect(doc['summarizer_usage']).toEqual({
+      prompt_tokens: 900,
+      completion_tokens: 120,
+      estimated: false,
+    });
+    // everything that was there before is still there, with the same meaning
+    for (const k of [
+      'session_id',
+      'result',
+      'stop_reason',
+      'turns',
+      'tool_calls',
+      'denied_count',
+      'usage',
+      'relay',
+      'errors',
+    ])
+      expect(doc, k).toHaveProperty(k);
+    expect(doc['result']).toBe('all done');
+  });
+
+  it('a run with no compaction says 0 compactions and an all-zero summarizer_usage', async () => {
+    h.relay.script([{ kind: 'text', text: 'hi' }]);
+    const r = await run('x', { format: 'json' });
+    const doc = docOf(r);
+    expect(doc['version']).toBe(1);
+    expect(doc['compactions']).toBe(0);
+    expect(doc['summarizer_usage']).toEqual({
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      estimated: false,
+    });
+  });
+
+  it('usage includes the summarizer tokens', async () => {
+    config(SMALL);
+    longRun();
+    const r = await run('read it three times', { format: 'json' });
+    const usage = docOf(r)['usage'] as { prompt_tokens: number; completion_tokens: number };
+    // 5000 + 8000 + 12000 + 4000 for the model's own calls, and 900 for the summary
+    expect(usage.prompt_tokens).toBe(5000 + 8000 + 12_000 + 4000 + 900);
+    expect(usage.completion_tokens).toBe(10 + 10 + 10 + 5 + 120);
+  });
+
+  it('auto_compact = false: nothing is summarised, however long the run is', async () => {
+    config(`${SMALL}auto_compact = false\n`);
+    writeFileSync(join(h.workspace, 'big.txt'), 'lorem ipsum dolor sit amet\n'.repeat(520));
+    h.relay.script([read(5000), read(8000), read(12_000), { kind: 'text', text: 'all done' }]);
+    const r = await run('read it three times', { format: 'json' });
+    expect(r.code).toBe(EXIT.ok);
+    expect(docOf(r)['compactions']).toBe(0);
+    expect(chatRequests()).toHaveLength(4);
+    expect(r.rt.state.summary).toBeUndefined();
+  });
+
+  it('-p never asks anything while compacting', async () => {
+    config(SMALL);
+    longRun();
+    const seen: string[] = [];
+    seam.rewrite = (e) => (seen.push(e.type), e);
+    const r = await run('read it three times', { format: 'json' });
+    expect(seen).toContain('compaction_completed');
+    // the loop never asks while it compacts: no approval request at all, and nothing was denied on the way
+    expect(seen.filter((x) => x.startsWith('approval_requested'))).toEqual([]);
+    expect(docOf(r)['denied_count']).toBe(0);
+    expect(r.code).toBe(EXIT.ok);
+  });
+
+  it('--verbose shows one compaction line on stderr, and stdout stays one JSON document', async () => {
+    config(SMALL);
+    longRun();
+    const r = await run('read it three times', { format: 'json', verbose: true });
+    const lines = r.stderr.split('\n').filter((l) => l.includes('[compaction]'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/summary/);
+    // the line has numbers only: nothing the summariser wrote
+    expect(r.stderr).not.toContain('Goal:');
+    expect(r.stderr).not.toContain('read the big file');
+    expect(() => JSON.parse(r.stdout)).not.toThrow();
+    expect(r.stdout.trim().split('\n')).toHaveLength(1);
+    expect(r.stdout).not.toContain('[compaction]');
+    // and without --verbose there is no such line
+    h.relay.script([{ kind: 'text', text: 'x' }]);
+    config(SMALL);
+    longRun();
+    const q = await run('read it three times', { format: 'json' });
+    expect(q.stderr).not.toContain('[compaction]');
+  });
+
+  it('a compaction that fails but lets the turn go on does not change the exit code', async () => {
+    config(SMALL);
+    longRun('this is not a summary');
+    const r = await run('read it three times', { format: 'json', verbose: true });
+    expect(r.code).toBe(EXIT.ok);
+    const doc = docOf(r);
+    expect(doc['stop_reason']).toBe('complete');
+    expect(doc['compactions']).toBe(0);
+    expect(doc['result']).toBe('all done');
+    expect(r.stderr).toMatch(/\[compaction\] failed \(summary_invalid, continued\)/);
+    expect(r.stderr).not.toContain('this is not a summary');
+  });
+
+  it('a failed compaction is silent on stderr without --verbose', async () => {
+    config(SMALL);
+    longRun('this is not a summary');
+    const r = await run('read it three times', { format: 'json' });
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.stderr).not.toMatch(/compaction/);
+  });
+
+  it('context_full gives exit 4, stop_detail context_full and its own message', async () => {
+    // 19000+ of 20000: above the hard ratio. The summary fails, nothing can be elided, the turn has to stop.
+    config(SMALL);
+    writeFileSync(join(h.workspace, 'big.txt'), 'x');
+    h.relay.script([
+      read(19_900),
+      { kind: 'text', text: 'not a summary', usage: { prompt: 100, completion: 10 } },
+      { kind: 'text', text: 'never reached' },
+    ]);
+    const r = await run('go', { format: 'json' });
+    expect(r.code).toBe(EXIT.limit);
+    const doc = docOf(r);
+    expect(doc['stop_reason']).toBe('budget');
+    expect(doc['stop_detail']).toBe('context_full');
+    expect(doc['version']).toBe(1);
+    expect(r.stderr).toMatch(/no longer fits the model's context window/);
+    expect(r.stderr).toMatch(/\/compact|new conversation|window_tokens/);
+    expect(r.stderr).not.toMatch(/token or time budget/);
+  });
+
+  it('context_full is told by its code, not by the wording of the detail', async () => {
+    h.relay.script([{ kind: 'text', text: 'ok' }]);
+    seam.rewrite = (e) =>
+      e.type === 'turn_completed'
+        ? { ...e, stopReason: 'budget', detail: 'whatever words', detailCode: 'context_full' }
+        : e;
+    const r = await run('x');
+    expect(r.code).toBe(EXIT.limit);
+    expect(r.stderr).toMatch(/no longer fits the model's context window/);
+    expect(r.stderr).not.toContain('whatever words');
   });
 });

@@ -11,13 +11,16 @@
 // else, without echoing its value (the relay token comes from relay.json or the environment).
 import {
   DEFAULT_LIMITS,
+  DEFAULT_WINDOW_TOKENS,
   SHELL_MAX_TIMEOUT_MS,
   MAX_TOOL_CALLS_PER_TURN,
   MAX_TOOL_RESULT_CHARS,
   SESSION_TOKEN_BUDGET,
   createRedactor,
+  defaultContextSettings,
   isApprovalMode,
   type ApprovalMode,
+  type ContextSettings,
   type Limits,
 } from '@frapto/agent-core';
 import { dirFile, type Dirs } from '@frapto/relay-client';
@@ -29,6 +32,24 @@ import { createTranslator, format, type Params, type Translator } from './messag
 
 export const MAX_CONFIG_BYTES = 64 * 1024;
 
+/** The `[context]` table: what compaction needs to know that the relay does not tell (see docs/cli.md). */
+export interface ContextConfig {
+  /** The model's context window, in tokens. A manual setting: the relay has no per-route window to ask for. */
+  windowTokens: number;
+  /** False: the person did not write `window_tokens`, so this is the built-in guess (said so wherever it matters). */
+  windowSet: boolean;
+  triggerRatio: number;
+  /** undefined: the summary is made on the conversation's own route. */
+  summarizerRoute: string | undefined;
+  summaryMaxTokens: number;
+  /** 0: a quarter of the window. */
+  keepRecentTokens: number;
+  autoCompact: boolean;
+}
+
+/** The largest window that can be set (agent-core's own check is the same number). */
+export const MAX_WINDOW_TOKENS = 2_000_000;
+
 export interface CliConfig {
   route: string;
   approval: ApprovalMode;
@@ -36,6 +57,7 @@ export interface CliConfig {
   limits: Limits;
   shell: { timeoutMs: number; envPassthrough: string[] };
   paths: { protected: string[] };
+  context: ContextConfig;
 }
 
 export type ConfigErrorCode =
@@ -53,7 +75,8 @@ export type ConfigErrorCode =
   | 'too_deep'
   | 'user_rules'
   | 'bad_env_dir'
-  | 'dir_in_workspace';
+  | 'dir_in_workspace'
+  | 'context_combination';
 
 /** `params` hold key names, line numbers and numbers only: never a value and never a path. */
 export class ConfigError extends Error {
@@ -80,6 +103,15 @@ export function defaultConfig(): CliConfig {
     limits: { ...DEFAULT_LIMITS },
     shell: { timeoutMs: DEFAULT_LIMITS.shellDefaultTimeoutMs, envPassthrough: [] },
     paths: { protected: [] },
+    context: {
+      windowTokens: DEFAULT_WINDOW_TOKENS,
+      windowSet: false,
+      triggerRatio: 0.8,
+      summarizerRoute: undefined,
+      summaryMaxTokens: 2000,
+      keepRecentTokens: 0,
+      autoCompact: true,
+    },
   };
 }
 
@@ -154,11 +186,19 @@ const isTable = (v: unknown): v is Table =>
 const SECRET_KEY =
   /(token|secret|passw|credential|bearer|api[-_]?key|(^|[-_])key($|[-_])|(^|[-_])auth($|[-_]))/i;
 
-const KNOWN_TOP = new Set(['route', 'approval', 'language', 'limits', 'shell', 'paths']);
+const KNOWN_TOP = new Set(['route', 'approval', 'language', 'limits', 'shell', 'paths', 'context']);
 const KNOWN_NESTED: Record<string, Set<string>> = {
   limits: new Set(['max_tool_calls_per_turn', 'max_total_tokens', 'tool_result_max_chars']),
   shell: new Set(['timeout_ms', 'env_passthrough']),
   paths: new Set(['protected']),
+  context: new Set([
+    'window_tokens',
+    'trigger_ratio',
+    'summarizer_route',
+    'summary_max_tokens',
+    'keep_recent_tokens',
+    'auto_compact',
+  ]),
 };
 const KNOWN_PATHS = new Set([
   ...KNOWN_TOP,
@@ -235,6 +275,11 @@ export async function loadCliConfig(
   };
   const int = (key: string, v: unknown, min: number, max: number): number => {
     if (typeof v !== 'number' || !Number.isInteger(v)) throw new ConfigError('wrong_type', { key });
+    if (v < min || v > max) throw new ConfigError('out_of_range', { key, min, max });
+    return v;
+  };
+  const ratio = (key: string, v: unknown, min: number, max: number): number => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) throw new ConfigError('wrong_type', { key });
     if (v < min || v > max) throw new ConfigError('out_of_range', { key, min, max });
     return v;
   };
@@ -326,7 +371,65 @@ export async function loadCliConfig(
       (s) => s.length > 0 && s.length <= 4096 && !s.includes('\0'),
     );
   }
+  const context = doc['context'] as Table | undefined;
+  if (context !== undefined) {
+    const c = config.context;
+    if (context['window_tokens'] !== undefined) {
+      c.windowTokens = int('context.window_tokens', context['window_tokens'], 1, MAX_WINDOW_TOKENS);
+      c.windowSet = true;
+    }
+    if (context['trigger_ratio'] !== undefined)
+      c.triggerRatio = ratio('context.trigger_ratio', context['trigger_ratio'], 0.5, 0.9);
+    if (context['summarizer_route'] !== undefined) {
+      const r = str('context.summarizer_route', context['summarizer_route']);
+      // "" is the conversation's own route; anything else is a name the relay is asked for, as `route` is
+      if (r !== '' && !/^[\x21-\x7e]{1,100}$/.test(r))
+        throw new ConfigError('wrong_type', { key: 'context.summarizer_route' });
+      if (redact(r) !== r)
+        throw new ConfigError('secret_value', { key: 'context.summarizer_route' });
+      c.summarizerRoute = r === '' ? undefined : r;
+    }
+    if (context['summary_max_tokens'] !== undefined)
+      c.summaryMaxTokens = int(
+        'context.summary_max_tokens',
+        context['summary_max_tokens'],
+        200,
+        8000,
+      );
+    if (context['keep_recent_tokens'] !== undefined)
+      c.keepRecentTokens = int(
+        'context.keep_recent_tokens',
+        context['keep_recent_tokens'],
+        0,
+        MAX_WINDOW_TOKENS,
+      );
+    if (context['auto_compact'] !== undefined) {
+      if (typeof context['auto_compact'] !== 'boolean')
+        throw new ConfigError('wrong_type', { key: 'context.auto_compact' });
+      c.autoCompact = context['auto_compact'];
+    }
+    // The numbers have to work together (a window too small for the summary and the part that is kept would spend a
+    // summariser call on every attempt and then refuse its result). agent-core's check is the one that knows; its
+    // message names a key, so it is turned into one fixed sentence here.
+    try {
+      contextSettings(c);
+    } catch {
+      throw new ConfigError('context_combination');
+    }
+  }
   return { config, warnings };
+}
+
+/** The settings of the loop's compaction for a `[context]` table (throws a RangeError for a combination that cannot work). */
+export function contextSettings(c: ContextConfig): ContextSettings {
+  return defaultContextSettings({
+    windowTokens: c.windowTokens,
+    triggerRatio: c.triggerRatio,
+    summaryMaxTokens: c.summaryMaxTokens,
+    keepRecentTokens: c.keepRecentTokens,
+    ...(c.summarizerRoute !== undefined ? { summarizerRoute: c.summarizerRoute } : {}),
+    autoCompact: c.autoCompact,
+  });
 }
 
 function unknown(path: string, redact: (s: string) => string): ConfigError {

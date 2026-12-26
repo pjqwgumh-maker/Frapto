@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 export { dirFile, resolveDirs, type Dirs } from './dirs';
 export { discoverRelay, type RelayConnection } from './discovery';
+export { proxyFreeFetch } from './directFetch';
 export {
   RelayUnavailableError,
   type RelayUnavailableDetail,

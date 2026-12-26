@@ -946,3 +946,275 @@ describe('lifecycle', () => {
     expect(r.screen().match(/loose permissions/g)).toHaveLength(1);
   });
 });
+
+describe('/compact', () => {
+  const started: AgentEvent = {
+    type: 'compaction_started',
+    reason: 'manual',
+    beforeTokens: 84_100,
+  };
+  const completed: AgentEvent = {
+    type: 'compaction_completed',
+    reason: 'manual',
+    method: 'summary',
+    beforeTokens: 84_100,
+    afterTokens: 21_400,
+    replacedMessages: 30,
+    generation: 1,
+    usage: { promptTokens: 80_000, completionTokens: 900 },
+  };
+
+  it('runs the compaction with the focus, shows both lines and is not a turn', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/compact keep the test names');
+    await r.press(ENTER);
+    expect(host.calls).toContain('compact:keep the test names');
+    const c = host.compactions[0]!;
+    c.emit(started);
+    c.emit(completed);
+    c.end();
+    await r.settle();
+    const s = r.screen();
+    expect(s).toMatch(/◇ compacting/);
+    expect(s).toMatch(/✓ compacted 84k → 21k tokens/);
+    expect(host.turns).toHaveLength(0);
+    // the prompt is free again: a message starts a turn
+    await submit(r, host, 'next');
+    expect(host.turns).toHaveLength(1);
+  });
+
+  it('the status line says Ctrl-C cancels the compaction while it runs, and goes back to idle after', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/compact');
+    await r.press(ENTER);
+    const c = host.compactions[0]!;
+    c.emit(started);
+    await r.settle();
+    expect(r.lastFrame()).toMatch(/Ctrl-C cancels the compaction/);
+    c.emit(completed);
+    c.end();
+    await r.settle();
+    expect(r.lastFrame()).not.toMatch(/Ctrl-C cancels/);
+    expect(r.lastFrame()).toMatch(/Enter sends/);
+  });
+
+  it('compaction notices show glyph and label in colour and with NO_COLOR', async () => {
+    const failed: AgentEvent = {
+      type: 'compaction_failed',
+      reason: 'manual',
+      code: 'summarizer_failed',
+      message: 'x',
+      fallback: 'continued',
+    };
+    const coloured = async (env: Record<string, string>): Promise<{ s: string; ansi: string }> => {
+      const host = createFakeHost();
+      const r = mount(host, { theme: theme(env) });
+      await r.press('/compact');
+      await r.press(ENTER);
+      const c = host.compactions[0]!;
+      c.emit(started);
+      c.emit(completed);
+      c.emit(started);
+      c.emit(failed);
+      c.end({ status: 'failed', code: 'summarizer_failed' });
+      await r.settle();
+      return { s: r.screen(), ansi: r.terminal.ansiLines().join('\n') };
+    };
+    const rich = await coloured(UTF8);
+    expect(rich.s).toMatch(/◇ compacting/);
+    expect(rich.s).toMatch(/✓ compacted 84k → 21k tokens/);
+    expect(rich.s).toMatch(/× compaction failed \(summarizer_failed\): continuing/);
+    expect(rich.ansi).toMatch(/\x1b\[38;2;61;190;139m/); // the kept tick
+    expect(rich.ansi).toMatch(/\x1b\[38;2;255;176;46m/); // the gate colour of the warning
+    const none = await coloured({ ...UTF8, NO_COLOR: '1' });
+    expect(none.s).toMatch(/◇ compacting/);
+    expect(none.s).toMatch(/✓ compacted 84k → 21k tokens/);
+    expect(none.s).toMatch(/× compaction failed \(summarizer_failed\): continuing/);
+    expect(none.ansi).not.toMatch(/\x1b\[(3[0-79]|9[0-7]|38;)/);
+    const ascii = await coloured({ LANG: 'C', NO_COLOR: '1' });
+    expect(ascii.s).toMatch(/~ compacting/);
+    expect(ascii.s).toMatch(/\+ compacted 84k -> 21k tokens/);
+    expect(ascii.s).toMatch(/x compaction failed \(summarizer_failed\): continuing/);
+    // plain mode (screen reader) says the warning in words as well
+    const plain = await coloured({ ...UTF8, INK_SCREEN_READER: 'true' });
+    expect(plain.s).toMatch(/Warning: compaction failed/);
+  });
+
+  it('/compact with nothing to compact says so', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/compact');
+    await r.press(ENTER);
+    const c = host.compactions[0]!;
+    c.emit({ ...started, beforeTokens: 900 });
+    c.emit({
+      type: 'compaction_failed',
+      reason: 'manual',
+      code: 'nothing_to_compact',
+      message: 'x',
+      fallback: 'continued',
+    });
+    c.end({ status: 'failed', code: 'nothing_to_compact' });
+    await r.settle();
+    expect(r.screen()).toMatch(/nothing to compact yet/);
+    expect(r.screen()).not.toMatch(/compaction failed/);
+  });
+
+  it('/compact while a turn runs says so and does nothing', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    const t = await submit(r, host, 'go');
+    turnStart(t);
+    await r.press('/compact');
+    await r.press(ENTER);
+    await r.settle();
+    expect(host.compactions).toHaveLength(0);
+    expect(r.screen()).toMatch(/wait for the turn|Ctrl-C/i);
+    complete(t);
+  });
+
+  it('a long focus is cut, and the person is told', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press(`/compact ${'word '.repeat(200)}`);
+    await r.press(ENTER);
+    expect(host.compactions[0]!.focus!.length).toBeLessThanOrEqual(500);
+    expect(r.screen()).toMatch(/focus was shortened to 500/);
+    host.compactions[0]!.end();
+  });
+
+  it('Ctrl-C during /compact aborts it and leaves the screen usable; a second one quits', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/compact');
+    await r.press(ENTER);
+    const c = host.compactions[0]!;
+    c.emit(started);
+    expect(c.signal.aborted).toBe(false);
+    await r.press(CTRL_C);
+    expect(c.signal.aborted).toBe(true);
+    expect(exits).toEqual([]);
+    c.emit({
+      type: 'compaction_failed',
+      reason: 'manual',
+      code: 'aborted',
+      message: 'x',
+      fallback: 'continued',
+    });
+    c.end({ status: 'failed', code: 'aborted' });
+    await r.settle();
+    expect(r.screen()).toMatch(/compaction cancelled: the conversation is unchanged/);
+    // idle again: Ctrl-C on an empty prompt is the "again to quit" hint, not an exit
+    await r.press(CTRL_C);
+    expect(exits).toEqual([]);
+    await submit(r, host, 'still works');
+    expect(host.turns).toHaveLength(1);
+  });
+
+  it('a second Ctrl-C while /compact is still stopping quits (130)', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/compact');
+    await r.press(ENTER);
+    await r.press(CTRL_C);
+    await r.press(CTRL_C);
+    expect(exits).toEqual([130]);
+    host.compactions[0]!.end();
+  });
+
+  it('a message typed during /compact waits and is sent when it is over', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/compact');
+    await r.press(ENTER);
+    await r.press('hello then');
+    await r.press(ENTER);
+    expect(host.turns).toHaveLength(0);
+    host.compactions[0]!.end();
+    await r.settle(40);
+    expect(host.turns).toHaveLength(1);
+    expect(host.turns[0]!.prompt).toBe('hello then');
+  });
+
+  it('a compaction that throws is a notice, never a crash', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/compact');
+    await r.press(ENTER);
+    host.compactions[0]!.fail('disk on fire');
+    await r.settle();
+    expect(r.screen()).toMatch(/disk on fire/);
+    await submit(r, host, 'next');
+    expect(host.turns).toHaveLength(1);
+  });
+
+  it('a busy result (a turn runs somewhere else) is said, not silent', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/compact');
+    await r.press(ENTER);
+    host.compactions[0]!.end({ status: 'busy' });
+    await r.settle();
+    expect(r.screen()).toMatch(/wait for the turn|Ctrl-C/i);
+  });
+
+  it('/status shows usage and generation', async () => {
+    const host = createFakeHost();
+    host.context = {
+      estimatedTokens: 38_400,
+      windowTokens: 128_000,
+      windowSet: true,
+      generation: 2,
+      autoCompact: true,
+    };
+    const r = mount(host);
+    await r.press('/status');
+    await r.press(ENTER);
+    const s = r.screen();
+    expect(s).toMatch(/Context: about 38k of 128k tokens \(30%\)/);
+    expect(s).toMatch(/Compactions in this session: 2/);
+    expect(s).not.toMatch(/built-in default/);
+  });
+
+  it('/status says clearly when the window was never set, and when automatic compaction is off', async () => {
+    const host = createFakeHost();
+    host.context = {
+      estimatedTokens: 1200,
+      windowTokens: 128_000,
+      windowSet: false,
+      generation: 0,
+      autoCompact: false,
+    };
+    const r = mount(host);
+    await r.press('/status');
+    await r.press(ENTER);
+    const s = r.screen();
+    expect(s).toMatch(/built-in default/);
+    expect(s).toMatch(/window_tokens/);
+    expect(s).toMatch(/Automatic compaction is off/);
+    expect(s).toMatch(/Compactions in this session: 0/);
+  });
+
+  it('/help lists /compact', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/help');
+    await r.press(ENTER);
+    expect(r.screen()).toContain('/compact');
+  });
+
+  it('/undo and /compact do not run at the same time', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/compact');
+    await r.press(ENTER);
+    await r.press('/undo');
+    await r.press(ENTER);
+    // the second command is held back as a message (a "/undo" typed while busy is queued like any line) or refused,
+    // but it never runs while the compaction does
+    expect(host.calls.filter((x) => x === 'undo')).toHaveLength(0);
+    host.compactions[0]!.end();
+  });
+});

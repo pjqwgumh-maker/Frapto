@@ -62,13 +62,25 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, basename, resolve, sep } from 'node:path';
 import { UsageError, type CliArgs } from './args.ts';
 import { openAuditLog } from './audit.ts';
-import { ConfigError, configPath, loadCliConfig, type CliConfig } from './config.ts';
+import {
+  ConfigError,
+  configPath,
+  contextSettings as toContextSettings,
+  loadCliConfig,
+  type CliConfig,
+} from './config.ts';
 import { createTranslator, detectLanguage, type Translator } from './messages/index.ts';
+import { relayListsRoute } from './routeCheck.ts';
 
 export type ReloadResult = { ok: false } | { ok: true; warnings: string[] };
 
-/** The most history a resumed session sends (estimated tokens, the whole request counted). */
+/** The most history a resumed session sends (estimated tokens, the whole request counted), whatever the window. */
 export const MAX_HISTORY_TOKENS = 100_000;
+
+/** What a resumed session may send: 80% of the configured window, never more than MAX_HISTORY_TOKENS. */
+export function maxHistoryTokens(windowTokens: number): number {
+  return Math.min(MAX_HISTORY_TOKENS, Math.floor(windowTokens * 0.8));
+}
 
 export interface ComposeOptions {
   args: CliArgs;
@@ -242,6 +254,8 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
   }
   if (printMode && args.approval === 'full-auto') warnings.push(t('warn.full_auto_flag'));
   const route = args.route ?? config.route;
+  // loadCliConfig already refused a [context] that cannot work, so this does not throw
+  const ctxSettings = toContextSettings(config.context);
   const limits = {
     ...config.limits,
     maxToolCallsPerTurn: Math.min(
@@ -275,6 +289,11 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     if (host !== '' && !isLoopbackHost(name))
       warnings.push(t('warn.env_relay', { host: display.render(host) }));
   }
+
+  // the summary route is the person's own setting (the file is theirs alone): look once whether the relay knows it
+  const sumRoute = config.context.summarizerRoute;
+  if (sumRoute !== undefined && (await relayListsRoute(connection, sumRoute, o.fetch)) === false)
+    warnings.push(t('warn.summarizer_route_unknown', { route: display.render(sumRoute) }));
 
   // 3. the workspace
   let workspace: Workspace;
@@ -406,7 +425,8 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
         root: workspace.root,
         id: args.resume,
         redact,
-        maxHistoryTokens: MAX_HISTORY_TOKENS,
+        maxHistoryTokens: maxHistoryTokens(config.context.windowTokens),
+        summaryMaxTokens: ctxSettings.summaryMaxTokens,
         reservedTokens,
       });
       session = await SessionWriter.resume({
@@ -502,6 +522,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
         root: workspace.root,
         id: sid,
         redact,
+        summaryMaxTokens: ctxSettings.summaryMaxTokens,
         ...(first !== undefined ? { keepFromSeq: first } : {}),
       });
       // a turn may have started while the file was read
@@ -550,6 +571,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     },
     approvalMode: () => engine.getMode(),
     checkpoint: checkpointer,
+    compaction: { settings: ctxSettings },
     ...(session !== undefined ? { sink: session } : {}),
   };
   let disposed = false;

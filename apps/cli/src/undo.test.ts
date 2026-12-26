@@ -10,7 +10,14 @@ import {
   type LoadedSession,
   type SessionRecord,
 } from '@frapto/agent-core';
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { compose, MAX_HISTORY_TOKENS, type Runtime } from './compose.ts';
@@ -418,6 +425,11 @@ const sessionFile = (rt: Runtime): string => {
 
 describe('a long conversation and /undo', () => {
   it('keeps every older turn of a live conversation that is longer than a resume would load', async () => {
+    // this is about /undo, not about compaction (which would summarise the old turns once the history is this long)
+    mkdirSync(join(h.fraptoHome, 'config'), { recursive: true });
+    writeFileSync(join(h.fraptoHome, 'config', 'cli.toml'), '[context]\nauto_compact = false\n', {
+      mode: 0o600,
+    });
     const rt = await build();
     const turns = ['req0', 'req1', 'req2', 'req3'];
     for (const [i, tag] of turns.entries()) {

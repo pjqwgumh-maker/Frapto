@@ -8,6 +8,7 @@ import type {
   ApprovalMode,
   Approver,
   Display,
+  ManualResult,
 } from '@frapto/agent-core';
 import type { Translator } from '../messages/index.ts';
 import type { UndoOutcome } from '../undo.ts';
@@ -34,6 +35,17 @@ export interface HostStatus {
   project: { trusted: boolean; ignoredAllowCount: number };
   userRules: number;
   tainted: boolean;
+  /** What /status says about the context: a rough size, the window it is held to, and what compaction has done. */
+  context: {
+    /** What the next request would weigh (the loop's own estimate), in tokens. */
+    estimatedTokens: number;
+    windowTokens: number;
+    /** False: `window_tokens` is not in cli.toml, so the window is the built-in guess. */
+    windowSet: boolean;
+    /** How many summaries the conversation has been through (0: none). */
+    generation: number;
+    autoCompact: boolean;
+  };
 }
 
 export interface UndoPrompts {
@@ -56,6 +68,16 @@ export interface TuiHost {
   };
   /** One turn. Resolves when it has ended (the events say how). Never rejects. */
   run(prompt: string, signal: AbortSignal, emit: (e: AgentEvent) => void): Promise<void>;
+  /**
+   * `/compact`: one summary of the idle conversation. Not a turn. The events (`compaction_*`) go to `emit`; the
+   * result says what happened (`busy` when a turn is running: nothing is done). `signal` aborts it, leaving the
+   * history as it was. Never rejects for an ordinary failure.
+   */
+  compact(
+    focus: string | undefined,
+    signal: AbortSignal,
+    emit: (e: AgentEvent) => void,
+  ): Promise<ManualResult>;
   undo(prompts: UndoPrompts): Promise<UndoOutcome>;
   setMode(mode: ApprovalMode): void;
   setRoute(route: string): void;

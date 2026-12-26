@@ -437,3 +437,205 @@ describe('loadCliConfig: corners that were not pinned', () => {
     expect(r.warnings.join('\n')).toMatch(/cli\.toml/);
   });
 });
+
+describe('loadCliConfig: [context]', () => {
+  it('[context] defaults: a 128000-token window that was not set by the person, compaction on', async () => {
+    const { config } = await loadCliConfig(join(dir, 'missing.toml'));
+    expect(config.context).toEqual({
+      windowTokens: 128_000,
+      windowSet: false,
+      triggerRatio: 0.8,
+      summarizerRoute: undefined,
+      summaryMaxTokens: 2000,
+      keepRecentTokens: 0,
+      autoCompact: true,
+    });
+    // an empty [context] table changes nothing, and a window written down is "set" even at the default value
+    expect((await loadCliConfig(write('[context]\n'))).config.context).toEqual(config.context);
+    const set = (await loadCliConfig(write('[context]\nwindow_tokens = 128000\n'))).config.context;
+    expect(set.windowSet).toBe(true);
+    expect(set.windowTokens).toBe(128_000);
+  });
+
+  it('reads every documented [context] key', async () => {
+    const p = write(
+      [
+        '[context]',
+        'window_tokens = 32000',
+        'trigger_ratio = 0.7',
+        'summarizer_route = "cheap"',
+        'summary_max_tokens = 1500',
+        'keep_recent_tokens = 4000',
+        'auto_compact = false',
+      ].join('\n'),
+    );
+    expect((await loadCliConfig(p)).config.context).toEqual({
+      windowTokens: 32_000,
+      windowSet: true,
+      triggerRatio: 0.7,
+      summarizerRoute: 'cheap',
+      summaryMaxTokens: 1500,
+      keepRecentTokens: 4000,
+      autoCompact: false,
+    });
+  });
+
+  it('an empty summarizer_route means "the conversation\'s own route"', async () => {
+    const c = (await loadCliConfig(write('[context]\nsummarizer_route = ""\n'))).config.context;
+    expect(c.summarizerRoute).toBeUndefined();
+  });
+
+  const SENT = 'sentinel-value-9zq';
+  const bad: [string, string, string, string][] = [
+    ['unknown key', `[context]\nwindow = 5`, 'unknown_key', 'context.window'],
+    ['context is not a table', `context = 5`, 'wrong_type', 'context'],
+    [
+      'window as a string',
+      `[context]\nwindow_tokens = "${SENT}"`,
+      'wrong_type',
+      'context.window_tokens',
+    ],
+    [
+      'window as a float',
+      `[context]\nwindow_tokens = 128000.5`,
+      'wrong_type',
+      'context.window_tokens',
+    ],
+    ['window as NaN', `[context]\nwindow_tokens = nan`, 'wrong_type', 'context.window_tokens'],
+    ['window as infinity', `[context]\nwindow_tokens = inf`, 'wrong_type', 'context.window_tokens'],
+    ['window zero', `[context]\nwindow_tokens = 0`, 'out_of_range', 'context.window_tokens'],
+    ['window negative', `[context]\nwindow_tokens = -1`, 'out_of_range', 'context.window_tokens'],
+    [
+      'window above the cap',
+      `[context]\nwindow_tokens = 2000001`,
+      'out_of_range',
+      'context.window_tokens',
+    ],
+    [
+      'ratio as a string',
+      `[context]\ntrigger_ratio = "${SENT}"`,
+      'wrong_type',
+      'context.trigger_ratio',
+    ],
+    ['ratio NaN', `[context]\ntrigger_ratio = nan`, 'wrong_type', 'context.trigger_ratio'],
+    ['ratio infinity', `[context]\ntrigger_ratio = inf`, 'wrong_type', 'context.trigger_ratio'],
+    ['ratio below 0.5', `[context]\ntrigger_ratio = 0.49`, 'out_of_range', 'context.trigger_ratio'],
+    ['ratio above 0.9', `[context]\ntrigger_ratio = 0.91`, 'out_of_range', 'context.trigger_ratio'],
+    ['ratio 1', `[context]\ntrigger_ratio = 1`, 'out_of_range', 'context.trigger_ratio'],
+    [
+      'summary tokens below the floor',
+      `[context]\nsummary_max_tokens = 199`,
+      'out_of_range',
+      'context.summary_max_tokens',
+    ],
+    [
+      'summary tokens above the cap',
+      `[context]\nsummary_max_tokens = 8001`,
+      'out_of_range',
+      'context.summary_max_tokens',
+    ],
+    [
+      'summary tokens a float',
+      `[context]\nsummary_max_tokens = 2000.5`,
+      'wrong_type',
+      'context.summary_max_tokens',
+    ],
+    [
+      'keep negative',
+      `[context]\nkeep_recent_tokens = -1`,
+      'out_of_range',
+      'context.keep_recent_tokens',
+    ],
+    [
+      'keep above the cap',
+      `[context]\nkeep_recent_tokens = 2000001`,
+      'out_of_range',
+      'context.keep_recent_tokens',
+    ],
+    [
+      'auto_compact as a string',
+      `[context]\nauto_compact = "${SENT}"`,
+      'wrong_type',
+      'context.auto_compact',
+    ],
+    [
+      'auto_compact as a number',
+      `[context]\nauto_compact = 1`,
+      'wrong_type',
+      'context.auto_compact',
+    ],
+    [
+      'route as a number',
+      `[context]\nsummarizer_route = 5`,
+      'wrong_type',
+      'context.summarizer_route',
+    ],
+  ];
+  it.each(bad)('rejects %s, naming the key and not the value', async (_n, text, code, key) => {
+    const e = await failure(text);
+    expect(e.code).toBe(code);
+    expect(e.params['key']).toBe(key);
+    expect(e.message).not.toContain(SENT);
+    expect(JSON.stringify(e.params)).not.toContain(SENT);
+  });
+
+  it('summarizer_route accepts a route name and rejects control characters, spaces and over-long names', async () => {
+    for (const ok of ['cheap', 'route:cheap', 'prov/model-1', 'frapto/auto']) {
+      const c = (await loadCliConfig(write(`[context]\nsummarizer_route = "${ok}"\n`))).config;
+      expect(c.context.summarizerRoute).toBe(ok);
+    }
+    for (const badRoute of [
+      'a b',
+      'a\\u001b[31mb',
+      'a\\u0000b',
+      'a\\nb',
+      'x'.repeat(101),
+      'tab\\there',
+      'é',
+    ]) {
+      const e = await failure(`[context]\nsummarizer_route = "${badRoute}"\n`);
+      expect(e.code, badRoute).toBe('wrong_type');
+      expect(e.params['key']).toBe('context.summarizer_route');
+    }
+  });
+
+  it('a summarizer_route that looks like a secret is refused without echo', async () => {
+    const tok = 'frl_' + 'A'.repeat(43);
+    const e = await failure(`[context]\nsummarizer_route = "${tok}"\n`);
+    expect(e.code).toBe('secret_value');
+    expect(e.message).not.toContain(tok);
+  });
+
+  it('a [context] key that looks like a secret is refused with the cli.toml message', async () => {
+    const e = await failure(`[context]\ntoken = "${SENT}"\n`);
+    expect(e.code).toBe('secret_key');
+    expect(e.message).not.toContain(SENT);
+    // the documented keys whose names contain "token" are not mistaken for secrets
+    const ok = await loadCliConfig(
+      write(
+        '[context]\nwindow_tokens = 64000\nkeep_recent_tokens = 100\nsummary_max_tokens = 300\n',
+      ),
+    );
+    expect(ok.config.context.windowTokens).toBe(64_000);
+  });
+
+  it('settings that cannot work together are refused with one fixed sentence (no values)', async () => {
+    // keep + summary must fit in 60% of the window, or a compaction could never succeed
+    for (const text of [
+      '[context]\nwindow_tokens = 3000\n', // 25% kept + the 2000-token summary
+      '[context]\nwindow_tokens = 10000\nkeep_recent_tokens = 6000\n',
+      '[context]\nwindow_tokens = 1\n',
+    ]) {
+      const e = await failure(text);
+      expect(e.code, text).toBe('context_combination');
+      expect(e.params).toEqual({});
+      expect(e.message).toMatch(/\[context\]/);
+      expect(e.message).not.toMatch(/\d{4}/);
+    }
+    // the same window works with a smaller summary
+    const c = await loadCliConfig(
+      write('[context]\nwindow_tokens = 3000\nsummary_max_tokens = 300\n'),
+    );
+    expect(c.config.context.windowTokens).toBe(3000);
+  });
+});

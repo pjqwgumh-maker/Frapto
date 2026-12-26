@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-import { runTurn, type AgentEvent, type Approver } from '@frapto/agent-core';
+import {
+  estimateTokens,
+  runCompaction,
+  runTurn,
+  type AgentEvent,
+  type Approver,
+} from '@frapto/agent-core';
 import { RelayUnavailableError, discoverRelay } from '@frapto/relay-client';
 import {
   chmodSync,
@@ -17,7 +23,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CliArgs } from './args.ts';
-import { compose, type ComposeOptions, type Runtime } from './compose.ts';
+import { compose, maxHistoryTokens, type ComposeOptions, type Runtime } from './compose.ts';
 import { startHarness, type Harness } from './testing.ts';
 
 const approveAll: Approver = { request: () => Promise.resolve('approve') };
@@ -810,5 +816,188 @@ describe('compose: where it keeps things', () => {
     expect(local.warnings.join('\n')).not.toContain('FRAPTO_RELAY_URL');
     const file = await build(via('https://relay.example.net:8443', 'file'));
     expect(file.warnings.join('\n')).not.toContain('relay.example.net');
+  });
+});
+
+describe('compose: context settings and compaction', () => {
+  const GOOD = [
+    'Goal: make the parser accept trailing commas.',
+    'State: src/parser.ts was edited and its tests pass.',
+    'Decisions: the public API stays as it is.',
+    'Open items: update the docs.',
+  ].join('\n');
+  const userConfig = (text: string): void => {
+    mkdirSync(join(h.fraptoHome, 'config'), { recursive: true });
+    writeFileSync(join(h.fraptoHome, 'config', 'cli.toml'), text, { mode: 0o600 });
+  };
+
+  it('deps.compaction is built from the config and MAX_HISTORY_TOKENS follows the window', async () => {
+    // nothing written: the defaults, compaction wired
+    const d = (await build()).deps.compaction;
+    expect(d).toBeDefined();
+    expect(d!.settings).toMatchObject({
+      windowTokens: 128_000,
+      triggerRatio: 0.8,
+      hardRatio: 0.95,
+      summaryMaxTokens: 2000,
+      keepRecentTokens: 32_000,
+      summarizerRoute: undefined,
+      autoCompact: true,
+    });
+    userConfig(
+      [
+        '[context]',
+        'window_tokens = 20000',
+        'trigger_ratio = 0.7',
+        'summarizer_route = "cheap"',
+        'summary_max_tokens = 500',
+        'keep_recent_tokens = 3000',
+        'auto_compact = false',
+      ].join('\n'),
+    );
+    const c = (await build()).deps.compaction!;
+    expect(c.settings).toMatchObject({
+      windowTokens: 20_000,
+      triggerRatio: 0.7,
+      hardRatio: 0.95,
+      summaryMaxTokens: 500,
+      keepRecentTokens: 3000,
+      summarizerRoute: 'cheap',
+      autoCompact: false,
+    });
+    // the history a resumed session sends: 80% of a small window, never more than 100000
+    expect(maxHistoryTokens(8000)).toBe(6400);
+    expect(maxHistoryTokens(128_000)).toBe(100_000);
+    expect(maxHistoryTokens(2_000_000)).toBe(100_000);
+  });
+
+  it('a resumed session is cut to what the configured window leaves, not to the fixed 100000', async () => {
+    userConfig('[context]\nwindow_tokens = 9000\nsummary_max_tokens = 300\n');
+    const a = await build();
+    for (let i = 0; i < 6; i++) {
+      h.relay.script([{ kind: 'text', text: `answer ${i}` }]);
+      await say(a, `question ${i} ` + 'x'.repeat(4000));
+    }
+    expect(a.state.history).toHaveLength(12);
+    a.dispose();
+    const b = await build({ args: { resume: 'latest' } });
+    expect(b.state.history.length).toBeLessThan(12);
+    expect(b.state.history.length).toBeGreaterThan(0);
+    expect(estimateTokens(JSON.stringify(b.state.history)) + b.reservedTokens).toBeLessThanOrEqual(
+      maxHistoryTokens(9000),
+    );
+  });
+
+  it('a project .frapto/cli.toml cannot change the context settings', async () => {
+    userConfig('[context]\nwindow_tokens = 20000\nsummarizer_route = "cheap"\n');
+    mkdirSync(join(h.workspace, '.frapto'));
+    writeFileSync(
+      join(h.workspace, '.frapto', 'cli.toml'),
+      '[context]\nwindow_tokens = 2000000\ntrigger_ratio = 0.9\nsummarizer_route = "elsewhere"\nauto_compact = false\n',
+    );
+    const rt = await build();
+    expect(rt.deps.compaction!.settings).toMatchObject({
+      windowTokens: 20_000,
+      triggerRatio: 0.8,
+      summarizerRoute: 'cheap',
+      autoCompact: true,
+    });
+    expect(rt.warnings.join('\n')).toMatch(/cli\.toml/);
+    expect(rt.config.context.windowTokens).toBe(20_000);
+  });
+
+  it('a larger summary_max_tokens reaches the session loader: a big summary survives a resume', async () => {
+    userConfig(
+      '[context]\nwindow_tokens = 60000\nsummary_max_tokens = 4000\nkeep_recent_tokens = 1000\n',
+    );
+    const a = await build();
+    for (let i = 0; i < 5; i++) {
+      h.relay.script([{ kind: 'text', text: `answer ${i}` }]);
+      await say(a, `question ${i} ` + 'y'.repeat(16_000));
+    }
+    const big = GOOD + '\n' + 'z'.repeat(10_000);
+    h.relay.script([{ kind: 'text', text: big }]);
+    const r = await runCompaction(a.deps, a.state, {
+      signal: new AbortController().signal,
+      emit: () => undefined,
+    });
+    expect(r).toEqual({ status: 'compacted' });
+    expect(a.state.summary?.text).toBe(big);
+    // the same limit applies where the history is read again after /undo
+    expect((await a.reloadHistory()).ok).toBe(true);
+    expect(a.state.summary?.text).toBe(big);
+    a.dispose();
+    const b = await build({ args: { resume: 'latest' } });
+    expect(b.state.summary?.text).toBe(big);
+    expect(b.warnings.join('\n')).not.toMatch(/summary/i);
+  });
+
+  describe('the summarizer route is checked against the relay, without failing the start', () => {
+    const models = (ids: string[], seen: { auth: string[]; urls: string[] }): typeof fetch => {
+      const real = globalThis.fetch;
+      return ((u: Parameters<typeof fetch>[0], i?: RequestInit) => {
+        const url = String(u);
+        if (!url.endsWith('/v1/models')) return real(u, i);
+        seen.urls.push(url);
+        seen.auth.push(new Headers(i?.headers).get('authorization') ?? '');
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ object: 'list', data: ids.map((id) => ({ id, object: 'model' })) }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+        );
+      }) as typeof fetch;
+    };
+
+    it('a route the relay lists gives no warning; one it does not list is warned about, by name only', async () => {
+      userConfig('[context]\nsummarizer_route = "cheap"\n');
+      const seen = { auth: [] as string[], urls: [] as string[] };
+      const ok = await build({ fetch: models(['route:main', 'route:cheap'], seen) });
+      expect(ok.warnings.join('\n')).not.toMatch(/summarizer_route/);
+      expect(seen.auth.map((a) => a === `Bearer ${h.relay.token}`)).toEqual([true]);
+      // a provider/model id counts too
+      userConfig('[context]\nsummarizer_route = "fake/small"\n');
+      const pm = await build({ fetch: models(['route:main', 'fake/small'], seen) });
+      expect(pm.warnings.join('\n')).not.toMatch(/summarizer_route/);
+
+      userConfig('[context]\nsummarizer_route = "nope"\n');
+      const bad = await build({ fetch: models(['route:main'], seen) });
+      const w = bad.warnings.join('\n');
+      expect(w).toMatch(/summarizer_route/);
+      expect(w).toContain('nope');
+      expect(w).not.toContain(h.relay.token);
+    });
+
+    it('names the relay always accepts are never warned about: frapto/auto, route: prefix, !fallback', async () => {
+      const seen = { auth: [] as string[], urls: [] as string[] };
+      for (const name of ['frapto/auto', 'route:cheap', 'fake/small!fallback']) {
+        userConfig(`[context]\nsummarizer_route = "${name}"\n`);
+        const rt = await build({ fetch: models(['route:cheap', 'fake/small'], seen) });
+        expect(rt.warnings.join('\n'), name).not.toMatch(/summarizer_route/);
+      }
+    });
+
+    it('is best effort: a relay that cannot list models, or errors, adds no warning and no failure', async () => {
+      userConfig('[context]\nsummarizer_route = "cheap"\n');
+      const real = globalThis.fetch;
+      for (const answer of [
+        () => Promise.resolve(new Response('no', { status: 404 })),
+        () => Promise.resolve(new Response('{"data": 5}', { status: 200 })),
+        () => Promise.resolve(new Response('not json', { status: 200 })),
+        () => Promise.reject(new TypeError('boom')),
+      ]) {
+        const rt = await build({
+          fetch: ((u: Parameters<typeof fetch>[0], i?: RequestInit) =>
+            String(u).endsWith('/v1/models') ? answer() : real(u, i)) as typeof fetch,
+        });
+        expect(rt.warnings.join('\n')).not.toMatch(/summarizer_route/);
+      }
+    });
+
+    it('asks nothing when no summarizer_route is set (the conversation route is the default)', async () => {
+      const seen = { auth: [] as string[], urls: [] as string[] };
+      await build({ fetch: models(['route:main'], seen) });
+      expect(seen.urls).toEqual([]);
+    });
   });
 });

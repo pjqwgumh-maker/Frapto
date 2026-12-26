@@ -155,10 +155,23 @@ function NoticeLine({
   width,
 }: ViewProps & { item: Extract<Item, { kind: 'notice' }> }): ReactElement {
   const role = theme.paint(
-    item.tone === 'error' ? 'struck' : item.tone === 'warn' ? 'gate' : 'quiet',
+    item.tone === 'error'
+      ? 'struck'
+      : item.tone === 'warn'
+        ? 'gate'
+        : item.tone === 'ok'
+          ? 'kept'
+          : 'quiet',
   );
   const mark = theme.glyph(
-    item.tone === 'error' ? 'failed' : item.tone === 'warn' ? 'warn' : 'note',
+    item.mark ??
+      (item.tone === 'error'
+        ? 'failed'
+        : item.tone === 'warn'
+          ? 'warn'
+          : item.tone === 'ok'
+            ? 'done'
+            : 'note'),
   );
   const word = theme.plain
     ? item.tone === 'error'
@@ -172,12 +185,17 @@ function NoticeLine({
   if (item.msg !== undefined) {
     main = t(item.msg.key, {
       ...item.msg.params,
+      // the ASCII form of the arrow in "84k → 21k" (the glyph sets are the theme's, the sentences are not)
+      ...(item.msg.key === 'tui.compact.done' || item.msg.key === 'tui.compact.elided'
+        ? { arrow: theme.unicode ? '→' : '->' }
+        : {}),
       ...(item.msg.key === 'tui.retrying' ? { reason: scrubLine(display.render(item.text)) } : {}),
     });
     // the sentence of a `detailCode` replaces the English detail; the retry reason and "Stopped." say it all
     if (
       item.msg.key === 'tui.retrying' ||
       item.msg.key === 'tui.stopped' ||
+      item.msg.key.startsWith('tui.compact.') ||
       item.msg.key.startsWith('tui.detail.')
     )
       detail = '';

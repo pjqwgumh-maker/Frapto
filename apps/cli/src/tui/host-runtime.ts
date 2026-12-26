@@ -9,10 +9,13 @@
 //  - a new runtime is composed BEFORE the old one is closed: a failure leaves the session as it was
 import {
   listSessions,
+  meterOf,
+  runCompaction,
   runTurn,
   type AgentEvent,
   type ApprovalDecision,
   type Approver,
+  type ManualResult,
 } from '@frapto/agent-core';
 import type { Runtime } from '../compose.ts';
 import type { Translator } from '../messages/index.ts';
@@ -94,6 +97,23 @@ export function createHost(o: HostOptions): TuiHost {
         // runTurn does not throw for ordinary failures; a bug in it must not take the screen down
       }
     },
+    async compact(
+      focus: string | undefined,
+      signal: AbortSignal,
+      emit: (e: AgentEvent) => void,
+    ): Promise<ManualResult> {
+      const current = rt;
+      try {
+        return await runCompaction(current.deps, current.state, {
+          signal,
+          emit,
+          ...(focus !== undefined ? { focus } : {}),
+        });
+      } catch {
+        // runCompaction reports failures as events and results; a bug in it must not take the screen down
+        return { status: 'failed', code: 'summarizer_failed' };
+      }
+    },
     async undo(prompts: UndoPrompts): Promise<UndoOutcome> {
       const out = await runUndo(
         rt,
@@ -137,6 +157,15 @@ export function createHost(o: HostOptions): TuiHost {
         project: rt.project,
         userRules: rt.userRuleCount,
         tainted: rt.state.tainted,
+        context: {
+          estimatedTokens: Math.round(
+            meterOf(rt.state).estimateNext(rt.state.history, rt.reservedTokens),
+          ),
+          windowTokens: rt.config.context.windowTokens,
+          windowSet: rt.config.context.windowSet,
+          generation: rt.state.summary?.generation ?? 0,
+          autoCompact: rt.config.context.autoCompact,
+        },
       };
     },
     trustOffers: () => o.offers.list(),

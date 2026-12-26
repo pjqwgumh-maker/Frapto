@@ -33,7 +33,13 @@ import {
   type ReactElement,
 } from 'react';
 import type { AgentEvent, ApprovalDecision } from '@frapto/agent-core';
-import { COMMANDS, parseSlash, planCommand, type ParsedSlash } from './commands.ts';
+import {
+  COMMANDS,
+  MAX_FOCUS_CHARS,
+  parseSlash,
+  planCommand,
+  type ParsedSlash,
+} from './commands.ts';
 import {
   backspace,
   continuesLine,
@@ -63,7 +69,7 @@ import type { TrustOffer } from './trust-offers.ts';
 import type { GuardedStdin } from './guarded-stdin.ts';
 import type { ApprovalRequest, TuiHost } from './host.ts';
 import { PromptView, StatusLine } from './Prompt.tsx';
-import { initialState, reduce, type UiAction } from './reducer.ts';
+import { initialState, reduce, shortTokens, type UiAction } from './reducer.ts';
 import { GATE_TAG, scrubLine } from './safe.ts';
 import { textWidth, type Theme } from './theme.ts';
 import { ItemView, Welcome } from './Transcript.tsx';
@@ -423,6 +429,17 @@ export function App({
             t(s.undo ? 'tui.status.undo_on' : 'tui.status.undo_off'),
             t(s.project.trusted ? 'tui.status.project_trusted' : 'tui.status.project_untrusted'),
           ];
+          const c = s.context;
+          lines.push(
+            t('tui.status.context', {
+              used: shortTokens(c.estimatedTokens),
+              window: shortTokens(c.windowTokens),
+              percent: Math.min(999, Math.round((100 * c.estimatedTokens) / c.windowTokens)),
+            }),
+          );
+          if (!c.windowSet) lines.push(t('tui.status.window_default'));
+          lines.push(t('tui.status.compactions', { count: c.generation }));
+          if (!c.autoCompact) lines.push(t('tui.status.auto_off'));
           if (s.tainted) lines.push(t('tui.status.tainted'));
           say(lines.join('\n'));
           return;
@@ -466,6 +483,24 @@ export function App({
           setModal({ kind: 'trust', offers, shownAt: Date.now() });
           return;
         }
+        case 'compact':
+          void whileBusy(async () => {
+            if (plan.cut === true) note('tui.compact.focus_cut', { max: MAX_FOCUS_CHARS }, 'warn');
+            // its own AbortController: Ctrl-C stops the compaction (the history stays as it was), and a second
+            // Ctrl-C leaves, exactly as for a turn
+            const ac = new AbortController();
+            abortRef.current = ac;
+            stoppingRef.current = false;
+            try {
+              const r = await host.compact(plan.focus, ac.signal, (e) => send(e));
+              // a turn that runs elsewhere refuses the request: nothing was done, and the person is told
+              if (r.status === 'busy') note('tui.cmd.busy', undefined, 'warn');
+            } finally {
+              if (abortRef.current === ac) abortRef.current = undefined;
+              stoppingRef.current = false;
+            }
+          });
+          return;
         case 'undo':
           void whileBusy(async () => {
             note('tui.undo.running');
@@ -1012,7 +1047,9 @@ export function App({
         theme={theme}
         t={t}
         width={width}
-        hint={armed ? 'quit' : state.busy ? 'busy' : 'idle'}
+        hint={
+          armed ? 'quit' : state.busy ? 'busy' : state.compacting === true ? 'compacting' : 'idle'
+        }
         elapsed={elapsed}
       />
     </Box>
