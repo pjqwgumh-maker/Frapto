@@ -15,6 +15,8 @@
     "test:scripts": "node --test scripts/*.test.mjs",
     "gen:api": "node scripts/gen-api-types.mjs",
     "gen:check": "pnpm gen:api && git diff --exit-code -- packages/api-client/src/generated",
+    "gen:appserver": "FRAPTO_UPDATE_SCHEMA=1 pnpm --filter @frapto/app-server-protocol exec vitest run src/schema.snapshot.test.ts",
+    "gen:appserver:check": "node -e \"require('node:fs').rmSync('spec/app-server.schema.json',{force:true})\" && pnpm gen:appserver && git diff --exit-code -- spec/app-server.schema.json && git ls-files --error-unmatch spec/app-server.schema.json",
     "check:notice": "node scripts/check-notice.mjs \"apps/relay-desktop/dist/**/*.css\" --require-match",
     "check:bundle": "node scripts/check-no-gallery.mjs apps/relay-desktop/dist",
     "check:shell": "cargo check --locked --manifest-path apps/relay-desktop/src-tauri/Cargo.toml",

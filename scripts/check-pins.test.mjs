@@ -276,3 +276,19 @@ test('cli.yml runs check:pins and the scripts tests (including these) in the uni
   assert.match(unit, /run: pnpm check:pins/);
   assert.match(unit, /run: pnpm test:scripts/);
 });
+
+test('the two app-server workspaces are covered by the pin check', async () => {
+  const { defaultPatterns, expand } = await import('./check-pins-lib.mjs');
+  const covered = defaultPatterns(repoRoot)
+    .flatMap((pattern) => expand(join(repoRoot, pattern)))
+    .map((file) => file.slice(repoRoot.length).replace(/\\/g, '/').replace(/^\//, ''));
+  for (const name of ['app-server-protocol', 'app-server-client']) {
+    const rel = `packages/${name}/package.json`;
+    assert.ok(covered.includes(rel), `${rel} is not covered by check:pins (${covered.join(', ')})`);
+    const manifest = JSON.parse(readFileSync(join(repoRoot, rel), 'utf8'));
+    assert.equal(manifest.private, true, `${rel} must be private`);
+    for (const hook of ['preinstall', 'install', 'postinstall', 'prepare']) {
+      assert.equal(manifest.scripts?.[hook], undefined, `${rel} must not declare ${hook}`);
+    }
+  }
+});
