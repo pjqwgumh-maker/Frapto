@@ -8,7 +8,7 @@
 // with attempts[], 400 bad_request carrying the upstream's text), its mid-stream error chunk, its
 // token rotation at restart, and that the client's request survives the relay's JSON decoder and reaches
 // the upstream intact (stream_options, tools) without the relay token.
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { FakeUpstream, RunningRelay } from '@frapto/relay-testkit';
 import { createRelayBackend, parseToolArguments, type ChatBackend, type ChatEvent } from './chat';
 import { discoverRelay, type RelayConnection } from './discovery';
@@ -29,6 +29,15 @@ beforeAll(async () => {
 afterAll(async () => {
   await relay?.dispose();
   await up?.stop();
+});
+
+// The relay and the fake upstream are shared by every test in this file, so no test may leave state behind for
+// the next one: a stalled upstream response is released and the script is emptied (an unused reply would otherwise
+// answer another test's call). The one test that stops the relay restarts it in a `finally`. The file also runs
+// in a shuffled order, in child processes (chatOrder.real.test.ts).
+afterEach(() => {
+  up.releaseStalled();
+  up.script([]);
 });
 
 const REQ = { model: 'frapto/auto', messages: [{ role: 'user' as const, content: 'ping' }] };
@@ -251,11 +260,14 @@ describe('createRelayBackend against the real relay', () => {
   it('a relay that is down is RelayNetworkError (nothing reached it); one that is back is found again', async () => {
     const { b } = await backend();
     await relay.kill();
-    const out = await run(b);
-    // 401 cannot happen; the connection is refused outright
-    expect((out.error as { name?: string }).name).toBe('RelayNetworkError');
-    expect((out.error as { outcomeUnknown?: boolean }).outcomeUnknown).toBe(false);
-    await relay.restart();
+    try {
+      const out = await run(b);
+      // 401 cannot happen; the connection is refused outright
+      expect((out.error as { name?: string }).name).toBe('RelayNetworkError');
+      expect((out.error as { outcomeUnknown?: boolean }).outcomeUnknown).toBe(false);
+    } finally {
+      await relay.restart(); // whatever happened above, the next test finds a relay
+    }
     up.script([{ kind: 'text', text: 'back' }]);
     // the old token is stale again (restart): one refresh, then it works
     expect(textOf((await run(b)).events)).toBe('back');

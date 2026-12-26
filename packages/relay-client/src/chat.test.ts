@@ -2,9 +2,10 @@
 import { inspect } from 'node:util';
 import { Secret } from '@frapto/api-client';
 import { relayError, startFakeRelay, type FakeRelay } from '@frapto/relay-testkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createRelayBackend,
+  DEFAULT_TOTAL_TIMEOUT_MS,
   parseToolArguments,
   type ChatBackend,
   type ChatEvent,
@@ -982,5 +983,345 @@ describe('createRelayBackend: network errors', () => {
     const out = await run(createRelayBackend(connOf(r)));
     expect(out.error).toBeInstanceOf(RelayNetworkError);
     expect((out.error as RelayNetworkError).outcomeUnknown).toBe(true);
+  });
+});
+
+// ---------- the total deadline (fake timers: no wall clock, no sleeping) ----------
+
+describe('createRelayBackend: the total deadline', () => {
+  const TOKEN = 'frl_unit_total_deadline_token';
+  const tconn = connOf({ baseUrl: 'http://127.0.0.1:9', token: TOKEN });
+  const sseDone = chunkObj({ content: 'ok' }, 'stop') + 'data: [DONE]\n\n';
+
+  /** What the fake relay does on one call: answer (after `headersAfter` ms, or never) with these frames, one per `every` ms. */
+  interface Plan {
+    headersAfter?: number | 'never';
+    status?: number;
+    every?: number;
+    /** The frame to send as number `i`, or 'end' (close) or 'stall' (send nothing more, ever). */
+    frame?: (i: number) => string | 'end' | 'stall';
+  }
+  const x = () => chunkObj({ content: 'x' });
+
+  function plannedFetch(...plans: Plan[]): {
+    fetch: typeof fetch;
+    calls: () => number;
+    aborted: () => number;
+  } {
+    let calls = 0;
+    let aborted = 0;
+    const f = (async (_url: unknown, init?: RequestInit) => {
+      const plan = plans[Math.min(calls, plans.length - 1)] ?? {};
+      calls++;
+      const signal = init?.signal ?? undefined;
+      if (plan.headersAfter !== undefined) {
+        await new Promise<void>((resolve, reject) => {
+          const t =
+            plan.headersAfter === 'never' ? undefined : setTimeout(resolve, plan.headersAfter);
+          const onAbort = () => {
+            clearTimeout(t);
+            reject(new DOMException('aborted', 'AbortError'));
+          };
+          if (signal?.aborted) onAbort();
+          else signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      if (plan.status !== undefined && plan.status !== 200) {
+        return new Response('{"error":{"type":"unauthorized","message":"no"}}', {
+          status: plan.status,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const every = plan.every ?? 1000;
+      const frame = plan.frame ?? x;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(c) {
+            let i = 0;
+            const tick = () => {
+              const f = frame(i++);
+              if (f === 'stall') return;
+              if (f === 'end') return c.close();
+              c.enqueue(enc.encode(f));
+              timer = setTimeout(tick, every);
+            };
+            timer = setTimeout(tick, every);
+            signal?.addEventListener(
+              'abort',
+              () => {
+                aborted++; // the connection is closed
+                clearTimeout(timer);
+                c.error(new DOMException('aborted', 'AbortError'));
+              },
+              { once: true },
+            );
+          },
+          cancel() {
+            clearTimeout(timer);
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      );
+    }) as typeof fetch;
+    return { fetch: f, calls: () => calls, aborted: () => aborted };
+  }
+
+  /** Starts the call and returns what it ended with, once it has (undefined until then). */
+  function start(b: ChatBackend, signal: AbortSignal = new AbortController().signal) {
+    const h: { out: Outcome | undefined } = { out: undefined };
+    void run(b, REQ, signal).then((o) => (h.out = o));
+    return h;
+  }
+  const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a stream that never ends is cut at totalTimeoutMs even while bytes keep arriving', async () => {
+    const p = plannedFetch({ every: 1000 });
+    const b = createRelayBackend(tconn, {
+      fetch: p.fetch,
+      idleTimeoutMs: 5000, // bytes arrive every second: the idle timer never fires
+      limits: { totalTimeoutMs: 10_000 },
+    });
+    const h = start(b);
+    await advance(9_999);
+    expect(h.out).toBeUndefined(); // not before the deadline
+    await advance(2);
+    const err = h.out?.error as StreamInterrupted;
+    expect(err).toBeInstanceOf(StreamInterrupted);
+    expect(err.reason).toBe('total_timeout');
+    expect(err.outcomeUnknown).toBe(true);
+    expect(err.partialText).toMatch(/^x{9,10}$/); // what had come is kept for the caller
+    expect(err.message).not.toContain(TOKEN);
+    expect(err.name).not.toBe('AbortError');
+    expect(h.out?.events.some((e) => e.type === 'done')).toBe(false);
+    expect(p.calls()).toBe(1); // never sent again
+    expect(p.aborted()).toBe(1); // the connection was given up
+    expect(vi.getTimerCount()).toBe(0); // and nothing is left running
+  });
+
+  it('the default total deadline is 20 minutes: a 19 minute answer completes, a stream that never ends is cut at 20', async () => {
+    expect(DEFAULT_TOTAL_TIMEOUT_MS).toBe(1_200_000);
+    const long = plannedFetch({
+      every: 30_000,
+      frame: (i) => (i < 37 ? x() : i === 37 ? sseDone : 'end'),
+    });
+    const ok = start(createRelayBackend(tconn, { fetch: long.fetch }));
+    await advance(30_000 * 39);
+    expect(ok.out?.error).toBeUndefined();
+    expect(done(ok.out!)).toMatchObject({ finishReason: 'stop', partial: false });
+
+    const endless = plannedFetch({ every: 30_000 });
+    const h = start(createRelayBackend(tconn, { fetch: endless.fetch }));
+    await advance(1_199_999);
+    expect(h.out).toBeUndefined();
+    await advance(2);
+    expect((h.out?.error as StreamInterrupted).reason).toBe('total_timeout');
+  });
+
+  it('the total deadline does not shorten a normal answer, and its timer is gone when the answer is done', async () => {
+    const p = plannedFetch({
+      every: 1000,
+      frame: (i) =>
+        i < 4 ? x() : i === 4 ? chunkObj({ content: 'y' }, 'stop') : 'data: [DONE]\n\n',
+    });
+    const b = createRelayBackend(tconn, { fetch: p.fetch, limits: { totalTimeoutMs: 10_000 } });
+    const iter = b.stream(REQ, new AbortController().signal)[Symbol.asyncIterator]();
+    const got: ChatEvent[] = [];
+    for (let n = 0; n < 40; n++) {
+      let settled = false;
+      const next = iter.next();
+      void next.then(
+        () => (settled = true),
+        () => (settled = true),
+      );
+      for (let k = 0; k < 20 && !settled; k++) await advance(500);
+      expect(settled).toBe(true);
+      const r = await next;
+      if (r.done) break;
+      got.push(r.value);
+      if (r.value.type === 'done') break;
+    }
+    expect(got.at(-1)).toMatchObject({ type: 'done', finishReason: 'stop', partial: false });
+    expect(got.filter((e) => e.type === 'text').map((e) => (e as { delta: string }).delta)).toEqual(
+      ['x', 'x', 'x', 'x', 'y'],
+    );
+    // the generator is suspended at `done`: no deadline timer may keep the process alive from here
+    expect(vi.getTimerCount()).toBe(0);
+    await iter.return?.(undefined);
+  });
+
+  it('a complete answer on a stream that then never closes is handed over when the deadline passes', async () => {
+    const p = plannedFetch({
+      every: 1000,
+      frame: (i) => (i === 0 ? chunkObj({ content: 'hi' }, 'stop') : ': keep-alive\n\n'),
+    });
+    const h = start(
+      createRelayBackend(tconn, { fetch: p.fetch, limits: { totalTimeoutMs: 5000 } }),
+    );
+    await advance(4_000);
+    expect(h.out).toBeUndefined();
+    await advance(1_500);
+    expect(h.out?.error).toBeUndefined();
+    expect(done(h.out!)).toMatchObject({ finishReason: 'stop', partial: false });
+    expect(text(h.out!)).toBe('hi');
+  });
+
+  it('the deadline is told apart from a stall (idle) and from the caller stopping (AbortError)', async () => {
+    const stall = (i: number) => (i < 2 ? x() : 'stall');
+    // a stall that the idle timer sees first
+    const a = plannedFetch({ every: 100, frame: stall });
+    const idle = start(
+      createRelayBackend(tconn, {
+        fetch: a.fetch,
+        idleTimeoutMs: 2000,
+        limits: { totalTimeoutMs: 10_000 },
+      }),
+    );
+    await advance(5_000);
+    expect((idle.out?.error as StreamInterrupted).reason).toBe('idle');
+
+    // the same stall with a deadline that comes first
+    const c = plannedFetch({ every: 100, frame: stall });
+    const total = start(
+      createRelayBackend(tconn, {
+        fetch: c.fetch,
+        idleTimeoutMs: 5000,
+        limits: { totalTimeoutMs: 1000 },
+      }),
+    );
+    await advance(1_500);
+    expect((total.out?.error as StreamInterrupted).reason).toBe('total_timeout');
+
+    // the caller stops before either: AbortError, not an interruption
+    const d = plannedFetch({ every: 100 });
+    const ac = new AbortController();
+    const stopped = start(
+      createRelayBackend(tconn, { fetch: d.fetch, limits: { totalTimeoutMs: 1000 } }),
+      ac.signal,
+    );
+    await advance(400);
+    ac.abort();
+    await advance(50);
+    expect(stopped.out?.error).toMatchObject({ name: 'AbortError' });
+    expect(stopped.out?.error).not.toBeInstanceOf(StreamInterrupted);
+    expect(vi.getTimerCount()).toBe(0); // the deadline's timer went with the call
+    await advance(5_000); // the deadline passing later changes nothing
+    expect(stopped.out?.error).toMatchObject({ name: 'AbortError' });
+  });
+
+  it('no deadline timer outlives the call, however the call ends', async () => {
+    const limits = { totalTimeoutMs: 600_000 };
+    // an error answer
+    const refused = plannedFetch({ status: 500 });
+    const h = start(createRelayBackend(tconn, { fetch: refused.fetch, limits }));
+    await advance(10);
+    expect(h.out?.error).toBeInstanceOf(RelayHttpError);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // a caller that walks away from a running stream
+    const live = plannedFetch({ every: 100 });
+    const iter = createRelayBackend(tconn, { fetch: live.fetch, limits })
+      .stream(REQ, new AbortController().signal)
+      [Symbol.asyncIterator]();
+    await iter.next(); // meta
+    const pending = iter.next();
+    await advance(150);
+    expect((await pending).value).toMatchObject({ type: 'text' });
+    await iter.return?.(undefined);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // a stream that fails for another reason (invalid data)
+    const bad = plannedFetch({ every: 100, frame: () => 'data: {not json}\n\n' });
+    const e = start(createRelayBackend(tconn, { fetch: bad.fetch, limits }));
+    await advance(150);
+    expect((e.out?.error as StreamInterrupted).reason).toBe('invalid_data');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('the deadline also covers the wait for the answer headers, and is not retried', async () => {
+    const p = plannedFetch({ headersAfter: 'never' });
+    const h = start(
+      createRelayBackend(tconn, { fetch: p.fetch, limits: { totalTimeoutMs: 1000 } }),
+    );
+    await advance(999);
+    expect(h.out).toBeUndefined();
+    await advance(2);
+    const err = h.out?.error as StreamInterrupted;
+    expect(err).toBeInstanceOf(StreamInterrupted);
+    expect(err.reason).toBe('total_timeout');
+    expect(err.message).toMatch(/total time/);
+    expect(err.message).not.toContain(TOKEN);
+    expect(p.calls()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('the 401 retry does not restart the clock, and a refresh that hangs is cut by the deadline', async () => {
+    // first answer: 401 after 600 ms; the retry then streams for ever
+    const p = plannedFetch({ headersAfter: 600, status: 401 }, { every: 100 });
+    let refreshes = 0;
+    const b = createRelayBackend(tconn, {
+      fetch: p.fetch,
+      refresh: async () => {
+        refreshes++;
+        return tconn;
+      },
+      limits: { totalTimeoutMs: 1000 },
+    });
+    const h = start(b);
+    await advance(990);
+    expect(h.out).toBeUndefined();
+    await advance(20);
+    expect((h.out?.error as StreamInterrupted).reason).toBe('total_timeout');
+    expect(refreshes).toBe(1);
+    expect(p.calls()).toBe(2);
+
+    const q = plannedFetch({ status: 401 });
+    const hung = start(
+      createRelayBackend(tconn, {
+        fetch: q.fetch,
+        refresh: () => new Promise<never>(() => undefined),
+        limits: { totalTimeoutMs: 1000 },
+      }),
+    );
+    await advance(1_100);
+    expect((hung.out?.error as StreamInterrupted | undefined)?.reason).toBe('total_timeout');
+    expect(q.calls()).toBe(1);
+  });
+
+  it('totalTimeoutMs rejects zero and negative values', () => {
+    for (const bad of [
+      0,
+      -1,
+      -1000,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ]) {
+      expect(
+        () => createRelayBackend(tconn, { limits: { totalTimeoutMs: bad } }),
+        String(bad),
+      ).toThrow(TypeError);
+    }
+    // a value setTimeout cannot hold would fire at once (Node turns it into 1 ms): refused, for every timeout
+    for (const huge of [2 ** 31, 1e12]) {
+      expect(() => createRelayBackend(tconn, { limits: { totalTimeoutMs: huge } })).toThrow(
+        TypeError,
+      );
+      expect(() => createRelayBackend(tconn, { idleTimeoutMs: huge })).toThrow(TypeError);
+      expect(() => createRelayBackend(tconn, { limits: { firstByteTimeoutMs: huge } })).toThrow(
+        TypeError,
+      );
+    }
+    expect(() => createRelayBackend(tconn, { limits: { totalTimeoutMs: 1 } })).not.toThrow();
+    expect(() =>
+      createRelayBackend(tconn, { limits: { totalTimeoutMs: 2 ** 31 - 1 } }),
+    ).not.toThrow();
   });
 });

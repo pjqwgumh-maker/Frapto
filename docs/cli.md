@@ -218,7 +218,7 @@ This protects the **file tools**. It does not protect you from a command: see be
 | `glob`                                    | 1,000 results                                                                         |
 | one tool result sent to the model         | 30,000 characters (head and tail kept)                                                |
 | `run_command`                             | default timeout 120 s, at most 600 s; 1 MiB of output kept (the tool never returns more than 1.5 MB, whatever the limit says) |
-| the answer stream                         | the first byte within 300 s, then no silence longer than 90 s (not configurable); one retry |
+| the answer stream                         | the first byte within 300 s, then no silence longer than 90 s, and 20 minutes in all for one call, even while bytes keep arriving (none configurable); one retry for a dropped or silent stream, none after the 20 minutes |
 
 A limit that stops a run ends it with exit code 4. `grep` and `read_file` show the file's text escaped, so what the model
 sees is not always byte-exact; there is no ripgrep in the package (the search is built in), and tool calls run one after
@@ -476,8 +476,9 @@ to standard error. `--output-format json` prints one JSON document instead (`ver
 - `-p` never takes `full-auto` from `cli.toml`; only the flag turns it on.
 - The prompt comes from the argument or, with no argument, from standard input (read to its end: a standard input that
   never closes makes the CLI wait; at most 1 MiB). An argument that is not valid UTF-8 is read with U+FFFD in its place.
-- The answer stream gives up after 300 s without a first byte or 90 s of silence (not configurable); a request is
-  retried once if it fails before the first byte.
+- The answer stream gives up after 300 s without a first byte, 90 s of silence, or 20 minutes in all (not
+  configurable; the 20 minutes count even while bytes keep arriving, and a call that ran that long is not sent
+  again); a request is retried once if it fails before the first byte.
 - Use `--no-session` for a run that must leave nothing behind, and `--cwd` to choose the project without `cd`.
 
 ## Install and build

@@ -10,6 +10,7 @@ export {
   createRelayBackend,
   DEFAULT_FIRST_BYTE_TIMEOUT_MS,
   DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_TOTAL_TIMEOUT_MS,
   INVALID_TOOL_NAME,
   parseToolArguments,
   type ChatBackend,
@@ -25,4 +26,10 @@ export {
   type Usage,
 } from './chat';
 export { parseSse, SseLimitError, type SseLimits } from './sse';
-export { RelayHttpError, RelayNetworkError, StreamInterrupted, type RelayAttempt } from './errors';
+export {
+  isContextOverflow,
+  RelayHttpError,
+  RelayNetworkError,
+  StreamInterrupted,
+  type RelayAttempt,
+} from './errors';

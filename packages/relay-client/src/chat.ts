@@ -17,6 +17,8 @@
 //  - Stopping because the caller aborted (AbortError) is a different thing from the stream failing
 //    (StreamInterrupted: the outcome is unknown, the caller may retry once) and from the relay refusing
 //    (RelayHttpError) or being unreachable (RelayNetworkError).
+//    A call that runs past its total time (`limits.totalTimeoutMs`) is a StreamInterrupted('total_timeout') on a
+//    timer of its own, never an AbortError and never mistaken for the idle or first-byte timers.
 //  - Nothing is buffered without bound (sse.ts caps; tool-call count, per-call arguments and kept text are capped).
 //  - http targets (always the loopback relay) bypass any proxy (directFetch.ts); redirects are refused.
 
@@ -92,6 +94,15 @@ export interface ChatLimits extends SseLimits {
    * so this must outlast the whole chain. Default 300_000.
    */
   firstByteTimeoutMs?: number;
+  /**
+   * The longest one call may take, from sending the request to the last byte of the answer (wall clock, so also
+   * while the caller is busy with an event). The idle timer cannot see a stream that keeps trickling bytes: this
+   * one can. When it passes the call ends as StreamInterrupted('total_timeout') (unless the answer was already
+   * complete, which is then handed over like after any broken connection); it is neither an AbortError (that is
+   * the caller stopping) nor 'idle'. One clock for the whole call: the retry after a 401 does not restart it.
+   * Default 1_200_000 (20 minutes).
+   */
+  totalTimeoutMs?: number;
 }
 
 export interface RelayBackendOptions {
@@ -107,6 +118,9 @@ export interface RelayBackendOptions {
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 90_000;
 export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 300_000;
+export const DEFAULT_TOTAL_TIMEOUT_MS = 1_200_000;
+/** The longest delay setTimeout holds; a larger one would fire after 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 /** What a tool call is called when the model gave no usable name; the loop answers it as an unknown tool. */
 export const INVALID_TOOL_NAME = 'invalid_tool_name';
 /** What providers accept back in `tool_calls[].function.name`; one odd name in the history would fail every later turn. */
@@ -690,8 +704,10 @@ function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 function positiveMs(name: string, v: number): number {
-  if (!Number.isFinite(v) || v <= 0)
-    throw new TypeError(`${name} must be a positive number of milliseconds`);
+  if (!Number.isFinite(v) || v <= 0 || v > MAX_TIMER_MS)
+    throw new TypeError(
+      `${name} must be a positive number of milliseconds (at most ${MAX_TIMER_MS})`,
+    );
   return v;
 }
 
@@ -705,6 +721,10 @@ export function createRelayBackend(
   const firstByteMs = positiveMs(
     'limits.firstByteTimeoutMs',
     limits.firstByteTimeoutMs ?? DEFAULT_FIRST_BYTE_TIMEOUT_MS,
+  );
+  const totalMs = positiveMs(
+    'limits.totalTimeoutMs',
+    limits.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS,
   );
   const userAgent = opts.userAgent ?? DEFAULT_USER_AGENT;
   if (!/^[\x20-\x7e]{1,100}$/.test(userAgent))
@@ -756,12 +776,12 @@ export function createRelayBackend(
     signal.addEventListener('abort', onAbort, { once: true });
     // One timer, armed only while this client is waiting for the relay (for the headers, or for the next
     // read), never while the caller is busy with an event it was handed.
-    let fired: 'first_byte' | 'idle' | undefined;
+    let fired: StreamInterrupted['reason'] | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const arm = (ms: number, kind: 'first_byte' | 'idle') => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        fired = kind;
+        fired ??= kind;
         ac.abort();
       }, ms);
     };
@@ -769,6 +789,20 @@ export function createRelayBackend(
       clearTimeout(timer);
       timer = undefined;
     };
+    // The total deadline: its own timer, separate from the one above (which is re-armed at every read) and from
+    // the caller's signal (which is the caller stopping). Armed once, when the call starts; it runs while the
+    // caller is busy too. Cleared as soon as nothing more is read, so it never outlives the answer.
+    let totalTimer: ReturnType<typeof setTimeout> | undefined;
+    const disarmTotal = () => {
+      clearTimeout(totalTimer);
+      totalTimer = undefined;
+    };
+    const totalInterrupted = (partialText = '') =>
+      new StreamInterrupted(
+        'total_timeout',
+        'The relay call took longer than the total time allowed.',
+        partialText,
+      );
     let waitMs = idleMs;
     const asm = (c: RelayConnection) => new Assembler(c.token, maxArgs, maxCalls);
     let a = asm(conn);
@@ -782,6 +816,10 @@ export function createRelayBackend(
     };
 
     try {
+      totalTimer = setTimeout(() => {
+        fired ??= 'total_timeout';
+        ac.abort();
+      }, totalMs);
       // ---- send (once, and once more after a 401)
       let res: Response;
       let refreshed = false;
@@ -798,6 +836,7 @@ export function createRelayBackend(
           });
         } catch (e) {
           if (signal.aborted) throw abortError();
+          if (fired === 'total_timeout') throw totalInterrupted();
           if (fired !== undefined) {
             throw new StreamInterrupted(fired, 'The relay did not answer in time.');
           }
@@ -809,8 +848,15 @@ export function createRelayBackend(
         if (opts.refresh === undefined || refreshed) throw await httpFailure(res, used);
         await res.body?.cancel().catch(() => undefined);
         refreshed = true;
-        // a failure here (the relay is gone) surfaces as it is: no second try
-        await raceAbort(refreshFrom(used), signal);
+        // a failure here (the relay is gone) surfaces as it is: no second try. The total deadline ends the
+        // wait too (a refresh that never answers must not outlast it).
+        try {
+          await raceAbort(refreshFrom(used), ac.signal);
+        } catch (e) {
+          if (signal.aborted) throw abortError();
+          if (fired === 'total_timeout') throw totalInterrupted();
+          throw e;
+        }
         a = asm(conn);
       }
       const secret = conn.token;
@@ -875,6 +921,7 @@ export function createRelayBackend(
               a.text,
             );
           }
+          if (fired === 'total_timeout') throw totalInterrupted(a.text);
           if (fired === 'idle')
             throw new StreamInterrupted('idle', 'The relay stopped sending data.', a.text);
           throw new StreamInterrupted(
@@ -884,6 +931,7 @@ export function createRelayBackend(
           );
         }
       }
+      disarmTotal(); // nothing more is read: the answer is as complete as it will get
       if (signal.aborted) throw abortError();
 
       if (a.partial) {
@@ -902,6 +950,7 @@ export function createRelayBackend(
       }
       if (a.finish === undefined) {
         if (!sawDone) {
+          if (fired === 'total_timeout') throw totalInterrupted(a.text);
           throw new StreamInterrupted(
             fired === 'idle' ? 'idle' : 'dropped',
             'The relay stream ended before the answer was complete.',
@@ -946,6 +995,7 @@ export function createRelayBackend(
       };
     } finally {
       disarm();
+      disarmTotal();
       signal.removeEventListener('abort', onAbort);
       ac.abort(); // closes the connection if the caller stopped early; harmless after a normal end
     }

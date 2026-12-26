@@ -128,7 +128,7 @@ Other:
   approach and the duplication remains.
 - The desktop harness reaper finds a stranded relay with `pgrep -f <dir>`, but `frapto-relay serve` has no directory in
   its arguments, so it cannot find one (the testkit's reaper uses a pid file).
-- `relay-client` real-relay test order dependence; no total-duration deadline for a chat request.
+- ~~`relay-client` real-relay test order dependence; no total-duration deadline for a chat request.~~ Done in Phase 3b-1 Task 3: `limits.totalTimeoutMs` (20 min) and `chatOrder.real.test.ts` (the real tests run shuffled on 3 seeds). No order dependence could be reproduced (60+ seeds); the shared-state hazards were closed anyway.
 - Shadow Git checkpoints (the file journal does not cover shell effects).
 - Publishing: the npm name (`frapto` is unclaimed; the root package and `apps/cli` are both named `frapto`, which makes
   `pnpm --filter frapto` work but is easy to misread), the scope `@frapto/cli`, code signing, SBOM, provenance. `private: true`

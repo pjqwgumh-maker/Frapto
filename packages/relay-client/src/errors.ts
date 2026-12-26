@@ -84,10 +84,13 @@ export class RelayHttpError extends Error {
  * model or the relay already did is unknown: `outcomeUnknown` is always true here. `first_byte`: no answer
  * headers at all within the first-byte timeout (the relay may still be working on, and billing, the call):
  * do not resend without asking. `partialText` is the
- * visible text received so far (capped at 1 MiB).
+ * visible text received so far (capped at 1 MiB). `total_timeout`: the call went on for longer than the total
+ * time allowed (`limits.totalTimeoutMs`), even though bytes may have kept arriving; it is neither an `idle` stall
+ * nor the caller stopping (that is an AbortError), and a caller must not send the request again on its own.
  */
 export class StreamInterrupted extends Error {
-  readonly reason: 'dropped' | 'idle' | 'first_byte' | 'invalid_data' | 'too_large';
+  readonly reason:
+    'dropped' | 'idle' | 'first_byte' | 'invalid_data' | 'too_large' | 'total_timeout';
   readonly partialText: string;
   readonly outcomeUnknown = true as const;
 
@@ -114,5 +117,46 @@ export class RelayNetworkError extends Error {
     this.name = 'RelayNetworkError';
     this.code = code;
     this.outcomeUnknown = outcomeUnknown;
+  }
+}
+
+/** The value of an own DATA property: no getter runs, nothing is looked up on the prototype chain. */
+function ownValue(o: object, key: string): unknown {
+  const d = Object.getOwnPropertyDescriptor(o, key);
+  return d !== undefined && 'value' in d ? d.value : undefined;
+}
+
+/**
+ * True when the relay refused a chat call because the conversation does not fit the model: its own answer
+ * says `context_length` or `request_too_large` as the `type`, or says so for every attempt it made
+ * (`attempts[].class`, the relay's `all_targets_failed`). Mixed attempts (one target out of room, another
+ * rate limited) are not an overflow: a shorter history may not help.
+ *
+ * Structural, like agent-core's `classifyBackendError`: the error's `name` and the fields of `RelayHttpError`,
+ * read as own data properties (no `instanceof`, which is false for an error made by a second copy of this
+ * package; no getter, no prototype lookup). The wording of `message` is never read: a server's text is
+ * not a signal, and a model or a tool cannot make an error say this. Never throws (a hostile object whose
+ * property reads throw is simply not an overflow).
+ */
+export function isContextOverflow(e: unknown): boolean {
+  try {
+    if (typeof e !== 'object' || e === null) return false;
+    if (ownValue(e, 'name') !== 'RelayHttpError') return false;
+    const status = ownValue(e, 'status');
+    const type = ownValue(e, 'type');
+    if (typeof status !== 'number' || !Number.isInteger(status) || typeof type !== 'string')
+      return false;
+    if (type === 'context_length' || type === 'request_too_large') return true;
+    const attempts = ownValue(e, 'attempts');
+    if (!Array.isArray(attempts) || attempts.length === 0 || attempts.length > 1000) return false;
+    for (let i = 0; i < attempts.length; i++) {
+      const a: unknown = ownValue(attempts, String(i));
+      if (typeof a !== 'object' || a === null) return false;
+      if (typeof ownValue(a, 'target') !== 'string') return false;
+      if (ownValue(a, 'class') !== 'context_length') return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
 }

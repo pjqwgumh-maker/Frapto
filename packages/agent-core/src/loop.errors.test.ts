@@ -5,14 +5,16 @@
 // repeats a package, a linked workspace) make `instanceof` false for an error that really is a relay error.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { Secret } from '@frapto/api-client';
 import {
+  createRelayBackend,
   RelayHttpError,
   RelayNetworkError,
   StreamInterrupted,
   type ChatBackend,
   type ChatEvent,
 } from '@frapto/relay-client';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_LIMITS } from './limits.js';
 import { runTurn } from './loop.js';
 import { createRedactor } from './redact.js';
@@ -363,6 +365,72 @@ describe('runTurn: error classification', () => {
     expect(codes(r.events)).toEqual(['stream_total_timeout']);
     expect(b.calls()).toBe(1);
     expect(r.events.some((e) => e.type === 'retrying')).toBe(false);
+  });
+
+  it('total_timeout is reported as StreamInterrupted with reason total_timeout and is not retried by the loop', async () => {
+    // the real class of relay-client (its `reason` type must allow it), thrown after some text had come
+    const b = backendThrowing(new StreamInterrupted('total_timeout', 'Took too long.', 'so far'));
+    const r = await runWith(b);
+    expect(codes(r.events)).toEqual(['stream_total_timeout']);
+    expect(r.events.find((e) => e.type === 'error')).toMatchObject({ outcomeUnknown: true });
+    expect(b.calls()).toBe(1);
+    expect(r.events.some((e) => e.type === 'retrying')).toBe(false);
+    expect(r.state.history.at(-1)).toMatchObject({ role: 'assistant', content: 'so far' });
+
+    // and from the real backend: a stream that trickles bytes for ever is cut by its own deadline
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const enc = new TextEncoder();
+      const trickle = (async (_u: unknown, init?: RequestInit) => {
+        calls++;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              const tick = () => {
+                c.enqueue(
+                  enc.encode(
+                    `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'x' }, finish_reason: null }] })}\n\n`,
+                  ),
+                );
+                timer = setTimeout(tick, 1000);
+              };
+              timer = setTimeout(tick, 1000);
+              init?.signal?.addEventListener('abort', () => {
+                clearTimeout(timer);
+                c.error(new DOMException('aborted', 'AbortError'));
+              });
+            },
+            cancel() {
+              clearTimeout(timer);
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        );
+      }) as typeof fetch;
+      const backend = createRelayBackend(
+        {
+          baseUrl: 'http://127.0.0.1:9',
+          token: new Secret('frl_loop_total_deadline'),
+          source: 'env',
+          warnings: [],
+        },
+        { fetch: trickle, idleTimeoutMs: 5000, limits: { totalTimeoutMs: 10_000 } },
+      );
+      let result: Awaited<ReturnType<typeof runWith>> | undefined;
+      void runWith(backend).then((x) => (result = x));
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(result).toBeDefined();
+      expect(codes(result!.events)).toEqual(['stream_total_timeout']);
+      expect(result!.events.some((e) => e.type === 'retrying')).toBe(false);
+      expect(calls).toBe(1);
+      expect(result!.state.history.at(-1)).toMatchObject({ role: 'assistant' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('an http error event carries the typed httpStatus, every other error does not', async () => {
