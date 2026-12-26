@@ -3,7 +3,17 @@
 // The approval bridge: the loop asks, a person (the client) answers, and everything else is a "no". It is tested with
 // the REAL peer (so the request ids, the timeouts, the late and repeated answers are the peer's own) and a clock that
 // moves only when told.
-import { RpcPeer, SERVER_REQUESTS, validate } from '@frapto/app-server-protocol';
+import { ApprovalUnavailableError } from '@frapto/agent-core';
+import {
+  MAX_ACTION_COMMAND_CHARS,
+  MAX_ACTION_PATHS,
+  MAX_ACTION_PATH_CHARS,
+  MAX_ACTION_SUMMARY_CHARS,
+  MAX_REASON_CHARS,
+  RpcPeer,
+  SERVER_REQUESTS,
+  validate,
+} from '@frapto/app-server-protocol';
 import { describe, expect, it } from 'vitest';
 import { ApprovalBridge, makeApprovalIdGenerator, type ApprovalAudit } from './approvals.ts';
 import { Outbox } from './outbox.ts';
@@ -22,7 +32,15 @@ const req = (over: Partial<Req> = {}): Req => ({
 });
 
 function rig(
-  o: { timeoutMs?: number; session?: string; peer?: RpcPeer; turn?: () => number } = {},
+  o: {
+    timeoutMs?: number;
+    session?: string;
+    peer?: RpcPeer;
+    turn?: () => number;
+    /** The outbox holds notifications back while this says false. */
+    writable?: () => boolean;
+    newApprovalId?: () => string;
+  } = {},
 ) {
   const clock = new FakeClock();
   const out: Record<string, unknown>[] = [];
@@ -45,6 +63,7 @@ function rig(
     maxQueueBytes: 1_000_000,
     maxDeltaBytes: 100,
     onOverflow: () => undefined,
+    ...(o.writable !== undefined ? { writable: o.writable } : {}),
   });
   const audits: ApprovalAudit[] = [];
   const disconnected: number[] = [];
@@ -54,7 +73,8 @@ function rig(
     outbox,
     sessionId: o.session ?? sid(1),
     timeoutMs: o.timeoutMs ?? 600_000,
-    newApprovalId: () => `ap_${++n}`,
+    clock,
+    newApprovalId: o.newApprovalId ?? (() => `ap_${++n}`),
     audit: (e) => void audits.push(e),
     currentTurn: o.turn ?? (() => 4),
     onDisconnected: () => void disconnected.push(1),
@@ -134,6 +154,7 @@ describe('the question the client is asked', () => {
       outbox: blocked,
       sessionId: sid(1),
       timeoutMs: 1000,
+      clock: r.clock,
       newApprovalId: () => 'ap_9',
       audit: () => undefined,
       currentTurn: () => 1,
@@ -312,6 +333,7 @@ describe('forged and stale answers', () => {
       outbox,
       sessionId: sid(2),
       timeoutMs: 600_000,
+      clock: a.clock,
       newApprovalId: () => 'bp_1',
       audit: () => undefined,
       currentTurn: () => 1,
@@ -433,17 +455,25 @@ describe('everything else is a rejection, and the client is told', () => {
     expect(await r.bridge.request(req({ id: 'c2' }), new AbortController().signal)).toBe('reject');
   });
 
-  it('more questions than the peer allows at once: the extra ones are rejections', async () => {
+  it('more questions than the peer allows at once: the extra ones are not asked, and are not a "no" from the person', async () => {
     const r = rig();
     const asked = Array.from({ length: 12 }, (_, i) =>
       r.bridge.request(req({ id: `c${i}` }), new AbortController().signal),
     );
+    const settled = Promise.allSettled(asked);
     await settle(3);
     expect(r.requests().length).toBeLessThanOrEqual(8);
     for (const m of r.requests()) r.answer(m['id'], { decision: 'approve' });
-    const decided = await Promise.all(asked);
-    expect(decided.filter((d) => d === 'approve').length).toBeLessThanOrEqual(8);
-    expect(decided.filter((d) => d === 'reject').length).toBeGreaterThanOrEqual(4);
+    const decided = await settled;
+    expect(
+      decided.filter((d) => d.status === 'fulfilled' && d.value === 'approve').length,
+    ).toBeLessThanOrEqual(8);
+    const refused = decided.filter((d) => d.status === 'rejected');
+    expect(refused.length).toBeGreaterThanOrEqual(4);
+    for (const d of refused) {
+      expect((d as PromiseRejectedResult).reason).toBeInstanceOf(ApprovalUnavailableError);
+    }
+    expect(r.audits.filter((a) => a.cause === 'overloaded').length).toBe(refused.length);
   });
 
   it('an audit callback that throws does not change the answer', async () => {
@@ -453,6 +483,7 @@ describe('everything else is a rejection, and the client is told', () => {
       outbox: r.outbox,
       sessionId: sid(1),
       timeoutMs: 1000,
+      clock: r.clock,
       newApprovalId: () => 'ap_z',
       audit: () => {
         throw new Error('disk full');
@@ -463,5 +494,230 @@ describe('everything else is a rejection, and the client is told', () => {
     await settle(2);
     r.answer(r.lastRpcId(), { decision: 'reject' });
     expect(await p).toBe('reject');
+  });
+});
+
+// ------------------------------------------------------------------------------------- review fixes (round 1)
+
+const requested = (r: ReturnType<typeof rig>): Record<string, unknown> =>
+  r.requests()[0]!['params'] as Record<string, unknown>;
+const summaryOfRequest = (r: ReturnType<typeof rig>) =>
+  requested(r)['summary'] as {
+    summary: string;
+    paths: string[];
+    command?: string;
+    diff?: string;
+    previewIncomplete?: boolean;
+  };
+
+describe('what the loop shows is never more than the protocol carries: a valid question is ALWAYS asked', () => {
+  const ask = async (summary: Req['summary'], over: Partial<Req> = {}) => {
+    const r = rig();
+    const p = r.bridge.request(req({ summary, ...over }), new AbortController().signal);
+    await settle(2);
+    return { r, p };
+  };
+  const finish = async ({ r, p }: Awaited<ReturnType<typeof ask>>) => {
+    r.answer(r.lastRpcId(), { decision: 'reject' });
+    await p;
+  };
+
+  it('51 paths: the first 50 are sent, the preview is marked incomplete, and the question is asked', async () => {
+    const paths = Array.from({ length: MAX_ACTION_PATHS + 1 }, (_, i) => `f${i}.txt`);
+    const x = await ask({ summary: 's', paths });
+    expect(x.r.requests()).toHaveLength(1);
+    const s = summaryOfRequest(x.r);
+    expect(s.paths).toEqual(paths.slice(0, MAX_ACTION_PATHS));
+    expect(s.previewIncomplete).toBe(true);
+    expect(validate(SERVER_REQUESTS['approval.request'].params, requested(x.r)).ok).toBe(true);
+    await finish(x);
+  });
+
+  it('a cut preview says how much is missing in the summary, cannot be remembered, and "always" is a plain approve', async () => {
+    const paths = Array.from({ length: MAX_ACTION_PATHS + 3 }, (_, i) => `f${i}.txt`);
+    const x = await ask({ summary: 'edit files', paths });
+    expect(summaryOfRequest(x.r).summary).toBe('edit files [+3 more paths not shown]');
+    expect(requested(x.r)['canRemember']).toBe(false);
+    x.r.answer(x.r.lastRpcId(), { decision: 'approve_always' });
+    expect(await x.p).toBe('approve');
+    // the same text but whole can be remembered
+    const y = await ask({ summary: 'edit files', paths: ['a'] });
+    expect(requested(y.r)['canRemember']).toBe(true);
+    y.r.answer(y.r.lastRpcId(), { decision: 'approve_always' });
+    expect(await y.p).toBe('approve_always');
+  });
+
+  it('exactly 50 paths of exactly 1024 characters: nothing is cut, nothing is marked', async () => {
+    const paths = Array.from({ length: MAX_ACTION_PATHS }, () => 'p'.repeat(MAX_ACTION_PATH_CHARS));
+    const x = await ask({ summary: 's', paths });
+    const s = summaryOfRequest(x.r);
+    expect(s.paths).toEqual(paths);
+    expect(s.previewIncomplete).toBeUndefined();
+    await finish(x);
+  });
+
+  it('a 1025-character path is cut to 1024 with a visible marker, and the preview is incomplete', async () => {
+    const x = await ask({ summary: 's', paths: ['p'.repeat(MAX_ACTION_PATH_CHARS + 1)] });
+    expect(x.r.requests()).toHaveLength(1);
+    const s = summaryOfRequest(x.r);
+    expect([...s.paths[0]!].length).toBeLessThanOrEqual(MAX_ACTION_PATH_CHARS);
+    expect(s.paths[0]).toMatch(/truncated/);
+    expect(s.previewIncomplete).toBe(true);
+    await finish(x);
+  });
+
+  it('a 64001-character command is cut with a visible marker; 64000 is sent whole', async () => {
+    const whole = await ask({
+      summary: 's',
+      paths: [],
+      command: 'x'.repeat(MAX_ACTION_COMMAND_CHARS),
+    });
+    expect(summaryOfRequest(whole.r).command).toBe('x'.repeat(MAX_ACTION_COMMAND_CHARS));
+    expect(summaryOfRequest(whole.r).previewIncomplete).toBeUndefined();
+    await finish(whole);
+    const over = await ask({
+      summary: 's',
+      paths: [],
+      command: 'x'.repeat(MAX_ACTION_COMMAND_CHARS + 1),
+    });
+    expect(over.r.requests()).toHaveLength(1);
+    const s = summaryOfRequest(over.r);
+    expect([...s.command!].length).toBeLessThanOrEqual(MAX_ACTION_COMMAND_CHARS);
+    expect(s.command).toMatch(/truncated/);
+    expect(s.previewIncomplete).toBe(true);
+    await finish(over);
+  });
+
+  it("the loop's own cap (limit + its marker) is still a valid, marked question, and the marker stays visible", async () => {
+    const capped = 'x'.repeat(MAX_ACTION_COMMAND_CHARS) + '\n[... 123 more characters not shown]';
+    const x = await ask({ summary: 's', paths: [], command: capped });
+    expect(x.r.requests()).toHaveLength(1);
+    const s = summaryOfRequest(x.r);
+    expect([...s.command!].length).toBeLessThanOrEqual(MAX_ACTION_COMMAND_CHARS);
+    expect(s.command).toMatch(/truncated/);
+    expect(s.previewIncomplete).toBe(true);
+    await finish(x);
+  });
+
+  it('a summary and a reason over their limits are cut and marked too; a cut never splits a character', async () => {
+    const x = await ask(
+      { summary: '界'.repeat(MAX_ACTION_SUMMARY_CHARS + 5), paths: ['a'] },
+      { reason: '😀'.repeat(MAX_REASON_CHARS + 5) },
+    );
+    expect(x.r.requests()).toHaveLength(1);
+    const s = summaryOfRequest(x.r);
+    expect([...s.summary].length).toBeLessThanOrEqual(MAX_ACTION_SUMMARY_CHARS);
+    expect(s.previewIncomplete).toBe(true);
+    const reason = requested(x.r)['reason'] as string;
+    expect([...reason].length).toBeLessThanOrEqual(MAX_REASON_CHARS);
+    expect(reason).toMatch(/truncated/);
+    expect(reason).not.toMatch(/\uFFFD/);
+    await finish(x);
+  });
+
+  it('an action that cannot be shown as a valid question is NOT a "no" from the person: the loop is told nobody was asked', async () => {
+    const r = rig();
+    const p = r.bridge.request(req({ hazards: -1 }), new AbortController().signal);
+    await expect(p).rejects.toBeInstanceOf(ApprovalUnavailableError);
+    expect(r.requests()).toHaveLength(0);
+    expect(r.audits.at(-1)).toMatchObject({ decision: 'reject', cause: 'invalid_request' });
+  });
+});
+
+describe('what is pinned', () => {
+  it("canRemember is the loop's value, true and false", async () => {
+    for (const can of [true, false]) {
+      const r = rig();
+      const p = r.bridge.request(req({ canRemember: can }), new AbortController().signal);
+      await settle(2);
+      expect(requested(r)['canRemember']).toBe(can);
+      r.answer(r.lastRpcId(), { decision: 'reject' });
+      await p;
+    }
+  });
+
+  it('an approval id that is not made of safe characters (or is too long, or empty) asks nobody and says nobody could be asked', async () => {
+    for (const bad of ['bad id', 'x'.repeat(65), '', 'ap/1', 'a\u0000b', 'é']) {
+      const r = rig({ newApprovalId: () => bad });
+      await expect(r.bridge.request(req(), new AbortController().signal)).rejects.toBeInstanceOf(
+        ApprovalUnavailableError,
+      );
+      expect(r.requests()).toHaveLength(0);
+      expect(r.audits.at(-1)).toMatchObject({ decision: 'reject', cause: 'unavailable' });
+    }
+    const throwing = rig({
+      newApprovalId: () => {
+        throw new Error('no entropy');
+      },
+    });
+    await expect(
+      throwing.bridge.request(req(), new AbortController().signal),
+    ).rejects.toBeInstanceOf(ApprovalUnavailableError);
+    // the longest allowed id is fine
+    const ok = rig({ newApprovalId: () => 'a'.repeat(64) });
+    const p = ok.bridge.request(req(), new AbortController().signal);
+    await settle(2);
+    expect(ok.requests()).toHaveLength(1);
+    ok.answer(ok.lastRpcId(), { decision: 'reject' });
+    await p;
+  });
+});
+
+describe('the time a person has starts when the question is queued, not when it is sent', () => {
+  it('an outbox that cannot drain does not hang the turn: the question times out unasked, and nothing is told about it', async () => {
+    let room = false;
+    const r = rig({ timeoutMs: 600_000, writable: () => room });
+    r.outbox.push(sid(1), 'tool.proposed', { turn: 1, toolCallId: 'call_1' });
+    const p = r.bridge.request(req(), new AbortController().signal);
+    await settle(2);
+    expect(r.requests()).toHaveLength(0);
+    r.clock.advance(599_999);
+    await settle(2);
+    expect(r.bridge.pendingCount).toBe(1);
+    r.clock.advance(1);
+    expect(await p).toBe('reject');
+    expect(r.audits.at(-1)).toMatchObject({ decision: 'reject', cause: 'timeout' });
+    expect(r.requests()).toHaveLength(0);
+    // the client was never asked, so it is not told that a question was withdrawn
+    expect(r.notes('approval.cancelled')).toHaveLength(0);
+    expect(r.bridge.pendingCount).toBe(0);
+    expect(r.clock.timers).toBe(0);
+    // and a client that wakes up later is not asked a question that is over
+    room = true;
+    r.outbox.flush();
+    await settle(2);
+    expect(r.requests()).toHaveLength(0);
+  });
+
+  it('the wait for the drain counts against the time: asked at 300 s, it ends at 600 s, not at 900 s', async () => {
+    let room = false;
+    const r = rig({ timeoutMs: 600_000, writable: () => room });
+    r.outbox.push(sid(1), 'tool.proposed', { turn: 1, toolCallId: 'call_1' });
+    const p = r.bridge.request(req(), new AbortController().signal);
+    await settle(2);
+    r.clock.advance(300_000);
+    room = true;
+    r.outbox.flush();
+    await settle(3);
+    expect(r.requests()).toHaveLength(1);
+    let done = false;
+    void p.then(() => (done = true));
+    r.clock.advance(299_999);
+    await settle(2);
+    expect(done).toBe(false);
+    r.clock.advance(1);
+    expect(await p).toBe('reject');
+    expect(r.audits.at(-1)).toMatchObject({ cause: 'timeout' });
+    expect(r.notes('approval.cancelled')).toHaveLength(1);
+    expect(r.clock.timers).toBe(0);
+  });
+
+  it('an answer in time leaves no timer behind', async () => {
+    const r = rig();
+    const p = r.bridge.request(req(), new AbortController().signal);
+    await settle(2);
+    r.answer(r.lastRpcId(), { decision: 'approve' });
+    expect(await p).toBe('approve');
+    expect(r.clock.timers).toBe(0);
   });
 });

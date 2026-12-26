@@ -226,9 +226,10 @@ const GOOD_SUMMARY = [
 
 function withCompaction(
   o: { summary?: 'good' | 'hang'; history?: ChatMessage[]; none?: boolean } = {},
+  rigOptions: Parameters<typeof makeRig>[0] = {},
 ) {
   const sc = scenario([answer('ok')]);
-  rig = makeRig();
+  rig = makeRig(rigOptions);
   rig.store.scenario = (req) => {
     const base = sc.make(req);
     const deps = base.deps as Record<string, unknown>;
@@ -284,6 +285,26 @@ describe('session.compact', () => {
     const completed = rig.out.findIndex((m) => m['method'] === 'compaction.completed');
     expect(completed).toBeLessThan(answered);
     expect(notes(rig, id).map((n) => n['seq'])).toEqual([1, 2]);
+  });
+
+  it('the answer never overtakes the compaction notifications when the client is slow to read', async () => {
+    let open = true;
+    withCompaction({}, { server: { writable: () => open } });
+    const id = await rig.open();
+    open = false;
+    const p = rig.call('session.compact', { sessionId: id });
+    let answered = false;
+    void p.then(() => (answered = true));
+    await until(() => rig.server.outboxStats.queuedItems >= 2, 'queued');
+    await settle(20);
+    expect(answered).toBe(false);
+    expect(notes(rig, id)).toHaveLength(0);
+    open = true;
+    rig.server.flush();
+    expect((await p).result).toMatchObject({ status: 'compacted' });
+    const kinds = methodsOf(rig, id);
+    expect(kinds).toEqual(['compaction.started', 'compaction.completed']);
+    expect(rig.out.at(-1)).toHaveProperty('result');
   });
 
   it('with nothing to compact it says so; without compaction set up it is a failure; neither moves the history', async () => {

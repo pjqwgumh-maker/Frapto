@@ -5,6 +5,7 @@
 // compose or a lock before it is validated, and no answer or error carries a path, a token or the text of an
 // exception. Turns, approvals, undo, compaction and the outbox are here too (Task 13); process wiring is Task 14.
 import {
+  ApprovalUnavailableError,
   SESSION_ID_RE,
   SessionError,
   createDisplay,
@@ -87,7 +88,7 @@ export interface AppServerOptions {
    * The client stopped reading: the outbox is full and the connection must end (the process exits with code 5, Task
    * 14). Every session has been ended (its turn aborted, its approvals rejected) when this is called, once.
    */
-  onFatal?: (reason: 'outbox_overflow') => void;
+  onFatal?: (reason: FatalReason) => void;
   /** Can the peer take one more notification now? Task 14: "the frame writer holds little". Default: always. */
   writable?: () => boolean;
   /** What may wait for a slow reader (bytes), and the most text one `message.delta` carries. */
@@ -96,8 +97,32 @@ export interface AppServerOptions {
   stderr?: (line: string) => void;
   /** Every answer to an approval (and every reason there was none), for the audit log. */
   audit?: (e: ApprovalAudit & { mode: string; tainted: boolean }) => void;
-  /** Development and tests: every notification is checked against the schema before it is sent. */
+  /**
+   * Every notification except `message.delta` (the hot path) is checked against the schema before it is sent, always:
+   * one that fails is not sent, is said on stderr (its method only) and counts towards `INVALID_NOTIFICATION_CAP`.
+   * Development and tests: this also checks every `message.delta`.
+   */
   checkNotifications?: boolean;
+  /** Tests: replaces the schema check of the notifications (what it refuses is handled as above). */
+  notificationCheck?: (method: string, params: Record<string, unknown>) => string | undefined;
+  /** Tests: the approval ids (default: unguessable, see `makeApprovalIdGenerator`). */
+  newApprovalId?: () => string;
+}
+
+/** Why the server asks the process to end the connection (Task 14: the exit code). */
+export type FatalReason = 'outbox_overflow' | 'invalid_notifications';
+
+/** More notifications than this that fail the schema check end the connection: something is wrong in the server. */
+export const INVALID_NOTIFICATION_CAP = 8;
+
+function schemaCheck(method: string, params: Record<string, unknown>): string | undefined {
+  const table = NOTIFICATIONS as unknown as Record<
+    string,
+    { params: Parameters<typeof validate>[0] }
+  >;
+  const def = Object.hasOwn(table, method) ? table[method] : undefined;
+  if (def === undefined) return 'unknown';
+  return validate(def.params, params).ok ? undefined : 'invalid';
 }
 
 /** The limits Task 14 gives the peer of the server. */
@@ -111,6 +136,14 @@ export const SERVER_PEER_LIMITS: NonNullable<RpcPeerOptions['limits']> = {
 export const SERVER_HANDLER_TIMEOUT_MS = 60_000;
 
 const CLOSED_MEMORY = 256;
+/** The requests whose answer waits until the notifications queued before it have been handed to the peer. */
+const ORDERED = new Set([
+  'session.close',
+  'session.interrupt',
+  'session.compact',
+  'session.undo',
+  'shutdown',
+]);
 /** How long shutdown waits for a compose that has not finished before it goes on without it. */
 const SHUTDOWN_GRACE_MS = 10_000;
 /** How long closing a session waits for its turn to end by itself after the abort. */
@@ -169,7 +202,9 @@ export class AppServer {
   readonly #composing = new Set<Promise<unknown>>();
   readonly #lifetime = new AbortController();
   readonly #outbox: Outbox;
-  readonly #approvalId = makeApprovalIdGenerator();
+  readonly #approvalId: () => string;
+  #invalidNotifications = 0;
+  #fataled = false;
   #starting = 0;
   #initialized = false;
   #down: Promise<void> | undefined;
@@ -187,6 +222,7 @@ export class AppServer {
     this.#display = createDisplay(o.redact);
     this.peer = o.peer;
     this.#clock = o.clock ?? realClock;
+    this.#approvalId = o.newApprovalId ?? makeApprovalIdGenerator();
     const peer = o.peer as Partial<RpcPeer>;
     this.#outbox = new Outbox({
       peer: {
@@ -198,19 +234,9 @@ export class AppServer {
       maxDeltaBytes: o.outbox?.maxDeltaBytes ?? MAX_DELTA_CHUNK_BYTES,
       onOverflow: () => this.#overflow(),
       ...(o.writable !== undefined ? { writable: o.writable } : {}),
-      ...(o.checkNotifications === true
-        ? {
-            check: (method: string, params: Record<string, unknown>): string | undefined => {
-              const table = NOTIFICATIONS as unknown as Record<
-                string,
-                { params: Parameters<typeof validate>[0] }
-              >;
-              const def = Object.hasOwn(table, method) ? table[method] : undefined;
-              if (def === undefined) return 'unknown';
-              return validate(def.params, params).ok ? undefined : 'invalid';
-            },
-          }
-        : {}),
+      check: o.notificationCheck ?? schemaCheck,
+      checkDeltas: o.checkNotifications === true,
+      onInvalid: (method) => this.#invalid(method),
     });
   }
 
@@ -232,10 +258,29 @@ export class AppServer {
   }
 
   #overflow(): void {
-    this.#say('frapto: the client stopped reading; ending the connection');
+    this.#fatal('outbox_overflow', 'frapto: the client stopped reading; ending the connection');
+  }
+
+  /** A notification failed the check and was not sent: said in fixed words; too many of them end the connection. */
+  #invalid(method: string): void {
+    const word = /^[a-z][a-z.]{0,40}$/.test(method) ? method : 'unknown';
+    this.#say(`frapto: a notification (${word}) was not valid and was not sent`);
+    if (++this.#invalidNotifications >= INVALID_NOTIFICATION_CAP) {
+      this.#fatal(
+        'invalid_notifications',
+        'frapto: too many invalid notifications; ending the connection',
+      );
+    }
+  }
+
+  /** The connection must end: every session is ended first, then the process is told, once. */
+  #fatal(reason: FatalReason, line: string): void {
+    if (this.#fataled) return;
+    this.#fataled = true;
+    this.#say(line);
     void this.shutdown('overflow').then(() => {
       try {
-        this.#o.onFatal?.('outbox_overflow');
+        this.#o.onFatal?.(reason);
       } catch {
         // nothing to do
       }
@@ -271,6 +316,9 @@ export class AppServer {
     let result: unknown;
     try {
       result = await this.#route(method as keyof typeof METHODS, checked.value as never, ctx);
+      // the answer is written after every notification queued before it (the answer to `session.send` is the one
+      // exception: it is written before the first notification of ITS turn, see `#send`)
+      if (ORDERED.has(method)) await this.#ordered(ctx.signal);
     } catch (e) {
       throw this.#mapError(e);
     }
@@ -323,7 +371,7 @@ export class AppServer {
         return { granted: true, appliesTo: 'new_sessions' };
       }
       case 'session.send':
-        return this.#send(p['sessionId'] as string, p['text'] as string);
+        return this.#send(p['sessionId'] as string, p['text'] as string, ctx);
       case 'session.interrupt':
         return this.#interrupt(p['sessionId'] as string);
       case 'session.undo':
@@ -385,6 +433,24 @@ export class AppServer {
     }
   }
 
+  /**
+   * Resolves when everything queued so far has been handed to the peer, or the outbox was cut off (the client stopped
+   * reading: the cut-off ends every wait), or the request itself was ended (the peer's handler timeout).
+   */
+  async #ordered(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
+    const onAbort: { f?: () => void } = {};
+    const ended = new Promise<void>((resolve) => {
+      onAbort.f = () => resolve();
+      signal.addEventListener('abort', onAbort.f, { once: true });
+    });
+    try {
+      await Promise.race([this.#outbox.drained(), ended]);
+    } finally {
+      if (onAbort.f !== undefined) signal.removeEventListener('abort', onAbort.f);
+    }
+  }
+
   async #close(id: string): Promise<unknown> {
     const h = this.#lookup(id);
     await this.#endSession(h, 'closed');
@@ -412,6 +478,9 @@ export class AppServer {
             : 'session_closed';
       h.bridge?.rejectAll(why);
       h.abort?.abort();
+      // an undo (or a compaction that does not stop) is never left behind a disposed runtime: its journal and
+      // workspace are in use, so the lock stays until it is over
+      let unstoppable = false;
       if (h.running !== undefined) {
         let timer: unknown;
         const grace = new Promise<void>((r) => {
@@ -419,11 +488,14 @@ export class AppServer {
         });
         await Promise.race([h.running, grace]);
         this.#clock.clearTimeout(timer);
-        h.forceComplete?.();
+        if (h.state === 'undoing' || h.state === 'compacting') unstoppable = true;
+        else h.forceComplete?.();
       }
-      h.close();
+      // told first, so that nothing of this id can reach the client after it, even when the lock is released later
       this.#outbox.push(h.id, 'session.closed', { reason });
       this.#outbox.closeSession(h.id);
+      if (unstoppable && h.running !== undefined) void h.running.then(() => h.close());
+      else h.close();
     })();
     return h.ending;
   }
@@ -439,7 +511,7 @@ export class AppServer {
     return h;
   }
 
-  #send(id: string, raw: string): unknown {
+  async #send(id: string, raw: string, ctx: RequestContext): Promise<unknown> {
     // the size first, in bytes, before anything is looked at (a huge text is not even scanned for controls)
     if (!isSendTextWithinLimit(raw)) throw badParams('text_too_long');
     if (raw.includes('\0')) throw badParams('bad_text');
@@ -451,11 +523,22 @@ export class AppServer {
     h.turnNo = turn;
     const ac = new AbortController();
     h.abort = ac;
-    const running = this.#turnBody(h, text, ac);
+    // the turn starts only after its answer is on its way: after everything queued before it, which the answer
+    // follows, and before the first notification of the turn
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const running = this.#turnBody(h, text, ac, gate);
     h.running = running.then(() => undefined);
     void running.then((doom) => {
       if (doom !== undefined) void this.#endSession(h, doom);
     });
+    try {
+      await this.#ordered(ctx.signal);
+    } finally {
+      open();
+    }
     return { turn };
   }
 
@@ -464,6 +547,7 @@ export class AppServer {
     h: SessionHandle,
     text: string,
     ac: AbortController,
+    gate: Promise<void>,
   ): Promise<'log_broken' | 'internal_error' | undefined> {
     const rt = h.rt;
     let completed = false;
@@ -514,6 +598,7 @@ export class AppServer {
     h.forceComplete = () => finish('aborted');
     try {
       // the answer to `session.send` is written before the first notification of the turn
+      await gate;
       await new Promise<void>((r) => setImmediate(r));
       const deps = {
         ...rt.deps,
@@ -543,11 +628,25 @@ export class AppServer {
     return { interrupted: true };
   }
 
-  async #compact(id: string, focus: string | undefined): Promise<unknown> {
+  #compact(id: string, focus: string | undefined): Promise<unknown> {
     const h = this.#idle(id);
     h.begin('compacting');
     const ac = new AbortController();
     h.abort = ac;
+    const run = this.#compactBody(h, focus, ac);
+    // closing the session waits for it (see `#endSession`)
+    h.running = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async #compactBody(
+    h: SessionHandle,
+    focus: string | undefined,
+    ac: AbortController,
+  ): Promise<unknown> {
     const rt = h.rt;
     let before: number | undefined;
     let after: number | undefined;
@@ -591,9 +690,19 @@ export class AppServer {
     }
   }
 
-  async #undo(id: string, p: Record<string, unknown>): Promise<unknown> {
+  #undo(id: string, p: Record<string, unknown>): Promise<unknown> {
     const h = this.#idle(id);
     h.begin('undoing');
+    const run = this.#undoBody(h, p);
+    // an undo cannot be aborted: closing the session waits for it (see `#endSession`)
+    h.running = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async #undoBody(h: SessionHandle, p: Record<string, unknown>): Promise<unknown> {
     const rt = h.rt;
     const shown = (x: string): string =>
       cut(this.#o.redact(rt.display.render(x)), MAX_UNDO_PATH_CHARS);
@@ -812,7 +921,7 @@ export class AppServer {
       request: (r, signal) =>
         holder.bridge !== undefined
           ? holder.bridge.request(r, signal)
-          : Promise.resolve('reject' as const),
+          : Promise.reject(new ApprovalUnavailableError()),
     };
     const req: ComposeRequest = {
       cwd: root,
@@ -937,6 +1046,7 @@ export class AppServer {
         outbox: this.#outbox,
         sessionId: id,
         timeoutMs: this.#o.limits.approvalTimeoutMs,
+        clock: this.#clock,
         newApprovalId: this.#approvalId,
         audit: (e) =>
           this.#o.audit?.({ ...e, mode: rt.engine.getMode(), tainted: rt.state.tainted === true }),
@@ -946,6 +1056,8 @@ export class AppServer {
       holder.bridge = handle.bridge;
       this.#handles.set(id, handle);
       this.#closed.delete(id);
+      // an id that was closed is heard again (seq from 1)
+      this.#outbox.openSession(id);
       registered = true;
       release();
       return checked.value;

@@ -332,6 +332,18 @@ export interface PermissionGate {
 
 export type ApprovalDecision = 'approve' | 'reject' | 'approve_always';
 
+/**
+ * An approver throws this when it could not ASK (an internal limit, an id it could not make, a queue that is full), as
+ * opposed to a person who said no. The call is not run either way, but the model is not told "the user rejected it":
+ * nobody was asked. The message is for the log of the approver only; the model never sees it.
+ */
+export class ApprovalUnavailableError extends Error {
+  constructor(message = 'the approval could not be asked') {
+    super(message);
+    this.name = 'ApprovalUnavailableError';
+  }
+}
+
 export interface Approver {
   request(
     req: {

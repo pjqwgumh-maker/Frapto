@@ -26,6 +26,7 @@ import {
 import { createRedactor } from './redact.js';
 import { ToolRegistry } from './tools/registry.js';
 import {
+  ApprovalUnavailableError,
   DETAIL_CODES,
   LOOP_ERROR_CODES,
   ToolArgError,
@@ -627,6 +628,34 @@ describe('runTurn: the basic loop', () => {
       expect(t.runs).toBe(0);
       expect(h.completed().deniedCount).toBe(1);
     }
+  });
+
+  it('an approver that could not ask (an internal limit) is not a "no" from the user: the model is told so, and the tool does not run', async () => {
+    const t = makeTool('t', { kind: 'exec' });
+    const askGate: PermissionGate = {
+      decide: () => ({ kind: 'ask', reason: 'r', canRemember: false }),
+      remember: () => {},
+    };
+    const approver: Approver = {
+      request: async () => {
+        throw new ApprovalUnavailableError('the action is too large to show');
+      },
+    };
+    const h = harness([toolCalls([call('t', {}, 'c1')]), answer('ok')], [t], {
+      gate: askGate,
+      approver,
+    });
+    await h.run();
+    expect(t.runs).toBe(0);
+    const m = parseWrapped(h.toolMessages()[0]!);
+    expect(m.status).toBe('error');
+    expect(m.body).not.toMatch(/user rejected/i);
+    expect(m.body).toMatch(/could not be asked/i);
+    expect(m.body).toMatch(/not run/i);
+    // the exception's own words are not passed on to the model
+    expect(m.body).not.toContain('too large');
+    expect(h.ofType('approval_resolved').map((e) => e.decision)).toEqual(['reject']);
+    expect(h.completed().deniedCount).toBe(1);
   });
 
   it('gives the gate the workspace verdicts of the described paths, and run the fingerprint of describe', async () => {

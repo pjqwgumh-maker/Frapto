@@ -63,6 +63,7 @@ import { CHARS_PER_TOKEN, TOKENS_PER_ASTRAL_CHAR, TOKENS_PER_CJK_CHAR } from './
 import { capText } from './terminal.js';
 import { brokenLogs, busyStates } from './turnstate.js';
 import {
+  ApprovalUnavailableError,
   backendErrorMessage,
   classifyBackendError,
   ToolArgError,
@@ -939,14 +940,27 @@ async function executeCall(t: TurnCtx, prepared: PreparedCall): Promise<'ok' | '
       };
       t.emit({ type: 'approval_requested', ...asked });
       let answer: ApprovalDecision | undefined;
+      let unavailable = false;
       approvalPending = true;
       try {
         const given = await guard(t.signal, () => deps.approver.request({ ...asked }, t.signal));
         if (given === 'approve' || given === 'reject' || given === 'approve_always') answer = given;
       } catch (e) {
         if (e instanceof Aborted) throw e;
+        unavailable = e instanceof ApprovalUnavailableError;
       }
       approvalPending = false;
+      if (unavailable) {
+        // nobody said no: nobody could be asked (an internal limit). The model is told that, in fixed words.
+        record('reject');
+        refuseCall(
+          t,
+          call,
+          tool.name,
+          'The action was not run: the approval could not be asked (an internal limit), so it was not decided by the user. Do not retry it unchanged.',
+        );
+        return 'ok';
+      }
       if (answer === undefined || answer === 'reject') {
         record('reject');
         refuseCall(t, call, tool.name, 'The user rejected this action. It was not run.');

@@ -5,6 +5,7 @@
 // by a client that is not trusted; the session store is a fake that holds locks like the real one.
 import { RelayUnavailableError } from '@frapto/relay-client';
 import {
+  ApprovalUnavailableError,
   SessionError,
   createRedactor,
   makeSummaryMessage,
@@ -317,24 +318,27 @@ describe('session.start', () => {
   it('the approver given to compose says no, and asks nobody, while the session is not yet in the table', async () => {
     rig = makeRig();
     await rig.init();
-    let early: string | undefined;
+    let early: unknown;
     rig.store.next = async (req) => {
-      early = await req.approver.request(
-        {
-          id: 'a',
-          tool: 'run_command',
-          summary: { summary: 's', paths: [] },
-          reason: 'r',
-          canRemember: true,
-          hazards: 0,
-          nonAscii: 0,
-        },
-        new AbortController().signal,
-      );
+      early = await req.approver
+        .request(
+          {
+            id: 'a',
+            tool: 'run_command',
+            summary: { summary: 's', paths: [] },
+            reason: 'r',
+            canRemember: true,
+            hazards: 0,
+            nonAscii: 0,
+          },
+          new AbortController().signal,
+        )
+        .catch((e: unknown) => e);
       return fakeRuntime({ id: sid(1), root: req.cwd });
     };
     await rig.call('session.start', { cwd: rig.workspace });
-    expect(early).toBe('reject');
+    // nobody was asked, and it is not a "no" from a person either
+    expect(early).toBeInstanceOf(ApprovalUnavailableError);
     expect(rig.out.filter((m) => m['method'] === 'approval.request')).toEqual([]);
   });
 

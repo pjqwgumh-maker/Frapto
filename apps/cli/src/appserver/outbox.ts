@@ -30,8 +30,12 @@ export interface OutboxOptions {
   onOverflow: () => void;
   /** Can the peer take one more notification now? Default: always. */
   writable?: () => boolean;
-  /** Development and tests: a problem with a notification (it is then counted and not sent). */
+  /** A problem with a notification (it is then counted, reported to `onInvalid` and not sent). */
   check?: (method: string, params: Record<string, unknown>) => string | undefined;
+  /** Is a `message.delta` checked too? Default yes; the server leaves the hot path alone unless it is developing. */
+  checkDeltas?: boolean;
+  /** A notification was refused (by `check`, or because it cannot be encoded): its method, which is a fixed word. */
+  onInvalid?: (method: string) => void;
 }
 
 export interface OutboxStats {
@@ -40,8 +44,10 @@ export interface OutboxStats {
   sent: number;
   /** Pieces that were joined into one that waited. */
   coalesced: number;
-  /** Notifications the development `check` refused. */
+  /** Notifications the `check` refused. */
   invalid: number;
+  /** Notifications the `check` was asked about. */
+  checked: number;
   overflowed: boolean;
 }
 
@@ -81,6 +87,8 @@ export class Outbox {
   readonly #onOverflow: () => void;
   readonly #writable: () => boolean;
   readonly #check: OutboxOptions['check'];
+  readonly #checkDeltas: boolean;
+  readonly #onInvalid: OutboxOptions['onInvalid'];
   #queue: (Item | undefined)[] = [];
   #head = 0;
   #queued = 0;
@@ -89,6 +97,7 @@ export class Outbox {
   #sent = 0;
   #coalesced = 0;
   #invalid = 0;
+  #checked = 0;
   #dead = false;
   #overflowed = false;
   #flushing = false;
@@ -115,6 +124,8 @@ export class Outbox {
     this.#onOverflow = o.onOverflow;
     this.#writable = o.writable ?? ((): boolean => true);
     this.#check = o.check;
+    this.#checkDeltas = o.checkDeltas ?? true;
+    this.#onInvalid = o.onInvalid;
   }
 
   get stats(): OutboxStats {
@@ -124,6 +135,7 @@ export class Outbox {
       sent: this.#sent,
       coalesced: this.#coalesced,
       invalid: this.#invalid,
+      checked: this.#checked,
       overflowed: this.#overflowed,
     };
   }
@@ -142,7 +154,7 @@ export class Outbox {
       try {
         bytes = Buffer.byteLength(JSON.stringify(rest)) + OVERHEAD;
       } catch {
-        this.#invalid++;
+        this.#refused(method);
         return;
       }
       this.#enqueue({ sessionId, method, params: rest, seq: 0, bytes });
@@ -189,12 +201,18 @@ export class Outbox {
   #enqueue(item: Item): void {
     if (this.#queued + item.bytes > this.#maxQueue) return this.#overflow();
     item.params = { ...item.params, sessionId: item.sessionId, seq: 0 };
-    if (this.#check !== undefined) {
-      // checked as it will be sent; a joined delta is checked again by its own text when sent
+    if (this.#check !== undefined && (this.#checkDeltas || item.method !== 'message.delta')) {
+      // checked as it will be sent (a refused one takes no seq, so the numbers have no gap)
       const probe = { ...item.params, seq: 1 };
-      const problem = this.#check(item.method, probe);
+      this.#checked++;
+      let problem: string | undefined;
+      try {
+        problem = this.#check(item.method, probe);
+      } catch {
+        problem = 'check_failed';
+      }
       if (problem !== undefined) {
-        this.#invalid++;
+        this.#refused(item.method);
         return;
       }
     }
@@ -205,6 +223,15 @@ export class Outbox {
     this.#queued += item.bytes;
     this.#pushed++;
     this.#tail.set(item.sessionId, item);
+  }
+
+  #refused(method: string): void {
+    this.#invalid++;
+    try {
+      this.#onInvalid?.(method);
+    } catch {
+      // what the owner does with it is not our business
+    }
   }
 
   #overflow(): void {
@@ -265,6 +292,14 @@ export class Outbox {
     return new Promise<void>((resolve) => {
       this.#waiters.push({ target: this.#pushed, resolve });
     });
+  }
+
+  /**
+   * A session id that was closed is used again (close, then resume of the same id): it is heard again, its `seq`
+   * starting at 1. Opening a session that was not closed changes nothing.
+   */
+  openSession(sessionId: string): void {
+    this.#closed.delete(sessionId);
   }
 
   /** Nothing of this session is queued or sent from now on (what it already queued is still sent, in order). */

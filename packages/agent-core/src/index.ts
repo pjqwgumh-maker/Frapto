@@ -47,7 +47,13 @@ export {
 export { Workspace } from './workspace.js';
 export type { WorkspaceOptions } from './workspace.js';
 export { validateArgs } from './tools/schema.js';
-export { classifyBackendError, DETAIL_CODES, LOOP_ERROR_CODES, ToolArgError } from './types.js';
+export {
+  ApprovalUnavailableError,
+  classifyBackendError,
+  DETAIL_CODES,
+  LOOP_ERROR_CODES,
+  ToolArgError,
+} from './types.js';
 export type {
   ActionSummary,
   AgentDeps,

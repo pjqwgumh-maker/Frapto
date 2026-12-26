@@ -346,3 +346,132 @@ describe('what it checks in development', () => {
     expect(outbox.stats.invalid).toBe(1);
   });
 });
+
+// ------------------------------------------------------------------------------------- review fixes (round 1)
+
+describe('a session that is closed and opened again with the same id (close, then resume)', () => {
+  it('is heard again from seq 1, while the closed one stayed silent; other sessions are not touched', () => {
+    const { outbox, sent } = rig();
+    outbox.push(A, 'turn.started', { turn: 1 });
+    outbox.push(B, 'turn.started', { turn: 1 });
+    outbox.push(A, 'session.closed', { reason: 'closed' });
+    outbox.closeSession(A);
+    outbox.push(A, 'turn.retrying', { turn: 1, reason: 'late' });
+    expect(sent.map((s) => `${s.params['sessionId'] === A ? 'A' : 'B'}:${s.method}`)).toEqual([
+      'A:turn.started',
+      'B:turn.started',
+      'A:session.closed',
+    ]);
+    outbox.openSession(A);
+    outbox.push(A, 'turn.started', { turn: 1 });
+    outbox.push(A, 'message.delta', delta('hi'));
+    outbox.push(B, 'turn.completed', { turn: 1 });
+    const mine = sent.filter((s) => s.params['sessionId'] === A).slice(2);
+    expect(mine.map((s) => [s.method, s.params['seq']])).toEqual([
+      ['turn.started', 1],
+      ['message.delta', 2],
+    ]);
+    // B went on counting
+    expect(sent.at(-1)!.params).toMatchObject({ sessionId: B, seq: 2 });
+  });
+
+  it('opening a session that was never closed changes nothing (no reset of its seq, its queued deltas stay joinable)', () => {
+    const { outbox, sent, state } = rig();
+    state.blocked = true;
+    outbox.push(A, 'message.delta', delta('a'));
+    outbox.openSession(A);
+    outbox.push(A, 'message.delta', delta('b'));
+    state.blocked = false;
+    outbox.flush();
+    expect(sent.map((s) => [s.params['seq'], s.params['text']])).toEqual([[1, 'ab']]);
+    outbox.openSession(A);
+    outbox.push(A, 'turn.completed', { turn: 1 });
+    expect(sent.at(-1)!.params['seq']).toBe(2);
+  });
+
+  it('the memory of closed sessions is bounded, and opening a forgotten one is harmless', () => {
+    const { outbox, sent } = rig();
+    for (let i = 0; i < 5000; i++) outbox.closeSession(sid(10 + i));
+    outbox.openSession(sid(10));
+    outbox.push(sid(10), 'turn.started', { turn: 1 });
+    expect(sent).toHaveLength(1);
+  });
+});
+
+describe('what joining must never do (mutants of the first review)', () => {
+  it('a delta that arrives after the one before it was SENT is a new notification, never added to the sent one', () => {
+    const { outbox, sent, state } = rig();
+    state.blocked = true;
+    outbox.push(A, 'message.delta', delta('a'));
+    state.blocked = false;
+    outbox.flush();
+    outbox.push(A, 'message.delta', delta('b'));
+    expect(sent.map((s) => [s.params['seq'], s.params['text']])).toEqual([
+      [1, 'a'],
+      [2, 'b'],
+    ]);
+    expect(outbox.stats.queuedBytes).toBe(0);
+    expect(outbox.stats.queuedItems).toBe(0);
+  });
+
+  it('the bound holds for a delta that is JOINED into one that waits: the piece that alone passes it overflows', () => {
+    // one delta costs its text plus the fixed overhead (96); the room above it is 5 bytes
+    const { outbox, state } = rig({ maxQueueBytes: 10 + 96 + 5 });
+    state.blocked = true;
+    outbox.push(A, 'message.delta', delta('x'.repeat(10)));
+    expect(state.overflow).toBe(0);
+    outbox.push(A, 'message.delta', delta('y'.repeat(10)));
+    expect(state.overflow).toBe(1);
+    expect(outbox.stats.overflowed).toBe(true);
+    expect(outbox.stats.queuedBytes).toBe(0);
+  });
+
+  it('a joined piece that fits the bound exactly does not overflow', () => {
+    const { outbox, state } = rig({ maxQueueBytes: 10 + 96 + 10 });
+    state.blocked = true;
+    outbox.push(A, 'message.delta', delta('x'.repeat(10)));
+    outbox.push(A, 'message.delta', delta('y'.repeat(10)));
+    expect(state.overflow).toBe(0);
+    expect(outbox.stats.queuedBytes).toBe(116);
+  });
+});
+
+describe('what it does with a notification the check refuses', () => {
+  it('tells the owner (onInvalid) with the method only, once per refused notification, and keeps seq without a gap', () => {
+    const sent: { m: string; seq: unknown }[] = [];
+    const seen: string[] = [];
+    const outbox = new Outbox({
+      peer: { notify: (m, p) => void sent.push({ m, seq: (p as { seq: unknown }).seq }) },
+      maxQueueBytes: 10_000,
+      maxDeltaBytes: 64,
+      onOverflow: () => undefined,
+      check: (m) => (m === 'turn.started' ? 'bad' : undefined),
+      onInvalid: (m) => void seen.push(m),
+    });
+    outbox.push(A, 'turn.retrying', { turn: 1, reason: 'a' });
+    outbox.push(A, 'turn.started', { turn: 1 });
+    outbox.push(A, 'turn.started', { turn: 2 });
+    outbox.push(A, 'turn.retrying', { turn: 1, reason: 'b' });
+    expect(seen).toEqual(['turn.started', 'turn.started']);
+    expect(sent).toEqual([
+      { m: 'turn.retrying', seq: 1 },
+      { m: 'turn.retrying', seq: 2 },
+    ]);
+    expect(outbox.stats.invalid).toBe(2);
+  });
+
+  it('an onInvalid that throws changes nothing', () => {
+    const outbox = new Outbox({
+      peer: { notify: () => undefined },
+      maxQueueBytes: 10_000,
+      maxDeltaBytes: 64,
+      onOverflow: () => undefined,
+      check: () => 'bad',
+      onInvalid: () => {
+        throw new Error('x');
+      },
+    });
+    expect(() => outbox.push(A, 'turn.started', { turn: 1 })).not.toThrow();
+    expect(outbox.stats.invalid).toBe(1);
+  });
+});
