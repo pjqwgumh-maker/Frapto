@@ -437,6 +437,13 @@ Trust given in the interactive mode is what `-p` then relies on. There is no `fr
 to standard error. `--output-format json` prints one JSON document instead (`version`, `session_id`, `result`,
 `stop_reason`, `turns`, `tool_calls`, `denied_count`, `usage`, `relay`, `errors`).
 
+- **Why a run stopped.** `stop_reason` is `complete`, `length` (the model reached its output limit; exit code 4),
+  `content_filter` (the provider withheld the answer; exit code 1), `incomplete` (a finished turn that carries a
+  note this version does not know; exit code 1), `max_tool_calls`, `budget`, `aborted` or `error`. `detail` is a
+  sentence for people (English, it may change: do not parse it). `stop_detail`, present whenever there is a `detail`,
+  is the machine-readable cause: `output_limit`, `content_filter`, `tool_call_limit`, `token_budget`, `wall_clock`,
+  `log_broken`, `checkpoint_failed` or `context_full`. Exit codes and `stop_reason` follow `stop_detail`, never the
+  wording of `detail`. `stop_detail` was added to version 1 of the document (additions only; `version` stays 1).
 - **Errors in the JSON.** Each entry of `errors` has `type` and `message`. When the request may have reached the relay
   and what it did is not known (the answer stream was cut off, went idle, or never started, a connection was lost after
   the request was sent, or the relay side answered 504), the entry also has `"outcome_unknown": true`. Do not assume

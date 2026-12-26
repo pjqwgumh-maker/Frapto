@@ -260,9 +260,12 @@ Known limits that stay (all **documented** here, not changed)
 - The rule "only `agent-core/src/shell/exec.ts` may use `child_process`" is a vitest text check
   (`packages/agent-core/src/no-shell-interpolation.test.ts`), not an ESLint rule; the eval harness and the e2e helpers
   are outside it by design.
-- `loop.ts` imports the relay-client error classes as values (`instanceof`); a second copy of the package in a bundle
-  would break those checks (the bundle has one).
-- The exit code for `length` / `content_filter` is still classified from the English `detail` text (Task 14 item above).
+- ~~`loop.ts` imports the relay-client error classes as values (`instanceof`).~~ **Fixed in Phase 3b-1 Task 2:**
+  `classifyBackendError` recognises the errors by shape (`name` plus the fields of the type), so a second copy of the
+  package is harmless.
+- ~~The exit code for `length` / `content_filter` is classified from the English `detail` text.~~ **Fixed in Phase 3b-1
+  Task 2:** `turn_completed.detailCode` carries the cause; `-p` decides from it alone (and adds `stop_detail` to its
+  JSON, `version` stays 1).
 - The path analysis reads text: a script written first and run later, an interpreter given the path through its own
   computation (`python -c "open(a+b)"`), or an expansion it cannot know make it ask (unknown) or, for a computed path,
   go unseen. Phase 3b's sandbox is the real answer.

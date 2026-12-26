@@ -43,9 +43,6 @@ import { randomBytes } from 'node:crypto';
 import {
   INVALID_TOOL_NAME,
   parseToolArguments,
-  RelayHttpError,
-  RelayNetworkError,
-  StreamInterrupted,
   type ChatEvent,
   type ChatMessage,
   type ChatRequest,
@@ -57,13 +54,17 @@ import { createDisplay, type Display } from './display.js';
 import { CHARS_PER_TOKEN, TOKENS_PER_ASTRAL_CHAR, TOKENS_PER_CJK_CHAR } from './limits.js';
 import { capText } from './terminal.js';
 import {
+  backendErrorMessage,
+  classifyBackendError,
   ToolArgError,
   type ActionSummary,
   type AgentDeps,
   type AgentEvent,
   type AgentState,
   type ApprovalDecision,
+  type BackendFailure,
   type Decision,
+  type DetailCode,
   type LoopErrorCode,
   type PathVerdict,
   type PlannedCall,
@@ -500,7 +501,11 @@ const STREAM_CODES = {
   first_byte: 'stream_first_byte',
   invalid_data: 'stream_invalid',
   too_large: 'stream_too_large',
-} as const satisfies Record<StreamInterrupted['reason'], LoopErrorCode>;
+  total_timeout: 'stream_total_timeout',
+} as const satisfies Record<
+  Extract<BackendFailure, { kind: 'interrupted' }>['reason'],
+  LoopErrorCode
+>;
 
 function addUsage(
   t: TurnCtx,
@@ -521,45 +526,50 @@ function addUsage(
  */
 function describeFailure(t: TurnCtx, err: unknown, partial: string): ModelResult {
   const base = { kind: 'failed', text: partial } as const;
-  if (err instanceof StreamInterrupted) {
+  // By shape, not by class: a second copy of relay-client makes `instanceof` false for a real relay error.
+  const failure = classifyBackendError(err);
+  const said = backendErrorMessage(err);
+  if (failure?.kind === 'interrupted') {
     const note =
-      err.reason === 'first_byte'
+      failure.reason === 'first_byte'
         ? ' The relay may have received the request and may have started work on it (outcome unknown); it was not sent again.'
         : ' The relay may have received the request (outcome unknown).';
     return {
       ...base,
-      code: STREAM_CODES[err.reason],
-      message: shownText(t, err.message) + note,
-      retryable: err.reason === 'dropped' || err.reason === 'idle',
+      code: STREAM_CODES[failure.reason],
+      message: shownText(t, said) + note,
+      retryable: failure.reason === 'dropped' || failure.reason === 'idle',
       outcomeUnknown: true,
-      text: partial !== '' ? partial : shownText(t, err.partialText, HARD_PRECAP_CHARS),
+      text: partial !== '' ? partial : shownText(t, failure.partialText, HARD_PRECAP_CHARS),
     };
   }
-  if (err instanceof RelayHttpError) {
+  if (failure?.kind === 'http') {
     // A 504 comes from something between the CLI and the relay that gave up waiting: the relay may have received the
     // request and may still be working on it. Every other refusal is an answer, so the request is known not to have run.
-    const unknown = err.status === 504;
+    const unknown = failure.status === 504;
     return {
       ...base,
       code: 'relay_http',
       message:
         shownText(
           t,
-          `The relay refused the request (HTTP ${err.status}, ${err.type}): ${err.message}`,
+          `The relay refused the request (HTTP ${failure.status}, ${failure.type}): ${said}`,
         ) + (unknown ? ' The relay may have received the request (outcome unknown).' : ''),
       retryable: false,
       outcomeUnknown: unknown,
     };
   }
-  if (err instanceof RelayNetworkError) {
+  if (failure?.kind === 'network') {
     return {
       ...base,
       code: 'relay_network',
       message:
-        shownText(t, err.message) +
-        (err.outcomeUnknown ? ' The relay may have received the request (outcome unknown).' : ''),
+        shownText(t, said) +
+        (failure.outcomeUnknown
+          ? ' The relay may have received the request (outcome unknown).'
+          : ''),
       retryable: false,
-      outcomeUnknown: err.outcomeUnknown,
+      outcomeUnknown: failure.outcomeUnknown,
     };
   }
   const what = err instanceof Error ? err.message : 'unknown error';
@@ -933,23 +943,32 @@ function finishContent(t: TurnCtx, content: string): string {
 interface Outcome {
   stopReason: StopReason;
   detail?: string;
+  /** Always set together with `detail`: the code is what a consumer branches on. */
+  detailCode?: DetailCode;
 }
+
+/** An outcome with a sentence and its code, so that one never goes without the other. */
+function stopWith(stopReason: StopReason, detailCode: DetailCode, detail: string): Outcome {
+  return { stopReason, detail, detailCode };
+}
+
+const TOKEN_BUDGET_DETAIL = 'The session token budget is used up.';
 
 async function drive(t: TurnCtx, userText: string): Promise<Outcome> {
   const { deps, state } = t;
   const limits = deps.limits;
   if (t.signal.aborted) return { stopReason: 'aborted' };
   if (state.totalTokens >= limits.sessionTokenBudget) {
-    return { stopReason: 'budget', detail: 'The session token budget is used up.' };
+    return stopWith('budget', 'token_budget', TOKEN_BUDGET_DETAIL);
   }
   push(t, { role: 'user', content: t.display.render(userText) });
   t.pushedUser = true;
 
   for (;;) {
     if (t.signal.aborted) return { stopReason: 'aborted' };
-    if (t.logBroken()) return { stopReason: 'error', detail: LOG_BROKEN_DETAIL };
+    if (t.logBroken()) return stopWith('error', 'log_broken', LOG_BROKEN_DETAIL);
     if (state.totalTokens >= limits.sessionTokenBudget) {
-      return { stopReason: 'budget', detail: 'The session token budget is used up.' };
+      return stopWith('budget', 'token_budget', TOKEN_BUDGET_DETAIL);
     }
 
     const r = await callModel(t);
@@ -972,13 +991,19 @@ async function drive(t: TurnCtx, userText: string): Promise<Outcome> {
     if (r.text !== '') t.emit({ type: 'assistant_message', text: r.text });
     if (r.toolCalls.length === 0) {
       if (r.text !== '') push(t, { role: 'assistant', content: r.text });
-      const detail =
-        r.finishReason === 'length'
-          ? 'The answer was cut off (the model reached its output limit).'
-          : r.finishReason === 'content_filter'
-            ? 'The answer was withheld by the provider content filter.'
-            : undefined;
-      return { stopReason: 'complete', ...(detail ? { detail } : {}) };
+      if (r.finishReason === 'length')
+        return stopWith(
+          'complete',
+          'output_limit',
+          'The answer was cut off (the model reached its output limit).',
+        );
+      if (r.finishReason === 'content_filter')
+        return stopWith(
+          'complete',
+          'content_filter',
+          'The answer was withheld by the provider content filter.',
+        );
+      return { stopReason: 'complete' };
     }
 
     // The assistant message goes into the history BEFORE any tool runs, in its stored form (unique ids, cleaned
@@ -994,7 +1019,7 @@ async function drive(t: TurnCtx, userText: string): Promise<Outcome> {
     let limitHit = false;
     for (const prepared of calls) {
       if (t.signal.aborted) return { stopReason: 'aborted' };
-      if (t.logBroken()) return { stopReason: 'error', detail: LOG_BROKEN_DETAIL };
+      if (t.logBroken()) return stopWith('error', 'log_broken', LOG_BROKEN_DETAIL);
       if (t.toolCalls >= limits.maxToolCallsPerTurn) {
         limitHit = true;
         completeCall(
@@ -1011,10 +1036,11 @@ async function drive(t: TurnCtx, userText: string): Promise<Outcome> {
       if (out === 'aborted') return { stopReason: 'aborted' };
     }
     if (limitHit) {
-      return {
-        stopReason: 'max_tool_calls',
-        detail: `Tool call limit reached for this turn (${limits.maxToolCallsPerTurn}).`,
-      };
+      return stopWith(
+        'max_tool_calls',
+        'tool_call_limit',
+        `Tool call limit reached for this turn (${limits.maxToolCallsPerTurn}).`,
+      );
     }
   }
 }
@@ -1131,7 +1157,7 @@ async function runTurnOnce(
     signal.removeEventListener('abort', onCallerAbort);
   }
   if (outcome.stopReason === 'aborted' && timedOut && !signal.aborted) {
-    outcome = { stopReason: 'budget', detail: 'The turn hit its wall-clock limit.' };
+    outcome = stopWith('budget', 'wall_clock', 'The turn hit its wall-clock limit.');
   }
 
   // Leave a valid history, whatever happened.
@@ -1153,7 +1179,7 @@ async function runTurnOnce(
   }
   // A log that broke at any point means the turn did not end as it would have: say so (the error event is out).
   if (logBroken() && outcome.stopReason !== 'error') {
-    outcome = { stopReason: 'error', detail: LOG_BROKEN_DETAIL };
+    outcome = stopWith('error', 'log_broken', LOG_BROKEN_DETAIL);
   }
 
   // The turn is over for /undo as well: from here on the journal may act on it (before `turn_completed`, so a
@@ -1176,7 +1202,9 @@ async function runTurnOnce(
     usage,
     toolCalls: t.toolCalls,
     deniedCount: t.denied,
-    ...(outcome.detail !== undefined ? { detail: outcome.detail } : {}),
+    ...(outcome.detail !== undefined && outcome.detailCode !== undefined
+      ? { detail: outcome.detail, detailCode: outcome.detailCode }
+      : {}),
     ...(consumerErrors > 0 ? { consumerErrors } : {}),
   });
   return { stopReason: outcome.stopReason };
@@ -1193,7 +1221,7 @@ async function beginTurn(
 ): Promise<Outcome | undefined> {
   if (logBroken()) {
     logError();
-    return { stopReason: 'error', detail: LOG_BROKEN_DETAIL };
+    return stopWith('error', 'log_broken', LOG_BROKEN_DETAIL);
   }
   const hook = t.deps.checkpoint;
   if (hook === undefined) return undefined;
@@ -1208,7 +1236,7 @@ async function beginTurn(
         'The checkpoint for this turn could not be started, so the turn was not run: ' +
         'its changes could not be undone.',
     });
-    return { stopReason: 'error', detail: 'The checkpoint could not be started.' };
+    return stopWith('error', 'checkpoint_failed', 'The checkpoint could not be started.');
   }
   return undefined;
 }

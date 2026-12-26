@@ -188,6 +188,7 @@ export const ja: Record<keyof typeof en, string> = {
   'tui.error.stream_invalid': 'Relay から読み取れない応答が届きました。',
   'tui.error.stream_too_large': '応答が上限より大きくなりました。',
   'tui.error.stream_incomplete': '応答が完了する前に終わりました。',
+  'tui.error.stream_total_timeout': '応答に許された時間を超えました。',
   'tui.error.relay_http': 'Relay がリクエストを拒否しました。',
   'tui.error.relay_network':
     'Relay に接続できません。"frapto-relay serve" で起動してから、もう一度送ってください。',
@@ -196,6 +197,13 @@ export const ja: Record<keyof typeof en, string> = {
   'tui.error.hook_failed':
     '元に戻すためのチェックポイントを作れなかったため、ターンを開始しませんでした。',
   'tui.error.internal': '内部エラーでターンが止まりました。',
+  'tui.detail.output_limit': '回答が途中で切れました: モデルが出力の上限に達しました。',
+  'tui.detail.content_filter': '回答はプロバイダーのコンテンツフィルターにより差し止められました。',
+  'tui.detail.tool_call_limit':
+    '停止しました: 1 ターンのツール呼び出し回数の上限に達しました。続けるにはメッセージを送ってください。',
+  'tui.detail.token_budget': '停止しました: トークンの予算に達しました。',
+  'tui.detail.wall_clock': '停止しました: 1 ターンの時間の上限に達しました。',
+  'tui.detail.context_full': '停止しました: 会話がモデルのコンテキストに収まらなくなりました。',
   'tui.error.unknown_outcome': 'Relay がすでにリクエストを受け取っている可能性があります。',
   'tui.cmd.busy': 'ターンが終わるまで待つか、Ctrl-C で止めてから、もう一度実行してください。',
   'tui.cmd.unknown': '/{name} というコマンドはありません。一覧は /help で確認できます。',

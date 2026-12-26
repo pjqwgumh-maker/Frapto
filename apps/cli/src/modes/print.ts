@@ -9,7 +9,7 @@
 //  - the answer is the text of the LAST complete assistant message, never the streamed deltas: text that came
 //    before a retry or before a tool call is not the answer.
 //  - everything written passes the display (redaction + terminal sanitising), whoever produced it.
-import type { AgentEvent, Approver } from '@frapto/agent-core';
+import type { AgentEvent, Approver, DetailCode } from '@frapto/agent-core';
 import { runTurn } from '@frapto/agent-core';
 import { EXIT } from '../exit.ts';
 import { createTranslator, type Translator } from '../messages/index.ts';
@@ -46,6 +46,7 @@ export async function runPrint(
   let answer = '';
   let stop: string = 'complete';
   let detail: string | undefined;
+  let detailCode: DetailCode | undefined;
   let modelCalls = 0;
   let denied = 0;
   let prompts = 0;
@@ -112,6 +113,7 @@ export async function runPrint(
       case 'turn_completed':
         stop = e.stopReason;
         detail = e.detail;
+        detailCode = e.detailCode;
         // the loop counts every call it did not run: a policy deny, a rejection, bad arguments, an unknown tool
         denied += e.deniedCount;
         prompts += e.usage.promptTokens;
@@ -140,14 +142,20 @@ export async function runPrint(
 
   if (denied > 0) err(`frapto: ${t('print.denied', { count: denied })}`);
   // A "complete" turn that carries a detail is not a whole answer: the model ran out of output room, or the
-  // provider withheld it. A script must be able to tell, so it is its own stop reason (and exit code).
+  // provider withheld it. A script must be able to tell, so it is its own stop reason (and exit code). Only the
+  // code decides (the sentence is for people and may change, or be translated); a detail without a code, or with
+  // a code that is not about the answer, is 'incomplete'.
   let reported: string = stop;
-  if (stop === 'complete' && detail !== undefined && detail !== '') {
-    reported = /cut off/i.test(detail)
-      ? 'length'
-      : /content filter/i.test(detail)
-        ? 'content_filter'
-        : 'incomplete';
+  if (
+    stop === 'complete' &&
+    ((detail !== undefined && detail !== '') || detailCode !== undefined)
+  ) {
+    reported =
+      detailCode === 'output_limit'
+        ? 'length'
+        : detailCode === 'content_filter'
+          ? 'content_filter'
+          : 'incomplete';
   }
   if (reported === 'length' || reported === 'content_filter') {
     err(`frapto: ${t(`print.stop.${reported}`)}`);
@@ -181,6 +189,8 @@ export async function runPrint(
       result: show(result),
       stop_reason: reported,
       ...(detail !== undefined && detail !== '' ? { detail: show(detail) } : {}),
+      // added to version 1 (additions only): the machine-readable cause, one of agent-core's DETAIL_CODES
+      ...(detailCode !== undefined ? { stop_detail: detailCode } : {}),
       turns: modelCalls,
       tool_calls: Object.fromEntries([...tools].map(([k, v]) => [show(k), v])),
       denied_count: denied,

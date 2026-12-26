@@ -300,6 +300,41 @@ describe('reduce', () => {
     });
   });
 
+  it('a detailCode shows its localised notice', () => {
+    const cases = [
+      ['complete', 'output_limit', 'tui.detail.output_limit'],
+      ['complete', 'content_filter', 'tui.detail.content_filter'],
+      ['max_tool_calls', 'tool_call_limit', 'tui.detail.tool_call_limit'],
+      ['budget', 'token_budget', 'tui.detail.token_budget'],
+      ['budget', 'wall_clock', 'tui.detail.wall_clock'],
+      ['complete', 'context_full', 'tui.detail.context_full'],
+    ] as const;
+    for (const [stopReason, detailCode, key] of cases) {
+      // the English sentence is deliberately unrelated: the notice comes from the code
+      const s = run(start(), done({ stopReason, detailCode, detail: 'unrelated words' }));
+      expect(s.items[s.items.length - 1], detailCode).toMatchObject({
+        kind: 'notice',
+        tone: 'warn',
+        msg: { key },
+      });
+    }
+  });
+
+  it('a detailCode on an error stop adds no second notice: the error event already said it', () => {
+    // (the loop only pairs these two with an error, but the rule is about the stop, not about the code)
+    for (const detailCode of ['log_broken', 'checkpoint_failed', 'output_limit'] as const) {
+      const s = run(start(), done({ stopReason: 'error', detailCode, detail: 'x' }));
+      expect(s.items.filter((i) => i.kind === 'notice')).toEqual([]);
+    }
+  });
+
+  it('a complete turn with a detail but no detailCode still shows the detail as a plain notice', () => {
+    const s = run(start(), done({ detail: 'Something odd happened.' }));
+    const last = s.items[s.items.length - 1]!;
+    expect(last).toMatchObject({ kind: 'notice', tone: 'warn', text: 'Something odd happened.' });
+    expect('msg' in last).toBe(false);
+  });
+
   it('messages typed during a turn are queued in order and leave the queue one at a time', () => {
     let s = run(start(), { type: 'queued', text: 'one' }, { type: 'queued', text: 'two' });
     expect(s.queue).toEqual(['one', 'two']);

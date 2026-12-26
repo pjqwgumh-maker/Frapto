@@ -31,7 +31,11 @@
 //   error?                             `code` is machine-readable (`LOOP_ERROR_CODES`). It comes with
 //                                      stopReason 'error'; the one exception is a session log that breaks
 //                                      while the turn is being closed, which turns the stop into 'error' too
-//   turn_completed                     ALWAYS the last event, exactly once, whatever happened
+//   turn_completed                     ALWAYS the last event, exactly once, whatever happened. `detail` is a
+//                                      sentence for people (English, may change); `detailCode` (`DETAIL_CODES`)
+//                                      is the machine-readable cause that comes with it, and the ONLY thing a
+//                                      program may branch on: exit codes, JSON fields and notifications use it,
+//                                      never the wording. A turn that has a `detail` always has a `detailCode`.
 //
 // Tool call ids in events and in the history are unique for the whole session: when the model or the backend
 // reuses an id (providers that do not send ids restart at `call_0` in every message), the loop renames the
@@ -319,6 +323,29 @@ export interface Approver {
  */
 export type StopReason = 'complete' | 'max_tool_calls' | 'budget' | 'aborted' | 'error';
 
+/**
+ * The cause behind `turn_completed.detail`, as a code (see the event contract).
+ *  - output_limit: the model reached its output limit; the answer is cut off (stopReason complete)
+ *  - content_filter: the provider withheld the answer (stopReason complete)
+ *  - tool_call_limit: the per-turn tool call limit was reached (max_tool_calls)
+ *  - token_budget: the session token budget is used up (budget)
+ *  - wall_clock: the turn's wall-clock limit was reached (budget)
+ *  - log_broken: the session log could not be written (error)
+ *  - checkpoint_failed: the undo checkpoint of the turn could not be made (error)
+ *  - context_full: the conversation no longer fits the model's context (reserved for context compaction)
+ */
+export const DETAIL_CODES = [
+  'output_limit',
+  'content_filter',
+  'tool_call_limit',
+  'token_budget',
+  'wall_clock',
+  'log_broken',
+  'checkpoint_failed',
+  'context_full',
+] as const;
+export type DetailCode = (typeof DETAIL_CODES)[number];
+
 export type AgentEvent =
   | { type: 'turn_started'; turn: number }
   | { type: 'relay_meta'; meta: RelayMeta }
@@ -358,8 +385,10 @@ export type AgentEvent =
       toolCalls: number;
       /** Of those, how many were not run because of a policy deny, a rejection, bad arguments or an unknown tool. */
       deniedCount: number;
-      /** A short, safe explanation for the stop (limit reached, answer cut off, ...). */
+      /** A short, safe explanation for the stop (limit reached, answer cut off, ...). For people: never parse it. */
       detail?: string;
+      /** Why `detail` is there, as a code. Present exactly when `detail` is. */
+      detailCode?: DetailCode;
       /** How many times the consumer's `emit` threw during this turn. Absent when it never did. */
       consumerErrors?: number;
     }
@@ -374,7 +403,8 @@ export type AgentEvent =
 
 /**
  * Why an `error` event was emitted.
- *  - stream_*: the answer stream of the model broke (`stream_incomplete`: it ended in an error or without `done`)
+ *  - stream_*: the answer stream of the model broke (`stream_incomplete`: it ended in an error or without `done`;
+ *    `stream_total_timeout`: it went on for longer than the total time allowed, even though bytes kept coming)
  *  - relay_http / relay_network: the relay refused the request / could not be reached
  *  - session_log: the session log could not be written; the turn stops and the session takes no further turns
  *  - hook_failed: `AgentDeps.checkpoint.beginTurn` failed; the turn did not start
@@ -387,6 +417,7 @@ export const LOOP_ERROR_CODES = [
   'stream_invalid',
   'stream_too_large',
   'stream_incomplete',
+  'stream_total_timeout',
   'relay_http',
   'relay_network',
   'session_log',
@@ -425,4 +456,96 @@ export interface AgentDeps {
   checkpoint?: TurnCheckpoint;
   /** Told when the consumer's `emit` throws (the turn goes on). Must not throw itself; if it does, that is ignored. */
   onConsumerError?: (error: unknown, event: AgentEvent) => void;
+}
+
+// ---------------------------------------------------------------- what went wrong with a model call
+
+/** How a model call failed, as far as the loop can tell. Built by `classifyBackendError`. */
+export type BackendFailure =
+  | { kind: 'http'; status: number; type: string; attempts?: { target: string; class: string }[] }
+  | {
+      kind: 'interrupted';
+      reason: 'dropped' | 'idle' | 'first_byte' | 'invalid_data' | 'too_large' | 'total_timeout';
+      partialText: string;
+    }
+  | { kind: 'network'; code?: string; outcomeUnknown: boolean };
+
+type InterruptedReason = Extract<BackendFailure, { kind: 'interrupted' }>['reason'];
+const INTERRUPTED_REASONS: readonly InterruptedReason[] = [
+  'dropped',
+  'idle',
+  'first_byte',
+  'invalid_data',
+  'too_large',
+  'total_timeout',
+];
+
+const MAX_ATTEMPTS_KEPT = 32;
+
+/** The value of an own DATA property: no getter runs, nothing is looked up on the prototype chain. */
+function ownValue(o: object, key: string): unknown {
+  const d = Object.getOwnPropertyDescriptor(o, key);
+  return d !== undefined && 'value' in d ? d.value : undefined;
+}
+
+/** The text of an error object (an own data property), or '' when there is none. */
+export function backendErrorMessage(e: unknown): string {
+  try {
+    if (typeof e !== 'object' || e === null) return '';
+    const m = ownValue(e, 'message');
+    return typeof m === 'string' ? m : '';
+  } catch {
+    return '';
+  }
+}
+
+function readAttempts(v: unknown): { target: string; class: string }[] | undefined {
+  if (!Array.isArray(v) || v.length > MAX_ATTEMPTS_KEPT) return undefined;
+  const out: { target: string; class: string }[] = [];
+  for (const a of v as unknown[]) {
+    if (typeof a !== 'object' || a === null) return undefined;
+    const target = ownValue(a, 'target');
+    const cls = ownValue(a, 'class');
+    if (typeof target !== 'string' || typeof cls !== 'string') return undefined;
+    out.push({ target, class: cls });
+  }
+  return out;
+}
+
+/**
+ * Recognises the errors of `@frapto/relay-client` by their SHAPE: a `name` and the fields of the type, all read as
+ * own data properties. Never `instanceof` (it is false for an error made by a second copy of the package, which a
+ * bundle or a linked workspace can produce) and never anything but an exception: the model's text and a tool's
+ * output do not reach this function. An object whose name matches but whose fields do not is not classified.
+ * Optional fields that are malformed are left out; they do not change what the error is.
+ */
+export function classifyBackendError(e: unknown): BackendFailure | undefined {
+  try {
+    if (typeof e !== 'object' || e === null) return undefined;
+    const name = ownValue(e, 'name');
+    if (name === 'RelayHttpError') {
+      const status = ownValue(e, 'status');
+      const type = ownValue(e, 'type');
+      if (typeof status !== 'number' || !Number.isInteger(status) || typeof type !== 'string')
+        return undefined;
+      const attempts = readAttempts(ownValue(e, 'attempts'));
+      return { kind: 'http', status, type, ...(attempts !== undefined ? { attempts } : {}) };
+    }
+    if (name === 'StreamInterrupted') {
+      const reason = ownValue(e, 'reason');
+      const partialText = ownValue(e, 'partialText');
+      if (typeof reason !== 'string' || typeof partialText !== 'string') return undefined;
+      const known = INTERRUPTED_REASONS.find((r) => r === reason);
+      return known === undefined ? undefined : { kind: 'interrupted', reason: known, partialText };
+    }
+    if (name === 'RelayNetworkError') {
+      const outcomeUnknown = ownValue(e, 'outcomeUnknown');
+      if (typeof outcomeUnknown !== 'boolean') return undefined;
+      const code = ownValue(e, 'code');
+      return { kind: 'network', ...(typeof code === 'string' ? { code } : {}), outcomeUnknown };
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }

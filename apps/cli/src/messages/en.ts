@@ -183,6 +183,7 @@ export const en = {
   'tui.error.stream_invalid': 'The relay sent an answer that cannot be read.',
   'tui.error.stream_too_large': 'The answer is larger than the limit.',
   'tui.error.stream_incomplete': 'The answer ended before it was complete.',
+  'tui.error.stream_total_timeout': 'The answer took longer than the time allowed for it.',
   'tui.error.relay_http': 'The relay refused the request.',
   'tui.error.relay_network':
     'The relay cannot be reached. Start it with "frapto-relay serve", then send your message again.',
@@ -190,6 +191,13 @@ export const en = {
     'The session file cannot be written, so this session stops. Start a new one with /new.',
   'tui.error.hook_failed': 'The undo checkpoint could not be made, so the turn did not start.',
   'tui.error.internal': 'An internal error stopped the turn.',
+  'tui.detail.output_limit': 'The answer was cut off: the model reached its output limit.',
+  'tui.detail.content_filter': 'The answer was withheld by the provider content filter.',
+  'tui.detail.tool_call_limit':
+    'Stopped: the limit of tool calls for one turn was reached. Send a message to continue.',
+  'tui.detail.token_budget': 'Stopped: the token budget was reached.',
+  'tui.detail.wall_clock': 'Stopped: the time limit for one turn was reached.',
+  'tui.detail.context_full': 'Stopped: the conversation no longer fits in the model context.',
   'tui.error.unknown_outcome': 'The relay may already have received the request.',
   'tui.cmd.busy': 'Wait for the turn to finish (or press Ctrl-C), then try again.',
   'tui.cmd.unknown': 'Unknown command /{name}. Type /help for the list.',

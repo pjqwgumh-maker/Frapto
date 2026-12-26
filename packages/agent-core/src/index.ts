@@ -42,7 +42,7 @@ export {
 export { Workspace } from './workspace.js';
 export type { WorkspaceOptions } from './workspace.js';
 export { validateArgs } from './tools/schema.js';
-export { LOOP_ERROR_CODES, ToolArgError } from './types.js';
+export { classifyBackendError, DETAIL_CODES, LOOP_ERROR_CODES, ToolArgError } from './types.js';
 export type {
   ActionSummary,
   AgentDeps,
@@ -50,10 +50,12 @@ export type {
   AgentState,
   ApprovalDecision,
   Approver,
+  BackendFailure,
   CheckpointHook,
   FileIdentity,
   ChildEnvPolicy,
   Decision,
+  DetailCode,
   LoopErrorCode,
   PathFlag,
   PathVerdict,

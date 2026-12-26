@@ -11,7 +11,7 @@
 //  - What a `retrying` event discards is the live text of the failed model call. A piece that already went to the
 //    scrollback cannot be taken back; the notice says the answer is repeated.
 import { wrapProse } from './width.ts';
-import type { ActionSummary, AgentEvent, ApprovalMode } from '@frapto/agent-core';
+import type { ActionSummary, AgentEvent, ApprovalMode, DetailCode } from '@frapto/agent-core';
 import type { RelayMeta, Usage } from '@frapto/relay-client';
 import type { MessageKey, Params } from '../messages/index.ts';
 
@@ -265,6 +265,21 @@ function addUsage(a: Usage, b: Usage): Usage {
   };
 }
 
+/**
+ * The sentence for a `turn_completed.detailCode`. `log_broken` and `checkpoint_failed` have none: they come with an
+ * `error` event that already says it. A `Record` over the codes, so a new code is a compile error until it is placed.
+ */
+const DETAIL_NOTICE: Record<DetailCode, MessageKey | undefined> = {
+  output_limit: 'tui.detail.output_limit',
+  content_filter: 'tui.detail.content_filter',
+  tool_call_limit: 'tui.detail.tool_call_limit',
+  token_budget: 'tui.detail.token_budget',
+  wall_clock: 'tui.detail.wall_clock',
+  log_broken: undefined,
+  checkpoint_failed: undefined,
+  context_full: 'tui.detail.context_full',
+};
+
 const notice = (
   s: UiState,
   text: string,
@@ -424,6 +439,11 @@ function step(s: UiState, a: AgentEvent | UiAction): UiState {
       };
       if (a.stopReason === 'aborted')
         return notice(next, 'Stopped.', 'info', { key: 'tui.stopped' });
+      // The code picks the sentence (the English `detail` stays as the fallback text). A stop that is an `error`
+      // already has its own sentence from the `error` event.
+      const coded = a.detailCode === undefined ? undefined : DETAIL_NOTICE[a.detailCode];
+      if (coded !== undefined && a.stopReason !== 'error')
+        return notice(next, a.detail ?? '', 'warn', { key: coded });
       if (a.stopReason === 'max_tool_calls')
         return notice(next, a.detail ?? '', 'warn', { key: 'tui.stop.max_tool_calls' });
       if (a.stopReason === 'budget')

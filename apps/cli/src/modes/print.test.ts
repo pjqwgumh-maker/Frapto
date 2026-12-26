@@ -1,12 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { AgentEvent } from '@frapto/agent-core';
 import { relayError } from '@frapto/relay-testkit';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compose, type Runtime } from '../compose.ts';
 import { EXIT } from '../exit.ts';
 import { startHarness, type Harness } from '../testing.ts';
 import { createDenyAllApprover, runPrint } from './print.ts';
+
+// A seam to change what the loop reports (the wording of `detail`, a missing `detailCode`) without touching the
+// real loop: what -p does with a turn must depend on the code, not on the sentence.
+const seam = vi.hoisted(() => ({
+  rewrite: undefined as ((e: AgentEvent) => AgentEvent) | undefined,
+}));
+vi.mock('@frapto/agent-core', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@frapto/agent-core')>();
+  return {
+    ...real,
+    runTurn: (...a: Parameters<typeof real.runTurn>) => {
+      const emit = a[4];
+      return real.runTurn(a[0], a[1], a[2], a[3], (e) =>
+        emit(seam.rewrite === undefined ? e : seam.rewrite(e)),
+      );
+    },
+  };
+});
 
 let h: Harness;
 const live: Runtime[] = [];
@@ -14,6 +33,7 @@ beforeEach(async () => {
   h = await startHarness();
 });
 afterEach(async () => {
+  seam.rewrite = undefined;
   for (const rt of live.splice(0)) rt.dispose();
   await h.cleanup();
 });
@@ -226,6 +246,110 @@ describe('print: an answer that is not whole', () => {
     const doc = JSON.parse(r.stdout) as Record<string, unknown>;
     expect(doc['stop_reason']).toBe('content_filter');
     expect(doc['detail']).toMatch(/content filter/);
+  });
+
+  const withDetail = (detail: string | undefined, detailCode?: string): void => {
+    seam.rewrite = (e) => {
+      if (e.type !== 'turn_completed') return e;
+      const rest: Record<string, unknown> = { ...e };
+      delete rest['detail'];
+      delete rest['detailCode'];
+      return {
+        ...rest,
+        ...(detail !== undefined ? { detail } : {}),
+        ...(detailCode !== undefined ? { detailCode } : {}),
+      } as AgentEvent;
+    };
+  };
+
+  it('exit code 4 for output_limit comes from detailCode, not from the wording of detail', async () => {
+    h.relay.script([rawFinish('truncated ans', 'length')] as never);
+    // the sentence is Japanese and says nothing English-matchable: the code decides
+    withDetail('回答が途中で切れました。', 'output_limit');
+    const r = await run('x', { format: 'json' });
+    expect(r.code).toBe(EXIT.limit);
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['stop_reason']).toBe('length');
+    expect(doc['stop_detail']).toBe('output_limit');
+    expect(r.stderr).toMatch(/cut off/); // the localised sentence of the code, not the loop's detail
+  });
+
+  it('content_filter gives exit 1 from detailCode', async () => {
+    h.relay.script([rawFinish('', 'content_filter')] as never);
+    withDetail('プロバイダーに止められました。', 'content_filter');
+    const r = await run('x', { format: 'json' });
+    expect(r.code).toBe(EXIT.error);
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['stop_reason']).toBe('content_filter');
+    expect(doc['stop_detail']).toBe('content_filter');
+  });
+
+  it("an unknown detail with no detailCode is 'incomplete', even when it contains the old English words", async () => {
+    h.relay.script([rawFinish('part', 'length')] as never);
+    withDetail('The answer was cut off and the content filter said no.');
+    const r = await run('x', { format: 'json' });
+    expect(r.code).toBe(EXIT.error);
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['stop_reason']).toBe('incomplete');
+    expect('stop_detail' in doc).toBe(false);
+    expect(doc['detail']).toMatch(/cut off/);
+    expect(r.stderr).toMatch(/cut off/);
+  });
+
+  it('a complete turn with a code that is not an answer-quality code is incomplete, not length', async () => {
+    h.relay.script([{ kind: 'text', text: 'fine' }]);
+    withDetail('Something.', 'token_budget');
+    const r = await run('x', { format: 'json' });
+    expect(r.code).toBe(EXIT.error);
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['stop_reason']).toBe('incomplete');
+    expect(doc['stop_detail']).toBe('token_budget');
+  });
+
+  it('a detailCode on a turn that stopped for another reason does not change its exit code', async () => {
+    writeFileSync(join(h.workspace, 'a.txt'), 'a');
+    const turn = {
+      kind: 'tool_calls' as const,
+      calls: [{ name: 'read_file', args: { path: 'a.txt' } }],
+    };
+    h.relay.script([turn, turn, { kind: 'text', text: 'never reached' }]);
+    withDetail('ツール呼び出しの上限です。', 'tool_call_limit');
+    const r = await run('x', { args: { maxToolCalls: 1 }, format: 'json' });
+    expect(r.code).toBe(EXIT.limit);
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['stop_reason']).toBe('max_tool_calls');
+    expect(doc['stop_detail']).toBe('tool_call_limit');
+  });
+
+  it('stop_detail is present in the json output and the schema version stays 1', async () => {
+    h.relay.script([rawFinish('truncated ans', 'length')] as never);
+    const r = await run('x', { format: 'json' });
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['version']).toBe(1);
+    expect(doc['stop_reason']).toBe('length');
+    expect(doc['stop_detail']).toBe('output_limit');
+    // nothing was removed: the keys of version 1 are all still there
+    for (const k of [
+      'session_id',
+      'result',
+      'stop_reason',
+      'detail',
+      'turns',
+      'tool_calls',
+      'denied_count',
+      'usage',
+      'relay',
+      'errors',
+    ])
+      expect(k in doc, k).toBe(true);
+  });
+
+  it('stop_detail is absent from the json of a run that has no detail code', async () => {
+    h.relay.script([{ kind: 'text', text: 'fine' }]);
+    const r = await run('x', { format: 'json' });
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['version']).toBe(1);
+    expect('stop_detail' in doc).toBe(false);
   });
 
   it('a normal answer has no detail and exit 0', async () => {

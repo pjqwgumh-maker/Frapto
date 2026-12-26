@@ -316,6 +316,25 @@ describe('a turn', () => {
     expect(s).toContain('frapto-relay serve');
   });
 
+  it('a stop with a detailCode shows its sentence once, from the code and not from the English detail', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    const t = await submit(r, host, 'go');
+    turnStart(t);
+    t.emit({ type: 'message_delta', text: 'half an answ' });
+    t.emit({ type: 'assistant_message', text: 'half an answ' });
+    complete(t, {
+      stopReason: 'complete',
+      detailCode: 'output_limit',
+      detail: 'WORDING THAT MAY CHANGE',
+    });
+    await r.settle();
+    const s = r.screen();
+    expect(s).toContain('output limit');
+    expect(s).not.toContain('WORDING THAT MAY CHANGE');
+    expect(s.match(/output limit/g)).toHaveLength(1);
+  });
+
   it('a long answer in a narrow terminal wraps and stays within the width', async () => {
     const host = createFakeHost();
     const r = mount(host, { columns: 40 });

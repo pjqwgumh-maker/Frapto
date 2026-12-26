@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   RelayHttpError,
   RelayNetworkError,
@@ -24,6 +26,7 @@ import {
 import { createRedactor } from './redact.js';
 import { ToolRegistry } from './tools/registry.js';
 import {
+  DETAIL_CODES,
   LOOP_ERROR_CODES,
   ToolArgError,
   type ActionSummary,
@@ -228,6 +231,12 @@ function expectValidEvents(events: readonly AgentEvent[]): void {
   expect(types[0]).toBe('turn_started');
   expect(types.filter((t) => t === 'turn_completed')).toHaveLength(1);
   expect(types[types.length - 1]).toBe('turn_completed');
+  // `detail` is the sentence for people, `detailCode` the only thing a program may branch on: one never lacks the other
+  const last = events[events.length - 1] as Extract<AgentEvent, { type: 'turn_completed' }>;
+  expect(last.detail !== undefined, 'detail and detailCode come together').toBe(
+    last.detailCode !== undefined,
+  );
+  if (last.detailCode !== undefined) expect(DETAIL_CODES).toContain(last.detailCode);
   const proposed = events.filter((e) => e.type === 'tool_proposed').map((e) => e.id);
   const completed = events.filter((e) => e.type === 'tool_completed').map((e) => e.id);
   expect(completed).toEqual(proposed);
@@ -2401,5 +2410,208 @@ describe('fix round: budget and robustness', () => {
     await h.run();
     expect(h.completed().stopReason).toBe('complete');
     expect(returned).toBe(1);
+  });
+});
+
+// ------------------------------------------------------------------ typed stop signals (detailCode, deniedCount)
+
+describe('runTurn: detailCode', () => {
+  it('every non-complete stop path that has a detail also has a detailCode', async () => {
+    const t = makeTool('t');
+    const seen = new Map<string, Extract<AgentEvent, { type: 'turn_completed' }>>();
+
+    // output limit and content filter (a complete turn that is not a whole answer)
+    let h = harness([[text('half'), doneEv({ finishReason: 'length' })]]);
+    await h.run();
+    seen.set('output_limit', h.completed());
+    h = harness([[doneEv({ finishReason: 'content_filter' })]]);
+    await h.run();
+    seen.set('content_filter', h.completed());
+
+    // the tool call limit
+    h = harness([toolCalls([call('t', {}, 'a'), call('t', {}, 'b')]), answer('x')], [t], {
+      limits: { maxToolCallsPerTurn: 1 },
+    });
+    await h.run();
+    seen.set('tool_call_limit', h.completed());
+
+    // the session token budget: spent in the turn, and already spent at the start
+    h = harness(
+      [
+        toolCalls([call('t', {}, 'c1')], { usage: { promptTokens: 600, completionTokens: 500 } }),
+        answer('x'),
+      ],
+      [t],
+      { limits: { sessionTokenBudget: 1000 } },
+    );
+    await h.run();
+    seen.set('token_budget', h.completed());
+    h = harness([answer('x')], [], {
+      limits: { sessionTokenBudget: 1000 },
+      state: { totalTokens: 1000 },
+    });
+    await h.run();
+    expect(h.completed().detailCode).toBe('token_budget');
+
+    // the wall clock
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    h = harness([{ events: [text('start')], hang: 'ignore-abort' }], [], {
+      limits: { turnWallClockMs: 1000 },
+    });
+    const p = h.run();
+    await vi.advanceTimersByTimeAsync(1000);
+    await p;
+    vi.useRealTimers();
+    seen.set('wall_clock', h.completed());
+
+    // the session log broke: before the turn, and while the turn is closed
+    h = harness([answer('ok')]);
+    h.deps.sink = {
+      append: () => {
+        throw new Error('disk full');
+      },
+    };
+    await h.run('a');
+    seen.set('log_broken', h.completed());
+
+    // the checkpoint of the turn could not be made
+    h = harness([answer('ok')]);
+    h.deps.checkpoint = {
+      beginTurn: () => {
+        throw new Error('journal broken');
+      },
+    };
+    await h.run('a');
+    seen.set('checkpoint_failed', h.completed());
+
+    for (const [code, e] of seen) {
+      expect(e.detailCode, code).toBe(code);
+      expect(e.detail, code).toEqual(expect.any(String));
+      expect(e.detail, code).not.toBe('');
+    }
+    // `context_full` is reserved for the compaction work: nothing emits it yet, but it is a member of the contract
+    expect(DETAIL_CODES).toContain('context_full');
+  });
+
+  it('the log breaking while the turn is closed carries log_broken as well', async () => {
+    const t = makeTool('t');
+    const h = harness([toolCalls([call('t', {}, 'c1')]), answer('x')], [t]);
+    let n = 0;
+    h.deps.sink = {
+      append: (r) => {
+        // the first records (header-less: user message, assistant tool call) are fine; the log dies later
+        if (r.type === 'message' && ++n >= 2) throw new Error('disk full');
+      },
+    };
+    await h.run('a');
+    expect(h.completed().stopReason).toBe('error');
+    expect(h.completed().detailCode).toBe('log_broken');
+  });
+
+  it('a clean complete turn and an abort have neither detail nor detailCode', async () => {
+    let h = harness([answer('fine')]);
+    await h.run();
+    expect(h.completed().detail).toBeUndefined();
+    expect(h.completed().detailCode).toBeUndefined();
+    expect('detailCode' in h.completed()).toBe(false);
+
+    h = harness([{ events: [text('x')], hang: 'until-abort' }]);
+    const ac = new AbortController();
+    const p = h.run('go', ac.signal);
+    await flush();
+    ac.abort();
+    await p;
+    expect(h.completed().stopReason).toBe('aborted');
+    expect(h.completed().detailCode).toBeUndefined();
+  });
+
+  it('a model error ends with an error event and no detail code (the error code is the signal)', async () => {
+    const h = harness([{ events: [], thenThrow: new RelayHttpError(500, 'x', 'y') }]);
+    await h.run();
+    expect(h.completed().stopReason).toBe('error');
+    expect(h.completed().detailCode).toBeUndefined();
+    expect(h.ofType('error').map((e) => e.code)).toEqual(['relay_http']);
+  });
+});
+
+describe('runTurn: deniedCount', () => {
+  it('deniedCount counts policy denials, rejections, bad arguments and unknown tools, and nothing else', async () => {
+    const ok = makeTool('ok_tool');
+    const failing = makeTool('failing', {
+      run: async () => {
+        throw new Error('the tool broke');
+      },
+    });
+    const errorResult = makeTool('error_result', {
+      run: async () => ({ content: 'no such file', isError: true }),
+    });
+    const strict = makeTool('strict', {
+      parse: () => {
+        throw new ToolArgError('path must be a string');
+      },
+    });
+    const denied = makeTool('denied_tool', { kind: 'write' });
+    const asked = makeTool('asked_tool', { kind: 'exec' });
+    const gate: PermissionGate = {
+      decide: (p) =>
+        p.tool.name === 'denied_tool'
+          ? { kind: 'deny', reason: 'protected path' }
+          : p.tool.name === 'asked_tool'
+            ? { kind: 'ask', reason: 'needs approval', canRemember: false }
+            : { kind: 'allow' },
+      remember: () => {},
+    };
+    const h = harness(
+      [
+        toolCalls([
+          call('ok_tool', {}, 'c1'), // runs
+          call('failing', {}, 'c2'), // runs and throws: an error result, not a denial
+          call('error_result', {}, 'c3'), // runs and reports an error: not a denial
+          call('denied_tool', {}, 'c4'), // policy deny: counted
+          call('asked_tool', {}, 'c5'), // person says no: counted
+          call('strict', {}, 'c6'), // bad arguments: counted
+          call('nope', {}, 'c7'), // unknown tool: counted
+          call('ok_tool', '{"a": ', 'c8'), // arguments that are not JSON: counted
+        ]),
+        answer('done'),
+      ],
+      [ok, failing, errorResult, strict, denied, asked],
+      { gate, approver: approverOf('reject') },
+    );
+    await h.run();
+    expect(ok.runs + failing.runs + errorResult.runs).toBe(3);
+    expect(denied.runs + asked.runs + strict.runs).toBe(0);
+    const statuses = h.toolMessages().map((m) => parseWrapped(m).status);
+    expect(statuses).toEqual(['ok', 'error', 'error', 'error', 'error', 'error', 'error', 'error']);
+    expect(h.completed()).toMatchObject({ toolCalls: 8, deniedCount: 5 });
+  });
+
+  it('calls skipped because of the limit are not denials', async () => {
+    const t = makeTool('t');
+    const h = harness([toolCalls([1, 2, 3].map((i) => call('t', {}, `c${i}`))), answer('x')], [t], {
+      limits: { maxToolCallsPerTurn: 1 },
+    });
+    await h.run();
+    expect(h.toolMessages().map((m) => parseWrapped(m).body)).toEqual([
+      't ok',
+      'skipped: limit reached',
+      'skipped: limit reached',
+    ]);
+    expect(h.completed()).toMatchObject({ toolCalls: 1, deniedCount: 0 });
+  });
+
+  it('docs/cli.md and the event contract state the one loop definition of deniedCount', () => {
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const cli = readFileSync(`${root}docs/cli.md`, 'utf8');
+    // one definition: every call the loop did not run (policy, rejection, bad arguments, unknown tool)
+    expect(cli).toMatch(/denied_count/);
+    expect(cli.replace(/\s+/g, ' ')).toMatch(
+      /counts every call the agent loop did not run: a refusal by the permission rules, a rejected approval, a call with invalid arguments or an unknown tool name/,
+    );
+    const types = readFileSync(fileURLToPath(new URL('./types.ts', import.meta.url)), 'utf8');
+    expect(types).toMatch(/deniedCount: number/);
+    expect(types).toMatch(
+      /not run because of a policy deny, a rejection, bad arguments or an unknown tool/,
+    );
   });
 });

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { DETAIL_CODES, LOOP_ERROR_CODES } from '@frapto/agent-core';
 import { describe, expect, it } from 'vitest';
 import { createTranslator, detectLanguage, format } from './index.ts';
 import { en } from './en.ts';
@@ -20,6 +21,20 @@ describe('messages', () => {
       (k) => en[k] === ja[k] && /[A-Za-z]{4,}/.test(en[k].replace(/\{[a-z_]+\}/g, '')),
     );
     expect(same).toEqual([]);
+  });
+
+  it('every loop error code and every shown detail code has a sentence in both languages', () => {
+    for (const code of LOOP_ERROR_CODES) {
+      expect(en, code).toHaveProperty(`tui.error.${code}`);
+      expect(ja, code).toHaveProperty(`tui.error.${code}`);
+    }
+    // `log_broken` and `checkpoint_failed` come with an `error` event, which has its own sentence
+    const shown = DETAIL_CODES.filter((c) => c !== 'log_broken' && c !== 'checkpoint_failed');
+    expect(shown).toHaveLength(DETAIL_CODES.length - 2);
+    for (const code of shown) {
+      expect(en, code).toHaveProperty(`tui.detail.${code}`);
+      expect(ja, code).toHaveProperty(`tui.detail.${code}`);
+    }
   });
 
   it('ja and en use the same placeholders in every message', () => {

@@ -174,7 +174,13 @@ function NoticeLine({
       ...item.msg.params,
       ...(item.msg.key === 'tui.retrying' ? { reason: scrubLine(display.render(item.text)) } : {}),
     });
-    if (item.msg.key === 'tui.retrying' || item.msg.key === 'tui.stopped') detail = '';
+    // the sentence of a `detailCode` replaces the English detail; the retry reason and "Stopped." say it all
+    if (
+      item.msg.key === 'tui.retrying' ||
+      item.msg.key === 'tui.stopped' ||
+      item.msg.key.startsWith('tui.detail.')
+    )
+      detail = '';
     if (item.msg.params?.['unknown'] !== undefined) main += gap(1) + t('tui.error.unknown_outcome');
   } else {
     main = detail;
