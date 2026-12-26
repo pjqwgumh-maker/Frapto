@@ -69,6 +69,15 @@ describe('main: simple commands', () => {
     expect(c.err).toEqual([]);
   });
 
+  it('--help says that a conversation that no longer fits the context window is a stop by a limit (exit 4), in both languages', async () => {
+    const en = capture();
+    await main(['--help'], en.io);
+    expect(en.so()).toMatch(/4 {2}stopped by a limit \([^)]*context window\)/);
+    const ja = capture({ env: { ...h.env, FRAPTO_LANG: 'ja' } });
+    await main(['--help'], ja.io);
+    expect(ja.so()).toMatch(/4 {2}上限（[^）]*コンテキスト[^）]*）/);
+  });
+
   it('--help in Japanese when asked', async () => {
     const c = capture({ env: { ...h.env, FRAPTO_LANG: 'ja' } });
     await main(['--help'], c.io);

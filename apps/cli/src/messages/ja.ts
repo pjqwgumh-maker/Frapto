@@ -255,7 +255,8 @@ export const ja: Record<keyof typeof en, string> = {
   'tui.status.context': 'コンテキスト: 約 {used} / {window} トークン ({percent}%)',
   'tui.status.window_default':
     'ウィンドウは組み込みの既定値です。cli.toml の [context] window_tokens をモデルの実際のコンテキスト長に合わせてください。',
-  'tui.status.compactions': 'このセッションの圧縮回数: {count}',
+  'tui.status.compactions': 'このセッションの要約回数: {count}',
+  'tui.status.elisions': '切り詰めた古いツール結果 (セッションには保存されません): {count}',
   'tui.status.auto_off': '自動圧縮はオフです ([context] auto_compact)。/compact は使えます。',
   'tui.status.session': 'セッション: {id}',
   'tui.status.no_session': 'セッション: なし（何も保存されません）',
@@ -359,7 +360,7 @@ export const ja: Record<keyof typeof en, string> = {
     '    1  実行に失敗（プロバイダーのコンテンツフィルターで回答が差し止められた場合も含む）',
     '    2  コマンドライン・cli.toml・permissions.toml・ディレクトリ設定が正しくない（何も実行していない）',
     '    3  使える Relay がない（frapto-relay serve で起動）、または途中で落ちた',
-    '    4  上限（ツール呼び出し・トークン・時間・モデルの出力上限）で停止',
+    '    4  上限（ツール呼び出し・トークン・時間・モデルの出力上限・コンテキストウィンドウ）で停止',
     '  130  中断（Ctrl-C）。SIGTERM は 143、SIGHUP は 129',
   ].join('\n'),
 };

@@ -53,7 +53,8 @@ export async function runPrint(
   let completions = 0;
   let estimated = false;
   // compaction (agent-core's `compaction_*` events carry numbers and codes, never a word the summariser wrote)
-  let compactions = 0;
+  let compactions = 0; // summaries written in this run
+  let elisions = 0; // times old tool results were cut instead
   let sumPrompt = 0;
   let sumCompletion = 0;
   let sumEstimated = false;
@@ -114,7 +115,8 @@ export async function runPrint(
       case 'compaction_started':
         break;
       case 'compaction_completed':
-        compactions++;
+        if (e.method === 'elision') elisions++;
+        else compactions++;
         sumPrompt += e.usage.promptTokens;
         sumCompletion += e.usage.completionTokens;
         if (e.usage.estimated === true) sumEstimated = true;
@@ -124,6 +126,12 @@ export async function runPrint(
           );
         break;
       case 'compaction_failed':
+        // a summariser call that was paid for although its result was not used is still the summariser's cost
+        if (e.usage !== undefined) {
+          sumPrompt += e.usage.promptTokens;
+          sumCompletion += e.usage.completionTokens;
+          if (e.usage.estimated === true) sumEstimated = true;
+        }
         // the code only: the loop's own sentence is English and fixed, but a script wants the code
         if (io.verbose) err(`[compaction] failed (${e.code}, ${e.fallback})`);
         break;
@@ -216,8 +224,10 @@ export async function runPrint(
       tool_calls: Object.fromEntries([...tools].map(([k, v]) => [show(k), v])),
       denied_count: denied,
       usage: { prompt_tokens: prompts, completion_tokens: completions, estimated },
-      // added to version 1 (additions only): what compaction did in this run. `usage` already includes the summariser's tokens
+      // added to version 1 (additions only): what compaction did in this run (`compactions`: summaries written, `elisions`:
+      // old tool results cut). `usage` already includes the summariser's tokens, those of failed calls too; so does summarizer_usage
       compactions,
+      elisions,
       summarizer_usage: {
         prompt_tokens: sumPrompt,
         completion_tokens: sumCompletion,

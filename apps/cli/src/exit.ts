@@ -7,7 +7,7 @@
 //   1    error: the run failed (model or relay error, session or checkpoint trouble, an unexpected exception)
 //   2    usage: the command line or the configuration file is not valid; nothing was run
 //   3    relay unavailable: no relay found, not running, not healthy, or it went away during the run
-//   4    limit: stopped by the tool-call limit, the token budget or the turn's time limit
+//   4    limit: stopped by the tool-call limit, the token budget, the turn's time limit or the context window
 //   130  interrupted by SIGINT (Ctrl-C); 129 SIGHUP and 143 SIGTERM follow the 128+signal convention
 export const EXIT = {
   ok: 0,

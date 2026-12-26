@@ -79,6 +79,8 @@ export interface UiState {
   viewport: Viewport;
   /** Set while a `/compact` that is no part of a turn runs (so the status line can say what Ctrl-C does). */
   compacting?: boolean;
+  /** How many times old tool results were trimmed since this conversation was opened (not stored with the session). */
+  elisions: number;
 }
 
 export interface Viewport {
@@ -96,7 +98,9 @@ export type UiAction =
   | { type: 'route'; route: string }
   | { type: 'reset' }
   | { type: 'viewport'; rows: number; columns: number }
-  | { type: 'approval_dropped'; id: string };
+  | { type: 'approval_dropped'; id: string }
+  /** A `/compact` is over, whatever its events said (a bug in it ends it without one). */
+  | { type: 'compaction_ended' };
 
 /**
  * A live answer taller than the screen allows is cut into a finished piece (handed to the scrollback once) and a
@@ -130,6 +134,7 @@ export function initialState(o: {
     nextKey: 1,
     callStart: 0,
     viewport: o.viewport ?? { rows: 24, columns: 80 },
+    elisions: 0,
   };
 }
 
@@ -340,6 +345,8 @@ function step(s: UiState, a: AgentEvent | UiAction): UiState {
         epoch: s.epoch + 1,
         queue: s.queue,
       };
+    case 'compaction_ended':
+      return withoutCompacting(s);
     case 'viewport':
       return a.rows === s.viewport.rows && a.columns === s.viewport.columns
         ? s
@@ -488,10 +495,17 @@ function step(s: UiState, a: AgentEvent | UiAction): UiState {
         'compact',
       );
     case 'compaction_completed':
-      return notice(withoutCompacting(s), '', 'ok', {
-        key: a.method === 'elision' ? 'tui.compact.elided' : 'tui.compact.done',
-        params: { before: shortTokens(a.beforeTokens), after: shortTokens(a.afterTokens) },
-      });
+      return notice(
+        a.method === 'elision'
+          ? { ...withoutCompacting(s), elisions: s.elisions + 1 }
+          : withoutCompacting(s),
+        '',
+        'ok',
+        {
+          key: a.method === 'elision' ? 'tui.compact.elided' : 'tui.compact.done',
+          params: { before: shortTokens(a.beforeTokens), after: shortTokens(a.afterTokens) },
+        },
+      );
     case 'compaction_failed': {
       const e = withoutCompacting(s);
       if (a.code === 'nothing_to_compact')

@@ -490,6 +490,24 @@ describe('compaction events', () => {
     expect(s.busy).toBe(false);
   });
 
+  it('trimmed tool results are counted apart from summaries, and a new conversation starts the count again', () => {
+    let s = run(start(), completed({ method: 'elision' }), completed({ method: 'elision' }));
+    expect(s.elisions).toBe(2);
+    s = run(s, completed({ method: 'summary' }));
+    expect(s.elisions).toBe(2);
+    expect(run(s, { type: 'reset' }).elisions).toBe(0);
+    expect(start().elisions).toBe(0);
+  });
+
+  it('a compaction that ended without an event (a bug in it) clears the "compacting" hint', () => {
+    const s = run(start(), started);
+    expect(s.compacting).toBe(true);
+    expect(run(s, { type: 'compaction_ended' }).compacting).not.toBe(true);
+    // nothing to clear: the very same state
+    const idle = start();
+    expect(run(idle, { type: 'compaction_ended' })).toBe(idle);
+  });
+
   it('between started and the end of an idle compaction the screen is "compacting"; inside a turn it is not', () => {
     let s = run(start(), started);
     expect(s.compacting).toBe(true);

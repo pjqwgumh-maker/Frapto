@@ -439,6 +439,8 @@ export function App({
           );
           if (!c.windowSet) lines.push(t('tui.status.window_default'));
           lines.push(t('tui.status.compactions', { count: c.generation }));
+          if (stateRef.current.elisions > 0)
+            lines.push(t('tui.status.elisions', { count: stateRef.current.elisions }));
           if (!c.autoCompact) lines.push(t('tui.status.auto_off'));
           if (s.tainted) lines.push(t('tui.status.tainted'));
           say(lines.join('\n'));
@@ -498,6 +500,8 @@ export function App({
             } finally {
               if (abortRef.current === ac) abortRef.current = undefined;
               stoppingRef.current = false;
+              // whatever happened inside, the screen is not "compacting" any more
+              send({ type: 'compaction_ended' });
             }
           });
           return;

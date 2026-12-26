@@ -28,6 +28,15 @@ async function readCapped(res: Response): Promise<string | undefined> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/**
+ * `<base>/v1/models`, with the path of the base kept (a relay behind a reverse proxy is served under a path prefix, and
+ * chat and discovery ask `${baseUrl}/v1/...`). A query or fragment is not forwarded.
+ */
+function modelsUrl(baseUrl: string): string {
+  const u = new URL(baseUrl);
+  return `${u.origin}${u.pathname.replace(/\/+$/, '')}/v1/models`;
+}
+
 /** true: listed; false: the relay answered with a list that does not have it; undefined: could not tell. */
 export async function relayListsRoute(
   connection: Pick<RelayConnection, 'baseUrl' | 'token'>,
@@ -37,7 +46,9 @@ export async function relayListsRoute(
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
-    const res = await fetchFn(new URL('/v1/models', connection.baseUrl).href, {
+    const res = await fetchFn(modelsUrl(connection.baseUrl), {
+      // never followed: where the relay sends us is not where the token was meant to go
+      redirect: 'error',
       headers: { authorization: `Bearer ${connection.token.reveal()}`, accept: 'application/json' },
       signal: ctl.signal,
     });

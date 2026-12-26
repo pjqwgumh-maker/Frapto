@@ -249,7 +249,8 @@ export const en = {
   'tui.status.context': 'Context: about {used} of {window} tokens ({percent}%)',
   'tui.status.window_default':
     "The window is the built-in default. Set [context] window_tokens in cli.toml to your model's real context length.",
-  'tui.status.compactions': 'Compactions in this session: {count}',
+  'tui.status.compactions': 'Summaries in this session: {count}',
+  'tui.status.elisions': 'Old tool results trimmed (not stored with the session): {count}',
   'tui.status.auto_off':
     'Automatic compaction is off ([context] auto_compact); /compact still works.',
   'tui.status.session': 'Session: {id}',
@@ -350,7 +351,7 @@ export const en = {
     '    1  the run failed (also: the answer was withheld by the provider content filter)',
     '    2  the command line, cli.toml, permissions.toml or a directory setting is not valid; nothing was run',
     '    3  no usable relay (start it with: frapto-relay serve), or it went away',
-    '    4  stopped by a limit (tool calls, tokens, time, or the model output limit)',
+    '    4  stopped by a limit (tool calls, tokens, time, the model output limit, or the context window)',
     '  130  interrupted (Ctrl-C); 143 for SIGTERM, 129 for SIGHUP',
   ].join('\n'),
 } as const;

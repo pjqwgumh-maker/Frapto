@@ -284,27 +284,42 @@ and on demand with `/compact`.
 - **`summarizer_route`.** The summary is made by a model call of its own. Empty means the route of the conversation;
   a cheaper route is a good choice, because the call reads a large part of the history. The name is a route (or
   `provider/model`) of your relay. At start Frapto asks the relay's model list once and warns if the name is not on
-  it (aliases are not listed, so the warning can be wrong; it never stops the start). Only your own `cli.toml` is
-  read: a `.frapto/cli.toml` in a project cannot change any of this, and is ignored with a warning.
+  it (aliases are not listed, so the warning can be wrong; it never stops the start, but when the relay does not
+  answer the start waits up to 3 seconds for it, in `-p` too; with no `summarizer_route` nothing is asked). Only your
+  own `cli.toml` is read: a `.frapto/cli.toml` in a project cannot change any of this, and is ignored with a warning.
+  **This is a data-flow decision:** the summary is written from the whole conversation (your requests, the answers, and
+  the output of every tool, file contents included; secrets are removed first, but nothing else is), and all of it is
+  sent to the provider behind `summarizer_route`. Pick a route whose provider you trust with what the conversation
+  has seen.
 - **When compaction fails.** The conversation goes on as it was. Above 95% of the window an automatic failure is
   followed by cutting old tool results, and if that is not enough the turn stops with `context_full` (start a new
   conversation, `/compact`, or fix `window_tokens`). The summariser has its own timeout and its own token cap.
-  Summariser tokens are counted in the session budget and in `usage`.
+  Summariser tokens are counted in the session budget and in `usage`, those of a call whose summary was then not
+  used included. If you lower `summary_max_tokens` later, a summary in an older session that is larger than the new
+  limit is no longer believed: on `--resume` it is ignored with a warning ("a compaction record was ignored ... larger
+  than the limit now set for summaries") and the whole history comes back, trimmed to the window.
 - **`/compact [focus]`** (interactive). One summary of the idle conversation; it is not a turn. The optional focus
   (up to 500 characters of your own words, for example `/compact keep the names of the failing tests`) is passed to
   the summariser as your request, not as a rule; it cannot change the summariser's instructions. It is refused while a
   turn runs or an approval is pending. Ctrl-C cancels it and leaves the conversation as it was. With nothing old
   enough to summarise it says so and calls no model. `auto_compact = false` turns the automatic compaction off;
   `/compact` still works.
-- **`-p`.** Automatic compaction is on. `--output-format json` adds `compactions` (how many times this run was
-  compacted) and `summarizer_usage` (`prompt_tokens`, `completion_tokens`, `estimated`) to the document; `version`
-  stays 1 and nothing that was there changed. `usage` already includes the summariser. With `--verbose` one line
-  per compaction goes to standard error. A conversation that cannot be compacted enough stops with `stop_reason`
-  `budget`, `stop_detail` `context_full` and exit code 4. A compaction that fails but lets the run go on does not change
-  the exit code. Nothing is ever asked of you while it runs.
+- **`-p`.** Automatic compaction is on. `--output-format json` adds `compactions` (summaries written in this run),
+  `elisions` (times old tool results were cut instead; a summary and a cut are counted apart, as `/status` does) and
+  `summarizer_usage` (`prompt_tokens`, `completion_tokens`, `estimated`: every summariser call of the run, the ones
+  whose summary was rejected included) to the document; `version` stays 1 and nothing that was there changed.
+  `usage` is the whole bill and includes the summariser, so what the conversation itself cost is `usage` minus
+  `summarizer_usage`. With `--verbose` one line per compaction goes to standard error. A conversation that cannot be
+  compacted enough stops with `stop_reason` `budget` and `stop_detail` `context_full`, and exit code 4. (`budget` is
+  the existing reason for "a limit of tokens was reached"; it is kept so that version 1 documents keep their meaning,
+  and `stop_detail` tells the two apart: `token_budget` or `context_full`.) A compaction that fails but lets the run
+  go on does not change the exit code. Nothing is ever asked of you while it runs.
+- **`/status`** shows the context size against the window, the summaries of this session (kept with the session) and,
+  when there were any, the old tool results trimmed since the conversation was opened (not kept).
 - **`/undo` after a compaction.** Undoing a turn that the summary already covers cannot take it out of the summary,
   so the summary is told that the turn was undone and the model treats it as not having happened. The files are
-  restored as usual. `--resume` shows the same conversation.
+  restored as usual. `--resume` shows the same conversation. Undoing everything after the summary leaves the summary
+  alone; that is not reported as a question without a reply.
 - **Limits of this version.** The size of the conversation is an estimate (the relay reports usage only for some
   routes), the window is not discovered, and a summary loses detail by nature: what matters to you should be in your
   request or in a file.
@@ -501,7 +516,7 @@ Trust given in the interactive mode is what `-p` then relies on. There is no `fr
 `frapto -p "question"` prints the answer and nothing else on standard output; warnings, errors and `--verbose` lines go
 to standard error. `--output-format json` prints one JSON document instead (`version`, `session_id`, `result`,
 `stop_reason`, `turns`, `tool_calls`, `denied_count`, `usage`, `relay`, `errors`, and, added later without changing
-anything else, `stop_detail`, `compactions` and `summarizer_usage`).
+anything else, `stop_detail`, `compactions`, `elisions` and `summarizer_usage`).
 
 - **Why a run stopped.** `stop_reason` is `complete`, `length` (the model reached its output limit; exit code 4),
   `content_filter` (the provider withheld the answer; exit code 1), `incomplete` (a finished turn that carries a

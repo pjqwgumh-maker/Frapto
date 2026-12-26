@@ -578,6 +578,7 @@ describe('print: JSON', () => {
       [
         // added in Phase 3b-1 (additions only: nothing that was there changed)
         'compactions',
+        'elisions',
         'summarizer_usage',
         'denied_count',
         'errors',
@@ -891,11 +892,65 @@ describe('print: context compaction', () => {
     const doc = docOf(r);
     expect(doc['version']).toBe(1);
     expect(doc['compactions']).toBe(0);
+    expect(doc['elisions']).toBe(0);
     expect(doc['summarizer_usage']).toEqual({
       prompt_tokens: 0,
       completion_tokens: 0,
       estimated: false,
     });
+  });
+
+  it('summarizer_usage says estimated when the relay reported no figures for the summary', async () => {
+    config(SMALL);
+    writeFileSync(join(h.workspace, 'big.txt'), 'lorem ipsum dolor sit amet\n'.repeat(520));
+    h.relay.script([
+      read(5000),
+      read(8000),
+      read(12_000),
+      { kind: 'text', text: GOOD }, // no usage: the loop estimates
+      { kind: 'text', text: 'all done', usage: { prompt: 4000, completion: 5 } },
+    ]);
+    const doc = docOf(await run('read it three times', { format: 'json' }));
+    expect(doc['compactions']).toBe(1);
+    const u = doc['summarizer_usage'] as { prompt_tokens: number; estimated: boolean };
+    expect(u.estimated).toBe(true);
+    expect(u.prompt_tokens).toBeGreaterThan(0);
+  });
+
+  // a summary that is rejected (no sections) above the hard ratio: the old tool results are cut instead
+  const elisionRun = (): void => {
+    writeFileSync(join(h.workspace, 'big.txt'), 'lorem ipsum dolor sit amet\n'.repeat(520));
+    h.relay.script([
+      read(5000),
+      read(8000),
+      read(19_800),
+      { kind: 'text', text: 'prose, no sections', usage: { prompt: 900, completion: 120 } },
+      { kind: 'text', text: 'all done', usage: { prompt: 4000, completion: 5 } },
+    ]);
+  };
+
+  it('old tool results that are cut are counted as elisions, not as compactions', async () => {
+    config(SMALL);
+    elisionRun();
+    const r = await run('read it three times', { format: 'json', verbose: true });
+    expect(r.code).toBe(EXIT.ok);
+    const doc = docOf(r);
+    expect(doc['compactions']).toBe(0);
+    expect(doc['elisions']).toBe(1);
+    expect(r.stderr).toMatch(/\[compaction\] elision /);
+  });
+
+  it('a summariser call that was paid for but not used is in summarizer_usage, and usage is the whole bill', async () => {
+    config(SMALL);
+    elisionRun();
+    const doc = docOf(await run('read it three times', { format: 'json' }));
+    expect(doc['summarizer_usage']).toEqual({
+      prompt_tokens: 900,
+      completion_tokens: 120,
+      estimated: false,
+    });
+    const usage = doc['usage'] as { prompt_tokens: number };
+    expect(usage.prompt_tokens).toBe(5000 + 8000 + 19_800 + 900 + 4000);
   });
 
   it('usage includes the summarizer tokens', async () => {

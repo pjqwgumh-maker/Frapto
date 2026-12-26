@@ -66,6 +66,7 @@ describe('compaction against the real relay', () => {
       result: 'all done',
       stop_reason: 'complete',
       compactions: 1,
+      elisions: 0,
       summarizer_usage: { prompt_tokens: 900, completion_tokens: 120, estimated: false },
     });
     // the verbose line is on standard error, with numbers only

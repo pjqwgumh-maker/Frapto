@@ -1174,8 +1174,68 @@ describe('/compact', () => {
     await r.press(ENTER);
     const s = r.screen();
     expect(s).toMatch(/Context: about 38k of 128k tokens \(30%\)/);
-    expect(s).toMatch(/Compactions in this session: 2/);
+    expect(s).toMatch(/Summaries in this session: 2/);
+    expect(s).not.toMatch(/trimmed/i); // nothing was trimmed, so no line about it
     expect(s).not.toMatch(/built-in default/);
+  });
+
+  it('/status counts trimmed tool results apart from summaries', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/compact');
+    await r.press(ENTER);
+    const c = host.compactions[0]!;
+    c.emit(started);
+    c.emit({ ...completed, method: 'elision', usage: { promptTokens: 0, completionTokens: 0 } });
+    c.end();
+    await r.settle();
+    await r.press('/status');
+    await r.press(ENTER);
+    expect(r.screen()).toMatch(/Old tool results trimmed \(not stored with the session\): 1/);
+    expect(r.screen()).toMatch(/Summaries in this session: 0/);
+  });
+
+  it('/status never shows more than 999 percent', async () => {
+    const host = createFakeHost();
+    host.context = {
+      estimatedTokens: 5_000_000,
+      windowTokens: 1000,
+      windowSet: true,
+      generation: 0,
+      autoCompact: true,
+    };
+    const r = mount(host);
+    await r.press('/status');
+    await r.press(ENTER);
+    expect(r.screen()).toMatch(/\(999%\)/);
+  });
+
+  it('a compaction that throws after it started does not leave "Ctrl-C cancels the compaction" behind', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/compact');
+    await r.press(ENTER);
+    const c = host.compactions[0]!;
+    c.emit(started);
+    await r.settle();
+    expect(r.screen()).toMatch(/Ctrl-C cancels the compaction/);
+    c.fail('bug in the compaction');
+    await r.settle();
+    expect(r.screen()).not.toMatch(/Ctrl-C cancels the compaction/);
+  });
+
+  it('a finished /compact leaves nothing behind that a later unmount would abort', async () => {
+    const host = createFakeHost();
+    const r = mount(host);
+    await r.press('/compact');
+    await r.press(ENTER);
+    const c = host.compactions[0]!;
+    c.emit(started);
+    c.emit(completed);
+    c.end();
+    await r.settle();
+    r.unmount();
+    expect(c.signal.aborted).toBe(false);
   });
 
   it('/status says clearly when the window was never set, and when automatic compaction is off', async () => {
@@ -1194,7 +1254,7 @@ describe('/compact', () => {
     expect(s).toMatch(/built-in default/);
     expect(s).toMatch(/window_tokens/);
     expect(s).toMatch(/Automatic compaction is off/);
-    expect(s).toMatch(/Compactions in this session: 0/);
+    expect(s).toMatch(/Summaries in this session: 0/);
   });
 
   it('/help lists /compact', async () => {

@@ -195,6 +195,21 @@ describe('the host over a real runtime: /compact and /status', () => {
     expect(rt.state.history.at(-1)).toMatchObject({ role: 'assistant' });
   });
 
+  it('a bug inside the compaction is a failed result, not a rejection that takes the screen down', async () => {
+    const { host, rt } = await open();
+    await talk(rt, 4);
+    const history = JSON.stringify(rt.state.history);
+    // whatever throws (here: the clock the loop stamps its records with)
+    rt.deps.now = () => {
+      throw new Error('bug in the clock');
+    };
+    h.relay.script([{ kind: 'text', text: GOOD }]);
+    const r = await host.compact(undefined, new AbortController().signal, () => undefined);
+    expect(r).toEqual({ status: 'failed', code: 'summarizer_failed' });
+    expect(JSON.stringify(rt.state.history)).toBe(history);
+    expect(rt.state.summary).toBeUndefined();
+  });
+
   it('status().context: a rough size, the window, whether it was set, and the generation', async () => {
     const { host, rt } = await open();
     const c0 = host.status().context;
