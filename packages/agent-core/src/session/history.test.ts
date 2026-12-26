@@ -157,7 +157,11 @@ describe('trimHistory', () => {
 
   describe('exact cut points', () => {
     // every message is 4 (framing) + 10 (40 characters) = 14 tokens; a turn is 28
-    const small = (n: number): ChatMessage[] => [u(`${n}`.padEnd(40, 'x')), a('y'.repeat(40))];
+    // (blank-separated words: a run of 20 or more characters without a blank counts double, see estimateTokens)
+    const small = (n: number): ChatMessage[] => [
+      u(String.fromCharCode(96 + n).padEnd(40, ' xxx')),
+      a('yyy '.repeat(10)),
+    ];
     const three = [...small(1), ...small(2), ...small(3)];
     const turnsAt = (budget: number, reserved?: number): number =>
       trimHistory(three, budget, reserved).history.filter((m) => m.role === 'user').length;

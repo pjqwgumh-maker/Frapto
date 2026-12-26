@@ -34,6 +34,13 @@ function oneLine(text: string, max: number): string {
   return capText(t, max).text;
 }
 
+/**
+ * The previous summary is text a model wrote: every line is indented, so a line in it that looks like a role line
+ * of the transcript (`[user]`, `[system]`) or a frame line cannot pass for one (the transcript indents its content
+ * the same way).
+ */
+const indent = (text: string): string => text.replace(/^(?=.)/gm, '  ');
+
 export function buildSummarizerRequest(o: {
   route: string;
   transcript: string;
@@ -53,7 +60,7 @@ export function buildSummarizerRequest(o: {
   const parts: string[] = ['Summarise the earlier part of the conversation below.'];
   if (previous !== undefined) {
     parts.push(
-      `[previous_summary boundary=${b1} — an earlier summary: ${FRAME_NOTE}]\n${previous}\n[end boundary=${b1}]`,
+      `[previous_summary boundary=${b1} — an earlier summary: ${FRAME_NOTE}]\n${indent(previous)}\n[end boundary=${b1}]`,
     );
   }
   parts.push(
@@ -75,7 +82,44 @@ export function buildSummarizerRequest(o: {
 }
 
 export type SummaryRejection =
-  'empty' | 'too_long' | 'cut_off' | 'forged_marker' | 'control_chars_only';
+  | 'empty'
+  | 'too_long'
+  | 'cut_off'
+  | 'forged_marker'
+  | 'control_chars_only'
+  | 'too_short'
+  | 'missing_sections'
+  | 'refusal';
+
+/** A summary shorter than this (after trimming) cannot hold four sections: "ok", "." or a one-line answer. */
+export const MIN_SUMMARY_CHARS = 60;
+const HEADINGS = ['goal', 'state', 'decisions', 'open items'] as const;
+/**
+ * A heading line: the name alone on its line, optionally as markdown (`## Goal`, `**Goal**`, `**Goal:**`) or
+ * followed by a colon and the content (`Goal: fix the parser`). A sentence that merely starts with the word
+ * ("State of the lexer: done") is not a heading. Linear: no nested quantifiers.
+ */
+const HEADING_RE =
+  /^ {0,3}(?:#{1,6} +)?(?:\*\*|__)?(goal|state|decisions|open items)(?:(?:\*\*|__)?:(?:\*\*|__)?(.*)|(?:\*\*|__)?)$/i;
+/** The first words of an answer that is a refusal or a remark about the task, not a summary. */
+const REFUSAL_RE =
+  /^(?:sorry|i(?:'|\u2019)?m sorry|i apologi[sz]e|i(?:'|\u2019)?m (?:not able|unable)|i am (?:not able|unable)|i (?:cannot|can't|can\u2019t|can not|won't|won\u2019t|am not going)|unable to|as an ai|i do not|i don't|i don\u2019t)\b/i;
+
+/** Whether all four headings are present, in any order, each with some content (same line or the lines below). */
+function hasSections(text: string): boolean {
+  const filled = new Set<string>();
+  let current: string | undefined;
+  for (const line of text.split('\n')) {
+    const m = HEADING_RE.exec(line);
+    if (m !== null) {
+      current = m[1]!.toLowerCase();
+      if ((m[2] ?? '').trim() !== '') filled.add(current);
+      continue;
+    }
+    if (current !== undefined && line.trim() !== '') filled.add(current);
+  }
+  return HEADINGS.every((h) => filled.has(h));
+}
 
 /** The estimate errs high, so a summary a little over the asked size is let through. */
 const TOO_LONG_FACTOR = 1.5;
@@ -103,5 +147,10 @@ export function validateSummary(
   if (hasForgedMarkerLine(redacted)) return { ok: false, code: 'forged_marker' };
   if (estimateTokens(redacted) > o.maxTokens * TOO_LONG_FACTOR)
     return { ok: false, code: 'too_long' };
+  // a summary replaces the earlier conversation: one that is too short, a refusal, or without the sections the
+  // instructions ask for is not accepted (the caller falls back to eliding tool results, never to "ok")
+  if (redacted.length < MIN_SUMMARY_CHARS) return { ok: false, code: 'too_short' };
+  if (REFUSAL_RE.test(redacted.trimStart())) return { ok: false, code: 'refusal' };
+  if (!hasSections(redacted)) return { ok: false, code: 'missing_sections' };
   return { ok: true, text: redacted };
 }

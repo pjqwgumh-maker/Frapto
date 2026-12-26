@@ -49,9 +49,45 @@ describe('defaultContextSettings', () => {
     ] as const) {
       expect(() => defaultContextSettings({ [k]: v }), `${k}=${v}`).toThrow(new RegExp(k));
     }
+    // settings whose parts cannot fit together: a compaction could never get under 60% of the window
+    expect(() => defaultContextSettings({ keepRecentTokens: 127_999 })).toThrow(/keepRecentTokens/);
+    expect(() =>
+      defaultContextSettings({ keepRecentTokens: 70_000, summaryMaxTokens: 10_000 }),
+    ).toThrow(/summaryMaxTokens/);
+    expect(() => defaultContextSettings({ summaryMaxTokens: 128_000 })).toThrow(/summaryMaxTokens/);
+    expect(() => defaultContextSettings({ summarizerInputTokens: 1e12 })).toThrow(
+      /summarizerInputTokens/,
+    );
+    expect(() =>
+      defaultContextSettings({ windowTokens: 10_000, summarizerInputTokens: 10_001 }),
+    ).toThrow(/summarizerInputTokens/);
+    // ... and the largest combination that can still work is accepted
+    expect(
+      defaultContextSettings({ keepRecentTokens: 70_000, summaryMaxTokens: 6_000 })
+        .keepRecentTokens,
+    ).toBe(70_000);
     // the trigger must stay below the hard limit
     expect(() => defaultContextSettings({ triggerRatio: 0.9, hardRatio: 0.85 })).toThrow(
       /triggerRatio/,
     );
+  });
+
+  it('reads own properties only: an inherited option is not an option', () => {
+    const inherited = Object.create({
+      windowTokens: 5,
+      autoCompact: false,
+      summarizerRoute: 'evil',
+    });
+    const s = defaultContextSettings(inherited);
+    expect(s.windowTokens).toBe(128_000);
+    expect(s.autoCompact).toBe(true);
+    expect(s.summarizerRoute).toBeUndefined();
+    const viaProto = { ['__proto__']: { windowTokens: 5 } } as unknown as object; // an object literal sets the prototype
+    expect(defaultContextSettings(viaProto).windowTokens).toBe(128_000);
+    expect(defaultContextSettings(null as never).windowTokens).toBe(128_000);
+    // an own option still wins
+    expect(
+      defaultContextSettings(Object.assign(inherited, { windowTokens: 9_000 })).windowTokens,
+    ).toBe(9_000);
   });
 });

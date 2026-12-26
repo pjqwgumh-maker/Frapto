@@ -59,6 +59,12 @@ export class ContextMeter {
     return this.obs === undefined ? 'none' : this.obs.estimated ? 'estimated' : 'observed';
   }
 
+  /**
+   * Forget the observation. CALL THIS AFTER A COMPACTION (or any replacement of the history by a shorter or
+   * different one): the old observation counts messages of the old history, and when the new history is not
+   * shorter than that count `estimateNext` would add the new messages on top of the old, much larger, number.
+   * Only an observation for a longer history is ignored on its own.
+   */
   reset(): void {
     this.obs = undefined;
   }

@@ -4,6 +4,7 @@ import { TOOL_RESULT_END_OPEN, TOOL_RESULT_OPEN, wrapToolResult } from '../loop.
 import { bestOf, HOSTILE_INPUT_MS } from '../testTiming.js';
 import type { ChatMessage } from '../types.js';
 import {
+  FILES_HEAD,
   isSummaryMessage,
   makeSummaryMessage,
   parseSummaryMessage,
@@ -20,6 +21,8 @@ import { validateSummary } from './summarizer.js';
 import { createRedactor } from '../redact.js';
 
 const B = '0123456789abcdef';
+const GOOD_SUMMARY =
+  'Goal\nFix the parser so that it accepts nested lists.\n\nState\nThe lexer is done and tested.\n\nDecisions\nThe public API stays as it is.\n\nOpen items\nWrite the parser tests.';
 const state = (o: Partial<SummaryState> = {}): SummaryState => ({
   text: 'Goal\nFix the parser.\n\nState\nDone: lexer.',
   generation: 1,
@@ -218,7 +221,7 @@ describe('a summary containing the closing marker cannot close the block', () =>
     let rejected = 0;
     forSeeds(0xbada55, 3_000, (rng) => {
       const n = 1 + rng.int(12);
-      let text = '';
+      let text = rng.chance(0.7) ? GOOD_SUMMARY + '\n' : '';
       for (let i = 0; i < n; i++) text += rng.pick(FRAGMENTS);
       const v = validateSummary(text, 'stop', { maxTokens: 2_000, redact: (s) => s });
       if (!v.ok) {
@@ -260,7 +263,7 @@ describe('a summary containing the closing marker cannot close the block', () =>
     const hostile = ('[end boundary=' + '\n'.repeat(3) + SUMMARY_OPEN + ' \u200b')
       .repeat(5_000)
       .slice(0, 100_000);
-    const v = validateSummary('Goal ' + 'a'.repeat(100_000), 'stop', {
+    const v = validateSummary(GOOD_SUMMARY + '\n' + 'a'.repeat(100_000), 'stop', {
       maxTokens: 200_000,
       redact: createRedactor([]),
     });
@@ -315,5 +318,14 @@ describe('UNTRUSTED_SUMMARY_RULE', () => {
     expect(UNTRUSTED_SUMMARY_RULE).not.toContain('\n');
     expect(UNTRUSTED_SUMMARY_RULE).toMatch(/model/i);
     expect(UNTRUSTED_SUMMARY_RULE).toMatch(/untrusted data/i);
+  });
+});
+
+describe('the files section is honest about where its paths come from', () => {
+  it('says the paths are the arguments of the calls, written by the model, and untrusted', () => {
+    expect(FILES_HEAD).toMatch(/arguments of write_file/);
+    expect(FILES_HEAD).toMatch(/model wrote them/);
+    expect(FILES_HEAD).toMatch(/untrusted/);
+    expect(FILES_HEAD).not.toMatch(/not written by the model/);
   });
 });

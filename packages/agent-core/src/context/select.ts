@@ -142,14 +142,19 @@ export function planCut(
   if (replaced < min || replaced <= 0) return undefined;
   const first = history[0]!;
   let covers = parseSummaryMessage(first)?.coversThroughTurn ?? 0;
+  // The last request in front of the cut (the summary is not one): when it is not pinned and the cut is not at
+  // the start of the next request, the cut is inside its turn.
+  let lastRequest = -1;
   for (let i = 0; i < cut; i++) {
     const m = history[i]!;
-    if (
-      m.role === 'user' &&
-      !pinned.includes(i) &&
-      !(i === 0 && parseSummaryMessage(m) !== undefined)
-    )
-      covers++;
+    if (m.role !== 'user' || (i === 0 && parseSummaryMessage(m) !== undefined)) continue;
+    lastRequest = i;
+    if (!pinned.includes(i)) covers++;
   }
+  // A turn counts as covered when ALL of it is summarised. A cut in the middle of a turn (its tool groups are cut
+  // in two) leaves that turn half in the summary and half in the kept tail: it is not covered yet. A pinned
+  // request is never counted, so the current turn is never covered either way.
+  if (lastRequest !== -1 && !pinned.includes(lastRequest) && history[cut]!.role !== 'user')
+    covers--;
   return { cut, pinned, replacedTokens: replaced, coversThroughTurn: covers };
 }

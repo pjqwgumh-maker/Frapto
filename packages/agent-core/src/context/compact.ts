@@ -28,9 +28,9 @@ import {
 } from './message.js';
 import { isValidHistory, planCut, type CutPlan } from './select.js';
 import { shapeTranscript } from './shape.js';
-import type { ContextSettings } from './settings.js';
+import { MAX_AFTER_WINDOW, type ContextSettings } from './settings.js';
 import { buildSummarizerRequest, validateSummary, type SummaryRejection } from './summarizer.js';
-import { escapeForDisplay } from '../terminal.js';
+import { escapeForDisplay, sanitizeForTerminal } from '../terminal.js';
 
 export type CompactFailure =
   | 'nothing_to_compact'
@@ -88,8 +88,7 @@ const MAX_ARGS_CHARS = 8 * 1024 * 1024;
 const EXTRA_EVENTS_AFTER_OVERFLOW = 8;
 /** The lines around the data in the request. */
 const FRAME_TOKENS = 150;
-/** After a compaction at most this much of the window may be used, and at most this much of what it was. */
-const MAX_AFTER_WINDOW = 0.6;
+/** After a compaction at most this much of what it was may be used (and `MAX_AFTER_WINDOW` of the window). */
 const MAX_AFTER_BEFORE = 0.8;
 const WRITE_TOOLS = new Set(['write_file', 'edit_file']);
 
@@ -127,30 +126,58 @@ export function assembleCompacted(
   return [summary, ...pinned.map((p) => history[p]!), ...history.slice(cut)];
 }
 
+/**
+ * Hidden characters first, then the redaction: a secret split by a zero-width space, an escape sequence, a NUL or
+ * a bidi control would otherwise slip through the redactor and be glued together again by the later cleaning.
+ */
+const cleanRedact = (t: string, redact: (t: string) => string): string =>
+  redact(sanitizeForTerminal(t));
+
+/**
+ * Arguments arrive as JSON text, where a hidden character is often written as `\u001b` or `\u200b`: the escapes of
+ * the characters the cleaning would remove are turned back into the characters first, so the cleaning sees them.
+ */
+const unescapeHidden = (json: string): string =>
+  json.replace(/\\u([0-9a-fA-F]{4})/g, (m, hex: string) => {
+    const ch = String.fromCharCode(parseInt(hex, 16));
+    return sanitizeForTerminal(ch) === '' ? ch : m;
+  });
+
 function redactMessage(m: ChatMessage, redact: (t: string) => string): ChatMessage {
+  const r = (t: string): string => cleanRedact(t, redact);
   switch (m.role) {
     case 'assistant':
       return {
         role: 'assistant',
-        content: m.content === null ? null : redact(m.content),
+        content: m.content === null ? null : r(m.content),
         ...(m.toolCalls !== undefined
-          ? { toolCalls: m.toolCalls.map((c) => ({ ...c, argsJson: redact(c.argsJson) })) }
+          ? {
+              toolCalls: m.toolCalls.map((c) => ({
+                ...c,
+                argsJson: r(unescapeHidden(c.argsJson)),
+              })),
+            }
           : {}),
       };
     case 'tool':
-      return { ...m, content: redact(m.content) };
+      return { ...m, content: r(m.content) };
     default:
-      return { ...m, content: redact(m.content) };
+      return { ...m, content: r(m.content) };
   }
 }
 
 const requestTokens = (req: ChatRequest): number =>
   req.messages.reduce((n, m) => n + estimateTokens(m.content ?? '') + 4, 0);
 
-/** A display-safe, redacted, single-line path, or undefined when nothing usable is left. */
+/**
+ * A display-safe, single-line path, or undefined when nothing usable is left or when the redactor finds a secret
+ * in it (the path is dropped, not kept in a damaged form). Hidden characters go before the redaction.
+ */
 function normalisePath(raw: unknown, redact: (t: string) => string): string | undefined {
   if (typeof raw !== 'string' || raw === '') return undefined;
-  const shown = escapeForDisplay(raw.slice(0, 4 * MAX_SUMMARY_PATH_CHARS))
+  const clean = sanitizeForTerminal(raw.slice(0, 4 * MAX_SUMMARY_PATH_CHARS));
+  if (clean === '' || redact(clean) !== clean) return undefined;
+  const shown = escapeForDisplay(clean)
     .text.replace(/\r/g, '\\r')
     .replace(/\n/g, '\\n')
     .replace(/\t/g, '\\t');
@@ -177,7 +204,8 @@ function collectFiles(
     files.delete(path);
     files.set(path, turn);
   };
-  for (const f of previous) put(f.path, f.turn);
+  // a registered secret may be newer than the summary the paths come from: a path that now matches is dropped
+  for (const f of previous) if (redact(f.path) === f.path) put(f.path, f.turn);
   for (const { m, turn } of region) {
     if (m.role !== 'assistant') continue;
     for (const c of m.toolCalls ?? []) {
@@ -213,6 +241,17 @@ export async function compactHistory(o: CompactOptions): Promise<CompactOutcome>
   });
   if (plan === undefined) return { ok: false, code: 'nothing_to_compact' };
 
+  // ---- a result that cannot be small enough whatever the summary says costs no model call: what stays (the kept
+  // tail, the pinned request, the reserved part of every request) is already over the limits
+  const staying =
+    o.reservedTokens +
+    estimateHistoryTokens(history.slice(plan.cut)) +
+    estimateHistoryTokens(plan.pinned.map((i) => history[i]!));
+  const beforeAll = o.reservedTokens + estimateHistoryTokens(history);
+  if (staying > MAX_AFTER_WINDOW * s.windowTokens || staying > MAX_AFTER_BEFORE * beforeAll) {
+    return { ok: false, code: 'summary_ineffective', usage: { ...ZERO } };
+  }
+
   // ---- the previous summary: the one in the history, or (replay) the one the caller kept
   const first = history[0]!;
   const parsed = parseSummaryMessage(first);
@@ -236,7 +275,7 @@ export async function compactHistory(o: CompactOptions): Promise<CompactOutcome>
 
   // ---- what the summariser is sent
   const redacted = region.map((r) => redactMessage(r.m, o.redact));
-  const previousText = previous !== undefined ? o.redact(previous.text) : undefined;
+  const previousText = previous !== undefined ? cleanRedact(previous.text, o.redact) : undefined;
   // `summarizerInputTokens` is what the transcript and the previous summary may take; the fixed instructions
   // (SUMMARIZER_SYSTEM_PROMPT, about 600 tokens) come on top
   const overhead = FRAME_TOKENS;
@@ -249,7 +288,7 @@ export async function compactHistory(o: CompactOptions): Promise<CompactOutcome>
     toolResultChars: Math.max(400, Math.min(4_000, Math.floor(budget * 0.5))),
   });
   if (transcript === '') return { ok: false, code: 'nothing_to_compact' };
-  const focus = o.focus !== undefined ? o.redact(o.focus) : undefined;
+  const focus = o.focus !== undefined ? cleanRedact(o.focus, o.redact) : undefined;
   const req = buildSummarizerRequest({
     route: s.summarizerRoute ?? o.model,
     transcript,
@@ -315,9 +354,9 @@ export async function compactHistory(o: CompactOptions): Promise<CompactOutcome>
     clearTimeout(timer);
     o.signal.removeEventListener('abort', onAbort);
     abandon();
-    // do not wait for a stream that may never finish
+    // do not wait for a stream that may never finish; and finish a generator that did complete
     const it = iterator;
-    if (it !== undefined && got.done === undefined) {
+    if (it !== undefined) {
       try {
         void Promise.resolve(it.return?.()).catch(() => {});
       } catch {
@@ -331,9 +370,12 @@ export async function compactHistory(o: CompactOptions): Promise<CompactOutcome>
     completionTokens: estimateTokens(got.text),
     estimated: true,
   });
+  // a count that is not a finite, non-negative number (NaN, Infinity, -1) is as good as none
+  const sane = (n: unknown): boolean => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  const reported = got.done?.usage;
   const spent = (): Usage =>
-    got.done?.usage !== undefined
-      ? got.done.usage
+    reported !== undefined && sane(reported.promptTokens) && sane(reported.completionTokens)
+      ? reported
       : thrown && events === 0 && !timedOut && !callerAborted
         ? { ...ZERO }
         : estimatedUsage();
@@ -356,20 +398,27 @@ export async function compactHistory(o: CompactOptions): Promise<CompactOutcome>
   });
   if (!v.ok) return { ok: false, code: 'summary_invalid', usage: spent(), rejection: v.code };
 
+  // the same number as `planCut` gives (a turn is covered when all of it is summarised: a cut inside a turn, and
+  // the current turn the cut is inside of, leave that turn out), but from the caller's own turn numbers
+  const turnBefore = o.turns?.[plan.cut - 1];
+  const turnAfter = o.turns?.[plan.cut];
+  const covers = Math.max(
+    previous?.coversThroughTurn ?? 0,
+    turnBefore === undefined || turnAfter === undefined
+      ? plan.coversThroughTurn
+      : turnAfter === turnBefore
+        ? turnBefore - 1
+        : turnBefore,
+  );
   const state: SummaryState = {
     text: v.text,
     generation: (previous?.generation ?? 0) + 1,
-    coversThroughTurn: o.turns?.[plan.cut - 1] ?? plan.coversThroughTurn,
+    coversThroughTurn: covers,
     files: collectFiles(region, previous?.files ?? [], o.redact),
     undoneTurns: [
       ...new Set([
         ...(previous?.undoneTurns ?? []),
-        ...(o.undone ?? []).filter(
-          (t) =>
-            Number.isInteger(t) &&
-            t >= 1 &&
-            t <= (o.turns?.[plan.cut - 1] ?? plan.coversThroughTurn),
-        ),
+        ...(o.undone ?? []).filter((t) => Number.isInteger(t) && t >= 1 && t <= covers),
       ]),
     ].sort((a, b) => a - b),
   };

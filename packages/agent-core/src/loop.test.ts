@@ -1120,6 +1120,34 @@ describe('runTurn: limits and budgets', () => {
     expect(estimateTokens('日本abcd')).toBe(3);
   });
 
+  it('estimateTokens: dense text (hex, base64, JSON, digits, symbols) costs about one token per two characters, prose about one per four', () => {
+    const hex = 'a3f9c01d'.repeat(500); // one 4,000 character run
+    const b64 = Buffer.from(Array.from({ length: 3_000 }, (_, i) => (i * 37) & 0xff)).toString(
+      'base64',
+    );
+    const json = JSON.stringify(
+      Array.from({ length: 400 }, (_, i) => ({ id: i, v: i * 7919, ok: i % 2 === 0 })),
+    );
+    const digits = '1234567 '.repeat(500);
+    for (const [name, t] of [
+      ['hex', hex],
+      ['base64', b64],
+      ['json', json],
+      ['digits', digits],
+    ] as const) {
+      expect(estimateTokens(t), name).toBeGreaterThanOrEqual(Math.floor(t.length / 2.2));
+    }
+    const prose = 'the quick brown fox jumps over the lazy dog '.repeat(100);
+    expect(estimateTokens(prose)).toBeLessThanOrEqual(Math.ceil(prose.length / 4));
+    // the boundary of a dense run: 19 letters are prose, 20 are dense
+    expect(estimateTokens('a'.repeat(19))).toBe(5);
+    expect(estimateTokens('a'.repeat(20))).toBe(10);
+    // a blank ends the run
+    expect(estimateTokens(`${'a'.repeat(19)} ${'a'.repeat(19)}`)).toBe(10);
+    // the same text with non-ASCII in it takes the same path
+    expect(estimateTokens(`${'a'.repeat(20)}日`)).toBe(11);
+  });
+
   it('estimateTokens: characters outside the BMP (emoji, rare CJK) cost at least a token each, counted by code point', () => {
     expect(estimateTokens('😀'.repeat(40))).toBe(80);
     expect(estimateTokens('𠀀'.repeat(40))).toBe(80); // CJK extension B

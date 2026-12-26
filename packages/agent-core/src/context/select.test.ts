@@ -71,7 +71,7 @@ describe('planCut', () => {
     expect(plan.pinned).toEqual([]);
     expect(sizeOf(h, plan.cut)).toBeGreaterThanOrEqual(250);
     expect(plan.replacedTokens).toBe(estimateHistoryTokens(h.slice(0, 6)));
-    expect(plan.coversThroughTurn).toBe(2); // U1 and U2 are inside the replaced part
+    expect(plan.coversThroughTurn).toBe(1); // U1 is covered; the cut is inside U2's turn, which is not
     // a larger keep moves it further back
     const more = planCut(h, {
       keepRecentTokens: 520,
@@ -116,6 +116,46 @@ describe('planCut', () => {
         String(bad),
       ).toBeUndefined();
     }
+  });
+
+  it('a request is never replaced next to the pinned one: a cut on a later user message moves back', () => {
+    const h = fixture();
+    // the raw position is the message U3 (index 9), but U2 (5) is pinned: a second user message right after it
+    // would be a request the model never answered. The cut moves back to the assistant message before U3.
+    const plan = planCut(h, {
+      keepRecentTokens: sizeOf(h, 9),
+      minReplaceTokens: 1,
+      currentTurnUserIndex: 5,
+    })!;
+    expect(plan.cut).toBe(8);
+    expect(plan.pinned).toEqual([5]);
+    // without a pinned request the same position is a fine cut
+    const free = planCut(h, {
+      keepRecentTokens: sizeOf(h, 9),
+      minReplaceTokens: 1,
+      currentTurnUserIndex: undefined,
+    })!;
+    expect(free.cut).toBe(9);
+  });
+
+  it('coversThroughTurn counts only turns that are summarised in full', () => {
+    const h = fixture();
+    const at = (cut: number, cur?: number): number =>
+      planCut(h, {
+        keepRecentTokens: sizeOf(h, cut),
+        minReplaceTokens: 1,
+        currentTurnUserIndex: cur,
+      })!.coversThroughTurn;
+    // the cut is at the start of a request: the turns in front of it are whole
+    expect(at(5)).toBe(1);
+    expect(at(9)).toBe(2);
+    // the cut is inside a turn: that turn is half summarised, half kept
+    expect(at(4)).toBe(0);
+    expect(at(6)).toBe(1);
+    expect(at(8)).toBe(1);
+    // a pinned request is never counted: the current turn is not covered, however far the cut is inside it
+    expect(at(8, 5)).toBe(1);
+    expect(at(6, 5)).toBe(1);
   });
 
   it('planCut returns undefined when there is little to replace', () => {

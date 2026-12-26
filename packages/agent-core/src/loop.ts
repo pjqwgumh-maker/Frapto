@@ -79,24 +79,71 @@ const CJK =
   /[\u1100-\u11ff\u3000-\u303f\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/g;
 
 const CJK_ONE = new RegExp(CJK.source);
+const NON_ASCII = /[^\x00-\x7f]/;
+
+/** A run of this many non-blank characters in a row (a hash, base64, an id, a minified line) counts as dense. */
+const DENSE_RUN = 20;
 
 /**
  * Tokens in a text when no count is available: one per CJK character, two per character outside the BMP (emoji
- * and rare ideographs cost one to three tokens each; counted by code point, not by UTF-16 unit), one per four
- * other characters. It errs on the high side: it is used to decide what to leave out of a request.
+ * and rare ideographs cost one to three tokens each; counted by code point, not by UTF-16 unit); the rest by
+ * quarter tokens: an ASCII letter or a blank is 1/4, anything else (a digit, a symbol, a non-ASCII letter) is
+ * 1/2, and every character of a run of 20 or more non-blank characters is 1/2 (hex, base64, long identifiers).
+ * Prose comes out at about one token per four characters; JSON, code, numbers and encoded data at about one per
+ * two, which is what the common tokenisers do with them.
+ *
+ * It is a heuristic with known limits: it never looks at a vocabulary, so a text that tokenises unusually well
+ * (repetitive words) is counted high and one that tokenises unusually badly (rare scripts other than CJK,
+ * deliberately adversarial byte soup) can still be counted low by up to about 2x. Use a count the provider reports
+ * (`ContextMeter.observe`) when there is one; this is for deciding what to leave out of a request, and a request
+ * that turns out too big anyway is handled by the overflow path, not trusted to this number.
  */
 export function estimateTokens(text: string): number {
   if (text === '') return 0;
   let cjk = 0;
   let astral = 0;
-  let other = 0;
-  for (const ch of text) {
-    if (ch.length > 1) astral++;
-    else if (CJK_ONE.test(ch)) cjk++;
-    else other++;
+  let quarters = 0;
+  let run = 0;
+  let runLetters = 0;
+  const ascii = !NON_ASCII.test(text); // the common case: no per-character class tests needed
+  for (let i = 0; i < text.length; i++) {
+    let ch = text[i]!;
+    if (!ascii) {
+      const cp = text.codePointAt(i)!;
+      if (cp > 0xffff) {
+        ch = String.fromCodePoint(cp);
+        i++;
+      }
+    }
+    if (ch.length > 1) {
+      astral++;
+      run = 0;
+      runLetters = 0;
+      continue;
+    }
+    if (!ascii && CJK_ONE.test(ch)) {
+      cjk++;
+      run = 0;
+      runLetters = 0;
+      continue;
+    }
+    const c = ch.charCodeAt(0);
+    if (c === 0x20 || c === 0x0a || c === 0x09 || c === 0x0d) {
+      run = 0;
+      runLetters = 0;
+      quarters += 1;
+      continue;
+    }
+    run++;
+    const letter = (c >= 0x61 && c <= 0x7a) || (c >= 0x41 && c <= 0x5a);
+    if (run === DENSE_RUN) quarters += runLetters; // the letters before it in the run were 1/4: now 1/2 each
+    if (letter) runLetters++;
+    quarters += letter && run < DENSE_RUN ? 1 : 2;
   }
   return (
-    cjk * TOKENS_PER_CJK_CHAR + astral * TOKENS_PER_ASTRAL_CHAR + Math.ceil(other / CHARS_PER_TOKEN)
+    cjk * TOKENS_PER_CJK_CHAR +
+    astral * TOKENS_PER_ASTRAL_CHAR +
+    Math.ceil(quarters / CHARS_PER_TOKEN)
   );
 }
 

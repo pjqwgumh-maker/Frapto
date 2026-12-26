@@ -1515,8 +1515,8 @@ describe('fix round: locks and budgets through the store', () => {
   it('reservedTokens come off maxHistoryTokens, and a latest turn that cannot fit is reported', async () => {
     const w = await open();
     for (let i = 1; i <= 3; i++) {
-      w.append(user(i, `q${i} ${'q'.repeat(396)}`));
-      w.append(assistant(i, `a${i} ${'a'.repeat(396)}`));
+      w.append(user(i, `q${i} ${'qqq '.repeat(99)}`));
+      w.append(assistant(i, `a${i} ${'aaa '.repeat(99)}`));
     }
     w.close();
     const turns = async (

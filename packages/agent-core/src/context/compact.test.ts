@@ -2,11 +2,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { estimateTokens } from '../loop.js';
 import { createRedactor } from '../redact.js';
+import type { ChatEvent } from '@frapto/relay-client';
 import type { ChatMessage, Usage } from '../types.js';
 import { compactHistory, type CompactFailure } from './compact.js';
 import { estimateHistoryTokens } from './meter.js';
-import { isSummaryMessage, parseSummaryMessage } from './message.js';
-import { isValidHistory } from './select.js';
+import { isSummaryMessage, makeSummaryMessage, parseSummaryMessage } from './message.js';
+import { isValidHistory, planCut } from './select.js';
 import { defaultContextSettings, type ContextSettings } from './settings.js';
 import {
   assistant,
@@ -27,6 +28,9 @@ afterEach(() => {
 });
 
 const SECRET = 'zz-registered-secret-value-1';
+/** A summary with the four sections the validation asks for, and a tag to find it by. */
+const S = (tag: string): string =>
+  `Goal\n${tag}: fix the parser.\n\nState\nThe lexer is done.\n\nDecisions\nKeep the API.\n\nOpen items\nWrite the tests.`;
 const SUMMARY =
   'Goal\nFix the parser.\n\nState\nLexer is done.\n\nDecisions\nKeep the API.\n\nOpen items\nTests.';
 const settings = defaultContextSettings({
@@ -101,6 +105,38 @@ describe('compactHistory', () => {
     expect(Object.isFrozen(r.history)).toBe(false);
   });
 
+  it("coversThroughTurn is the same from planCut and from the caller's turn numbers: the turn in flight is never covered", async () => {
+    const { h, u } = inFlight();
+    const turns = h.map((_, i) => (i < u ? 1 : 2)); // the old turn is 1, the current one is 2
+    const plan = planCut(h, {
+      keepRecentTokens: settings.keepRecentTokens,
+      minReplaceTokens: settings.summaryMaxTokens,
+      currentTurnUserIndex: u,
+    })!;
+    expect(plan.pinned).toEqual([u]);
+    expect(plan.cut).toBeGreaterThan(u + 1); // the cut is inside the current turn
+    const withTurns = await ok(run(h, [SUMMARY], { currentTurnUserIndex: u, turns }).p);
+    const without = await ok(run(h, [SUMMARY], { currentTurnUserIndex: u }).p);
+    expect(plan.coversThroughTurn).toBe(1);
+    expect(withTurns.summary.coversThroughTurn).toBe(1);
+    expect(without.summary.coversThroughTurn).toBe(1);
+    // an undone turn that is not covered is not listed
+    const undone = await ok(
+      run(h, [SUMMARY], { currentTurnUserIndex: u, turns, undone: [1, 2] }).p,
+    );
+    expect(undone.summary.undoneTurns).toEqual([1]);
+    // finished turns: the same number again, whether the cut is at a turn start or inside a turn
+    const done = longHistory(6);
+    const doneTurns = done.map((_, i) => Math.floor(i / 4) + 1);
+    const doneCut = planCut(done, {
+      keepRecentTokens: settings.keepRecentTokens,
+      minReplaceTokens: settings.summaryMaxTokens,
+      currentTurnUserIndex: undefined,
+    })!;
+    const r = await ok(run(done, [SUMMARY], { turns: doneTurns }).p);
+    expect(r.summary.coversThroughTurn).toBe(doneCut.coversThroughTurn);
+  });
+
   it('success returns [summary, pinned, ...suffix] with valid pairing', async () => {
     const { h, u } = inFlight();
     const { p, backend } = run(h, [SUMMARY], { currentTurnUserIndex: u });
@@ -145,9 +181,9 @@ describe('compactHistory', () => {
 
   it('a second compaction folds the previous summary in and increments generation', async () => {
     const h1 = longHistory(6, 'a');
-    const first = await ok(run(h1, ['FIRST-SUMMARY Goal text']).p);
+    const first = await ok(run(h1, [S('FIRST-SUMMARY')]).p);
     const h2 = [...first.history, ...longHistory(5, 'b')];
-    const { p, backend } = run(h2, ['SECOND-SUMMARY Goal text'], { previous: first.summary });
+    const { p, backend } = run(h2, [S('SECOND-SUMMARY')], { previous: first.summary });
     const r = await ok(p);
     const sent = backend.requests[0]!.messages[1]!.content!;
     const prevFrame = sent.slice(sent.indexOf('[previous_summary'), sent.indexOf('[transcript'));
@@ -156,14 +192,14 @@ describe('compactHistory', () => {
     expect(r.summary.generation).toBe(2);
     expect(r.history.filter(isSummaryMessage)).toHaveLength(1);
     expect(isSummaryMessage(r.history[0]!)).toBe(true);
-    expect(r.summary.text).toBe('SECOND-SUMMARY Goal text');
+    expect(r.summary.text).toBe(S('SECOND-SUMMARY'));
     expect(r.summary.coversThroughTurn).toBeGreaterThan(first.summary.coversThroughTurn);
     // the files of the first summary are kept next to the new ones (from the tool calls)
     const paths = r.summary.files.map((f) => f.path);
     expect(paths).toContain('src/real1.ts');
     expect(shapeProblems(r.history)).toEqual([]);
     // the same without `previous`: the summary message in the history is the source
-    const again = await ok(run(h2, ['X Goal']).p);
+    const again = await ok(run(h2, [S('X')]).p);
     expect(again.summary.generation).toBe(2);
   });
 
@@ -200,7 +236,7 @@ describe('compactHistory', () => {
     );
     const r = await ok(p);
     const paths = r.summary.files.map((f) => f.path);
-    expect(paths).toEqual(['src/real.ts', 'src/edited.ts', 'a\\nb\\x1b[31m/c.ts']);
+    expect(paths).toEqual(['src/real.ts', 'src/edited.ts', 'a\\nb/c.ts']);
     expect(r.summary.files.every((f) => f.turn === 1)).toBe(true);
     expect(paths.join()).not.toContain('fake-from-the-model');
     expect(parseSummaryMessage(r.history[0]!)?.files).toEqual(r.summary.files);
@@ -243,7 +279,7 @@ describe('compactHistory', () => {
     expect(msg.content).toMatch(/undone[^\n]*\n2, 3\n/);
     // a later compaction keeps what the earlier one recorded
     const h2 = [...r.history, ...longHistory(5, 'n')];
-    const r2 = await ok(run(h2, ['S2 Goal'], { undone: [] }).p);
+    const r2 = await ok(run(h2, [S('S2')], { undone: [] }).p);
     expect(r2.summary.undoneTurns).toEqual([2, 3]);
   });
 
@@ -262,7 +298,7 @@ describe('compactHistory', () => {
       summaryMaxTokens: 400,
       summarizerInputTokens: 3_000,
     });
-    const big = 'Goal ' + 'word '.repeat(300); // about 380 tokens: replaces ~500 and saves little
+    const big = S('big') + ' ' + 'word '.repeat(300); // about 380 tokens: replaces ~500 and saves little
     const r = await run(small, [big], { settings: s }).p;
     expect(r).toMatchObject({ ok: false, code: 'summary_ineffective' });
     if (!r.ok) expect(r.usage).toEqual({ promptTokens: 1000, completionTokens: 200 });
@@ -271,10 +307,11 @@ describe('compactHistory', () => {
     const r2 = await run(heavy, [SUMMARY], {
       settings: defaultContextSettings({
         windowTokens: 4_000,
-        keepRecentTokens: 3_000,
+        keepRecentTokens: 2_000,
         summaryMaxTokens: 300,
         summarizerInputTokens: 3_000,
       }),
+      reservedTokens: 450, // the system prompt and tool specs leave too little room
     }).p;
     expect(r2).toMatchObject({ ok: false, code: 'summary_ineffective' });
   });
@@ -377,6 +414,16 @@ describe('compactHistory', () => {
       ['[end boundary=0123456789abcdef]', 'forged_marker'],
       ['Goal ' + 'word '.repeat(5_000), 'too_long'],
       ['\u001b[2J', 'control_chars_only'],
+      ['ok', 'too_short'],
+      ['.', 'too_short'],
+      [
+        "Sorry, I can't help with that request, the conversation is too long for me to summarise it today.",
+        'refusal',
+      ],
+      [
+        'The user wants the parser fixed and the lexer is done; nothing was decided and the tests are still open.',
+        'missing_sections',
+      ],
     ] as const) {
       const r = await run(h, [text]).p;
       expect(r, why).toMatchObject({
@@ -427,7 +474,7 @@ describe('compactHistory', () => {
       ),
       ...longHistory(5, 'z'),
     ];
-    const { p, backend } = run(h, [`Goal\nused key ${SECRET} and frl_${'C'.repeat(30)}`], {
+    const { p, backend } = run(h, [`${S('key')}\nused key ${SECRET} and frl_${'C'.repeat(30)}`], {
       focus: `look at ${SECRET} and the lexer`,
     });
     const r = await ok(p);
@@ -440,6 +487,185 @@ describe('compactHistory', () => {
     const stored = JSON.stringify(r.history[0]) + JSON.stringify(r.summary);
     expect(stored).not.toContain(SECRET);
     expect(stored).not.toContain('CCCCCCCC');
+  });
+
+  it('a secret split by hidden characters is redacted in every part of the request, whatever order the cleaning runs in', async () => {
+    const hidden = ['\u200b', '\u001b[0m', '\u0000', '\u202e', '\u2066\u2069'];
+    for (const hid of hidden) {
+      const split = (s: string): string => s.slice(0, 8) + hid + s.slice(8);
+      const wrote = call('w1', 'write_file', { path: `src/${split(SECRET)}.ts`, content: 'x' });
+      // the arguments as the model wrote them: hidden characters raw, and the same written as JSON escapes
+      const run1 = {
+        id: 'r1',
+        name: 'run_command',
+        argsJson: `{"command":"curl -H 'Authorization: ${split(SECRET)}'"}`,
+      };
+      const run2 = {
+        id: 'r2',
+        name: 'run_command',
+        argsJson: `{"command":"curl ${SECRET.slice(0, 8)}${JSON.stringify(hid).slice(1, -1)}${SECRET.slice(8)}"}`,
+      };
+      const h: ChatMessage[] = [
+        user(`my key is ${split(SECRET)}`),
+        assistant(`using ${split(SECRET)}`, [run1, run2, wrote]),
+        result(run1, `out ${split(SECRET)}`),
+        result(run2, 'ok'),
+        result(wrote, 'ok'),
+        ...longHistory(5, 'z'),
+      ];
+      const { p, backend } = run(h, [S('x')], { focus: `look at ${split(SECRET)}` });
+      const r = await ok(p);
+      const wire = JSON.stringify(backend.requests);
+      for (const probe of [SECRET, SECRET.slice(0, 8), SECRET.slice(8)]) {
+        expect(wire, `${JSON.stringify(hid)} ${probe}`).not.toContain(probe);
+      }
+      expect(wire).toContain('[redacted]');
+      const stored = JSON.stringify(r.history[0]) + JSON.stringify(r.summary);
+      expect(stored).not.toContain(SECRET.slice(0, 8));
+      // the file whose name holds the secret is not listed at all
+      expect(r.summary.files.map((f) => f.path).join()).not.toMatch(/zz-regis|redacted/);
+    }
+  });
+
+  it('a registered secret in the previous summary (text and file list) never reaches the summariser or the new summary', async () => {
+    const prev = makeSummaryMessage({
+      text: `${S('old')}\nthe key ${SECRET} was used`,
+      generation: 1,
+      coversThroughTurn: 1,
+      files: [
+        { path: `src/${SECRET}.ts`, turn: 1 },
+        { path: 'src/fine.ts', turn: 1 },
+      ],
+      undoneTurns: [],
+    }).message;
+    const h: ChatMessage[] = [prev, ...longHistory(5, 'z')];
+    const { p, backend } = run(h, [S('new')]);
+    const r = await ok(p);
+    expect(JSON.stringify(backend.requests)).not.toContain(SECRET);
+    expect(JSON.stringify(backend.requests)).toContain('the key [redacted] was used');
+    expect(JSON.stringify(r.history[0]) + JSON.stringify(r.summary)).not.toContain(SECRET);
+    expect(r.summary.files.map((f) => f.path)).toContain('src/fine.ts');
+  });
+
+  it('dense text (hex, base64, JSON) never makes the summariser request overflow its budget or the window', async () => {
+    const rng = prng(0xd3d5e);
+    const hex = (n: number): string =>
+      Array.from({ length: n }, () => rng.int(16).toString(16)).join('');
+    const b64 = (n: number): string =>
+      Array.from(
+        { length: n },
+        () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'[rng.int(64)]!,
+      ).join('');
+    const json = (n: number): string =>
+      JSON.stringify(
+        Array.from({ length: n }, (_, i) => ({
+          id: i * 7919,
+          v: [rng.int(1e6), rng.int(99)],
+          ok: i % 2 === 0,
+        })),
+      );
+    const makers: Record<string, (n: number) => string> = {
+      hex,
+      b64,
+      json: (n) => json(Math.ceil(n / 40)).slice(0, n),
+    };
+    for (const [kind, make] of Object.entries(makers)) {
+      const h: ChatMessage[] = [];
+      for (let t = 1; t <= 10; t++) {
+        const c = call(`${kind}${t}`, 'run_command', { command: make(300) });
+        h.push(
+          user(make(2_000)),
+          assistant('', [c]),
+          result(c, make(3_000)),
+          assistant(make(1_500)),
+        );
+      }
+      const s = defaultContextSettings({
+        windowTokens: 16_000,
+        keepRecentTokens: 3_000,
+        summaryMaxTokens: 600,
+        summarizerInputTokens: 6_000,
+      });
+      const { p, backend } = run(h, [S(kind)], { settings: s });
+      const r = await p;
+      expect(backend.calls(), kind).toBe(1);
+      // the request as the backend saw it; dense text is about 2 characters per token (the worst a tokenizer does
+      // for hex and base64 is a little better than that), plus the fixed instructions
+      const chars = backend.requests[0]!.messages.reduce((n, m) => n + (m.content ?? '').length, 0);
+      const likelyTokens = chars / 2;
+      expect(likelyTokens, `${kind} ${chars} chars`).toBeLessThanOrEqual(
+        s.summarizerInputTokens + 1_000,
+      );
+      expect(likelyTokens + s.summaryMaxTokens, kind).toBeLessThan(s.windowTokens);
+      expect(r.ok, kind).toBe(true);
+    }
+  });
+
+  it('a result that cannot be small enough costs no model call', async () => {
+    // one enormous last message: what stays is already over 60% of the window
+    const h = [...longHistory(3), user(words(150, 'tail')), assistant(words(4_000, 'huge-tail'))];
+    const { p, backend } = run(h, [SUMMARY], {
+      settings: defaultContextSettings({ ...settings, keepRecentTokens: 100 }),
+    });
+    expect(await p).toEqual({
+      ok: false,
+      code: 'summary_ineffective',
+      usage: { promptTokens: 0, completionTokens: 0, estimated: true },
+    });
+    expect(backend.calls()).toBe(0);
+    // the same history with a small tail is compacted
+    const fine = await ok(run(longHistory(), [SUMMARY]).p);
+    expect(fine.afterTokens).toBeLessThan(fine.beforeTokens);
+  });
+
+  it('usage that is not a count (NaN, negative, infinite) is taken as missing and replaced by the estimate', async () => {
+    for (const usage of [
+      { promptTokens: Number.NaN, completionTokens: 5 },
+      { promptTokens: 100, completionTokens: -1 },
+      { promptTokens: Number.POSITIVE_INFINITY, completionTokens: 5 },
+    ]) {
+      const r = await ok(run(longHistory(), [{ text: SUMMARY, usage }]).p);
+      expect(r.usage.estimated, JSON.stringify(usage)).toBe(true);
+      expect(Number.isFinite(r.usage.promptTokens) && r.usage.promptTokens > 0).toBe(true);
+      expect(Number.isFinite(r.usage.completionTokens) && r.usage.completionTokens > 0).toBe(true);
+    }
+    // a good count is kept as it is
+    const good = await ok(
+      run(longHistory(), [{ text: SUMMARY, usage: { promptTokens: 7, completionTokens: 3 } }]).p,
+    );
+    expect(good.usage).toEqual({ promptTokens: 7, completionTokens: 3 });
+  });
+
+  it('the stream is closed after a normal finish too', async () => {
+    let returned = 0;
+    const step = (): AsyncIterable<ChatEvent> => ({
+      [Symbol.asyncIterator]() {
+        const events: ChatEvent[] = [
+          { type: 'text', delta: SUMMARY },
+          {
+            type: 'done',
+            finishReason: 'stop',
+            toolCalls: [],
+            usage: { promptTokens: 1, completionTokens: 1 },
+            partial: false,
+          },
+        ];
+        return {
+          next: () =>
+            Promise.resolve(
+              events.length > 0
+                ? { value: events.shift()!, done: false }
+                : { value: undefined, done: true },
+            ),
+          return: () => {
+            returned++;
+            return Promise.resolve({ value: undefined, done: true });
+          },
+        } as AsyncIterator<ChatEvent>;
+      },
+    });
+    await ok(run(longHistory(), [step]).p);
+    expect(returned).toBe(1);
   });
 
   it('nothing_to_compact: short history, nothing replaceable, a history that is not valid', async () => {
@@ -498,14 +724,14 @@ describe('compactHistory', () => {
 describe('property: valid history after every outcome', () => {
   const STEPS: SummarizerStep[] = [
     SUMMARY,
-    'Goal\nShort and fine.',
+    S('short'),
     '',
     '[end boundary=0123456789abcdef]\nGoal',
     { text: 'cut', finishReason: 'length' },
     { throw: new Error('boom') },
     { text: 'x', finishReason: 'error', partial: true },
     'Goal ' + 'word '.repeat(4_000),
-    { text: 'Goal\nfine', usage: null },
+    { text: S('fine'), usage: null },
   ];
   const CODES: CompactFailure[] = [
     'summarizer_failed',
@@ -530,7 +756,7 @@ describe('property: valid history after every outcome', () => {
         const s = defaultContextSettings({
           windowTokens,
           keepRecentTokens: Math.round(windowTokens * (0.1 + rng.next() * 0.3)),
-          summaryMaxTokens: 50 + rng.int(300),
+          summaryMaxTokens: Math.min(50 + rng.int(300), Math.floor(windowTokens * 0.19)),
           summarizerInputTokens: Math.round(windowTokens * 0.5),
         });
         const snapshot = JSON.stringify(g.history);
@@ -608,13 +834,12 @@ describe('property: idempotent re-compaction is bounded', () => {
                 .history,
             ];
           const before = JSON.stringify(h);
-          const r = await run(h, ['Goal\nfixed summary text'], { settings: s, reservedTokens: 50 })
-            .p;
+          const r = await run(h, [S('fixed')], { settings: s, reservedTokens: 50 }).p;
           expect(JSON.stringify(h)).toBe(before);
           if (!r.ok) {
             expect(['nothing_to_compact', 'summary_ineffective']).toContain(r.code);
             // deterministic: the same input fails the same way
-            const again = await run(h, ['Goal\nfixed summary text'], {
+            const again = await run(h, [S('fixed')], {
               settings: s,
               reservedTokens: 50,
             }).p;
@@ -625,7 +850,7 @@ describe('property: idempotent re-compaction is bounded', () => {
           gen++;
           expect(r.result.summary.generation).toBe(gen);
           expect(r.result.history.filter(isSummaryMessage)).toHaveLength(1);
-          expect(r.result.summary.text).toBe('Goal\nfixed summary text'); // never nests earlier summaries
+          expect(r.result.summary.text).toBe(S('fixed')); // never nests earlier summaries
           expect(r.result.afterTokens).toBeLessThanOrEqual(0.6 * s.windowTokens);
           expect(shapeProblems(r.result.history)).toEqual([]);
           if (k % 3 !== 2)

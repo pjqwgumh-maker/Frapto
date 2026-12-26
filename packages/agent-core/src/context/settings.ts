@@ -29,6 +29,8 @@ export interface ContextSettings {
 export const DEFAULT_WINDOW_TOKENS = 128_000;
 const MAX_WINDOW_TOKENS = 2_000_000;
 const MAX_TIMER_MS = 2_147_483_647;
+/** After a compaction at most this share of the window may be used (compact.ts holds the result to it). */
+export const MAX_AFTER_WINDOW = 0.6;
 
 function check(key: string, ok: boolean): void {
   // only the key name: the value may come from a config file and is not echoed
@@ -38,7 +40,13 @@ function check(key: string, ok: boolean): void {
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** Settings with every default filled in. Throws a RangeError naming the key (never the value) for nonsense. */
-export function defaultContextSettings(o: Partial<ContextSettings> = {}): ContextSettings {
+export function defaultContextSettings(options: Partial<ContextSettings> = {}): ContextSettings {
+  // Own properties only: an option that comes from the prototype (an object made from untrusted JSON with a
+  // `__proto__` key set the wrong way, a polluted Object.prototype) is not an option.
+  const given: Partial<ContextSettings> = options ?? {};
+  const o = new Proxy(given, {
+    get: (t, k) => (Object.hasOwn(t, k) ? Reflect.get(t, k) : undefined),
+  });
   const windowTokens = o.windowTokens ?? DEFAULT_WINDOW_TOKENS;
   check(
     'windowTokens',
@@ -61,8 +69,19 @@ export function defaultContextSettings(o: Partial<ContextSettings> = {}): Contex
     'summaryMaxTokens',
     isNum(summaryMaxTokens) && summaryMaxTokens >= 1 && summaryMaxTokens <= windowTokens,
   );
+  // The tail that is kept plus the summary is what a compaction leaves behind, and the result has to fit in 60% of
+  // the window (compact.ts): settings that cannot get there would spend a summariser call and then refuse.
+  check(
+    'keepRecentTokens and summaryMaxTokens',
+    keepRecentTokens + summaryMaxTokens < MAX_AFTER_WINDOW * windowTokens,
+  );
   const summarizerInputTokens = o.summarizerInputTokens ?? Math.floor(windowTokens * 0.5);
-  check('summarizerInputTokens', isNum(summarizerInputTokens) && summarizerInputTokens >= 1);
+  check(
+    'summarizerInputTokens',
+    isNum(summarizerInputTokens) &&
+      summarizerInputTokens >= 1 &&
+      summarizerInputTokens <= windowTokens,
+  );
   const summarizerTimeoutMs = o.summarizerTimeoutMs ?? 120_000;
   check(
     'summarizerTimeoutMs',
