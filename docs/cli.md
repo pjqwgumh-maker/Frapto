@@ -44,6 +44,7 @@ The model name the CLI asks for is the **route** (`frapto/auto` by default: the 
 | `frapto exec "prompt"`            | the same as `-p`                                                                                   |
 | `echo "prompt" \| frapto -p`      | the prompt from standard input (at most 1 MiB)                                                     |
 | `frapto --resume [id]`, `--continue`, `frapto resume [id]` | continue the latest session of this project, or the given one |
+| `frapto app-server [--max-sessions n] [--approval-timeout s] [--parent-pid pid]` | the [app-server](#app-server-process): JSON-RPC lines on standard input and output, for a program that drives frapto |
 | `--no-session`                    | save nothing: no session file and no `/undo`                                                       |
 | `--cwd <dir>`                     | the project directory (default: the current directory); it becomes the workspace                   |
 | `--route <name>`                  | the relay route                                                                                    |
@@ -550,6 +551,7 @@ anything else, `stop_detail`, `compactions`, `elisions` and `summarizer_usage`).
 | 2    | the command line, `cli.toml`, `permissions.toml` or a directory setting is not valid; nothing was run                |
 | 3    | no usable relay (start it with `frapto-relay serve`), or the relay went away during the run                          |
 | 4    | stopped by a limit: tool calls, tokens, the turn's time, the model's output limit (`stop_reason` `length`), or a conversation that no longer fits the context window (`stop_detail` `context_full`) |
+| 5    | `app-server` only: the protocol broke down (too many consecutive protocol errors, handlers that never return, a write queue that overflowed, a notification that is not valid) |
 | 130  | interrupted (Ctrl-C); 143 for SIGTERM, 129 for SIGHUP                                                                |
 
 ### Scripting notes
@@ -565,6 +567,30 @@ anything else, `stop_detail`, `compactions`, `elisions` and `summarizer_usage`).
   configurable; the 20 minutes count even while bytes keep arriving, and a call that ran that long is not sent
   again); a request is retried once if it fails before the first byte.
 - Use `--no-session` for a run that must leave nothing behind, and `--cwd` to choose the project without `cd`.
+
+## App-server process
+
+`frapto app-server` serves the app-server protocol (newline-delimited JSON-RPC) on standard input and output, for an
+editor or another program that starts frapto as a child. It takes only `--max-sessions <1-8>` (default 8),
+`--approval-timeout <10-3600>` seconds (default 600), `--parent-pid <pid>` and `--debug`; it is a usage error (exit 2)
+to combine it with `-p`, `--resume`, `--cwd`, a prompt or any other option.
+
+- **Standard output holds frames and nothing else.** From the first instruction of the program, `console.*`, any other
+  write to standard output and Node warnings are redirected to standard error (redacted, one line each). A crash prints
+  one redacted line on standard error and exits 1; it never writes to standard output. Ink and React are not loaded.
+- **Ending.** End of input (the client closed the pipe) and SIGINT, SIGTERM and SIGHUP all do the same: every running
+  turn is aborted, every session is closed (its log and journal released), the shell commands that sessions started are
+  killed (frapto kills its own process groups only), and the process exits 0 within 5 s. A second signal exits at once
+  (128 plus the signal number). The `shutdown` request replies first and then exits 0; later requests get error -32013.
+- **`--parent-pid`.** The server checks every 2 s that this process still exists and stops like end of input when it
+  does not, so a client that was killed leaves no server behind.
+- **Exit 5** means the connection was ended because of the protocol: more than 50 consecutive protocol errors, handlers
+  that never returned, or an outbox that overflowed (the turns are aborted first). A closed pipe on standard output
+  (EPIPE) ends the server with exit 0; any other error of standard output exits 1.
+- **Back-pressure.** Standard input is paused while 32 requests are in flight, and the sessions' output is held back while
+  more than 64 KiB wait for a slow reader.
+- `FRAPTO_DEBUG=1` logs method names and sizes of requests on standard error, never their parameters.
+- Every answer to an approval is recorded in the audit log (`audit.log` in the data directory) with fixed words only.
 
 ## Install and build
 

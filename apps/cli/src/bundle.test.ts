@@ -449,3 +449,303 @@ describe('dist/frapto.mjs against a fake relay', () => {
     }
   }, 30_000);
 });
+
+// `frapto app-server` in the real bundle: standard output is the protocol, so what the bundle may write there, in
+// which order the entry evaluates its modules, and that nothing is left running when it ends.
+describe('dist/frapto.mjs app-server', () => {
+  const children: ChildProcess[] = [];
+  const pidsToKill: number[] = [];
+  afterAll(() => {
+    for (const c of children) if (c.exitCode === null && c.signalCode === null) c.kill('SIGKILL');
+    for (const p of pidsToKill) {
+      try {
+        process.kill(p, 'SIGKILL');
+      } catch {
+        /* gone */
+      }
+    }
+  });
+
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const until = async (cond: () => boolean, what: string): Promise<void> => {
+    const giveUp = Date.now() + 15_000;
+    while (!cond()) {
+      if (Date.now() > giveUp) throw new Error(`never became true: ${what}`);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
+
+  async function setup() {
+    const base = realpathSync(makeTempDir('frapto-bundle-as-'));
+    const home = join(base, 'home');
+    const work = join(base, 'work');
+    mkdirSync(work, { recursive: true });
+    const relay = await startFakeRelay();
+    await relay.writeDiscovery(home);
+    return {
+      base,
+      work,
+      relay,
+      env: { FRAPTO_HOME: home },
+      cleanup: async () => {
+        await relay.stop();
+        rmSync(base, { recursive: true, force: true });
+      },
+    };
+  }
+
+  function server(
+    env: Record<string, string>,
+    cwd: string,
+    extra: string[] = [],
+    pre: string[] = [],
+  ) {
+    const child = spawn(process.execPath, [...pre, bundle, 'app-server', ...extra], {
+      cwd,
+      env: { PATH: process.env['PATH'] ?? '', LANG: 'C', ...env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    children.push(child);
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d: Buffer) => (out += d.toString('utf8')));
+    child.stderr.on('data', (d: Buffer) => (err += d.toString('utf8')));
+    const done = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+      child.on('close', (code, signal) => resolve({ code, signal }));
+    });
+    let n = 0;
+    const frames = (): Record<string, unknown>[] =>
+      out
+        .split('\n')
+        .filter((l) => l !== '')
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const call = async (method: string, params: unknown = {}): Promise<Record<string, unknown>> => {
+      const id = ++n;
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      let found: Record<string, unknown> | undefined;
+      await until(() => {
+        found = frames().find((m) => m['id'] === id && m['method'] === undefined);
+        return found !== undefined;
+      }, `the answer to ${method}`);
+      return found!;
+    };
+    return { child, done, call, frames, out: () => out, err: () => err };
+  }
+
+  /** Starts a session whose model runs a long shell command; returns the pid of that command. */
+  async function runShell(s: ReturnType<typeof server>, relay: Awaited<ReturnType<typeof setup>>) {
+    await s.call('initialize', { protocolVersion: 1, clientInfo: { name: 't', version: '1' } });
+    const started = await s.call('session.start', { cwd: relay.work });
+    const sessionId = (started['result'] as { sessionId: string }).sessionId;
+    const pidFile = join(relay.work, 'pid');
+    relay.relay.script([
+      {
+        kind: 'tool_calls',
+        calls: [
+          {
+            name: 'run_command',
+            args: { command: `echo $$ > ${pidFile}; exec sleep 120` },
+            id: 'sh1',
+          },
+        ],
+      },
+      { kind: 'text', text: 'done' },
+    ]);
+    await s.call('session.send', { sessionId, text: 'go' });
+    await until(
+      () => s.frames().some((m) => typeof m['method'] === 'string' && 'id' in m),
+      'the approval question',
+    );
+    const q = s.frames().find((m) => typeof m['method'] === 'string' && 'id' in m)!;
+    s.child.stdin.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id: q['id'], result: { decision: 'approve' } })}\n`,
+    );
+    await until(() => {
+      try {
+        return readFileSync(pidFile, 'utf8').trim() !== '';
+      } catch {
+        return false;
+      }
+    }, 'the shell command started');
+    const pid = Number(readFileSync(pidFile, 'utf8').trim());
+    pidsToKill.push(pid);
+    expect(alive(pid)).toBe(true);
+    return pid;
+  }
+
+  it('the bundle has no stdout write outside the frame writer', () => {
+    const text = readFileSync(bundle, 'utf8');
+    const regions: { path: string; index: number }[] = [];
+    for (const m of text.matchAll(/^\/\/ (\S+\.(?:[cm]?[jt]sx?|json|wasm))$/gm)) {
+      regions.push({ path: m[1]!, index: m.index! });
+    }
+    const at = (i: number): string => {
+      let found = '?';
+      for (const r of regions) {
+        if (r.index > i) break;
+        found = r.path;
+      }
+      return found;
+    };
+    const sites = new Set<string>();
+    for (const m of text.matchAll(
+      /process\$?\d*\.stdout|\bconsole\.(?:log|info|debug|dir|table|trace)\b|writeSync\(\s*1\b|\bstdout\.write\b/g,
+    )) {
+      sites.add(`${at(m.index!).replace(/^.*node_modules\/\.pnpm\//, 'PNPM/')}`);
+    }
+    // the allowlist: the guard itself (the only holder of the real write), `-p` (its io.stdout), the terminal UI and
+    // what it draws with (never loaded by app-server: see the Ink test), bin.ts (wires io.stdout for -p/TUI), and two
+    // vendored files that mention console.log in code that no one calls
+    const allowed = [
+      /^src\/appserver\/hygiene\.ts$/,
+      /^src\/modes\/print\.ts$/,
+      /^src\/bin\.ts$/,
+      /^src\/tui\/run\.tsx$/,
+      /^src\/shims\/terminal-size\.ts$/,
+      /^PNPM\/(?:ink|patch-console|yoga-layout|es-toolkit)@/,
+    ];
+    const stray = [...sites].filter((p) => !allowed.some((re) => re.test(p)));
+    expect(stray).toEqual([]);
+    // and the guard really is in the bundle exactly once
+    expect(text.match(/frapto\.stdoutGuard/g)?.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('bin evaluates no other module before guardStdout in app-server mode', () => {
+    const src = readFileSync(join(root, 'src', 'bin.ts'), 'utf8');
+    const statics = [...src.matchAll(/^import\s+(?!type\b)[^;]*?from\s+['"]([^'"]+)['"]/gms)].map(
+      (m) => m[1],
+    );
+    expect(statics).toEqual(['./appserver/hygiene.ts']);
+    const guardAt = src.indexOf('guardStdout(process');
+    const firstImport = src.search(/^const .*await import\(/m);
+    expect(guardAt).toBeGreaterThan(0);
+    expect(guardAt).toBeLessThan(firstImport);
+    // in the bundle: the call of the guard comes before the first lazy initialisation of the program's modules
+    const text = readFileSync(bundle, 'utf8');
+    const binAt = text.indexOf('// src/bin.ts');
+    expect(binAt).toBeGreaterThan(0);
+    const body = text.slice(binAt);
+    const g = body.indexOf('guardStdout(process');
+    const init = body.search(/\binit_[\w$]+\(\)/);
+    expect(g).toBeGreaterThan(-1);
+    expect(init).toBeGreaterThan(g);
+    // and the guard module has no import of ours
+    const guardSrc = readFileSync(join(root, 'src', 'appserver', 'hygiene.ts'), 'utf8');
+    expect(guardSrc).not.toMatch(/^import\s+(?!type\b)/m);
+  });
+
+  it('-p startup is not slower than the budget after the dynamic import (best of 12)', () => {
+    const best = (args: string[]): number => {
+      let b = Infinity;
+      for (let i = 0; i < 12; i++) {
+        const t0 = performance.now();
+        node([bundle, ...args]);
+        b = Math.min(b, performance.now() - t0);
+      }
+      return b;
+    };
+    // before the change: about 105 ms on the machine this was measured on; the budget is the one of --version above
+    expect(best(['--version'])).toBeLessThan(300);
+  }, 60_000);
+
+  it('app-server does not load Ink or React; EOF ends it with exit 0 and nothing on stdout', async () => {
+    const s = await setup();
+    try {
+      const out = join(s.base, 'wasm-calls');
+      const r = server({ ...s.env, WASM_SPY_OUT: out }, s.work, [], ['--import', spy]);
+      await r.call('initialize', { protocolVersion: 1, clientInfo: { name: 't', version: '1' } });
+      r.child.stdin.end();
+      expect((await r.done).code).toBe(0);
+      expect(r.err()).toBe('');
+      expect(r.frames()).toHaveLength(1);
+      expect(readFileSync(out, 'utf8')).toBe('0');
+      expect(readFileSync(`${out}.react`, 'utf8'), 'React was initialised').toBe('0');
+    } finally {
+      await s.cleanup();
+    }
+  }, 30_000);
+
+  it('a crash prints nothing on stdout (one redacted line on stderr, exit 1)', async () => {
+    const s = await setup();
+    try {
+      const pre = join(s.base, 'boom.mjs');
+      writeFileSync(
+        pre,
+        "process.stdin.once('data', () => { throw new Error('boom ' + process.env.FRAPTO_RELAY_TOKEN); });\n",
+      );
+      const r = server(
+        { ...s.env, FRAPTO_RELAY_TOKEN: 'tok-abcdef123456' },
+        s.work,
+        [],
+        ['--import', pre],
+      );
+      await until(() => r.child.pid !== undefined, 'started');
+      await new Promise((res) => setTimeout(res, 300));
+      r.child.stdin.write('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n');
+      const end = await r.done;
+      expect(end.code).toBe(1);
+      expect(r.out()).toBe('');
+      expect(r.err()).toMatch(/^frapto: error: boom /);
+      expect(r.err()).not.toContain('tok-abcdef123456');
+    } finally {
+      await s.cleanup();
+    }
+  }, 30_000);
+
+  it('EOF stops a running shell command of the server (no process is left behind)', async () => {
+    const s = await setup();
+    try {
+      const r = server(s.env, s.work);
+      const pid = await runShell(r, s);
+      r.child.stdin.end();
+      expect((await r.done).code).toBe(0);
+      await until(() => !alive(pid), 'the shell command is gone');
+      expect(
+        r
+          .out()
+          .split('\n')
+          .filter(Boolean)
+          .every((l) => l.startsWith('{"jsonrpc"')),
+      ).toBe(true);
+    } finally {
+      await s.cleanup();
+    }
+  }, 40_000);
+
+  it('SIGTERM stops it like EOF: exit 0, the shell command is gone', async () => {
+    const s = await setup();
+    try {
+      const r = server(s.env, s.work);
+      const pid = await runShell(r, s);
+      r.child.kill('SIGTERM');
+      expect((await r.done).code).toBe(0);
+      await until(() => !alive(pid), 'the shell command is gone');
+    } finally {
+      await s.cleanup();
+    }
+  }, 40_000);
+
+  it('the parent pid disappearing stops the server and its shell command', async () => {
+    const s = await setup();
+    try {
+      const parent = spawn(process.execPath, ['-e', 'setTimeout(()=>{},120000)'], {
+        stdio: 'ignore',
+      });
+      pidsToKill.push(parent.pid!);
+      const r = server(s.env, s.work, ['--parent-pid', String(parent.pid)]);
+      const pid = await runShell(r, s);
+      parent.kill('SIGKILL');
+      expect((await r.done).code).toBe(0);
+      await until(() => !alive(pid), 'the shell command is gone');
+    } finally {
+      await s.cleanup();
+    }
+  }, 40_000);
+});

@@ -11,6 +11,7 @@ describe('exit codes', () => {
     expect(EXIT.usage).toBe(2);
     expect(EXIT.relayUnavailable).toBe(3);
     expect(EXIT.limit).toBe(4);
+    expect(EXIT.protocol).toBe(5);
     expect(EXIT.interrupted).toBe(130);
     expect(new Set(Object.values(EXIT)).size).toBe(Object.keys(EXIT).length);
   });

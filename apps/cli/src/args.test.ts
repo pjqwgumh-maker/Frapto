@@ -250,3 +250,106 @@ describe('parseArgs: secrets never appear in errors', () => {
     }
   });
 });
+
+describe('parseArgs: the app-server command', () => {
+  it('app-server parses with its flags', () => {
+    expect(parse(['app-server'], PIPE)).toMatchObject({
+      mode: 'app-server',
+      appServer: { maxSessions: 8, approvalTimeoutSec: 600 },
+    });
+    const a = parse(
+      ['app-server', '--max-sessions', '3', '--approval-timeout=45', '--parent-pid', '4242'],
+      PIPE,
+    );
+    expect(a.appServer).toEqual({ maxSessions: 3, approvalTimeoutSec: 45, parentPid: 4242 });
+    // options may come before the word, and --debug is the one general option that is allowed
+    expect(parse(['--max-sessions=2', 'app-server', '--debug'], PIPE)).toMatchObject({
+      mode: 'app-server',
+      debug: true,
+      appServer: { maxSessions: 2 },
+    });
+    // only the first word is the command: after -p it is part of the prompt
+    expect(parse(['-p', 'app-server'], PIPE)).toMatchObject({
+      mode: 'print',
+      prompt: 'app-server',
+    });
+    expect(parse(['exec', 'app-server'], PIPE)).toMatchObject({ mode: 'print' });
+  });
+
+  it('app-server with -p, --resume, --cwd or a prompt is a usage error', () => {
+    for (const extra of [
+      ['-p'],
+      ['--print'],
+      ['--resume'],
+      ['--resume', 'latest'],
+      ['--continue'],
+      ['--cwd', '/tmp'],
+      ['--route', 'frapto/auto'],
+      ['--approval', 'suggest'],
+      ['--output-format', 'json'],
+      ['--max-tool-calls', '3'],
+      ['--no-session'],
+      ['--verbose'],
+    ]) {
+      expect(usageCode(['app-server', ...extra], PIPE), extra.join(' ')).toBe(
+        'app_server_conflict',
+      );
+    }
+    expect(usageCode(['app-server', 'fix', 'it'], PIPE)).toBe('unexpected_argument');
+    expect(usageCode(['app-server', 'resume'], PIPE)).toBe('unexpected_argument');
+    expect(usageCode(['app-server', '--', 'x'], PIPE)).toBe('unexpected_argument');
+    expect(usageCode(['app-server', '--version'], PIPE)).toBe('unexpected_argument');
+  });
+
+  it('--max-sessions and --approval-timeout are range checked', () => {
+    for (const v of ['0', '9', '-1', '1.5', '', 'abc', '08', '1e1', '99999999999999999999'])
+      expect(usageCode(['app-server', `--max-sessions=${v}`], PIPE), v).toMatch(
+        /^(bad_max_sessions|missing_value)$/,
+      );
+    for (const v of ['1', '8'])
+      expect(parse(['app-server', '--max-sessions', v], PIPE).appServer?.maxSessions).toBe(
+        Number(v),
+      );
+    for (const v of ['9', '3601', '0', '-5', 'x', '10.5', '007'])
+      expect(usageCode(['app-server', '--approval-timeout', v], PIPE), v).toMatch(
+        /^(bad_approval_timeout|missing_value)$/,
+      );
+    for (const v of ['10', '3600'])
+      expect(
+        parse(['app-server', '--approval-timeout', v], PIPE).appServer?.approvalTimeoutSec,
+      ).toBe(Number(v));
+    for (const v of ['0', '-1', 'abc', '1.5', '2147483648'])
+      expect(usageCode(['app-server', '--parent-pid', v], PIPE), v).toMatch(
+        /^(bad_parent_pid|missing_value)$/,
+      );
+    expect(usageCode(['app-server', '--max-sessions'], PIPE)).toBe('missing_value');
+    expect(usageCode(['app-server', '--max-sessions', '1', '--max-sessions', '2'], PIPE)).toBe(
+      'duplicate',
+    );
+  });
+
+  it('the app-server flags mean nothing to the other modes', () => {
+    for (const flag of [
+      ['--max-sessions', '2'],
+      ['--approval-timeout', '30'],
+      ['--parent-pid', '5'],
+    ]) {
+      expect(usageCode(['-p', 'x', ...flag], PIPE)).toBe('app_server_only');
+      expect(usageCode([...flag], TTY)).toBe('app_server_only');
+    }
+  });
+
+  it('errors about the app-server flags never echo the value', () => {
+    for (const flag of ['--max-sessions', '--approval-timeout', '--parent-pid']) {
+      try {
+        parseArgs(['app-server', `${flag}=frl_SECRETSECRETSECRETSECRET1234`], PIPE);
+        throw new Error('no error');
+      } catch (e) {
+        expect(e).toBeInstanceOf(UsageError);
+        expect(JSON.stringify((e as UsageError).params) + (e as Error).message).not.toContain(
+          'SECRET',
+        );
+      }
+    }
+  });
+});

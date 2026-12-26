@@ -21,6 +21,7 @@ import {
   type Translator,
 } from './messages/index.ts';
 import { createDenyAllApprover, runPrint } from './modes/print.ts';
+import type { AppServerIo } from './appserver/lifecycle.ts';
 
 export interface SignalProc {
   on(event: StopSignal, fn: () => void): unknown;
@@ -50,6 +51,13 @@ export interface Io {
   redactor?: Redactor;
   /** Lets the crash handler close the runtime of a run that is still going. */
   setCleanup?: (fn: (() => void) | undefined) => void;
+  /**
+   * The streams of `frapto app-server`: given by bin.ts after the stdout guard (hygiene.ts), or by a test. Without
+   * them the command is refused. `setRedact` lets the guard mask what the stderr lines may hold.
+   */
+  appServer?: Omit<AppServerIo, 'stderr' | 'proc'> & {
+    setRedact?: (fn: (s: string) => string) => void;
+  };
   /** Test seams (see compose). */
   home?: string;
   fetch?: typeof fetch;
@@ -181,6 +189,40 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         t = createTranslator(l);
       },
     });
+  }
+
+  if (args.mode === 'app-server') {
+    const streams = io.appServer;
+    if (streams === undefined || io.proc === undefined) {
+      say(`frapto: ${t('usage.app_server_needs_streams')}`);
+      return EXIT.usage;
+    }
+    try {
+      const { runAppServerMode } = await import('./appserver/run.ts');
+      const { setRedact, ...rest } = streams;
+      setRedact?.((s) => display.render(s));
+      const proc = io.proc;
+      return await runAppServerMode({
+        args,
+        env,
+        version,
+        redact,
+        ...(io.home !== undefined ? { home: io.home } : {}),
+        ...(io.fetch !== undefined ? { fetch: io.fetch } : {}),
+        ...(io.discover !== undefined ? { discover: io.discover } : {}),
+        io: {
+          ...rest,
+          stderr: io.stderr,
+          proc: {
+            on: (e, f) => proc.on(e, f),
+            removeListener: (e, f) => proc.off(e, f),
+            exit: (c) => proc.exit?.(c),
+          },
+        },
+      });
+    } catch (e) {
+      return failure(e);
+    }
   }
 
   // ---- print mode: stop signals first, so that nothing below can leave a child or a request behind

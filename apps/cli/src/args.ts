@@ -17,7 +17,20 @@ import { format, type Params } from './messages/index.ts';
 /** The prompt (argument or standard input) may be this big, in bytes. */
 export const MAX_PROMPT_BYTES = 1024 * 1024;
 
-export type CliMode = 'tui' | 'print' | 'version' | 'help';
+export type CliMode = 'tui' | 'print' | 'version' | 'help' | 'app-server';
+
+/** What `frapto app-server` is started with (defaults filled in). */
+export interface AppServerArgs {
+  /** 1 to 8. */
+  maxSessions: number;
+  /** How long an approval question waits for an answer, in seconds (10 to 3600). */
+  approvalTimeoutSec: number;
+  /** When this process disappears the server stops (the client that started it). */
+  parentPid?: number;
+}
+
+export const DEFAULT_MAX_SESSIONS = 8;
+export const DEFAULT_APPROVAL_TIMEOUT_SEC = 600;
 
 export interface CliArgs {
   mode: CliMode;
@@ -33,6 +46,8 @@ export interface CliArgs {
   maxToolCalls?: number;
   verbose: boolean;
   debug: boolean;
+  /** Only in the app-server mode. */
+  appServer?: AppServerArgs;
 }
 
 export type UsageCode =
@@ -55,7 +70,12 @@ export type UsageCode =
   | 'prompt_needs_input'
   | 'prompt_too_large'
   | 'bad_stdin'
-  | 'stdin_read';
+  | 'stdin_read'
+  | 'app_server_conflict'
+  | 'app_server_only'
+  | 'bad_max_sessions'
+  | 'bad_approval_timeout'
+  | 'bad_parent_pid';
 
 /**
  * The command line is not valid. `code` and `params` let main() say it in the user's language; `message` is the
@@ -99,7 +119,10 @@ type Canon =
   | 'route'
   | 'cwd'
   | 'maxToolCalls'
-  | 'resume';
+  | 'resume'
+  | 'maxSessions'
+  | 'approvalTimeout'
+  | 'parentPid';
 
 const BOOLEAN: Record<string, Canon> = {
   '--print': 'print',
@@ -119,6 +142,9 @@ const VALUE: Record<string, Canon> = {
   '--route': 'route',
   '--cwd': 'cwd',
   '--max-tool-calls': 'maxToolCalls',
+  '--max-sessions': 'maxSessions',
+  '--approval-timeout': 'approvalTimeout',
+  '--parent-pid': 'parentPid',
 };
 
 const isResumeWord = (s: string): boolean => s === 'latest' || SESSION_ID_RE.test(s);
@@ -136,6 +162,7 @@ export function parseArgs(argv: readonly string[], io: { stdinIsTTY: boolean }):
   const once = (c: Canon, name: string): void => {
     if (seen.has(c)) throw new UsageError('duplicate', { name });
     seen.add(c);
+    names.set(c, name);
   };
   const words: Word[] = [];
   let outputFormat: 'text' | 'json' = 'text';
@@ -144,6 +171,10 @@ export function parseArgs(argv: readonly string[], io: { stdinIsTTY: boolean }):
   let cwd: string | undefined;
   let maxToolCalls: number | undefined;
   let resume: string | undefined;
+  let maxSessions: number | undefined;
+  let approvalTimeoutSec: number | undefined;
+  let parentPid: number | undefined;
+  const names = new Map<Canon, string>();
   let printSeen = false;
   let literal = false;
 
@@ -234,6 +265,25 @@ export function parseArgs(argv: readonly string[], io: { stdinIsTTY: boolean }):
           if (!isResumeWord(value)) throw new UsageError('bad_resume');
           resume = value;
           break;
+        case 'maxSessions': {
+          const n = /^[1-9][0-9]{0,1}$/.test(value) ? Number(value) : NaN;
+          if (!(n >= 1 && n <= 8)) throw new UsageError('bad_max_sessions', { name, max: 8 });
+          maxSessions = n;
+          break;
+        }
+        case 'approvalTimeout': {
+          const n = /^[1-9][0-9]{1,3}$/.test(value) ? Number(value) : NaN;
+          if (!(n >= 10 && n <= 3600))
+            throw new UsageError('bad_approval_timeout', { name, min: 10, max: 3600 });
+          approvalTimeoutSec = n;
+          break;
+        }
+        case 'parentPid': {
+          const n = /^[1-9][0-9]{0,9}$/.test(value) ? Number(value) : NaN;
+          if (!(n >= 1 && n <= 2 ** 31 - 1)) throw new UsageError('bad_parent_pid', { name });
+          parentPid = n;
+          break;
+        }
         default:
           break;
       }
@@ -260,6 +310,22 @@ export function parseArgs(argv: readonly string[], io: { stdinIsTTY: boolean }):
     }
   }
   const print = printSeen || execCommand;
+
+  // ---- app-server: the first word, when no -p came before it; it takes its own flags and almost nothing else
+  const appServerOnly: Canon[] = ['maxSessions', 'approvalTimeout', 'parentPid'];
+  if (first !== undefined && !first.literal && !first.printBefore && first.value === 'app-server') {
+    rest.shift();
+    if (seen.has('version') || seen.has('help') || rest.length > 0 || literal)
+      throw new UsageError('unexpected_argument');
+    for (const c of seen) {
+      if (c === 'debug' || appServerOnly.includes(c)) continue;
+      throw new UsageError('app_server_conflict', { name: names.get(c) ?? '' });
+    }
+    return finish('app-server');
+  }
+  for (const c of appServerOnly) {
+    if (seen.has(c)) throw new UsageError('app_server_only', { name: names.get(c) ?? '' });
+  }
 
   if (resumeCommand) {
     if (resume !== undefined || seen.has('continue')) throw new UsageError('resume_conflict');
@@ -329,6 +395,13 @@ export function parseArgs(argv: readonly string[], io: { stdinIsTTY: boolean }):
     if (cwd !== undefined) a.cwd = cwd;
     if (resume !== undefined) a.resume = resume;
     if (maxToolCalls !== undefined) a.maxToolCalls = maxToolCalls;
+    if (mode === 'app-server') {
+      a.appServer = {
+        maxSessions: maxSessions ?? DEFAULT_MAX_SESSIONS,
+        approvalTimeoutSec: approvalTimeoutSec ?? DEFAULT_APPROVAL_TIMEOUT_SEC,
+        ...(parentPid !== undefined ? { parentPid } : {}),
+      };
+    }
     return a;
   }
 }

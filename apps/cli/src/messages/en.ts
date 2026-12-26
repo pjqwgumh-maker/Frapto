@@ -32,6 +32,12 @@ export const en = {
   'usage.bad_stdin':
     'the prompt on standard input is not valid text (UTF-8 without NUL characters)',
   'usage.stdin_read': 'standard input could not be read',
+  'usage.app_server_conflict': 'option {name} cannot be used with the app-server command',
+  'usage.app_server_only': 'option {name} is only for the app-server command',
+  'usage.bad_max_sessions': 'option {name} must be a whole number from 1 to {max}',
+  'usage.bad_approval_timeout':
+    'option {name} must be a whole number of seconds from {min} to {max}',
+  'usage.bad_parent_pid': 'option {name} must be a process id (a positive whole number)',
 
   // ---- cli.toml
   'config.syntax': 'cli.toml is not valid TOML (line {line}, column {column})',
@@ -157,6 +163,8 @@ export const en = {
   'undo.outside_unchanged': 'already as before',
 
   // ---- interactive mode (the terminal UI)
+  'usage.app_server_needs_streams':
+    'frapto app-server needs standard input and output to speak the protocol; start it through the frapto command.',
   'usage.tui_needs_terminal':
     'Interactive mode needs a terminal (standard input and output must both be one). Use "frapto -p <prompt>" for a single, non-interactive request.',
   'tui.welcome': 'frapto {version}   {cwd}',
@@ -325,6 +333,8 @@ export const en = {
     '  frapto exec <prompt>            the same as -p',
     '  echo <prompt> | frapto -p       read the prompt from standard input (at most 1 MiB)',
     '  frapto resume [id]              resume a session (default: the latest of this project)',
+    '  frapto app-server               serve a desktop client over standard input and output (JSON-RPC)',
+    '      [--max-sessions <1-8>] [--approval-timeout <10-3600 s>] [--parent-pid <pid>]',
     '',
     'Options:',
     '  -p, --print                     non-interactive mode',

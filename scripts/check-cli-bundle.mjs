@@ -47,8 +47,10 @@ const defaultRepoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
  * Ink 8.0.0, React 19.3.1 and the yoga wasm inlined as base64: see `pnpm build:cli`. The budget is the measured size
  * plus about 15 %, so that a normal change fits and an accidental dependency (a second copy of a parser, a locale
  * table) does not. Raise it deliberately, in the commit that explains why.
+ * 1_700_000 -> 1_850_000: `frapto app-server` (the server, the protocol package, the process wiring) went from
+ * unreferenced to part of the program, about 150 kB of our own code; no new third-party package came with it.
  */
-export const MAX_BUNDLE_SIZE = 1_700_000;
+export const MAX_BUNDLE_SIZE = 1_850_000;
 
 /** What `npm pack` may publish, and must publish: nothing else. */
 export const PACK_FILES = [
@@ -516,6 +518,43 @@ function checkPack(appDir) {
  * `forbidPaths` (extra absolute paths that must not be in the bundle), `nodeBin`, `repoRoot` (this checkout) and
  * `userNames` (the names of the build user: default the account and the home directory's name).
  */
+/**
+ * `frapto app-server` must not load the terminal UI: its modules never import ink, react or anything under tui/, and
+ * bin.ts has one static import (the stdout guard, which must run before any other module is evaluated). Source-level
+ * check; the bundle test measures the same thing by running it. Skipped for an app directory without sources.
+ */
+export function checkAppServerPath(appDir) {
+  const problems = [];
+  const src = join(appDir, 'src');
+  const dir = join(src, 'appserver');
+  if (!existsSync(dir)) return problems;
+  // tui/editor.ts and tui/width.ts are plain text helpers (no ink, no react) that the server shares with the TUI
+  const forbidden =
+    /from\s+['"](?:ink|react|ink-[^'"]*|[^'"]*\/tui\/(?!editor\.ts|width\.ts)[^'"]*|[^'"]*\/tui)['"]/;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.ts') || /\.test\.ts$/.test(name) || name === 'lifekit.ts') continue;
+    const file = join(dir, name);
+    const code = readText(file) ?? '';
+    if (forbidden.test(code) || /import\(\s*['"][^'"]*tui/.test(code)) {
+      problems.push(
+        `src/appserver/${name}: the app-server path must not reference ink, react or the tui`,
+      );
+    }
+  }
+  const bin = readText(join(src, 'bin.ts'));
+  if (bin !== undefined) {
+    const statics = [...bin.matchAll(/^import\s+(?!type\b)[^;]*?from\s+['"]([^'"]+)['"]/gms)].map(
+      (m) => m[1],
+    );
+    if (statics.length !== 1 || statics[0] !== './appserver/hygiene.ts') {
+      problems.push(
+        `src/bin.ts: its only static import must be ./appserver/hygiene.ts (found ${JSON.stringify(statics)})`,
+      );
+    }
+  }
+  return problems;
+}
+
 export function checkBundle({
   appDir,
   env = process.env,
@@ -553,6 +592,7 @@ export function checkBundle({
     problems.push(`dist/frapto.mjs: size ${st.size} bytes exceeds the budget of ${maxSize}`);
   }
   problems.push(...checkContents(text, { appDir, env, forbidPaths, repoRoot, userNames }));
+  problems.push(...checkAppServerPath(appDir));
   problems.push(...checkLicenses(text, readText(join(appDir, 'THIRD_PARTY_LICENSES.txt'))));
   if (run) problems.push(...runBundle(bundlePath, manifest.version, nodeBin));
   if (pack) problems.push(...checkPack(appDir));

@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createRedactor, killActiveShellGroups } from '@frapto/agent-core';
-import { installCrashHandlers } from './crash.ts';
-import { main } from './main.ts';
-
+//
 // The bundle entry. It always runs: there is deliberately no "am I the entry point?" guess, which could make the CLI
 // exit 0 having done nothing (symlinked bin, a compiled binary, or being imported).
 //
+// ORDER MATTERS for `frapto app-server`, whose standard output is the protocol: the stdout guard (hygiene.ts, no
+// dependencies) takes the real `write` BEFORE any other module of the program is evaluated, so no module can keep a
+// reference to it, and everything that prints by accident goes to standard error. That is why this file has one static
+// import and loads the rest with `await import()`; the other modes behave as they did.
+//
 // process.exitCode (not exit()) so that stdout flushes; an unref'd timer ends a process that something (an open
 // socket) keeps alive after main is done, without keeping a finished one waiting.
+import { guardStdout } from './appserver/hygiene.ts';
+
+const appServer = process.argv[2] === 'app-server';
+const guard = appServer ? guardStdout(process as never) : undefined;
+
+const { createRedactor, killActiveShellGroups } = await import('@frapto/agent-core');
+const { installCrashHandlers } = await import('./crash.ts');
+const { main } = await import('./main.ts');
+
 const env = process.env;
 const redactor = createRedactor(
   [env['FRAPTO_RELAY_TOKEN']?.trim()].filter(
@@ -18,7 +29,8 @@ let cleanup: (() => void) | undefined;
 
 installCrashHandlers({
   proc: process as never,
-  stdout: process.stdout,
+  // app-server: standard output belongs to the frame writer; its errors are handled there (an EPIPE ends the server)
+  stdout: guard !== undefined ? { on: () => undefined, off: () => undefined } : process.stdout,
   stderr: (s) => void process.stderr.write(s),
   redact: redactor,
   debug: env['FRAPTO_DEBUG'] === '1' || process.argv.includes('--debug'),
@@ -39,6 +51,16 @@ const code = await main(process.argv.slice(2), {
   // the interactive mode needs both ends to be a terminal; without them main refuses it (exit 2)
   ...(process.stdin.isTTY === true && process.stdout.isTTY === true
     ? { terminal: { stdin: process.stdin, stdout: process.stdout } }
+    : {}),
+  ...(guard !== undefined
+    ? {
+        appServer: {
+          stdin: process.stdin,
+          sink: guard.frameSink,
+          onStdoutError: guard.onError,
+          setRedact: guard.setRedact,
+        },
+      }
     : {}),
   env,
   cwd: process.cwd(),

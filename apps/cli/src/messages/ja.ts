@@ -32,6 +32,11 @@ export const ja: Record<keyof typeof en, string> = {
   'usage.prompt_too_large': 'プロンプトが {limit} バイトを超えています',
   'usage.bad_stdin': '標準入力のプロンプトが正しいテキスト（NUL を含まない UTF-8）ではありません',
   'usage.stdin_read': '標準入力を読めませんでした',
+  'usage.app_server_conflict': 'オプション {name} は app-server コマンドとは併用できません',
+  'usage.app_server_only': 'オプション {name} は app-server コマンド専用です',
+  'usage.bad_max_sessions': 'オプション {name} は 1 から {max} までの整数にしてください',
+  'usage.bad_approval_timeout': 'オプション {name} は {min} から {max} 秒までの整数にしてください',
+  'usage.bad_parent_pid': 'オプション {name} はプロセス ID（正の整数）にしてください',
 
   // ---- cli.toml
   'config.syntax': 'cli.toml が正しい TOML ではありません（{line} 行目、{column} 桁目）',
@@ -162,6 +167,8 @@ export const ja: Record<keyof typeof en, string> = {
   'undo.outside_unchanged': 'すでに元の状態です',
 
   // ---- 対話モード（端末 UI）
+  'usage.app_server_needs_streams':
+    'frapto app-server はプロトコルのために標準入出力を必要とします。frapto コマンドから起動してください。',
   'usage.tui_needs_terminal': '対話モードには端末が必要です。`frapto -p` を使ってください。',
   'tui.welcome': 'frapto {version}   作業先: {cwd}',
   'tui.hint': '変更内容を入力するか /help と入力。Enter で送信、\\ のあとの Enter で改行。',
@@ -334,6 +341,8 @@ export const ja: Record<keyof typeof en, string> = {
     '  frapto exec <プロンプト>        -p と同じ',
     '  echo <プロンプト> | frapto -p   標準入力からプロンプトを読む（1 MiB まで）',
     '  frapto resume [id]              セッションを再開（既定: このプロジェクトの最新）',
+    '  frapto app-server               標準入出力でデスクトップのクライアントに応答（JSON-RPC）',
+    '      [--max-sessions <1-8>] [--approval-timeout <10-3600 秒>] [--parent-pid <pid>]',
     '',
     'オプション:',
     '  -p, --print                     非対話モード',

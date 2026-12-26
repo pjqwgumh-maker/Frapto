@@ -8,6 +8,7 @@
 //   2    usage: the command line or the configuration file is not valid; nothing was run
 //   3    relay unavailable: no relay found, not running, not healthy, or it went away during the run
 //   4    limit: stopped by the tool-call limit, the token budget, the turn's time limit or the context window
+//   5    protocol: the app-server ended the connection (the client broke the protocol over and over, or stopped reading)
 //   130  interrupted by SIGINT (Ctrl-C); 129 SIGHUP and 143 SIGTERM follow the 128+signal convention
 export const EXIT = {
   ok: 0,
@@ -15,6 +16,7 @@ export const EXIT = {
   usage: 2,
   relayUnavailable: 3,
   limit: 4,
+  protocol: 5,
   interrupted: 130,
 } as const;
 

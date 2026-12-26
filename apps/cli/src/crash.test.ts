@@ -103,4 +103,27 @@ describe('crash handlers', () => {
     expect(s.proc.listenerCount('unhandledRejection')).toBe(0);
     expect(s.stdout.listenerCount('error')).toBe(0);
   });
+
+  it('a crash prints nothing on stdout: it only listens to it (app-server owns the protocol stream)', () => {
+    const stdoutWrites: string[] = [];
+    const stdout = Object.assign(new EventEmitter(), {
+      write: (s: string) => void stdoutWrites.push(s),
+    });
+    const proc = new EventEmitter() as EventEmitter & { exit: (c: number) => void };
+    proc.exit = () => undefined;
+    const err: string[] = [];
+    installCrashHandlers({
+      proc,
+      stdout,
+      stderr: (s) => void err.push(s),
+      redact: createRedactor([]),
+      debug: true,
+      cleanup: () => undefined,
+    });
+    proc.emit('uncaughtException', new Error('boom'));
+    proc.emit('unhandledRejection', new Error('again'));
+    stdout.emit('error', new Error('not a pipe error'));
+    expect(stdoutWrites).toEqual([]);
+    expect(err.join('')).toMatch(/^frapto: error: boom/);
+  });
 });
