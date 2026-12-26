@@ -28,6 +28,12 @@
 //     signal is aborted, every timer and abort listener is released, and from then on frames are ignored and nothing is
 //     written. `receive` never throws.
 //
+//   - Duplicate keys (`{"method":"a","method":"b"}`) resolve to the last value, once, in the one JSON.parse; what is
+//     validated is what runs. That holds only while NO other component decides from the raw text (a log line, a pre-filter
+//     in another language): everything must read the validated copy, never the line.
+//   - A handler that never settles cannot be freed; `handlerTimeoutMs` answers and aborts it, and `maxStuckHandlers` of
+//     them end the connection (`onFatal('handlers_stuck')`). Handlers must honour `ctx.signal` and avoid large open params.
+//
 // What it does NOT do: handshake gating (`initialize` first) is the application's (Task 12); the peer only answers.
 
 import {
@@ -70,7 +76,7 @@ export interface PeerClock {
   clearTimeout(handle: unknown): void;
 }
 
-export type PeerFatalReason = 'too_many_protocol_errors' | 'write_overflow';
+export type PeerFatalReason = 'too_many_protocol_errors' | 'write_overflow' | 'handlers_stuck';
 
 export interface RpcPeerOptions {
   /** Decides the ids this peer makes: unpredictable ones (`server`) or a counter (`client`). */
@@ -81,7 +87,13 @@ export interface RpcPeerOptions {
   onRequest: (method: string, params: unknown, ctx: RequestContext) => Promise<unknown>;
   /** Runs one notification (params validated). Its errors are swallowed and counted. */
   onNotification: (method: string, params: unknown) => void;
-  limits: { maxInflight: number; maxPendingOutbound: number; maxConsecutiveErrors: number };
+  limits: {
+    maxInflight: number;
+    maxPendingOutbound: number;
+    maxConsecutiveErrors: number;
+    /** Handlers that timed out and still have not settled before the connection is ended. Default min(8, maxInflight). */
+    maxStuckHandlers?: number;
+  };
   /** Called once, after the peer closed itself, when the connection is to be ended. */
   onFatal: (reason: PeerFatalReason) => void;
   /** Makes the id of an outgoing request; must give a valid id that is not pending (else the request is refused). */
@@ -203,6 +215,8 @@ interface Running {
   timer: unknown;
   /** An answer was given (or the peer closed): whatever the handler does now writes nothing. */
   done: boolean;
+  /** Timed out before it settled: counted in #abandoned until it does. */
+  abandoned?: boolean;
 }
 
 interface Pending {
@@ -233,6 +247,7 @@ export class RpcPeer {
   readonly #maxInflight: number;
   readonly #maxPending: number;
   readonly #maxErrors: number;
+  readonly #maxStuck: number;
   readonly #clock: PeerClock;
   readonly #handlerTimeoutMs: number | undefined;
   readonly #makeId: () => string | number;
@@ -245,6 +260,8 @@ export class RpcPeer {
   readonly #pending = new Map<RpcId, Pending>();
   /** Handlers that have not ended (an answered or aborted one counts until it settles). */
   #running = 0;
+  /** Handlers that timed out and have not settled: they hold their slot and their params. */
+  #abandoned = 0;
   #closed = false;
   #closeReason = '';
   #fatalDone = false;
@@ -258,6 +275,10 @@ export class RpcPeer {
     this.#maxInflight = positiveInt('maxInflight', o.limits.maxInflight);
     this.#maxPending = positiveInt('maxPendingOutbound', o.limits.maxPendingOutbound);
     this.#maxErrors = positiveInt('maxConsecutiveErrors', o.limits.maxConsecutiveErrors);
+    this.#maxStuck =
+      o.limits.maxStuckHandlers === undefined
+        ? Math.min(8, this.#maxInflight)
+        : positiveInt('maxStuckHandlers', o.limits.maxStuckHandlers);
     if (o.role !== 'server' && o.role !== 'client')
       throw new TypeError('role must be "server" or "client"');
     this.#handlerTimeoutMs =
@@ -495,11 +516,15 @@ export class RpcPeer {
     if (this.#inflight.get(id) === run) this.#inflight.delete(id);
     run.controller.abort(new RpcTimeoutError(this.#handlerTimeoutMs ?? 0));
     this.#replyError(id, RPC_ERRORS.internal, { code: 'handler_timeout' });
+    // a handler that never settles keeps its slot and its params for good: past the cap the connection is ended
+    run.abandoned = true;
+    if (++this.#abandoned >= this.#maxStuck) this.#fatal('handlers_stuck');
   }
 
   /** The handler ended: free its slot, and answer unless it was answered (timed out) or the peer closed. */
   #completed(id: RpcId, run: Running, spec: CompiledMethod | undefined, c: Completion): void {
     this.#running--;
+    if (run.abandoned === true) this.#abandoned--;
     if (run.timer !== undefined) {
       this.#clock.clearTimeout(run.timer);
       run.timer = undefined;
@@ -626,7 +651,12 @@ export class RpcPeer {
     if (hasResult) p.resolve(msg['result']);
     else {
       const e = errorShape as Obj;
-      p.reject(new RpcError(e['code'] as number, e['data'] as RpcErrorData | undefined));
+      // the peer's text is not ours to keep: of its `data` only a well-formed `code` survives
+      const d = e['data'];
+      const dataCode = isObject(d) && typeof d['code'] === 'string' ? d['code'] : undefined;
+      p.reject(
+        new RpcError(e['code'] as number, dataCode === undefined ? undefined : { code: dataCode }),
+      );
     }
   }
 

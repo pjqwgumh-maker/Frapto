@@ -871,6 +871,19 @@ describe('FrameWriter: back-pressure', () => {
     expect(w.send({ n: 4 })).toBe('written');
   });
 
+  test('frames already written are not kept alive: what the writer holds is what is queued (a slow reader, 3000 frames)', () => {
+    const { w, sink } = makeWriter({ maxQueueBytes: 4096 });
+    sink.results = new Array<boolean>(5000).fill(false); // the sink is full after every write
+    w.send({ n: 0 });
+    w.send({ n: 1 });
+    for (let i = 2; i < 3000; i++) {
+      expect(w.send({ n: i })).toBe('queued');
+      sink.drain(); // one frame is consumed, one more is queued: the queue never empties
+      expect(w.retainedBytes).toBe(w.queuedBytes);
+    }
+    expect(w.queuedBytes).toBeGreaterThan(0);
+  });
+
   test('a message sent while others wait does not jump the queue, even if the sink would take it', () => {
     const { w, sink } = makeWriter();
     sink.results = [false];

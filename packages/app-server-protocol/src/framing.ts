@@ -299,7 +299,7 @@ export class FrameWriter {
   readonly #maxQueueBytes: number;
   readonly #onOverflow: () => void;
   readonly #onError: (e: unknown) => void;
-  #queue: Uint8Array[] = [];
+  #queue: (Uint8Array | undefined)[] = [];
   #head = 0;
   #queued = 0;
   /** The sink said "full" and has not drained yet. */
@@ -325,6 +325,13 @@ export class FrameWriter {
     this.#maxQueueBytes = o.maxQueueBytes;
     this.#onOverflow = o.onOverflow;
     this.#onError = o.onError;
+  }
+
+  /** Bytes of frames the writer still references (for tests and monitoring): equals queuedBytes when nothing written is kept. */
+  get retainedBytes(): number {
+    let n = 0;
+    for (const f of this.#queue) if (f !== undefined) n += f.length;
+    return n;
   }
 
   /** Bytes waiting for the sink; never above maxQueueBytes. */
@@ -422,7 +429,8 @@ export class FrameWriter {
       do {
         this.#again = false;
         while (!this.#waiting && !this.#dead && this.#head < this.#queue.length) {
-          const frame = this.#queue[this.#head++] as Uint8Array;
+          const frame = this.#queue[this.#head] as Uint8Array;
+          this.#queue[this.#head++] = undefined; // let go of it: a written frame must not stay referenced
           this.#queued -= frame.length;
           this.#write(frame);
         }

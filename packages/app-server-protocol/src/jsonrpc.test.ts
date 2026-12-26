@@ -765,7 +765,12 @@ describe('limits on work in flight', () => {
   test('a handler that never settles, with handlerTimeoutMs, is answered -32603 handler_timeout and its signal is aborted', async () => {
     const r = rig({
       handlerTimeoutMs: 1000,
-      limits: { maxInflight: 1, maxPendingOutbound: 4, maxConsecutiveErrors: 1000 },
+      limits: {
+        maxInflight: 1,
+        maxPendingOutbound: 4,
+        maxConsecutiveErrors: 1000,
+        maxStuckHandlers: 5,
+      },
     });
     const never = deferred();
     r.handlers.set('hang', () => never.promise);
@@ -791,6 +796,88 @@ describe('limits on work in flight', () => {
     await flush();
     expect(r.frames()[2]).toEqual({ jsonrpc: '2.0', id: 2, result: 'ok' });
     expect(r.clock.timers).toBe(0);
+  });
+
+  test('handlers that never settle are abandoned at their timeout, and too many of them end the connection (handlers_stuck)', async () => {
+    const r = rig({
+      handlerTimeoutMs: 1000,
+      limits: {
+        maxInflight: 6,
+        maxPendingOutbound: 4,
+        maxConsecutiveErrors: 1000,
+        maxStuckHandlers: 3,
+      },
+    });
+    r.handlers.set('hang', () => new Promise(() => undefined));
+    for (let i = 1; i <= 3; i++) r.line({ jsonrpc: '2.0', id: i, method: 'hang' });
+    await flush();
+    r.clock.advance(1000);
+    // the third abandoned handler is the last one the peer will carry
+    expect(r.fatals).toEqual(['handlers_stuck']);
+    expect(r.frames().map((f) => f['error']['data']['code'])).toEqual([
+      'handler_timeout',
+      'handler_timeout',
+      'handler_timeout',
+    ]);
+    expect(r.calls.every((c) => c.ctx.signal.aborted)).toBe(true);
+    r.line({ jsonrpc: '2.0', id: 9, method: 'hang' });
+    await flush();
+    expect(r.calls).toHaveLength(3); // closed: nothing more runs
+    expect(r.clock.timers).toBe(0);
+  });
+
+  test('a stuck handler that does settle late is not abandoned any more', async () => {
+    const r = rig({
+      handlerTimeoutMs: 1000,
+      limits: {
+        maxInflight: 6,
+        maxPendingOutbound: 4,
+        maxConsecutiveErrors: 1000,
+        maxStuckHandlers: 2,
+      },
+    });
+    const slow = deferred();
+    r.handlers.set('slow', () => slow.promise);
+    r.handlers.set('hang', () => new Promise(() => undefined));
+    r.line({ jsonrpc: '2.0', id: 1, method: 'slow' });
+    r.clock.advance(1000);
+    slow.resolve('late');
+    await flush();
+    r.line({ jsonrpc: '2.0', id: 2, method: 'hang' });
+    r.clock.advance(1000);
+    await flush();
+    expect(r.fatals).toEqual([]); // 1 abandoned (the first settled): below the cap of 2
+    r.line({ jsonrpc: '2.0', id: 3, method: 'hang' });
+    r.clock.advance(1000);
+    expect(r.fatals).toEqual(['handlers_stuck']);
+  });
+
+  test('the cap of abandoned handlers defaults to 8 or maxInflight, whichever is less, and must be a positive integer', async () => {
+    const r = rig({
+      handlerTimeoutMs: 10,
+      limits: { maxInflight: 32, maxPendingOutbound: 4, maxConsecutiveErrors: 1000 },
+    });
+    r.handlers.set('hang', () => new Promise(() => undefined));
+    for (let i = 1; i <= 8; i++) r.line({ jsonrpc: '2.0', id: i, method: 'hang' });
+    r.clock.advance(10);
+    expect(r.fatals).toEqual(['handlers_stuck']);
+    const mk = (n: number): RpcPeerOptions['limits'] => ({
+      maxInflight: 1,
+      maxPendingOutbound: 1,
+      maxConsecutiveErrors: 1,
+      maxStuckHandlers: n,
+    });
+    expect(() => new RpcPeer({ ...baseOptions(), limits: mk(0) })).toThrow(RangeError);
+  });
+
+  test("an invalid result counts as a healthy request (it is the server's fault, not the peer's)", async () => {
+    const r = rig({ limits: { maxInflight: 4, maxPendingOutbound: 4, maxConsecutiveErrors: 2 } });
+    r.handlers.set('bad', () => Promise.resolve(undefined));
+    r.text('{');
+    r.line({ jsonrpc: '2.0', id: 1, method: 'bad' });
+    await flush();
+    r.text('{');
+    expect(r.fatals).toEqual([]);
   });
 
   test('a handler that finishes in time clears its timeout', async () => {
@@ -1174,9 +1261,31 @@ describe('responses to our requests', () => {
     const e = p.value as RpcError;
     expect(e).toBeInstanceOf(RpcError);
     expect(e.code).toBe(-32012);
-    expect(e.data).toEqual({ code: 'session_locked', n: 1 });
+    expect(e.data).toEqual({ code: 'session_locked' }); // peer text other than the code is not kept
     expect(e.message).toBe('Session error');
     expect(String(e.stack)).not.toContain(CANARY);
+  });
+
+  test('terminal and bidi control text in the data of an error from the peer is not kept', async () => {
+    const r = client();
+    const p = outcome(r.peer.request('m', {}));
+    r.line({
+      jsonrpc: '2.0',
+      id: 1,
+      error: {
+        code: -32012,
+        message: 'm',
+        data: {
+          code: 'oops',
+          detail: `\u001b]0;${CANARY}\u0007\u001b[31m\nforged log line`,
+          arr: ['\u202e'],
+        },
+      },
+    });
+    await flush();
+    const e = p.value as RpcError;
+    expect(e.data).toEqual({ code: 'oops' });
+    expect(JSON.stringify(e)).not.toContain(CANARY);
   });
 
   test('an error response with a code we do not know and hostile data keeps only what is safe', async () => {
@@ -1945,6 +2054,15 @@ describe('re-entrancy', () => {
 });
 
 // ---------- construction ----------
+
+const baseOptions = (): RpcPeerOptions => ({
+  role: 'server',
+  write: () => 'written',
+  onRequest: () => Promise.resolve(null),
+  onNotification: () => undefined,
+  limits: { maxInflight: 1, maxPendingOutbound: 1, maxConsecutiveErrors: 1 },
+  onFatal: () => undefined,
+});
 
 describe('construction', () => {
   const base = (): RpcPeerOptions => ({

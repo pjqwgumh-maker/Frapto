@@ -53,3 +53,10 @@ export const MAX_VALUE_NODES = MAX_LINE_BYTES_OUT / 2;
 export const MAX_METHOD_NAME_CHARS = 64;
 /** The most characters of JSON an error's `data` may take; more is cut down to its `code`. */
 export const MAX_ERROR_DATA_CHARS = 8192;
+
+// ---- limits of patterns (schema.ts) ----
+
+/** The longest string a schema with a `pattern` accepts, in characters: a pattern is only ever run on text this short. */
+export const MAX_PATTERN_INPUT_CHARS = 1024;
+/** The most quantifiers (`* + ? {n,m}`) a pattern may have; with no quantified group the match costs at most length^this. */
+export const MAX_PATTERN_QUANTIFIERS = 3;

@@ -25,10 +25,14 @@
 //     instances, Map, Date, functions, symbols, Proxies that lie about their prototype, accessors) is `type`.
 //   - A closed object (the default) rejects unknown keys with ONE `unknown_key` issue at the object; an open one keeps
 //     them (deeply copied, held as own data even when the key is `__proto__`).
-//   - The pattern of `string` is a search, not a full match (as in JSON Schema): the author anchors it.
+//   - The pattern of `string` is a search, not a full match (as in JSON Schema): the author anchors it. A pattern is run
+//     on text from a peer, so it is limited at definition time (no quantified group, back-reference or look-around, few
+//     quantifiers) and the string is at most MAX_PATTERN_INPUT_CHARS long: its work is bounded.
 
 import {
   MAX_ARRAY_ITEMS,
+  MAX_PATTERN_INPUT_CHARS,
+  MAX_PATTERN_QUANTIFIERS,
   MAX_JSON_DEPTH,
   MAX_SCHEMA_ISSUES,
   MAX_STRING_CHARS,
@@ -216,19 +220,45 @@ function isWellFormed(str: string): boolean {
   return scan(str, MAX_STRING_CHARS) >= 0;
 }
 
+/** Escapes and character classes, which are neither quantifiers nor groups. */
+const PATTERN_ATOMS = /\\.|\[(?:[^\]\\]|\\.)*\]/g;
+
+/**
+ * A pattern is run on text from a peer, and a backtracking engine can take exponential time on the wrong one (/^(a+)+$/
+ * on 30 characters is tens of seconds). So a pattern is refused unless its worst case is small: no back-reference, no
+ * look-around, no quantified group, and at most MAX_PATTERN_QUANTIFIERS quantifiers (the cost is then at most
+ * length^MAX_PATTERN_QUANTIFIERS, and the text is at most MAX_PATTERN_INPUT_CHARS long: see `string`).
+ */
+function checkPattern(source: string): void {
+  const flat = source.replace(PATTERN_ATOMS, '_');
+  if (/\\[1-9k]/.test(source) || /\(\?<?[=!]/.test(flat))
+    bad('a pattern has no back-reference or look-around');
+  if (/\)[*+?{]/.test(flat)) bad('a pattern has no quantified group');
+  const quantifiers = flat.replace(/\(\?(?::|<[A-Za-z_]\w*>)/g, '(').match(/[*+?{]/g)?.length ?? 0;
+  if (quantifiers > MAX_PATTERN_QUANTIFIERS)
+    bad(`a pattern has at most ${MAX_PATTERN_QUANTIFIERS} quantifiers`);
+}
+
 function string(o?: { min?: number; max?: number; pattern?: RegExp }): Schema<string> {
   const opts = optionsOf(o);
   const min = wholeNumber(opts['min'], 0, MAX_STRING_CHARS, 'a string min') ?? 0;
-  const max = wholeNumber(opts['max'], 0, MAX_STRING_CHARS, 'a string max') ?? MAX_STRING_CHARS;
+  const givenMax = wholeNumber(opts['max'], 0, MAX_STRING_CHARS, 'a string max');
+  const given = opts['pattern'];
+  // a pattern only ever runs on short text: the work of a match is bounded by its length (see checkPattern)
+  if (given !== undefined && givenMax !== undefined && givenMax > MAX_PATTERN_INPUT_CHARS)
+    throw new RangeError(
+      `a string with a pattern is at most ${MAX_PATTERN_INPUT_CHARS} characters`,
+    );
+  const max = givenMax ?? (given !== undefined ? MAX_PATTERN_INPUT_CHARS : MAX_STRING_CHARS);
   ordered(min, max);
   let pattern: RegExp | undefined;
   let source: string | undefined;
-  const given = opts['pattern'];
   if (given !== undefined) {
     // flags cannot travel in a JSON Schema, and `g` / `y` make `test` stateful: a pattern has none
     if (!(given instanceof RegExp) || given.flags !== '')
       bad('a pattern must be a RegExp without flags');
     source = (given as RegExp).source;
+    checkPattern(source);
     pattern = new RegExp(source); // a private copy: later changes to the caller's RegExp do not reach the schema
   }
   return make<string>({ kind: 'string', min, max, pattern, source });

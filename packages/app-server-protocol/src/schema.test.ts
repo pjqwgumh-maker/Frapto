@@ -336,6 +336,56 @@ describe('validate', () => {
     expect(validate(s.literal(-0), -0).ok).toBe(true);
   });
 
+  test('a pattern that can take exponential or high-polynomial time is refused when the schema is made', () => {
+    // /^(a+)+$/ on 'a'x30 + '!' takes tens of seconds: it must never become a schema (no clock: the schema is refused)
+    const hostile = [
+      /^(a+)+$/,
+      /^(a|aa)+$/,
+      /^(a*)*$/,
+      /^(?:a+)+$/,
+      /^(a+){2}$/,
+      /^(.*a){12}$/,
+      /^a?a?a?a?$/,
+      /^.*.*.*.*$/,
+      /(a)\1/,
+      /(?=a)a/,
+      /(?!b)a/,
+      /(?<=a)b/,
+      /(?<!a)b/,
+    ];
+    for (const re of hostile)
+      expect(() => s.string({ pattern: re }), String(re)).toThrow(TypeError);
+    // plain anchored forms with up to three quantifiers stay allowed (escapes and classes are not quantifiers)
+    for (const re of [
+      /^[a-z]+$/,
+      /^x/,
+      /y$/,
+      /[0-9]/,
+      /^.{0,3}$/,
+      /^[a-z]+\.[a-z]*$/,
+      /^\++\*+$/,
+      /^(ab|cd)$/,
+    ])
+      expect(() => s.string({ pattern: re }), String(re)).not.toThrow();
+  });
+
+  test('a string with a pattern is at most 1024 characters, so a pattern is only ever run on short text', () => {
+    const p = s.string({ pattern: /^a*$/ });
+    expect(issuesOf(p, 'a'.repeat(1024))).toEqual([]);
+    expect(issuesOf(p, 'a'.repeat(1025))).toEqual(['|length']);
+    expect(issuesOf(p, `${'a'.repeat(1023)}b`)).toEqual(['|pattern']); // long strings are really matched
+    expect(() => s.string({ pattern: /a/, max: 1025 })).toThrow(RangeError);
+    expect(() => s.string({ pattern: /a/, max: 1024 })).not.toThrow();
+    expect(toJsonSchema(p)).toMatchObject({ maxLength: 1024, pattern: '^a*$' });
+  });
+
+  test('a lone surrogate in a KEY of an unknown() value is refused, not copied', () => {
+    expect(validate(s.unknown(), { ['a\ud800']: 1 }).ok).toBe(false);
+    expect(validate(s.unknown(), { x: { ['\udc00']: 1 } }).ok).toBe(false);
+    expect(validate(s.object({}, { open: true }), { ['k\ud800']: 1 }).ok).toBe(false);
+    expect(validate(s.unknown(), { ['a\ud83d\ude00']: 1 }).ok).toBe(true);
+  });
+
   test('string min, max and pattern', () => {
     const astral = '\u{1F600}'; // one character, two UTF-16 units
     // lengths are counted in characters (code points), as JSON Schema does, not in UTF-16 units
