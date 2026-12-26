@@ -22,3 +22,12 @@ export type { ContextSettings } from './settings.js';
 export { shapeTranscript } from './shape.js';
 export { buildSummarizerRequest, SUMMARIZER_SYSTEM_PROMPT, validateSummary } from './summarizer.js';
 export type { SummaryRejection } from './summarizer.js';
+export {
+  compactAfterOverflow,
+  compactBeforeCall,
+  forgetContextObservation,
+  meterOf,
+  reservedTokens,
+  runCompaction,
+} from './runtime.js';
+export type { CompactionHost, ManualOptions, ManualResult, Verdict } from './runtime.js';

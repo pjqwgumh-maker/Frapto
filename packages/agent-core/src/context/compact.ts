@@ -52,6 +52,9 @@ export interface CompactResult {
   method: 'summary';
   /** The boundary the summary message was written with; keep it to write the same bytes again. */
   boundary: string;
+  /** Where the history was cut (the index of the first message kept as it was) and which earlier messages stayed. */
+  cut: number;
+  pinned: number[];
 }
 
 export type CompactOutcome =
@@ -457,6 +460,8 @@ export async function compactHistory(o: CompactOptions): Promise<CompactOutcome>
       usage: spent(),
       method: 'summary',
       boundary: made.boundary,
+      cut: plan.cut,
+      pinned: [...plan.pinned],
     },
   };
 }

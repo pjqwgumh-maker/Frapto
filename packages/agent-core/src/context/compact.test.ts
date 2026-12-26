@@ -170,6 +170,20 @@ describe('compactHistory', () => {
     expect(sent).toContain('G0 lorem');
   });
 
+  it('says where the history was cut and which earlier messages stayed, for the session record', async () => {
+    const { h, u } = inFlight();
+    const r = await ok(run(h, [SUMMARY], { currentTurnUserIndex: u }).p);
+    // the pinned message is the request of the current turn; the rest after the cut is the untouched tail
+    expect(r.pinned).toEqual([u]);
+    expect(r.cut).toBe(h.length - (r.history.length - 2));
+    expect(r.history.slice(2)).toEqual(h.slice(r.cut));
+    expect(r.pinned.every((i) => i < r.cut)).toBe(true);
+    // between turns nothing is pinned
+    const between = await ok(run(longHistory(), [SUMMARY]).p);
+    expect(between.pinned).toEqual([]);
+    expect(between.cut).toBe(longHistory().length - (between.history.length - 1));
+  });
+
   it('between turns nothing is pinned and the tail starts at a turn or a tool group', async () => {
     const h = longHistory();
     const r = await ok(run(h, [SUMMARY]).p);

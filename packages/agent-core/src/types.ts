@@ -27,6 +27,13 @@
 //         approval_resolved? )         ... also for a policy `deny` (decision 'denied', no request before it)
 //       tool_completed )*              ... and exactly one of these, even when the call was never run
 //                                      (unknown tool, bad arguments, denied, rejected, skipped, cancelled)
+//     ( compaction_started             context compaction, only BEFORE a model call (never while a tool call is
+//       compaction_completed |         proposed and not yet completed, never after the last model call): every
+//         compaction_failed )*         `compaction_started` is followed by exactly one `compaction_completed` or
+//                                      `compaction_failed`. `compaction_failed.fallback` says what the turn does
+//                                      next: 'continued' (the model call goes on with the history as it was),
+//                                      'elided' (a second started/end pair follows: old tool results are cut) or
+//                                      'stopped' (the turn ends: aborted, a broken log, or `context_full`).
 //   )*                                 a turn is a loop of model calls
 //   error?                             `code` is machine-readable (`LOOP_ERROR_CODES`). It comes with
 //                                      stopReason 'error'; the one exception is a session log that breaks
@@ -73,6 +80,8 @@ import type {
   ToolSpec,
   Usage,
 } from '@frapto/relay-client';
+import type { ContextSettings } from './context/settings.js';
+import type { SummaryState } from './context/message.js';
 import type { Limits } from './limits.js';
 import type { Redactor } from './redact.js';
 import type { ToolRegistry } from './tools/registry.js';
@@ -199,6 +208,28 @@ export type SessionRecord =
       promptTokens: number;
       completionTokens: number;
       estimated: boolean;
+    }
+  | {
+      /**
+       * The history was shortened. `summary` (method 'summary') is the state the new first message was written from
+       * and `boundary` the random value its fence was written with (a replay writes the same bytes again).
+       * `coversThroughSeq`, `keepSeqs` and `elideSeqs` count `message` records of this log from 1 (a summary message
+       * has no number): the messages up to and including `coversThroughSeq` are replaced, except those in
+       * `keepSeqs` (the pinned request of the turn); `elideSeqs` are the tool results whose bodies were cut. They
+       * are absent when the loop did not know where its messages came from (a history it was handed): a replay
+       * then cannot place the compaction and must say so. `usage` is what the summariser call cost (zero for
+       * elision); it has no separate `usage` record.
+       */
+      type: 'compaction';
+      turn: number;
+      ts: string;
+      method: 'summary' | 'elision';
+      summary?: SummaryState;
+      boundary?: string;
+      coversThroughSeq?: number;
+      keepSeqs?: number[];
+      elideSeqs?: number[];
+      usage: { promptTokens: number; completionTokens: number; estimated: boolean };
     }
   | { type: 'undo'; turn: number; ts: string }
   | { type: 'event'; turn: number; kind: 'shell_ran' | 'interrupted'; ts: string };
@@ -332,7 +363,8 @@ export type StopReason = 'complete' | 'max_tool_calls' | 'budget' | 'aborted' | 
  *  - wall_clock: the turn's wall-clock limit was reached (budget)
  *  - log_broken: the session log could not be written (error)
  *  - checkpoint_failed: the undo checkpoint of the turn could not be made (error)
- *  - context_full: the conversation no longer fits the model's context (reserved for context compaction)
+ *  - context_full: the conversation no longer fits the model's context and compaction could not help (budget).
+ *    The turn ends with stopReason 'budget' and NO `error` event: a terminal consumer would hide the stop.
  */
 export const DETAIL_CODES = [
   'output_limit',
@@ -376,6 +408,34 @@ export type AgentEvent =
   | { type: 'tool_completed'; id: string; tool: string; isError: boolean; preview: string }
   | { type: 'retrying'; reason: string }
   | {
+      /** A compaction begins (see the event contract). `beforeTokens` is an estimate of the next request. */
+      type: 'compaction_started';
+      reason: CompactionReason;
+      beforeTokens: number;
+    }
+  | {
+      type: 'compaction_completed';
+      reason: CompactionReason;
+      /** 'summary': old messages were replaced by a summary; 'elision': old tool result bodies were cut. */
+      method: 'summary' | 'elision';
+      beforeTokens: number;
+      afterTokens: number;
+      /** Messages that are gone (summary) or whose body was cut (elision). */
+      replacedMessages: number;
+      /** The generation of the summary in use after this (0: none). */
+      generation: number;
+      /** What the summariser call cost (zero for elision); it is already part of `turn_completed.usage`. */
+      usage: Usage;
+    }
+  | {
+      type: 'compaction_failed';
+      reason: CompactionReason;
+      code: CompactionFailCode;
+      /** A fixed sentence for people (English): never text of the summariser or of an error. */
+      message: string;
+      fallback: 'continued' | 'elided' | 'stopped';
+    }
+  | {
       type: 'turn_completed';
       turn: number;
       stopReason: StopReason;
@@ -389,6 +449,8 @@ export type AgentEvent =
       detail?: string;
       /** Why `detail` is there, as a code. Present exactly when `detail` is. */
       detailCode?: DetailCode;
+      /** Compactions that succeeded in this turn (summary or elision). Absent when there were none. */
+      compactions?: number;
       /** How many times the consumer's `emit` threw during this turn. Absent when it never did. */
       consumerErrors?: number;
     }
@@ -431,6 +493,51 @@ export const LOOP_ERROR_CODES = [
 ] as const;
 export type LoopErrorCode = (typeof LOOP_ERROR_CODES)[number];
 
+/** Why a compaction was started: the size trigger, the user's /compact, or a refusal of the model as too big. */
+export type CompactionReason = 'auto' | 'manual' | 'overflow';
+
+/**
+ * Why a compaction did not happen: what `compactHistory` reports, plus the cases of the loop around it.
+ *  - disabled: compaction is switched off or not set up
+ *  - budget: the session token budget is too small for the summariser call
+ *  - log_failed: the session log could not take the record, so nothing was changed
+ *  - context_full: after everything, the history still does not fit
+ */
+export type CompactionFailCode =
+  | 'nothing_to_compact'
+  | 'summarizer_failed'
+  | 'summarizer_timeout'
+  | 'summary_invalid'
+  | 'summary_ineffective'
+  | 'aborted'
+  | 'disabled'
+  | 'budget'
+  | 'log_failed'
+  | 'context_full';
+
+/** The bookkeeping of compaction that lives next to the history (all of it is optional and rebuilt on resume). */
+export interface CompactionBook {
+  /** The estimate of the next request when a compaction last failed: no automatic retry before it has grown. */
+  failedAtTokens?: number;
+  /** The estimate after the last compaction. */
+  lastAtTokens?: number;
+  /** Automatic compactions attempted in the turn in progress (reset at the start of every turn). */
+  auto: number;
+}
+
+/**
+ * Where each history message came from, parallel to `AgentState.history`: `seqs[i]` is the number of its `message`
+ * record in the session log (counted from 1; 0 for a summary message, which has no record) and `turns[i]` the turn
+ * it belongs to. It is kept by the loop when it built the whole history itself (a session that started empty); a
+ * session that was loaded sets it from the log (Task 6) or leaves it out, and then the compaction record names no
+ * messages.
+ */
+export interface HistoryTrace {
+  nextSeq: number;
+  seqs: number[];
+  turns: number[];
+}
+
 export interface AgentState {
   /** The conversation without the system prompt. Always a valid message list between two calls of `runTurn`. */
   history: ChatMessage[];
@@ -439,6 +546,10 @@ export interface AgentState {
   totalTokens: number;
   /** An `external` tool result is in the history: automatic permission is downgraded to ask. */
   tainted: boolean;
+  /** The summary the history starts with, when it has been compacted. */
+  summary?: SummaryState;
+  compaction?: CompactionBook;
+  trace?: HistoryTrace;
 }
 
 export interface AgentDeps {
@@ -461,6 +572,8 @@ export interface AgentDeps {
   checkpoint?: TurnCheckpoint;
   /** Told when the consumer's `emit` throws (the turn goes on). Must not throw itself; if it does, that is ignored. */
   onConsumerError?: (error: unknown, event: AgentEvent) => void;
+  /** Context compaction. Absent: the history is never compacted (a request that is too big is an error). */
+  compaction?: { settings: ContextSettings };
 }
 
 // ---------------------------------------------------------------- what went wrong with a model call

@@ -50,9 +50,16 @@ import {
   type ToolSpec,
   type Usage,
 } from '@frapto/relay-client';
+import {
+  compactAfterOverflow,
+  compactBeforeCall,
+  meterOf,
+  type CompactionHost,
+} from './context/runtime.js';
 import { createDisplay, type Display } from './display.js';
 import { CHARS_PER_TOKEN, TOKENS_PER_ASTRAL_CHAR, TOKENS_PER_CJK_CHAR } from './limits.js';
 import { capText } from './terminal.js';
+import { brokenLogs, busyStates } from './turnstate.js';
 import {
   backendErrorMessage,
   classifyBackendError,
@@ -68,7 +75,6 @@ import {
   type LoopErrorCode,
   type PathVerdict,
   type PlannedCall,
-  type SessionSink,
   type StopReason,
   type ToolOutput,
 } from './types.js';
@@ -306,10 +312,11 @@ const LOG_BROKEN_DETAIL =
 
 type DoneEvent = Extract<ChatEvent, { type: 'done' }>;
 
-/** Sessions whose log failed, and the sink that failed: that sink is not used again for the session. */
-const brokenLogs = new WeakMap<AgentState, SessionSink>();
-/** Sessions with a turn in progress. */
-const running = new WeakSet<AgentState>();
+/** A token count a backend reports is believed only when it is a sane number (see `usageFor`). */
+const MAX_REPORTED_TOKENS = 1_000_000_000;
+const CONTEXT_FULL_DETAIL =
+  'The conversation no longer fits the context of the model and compaction could not make it fit. ' +
+  'Start a new session.';
 
 // ---------------------------------------------------------------- the turn context
 
@@ -333,6 +340,15 @@ interface TurnCtx {
   emit: (e: AgentEvent) => void;
   record: (rec: Parameters<NonNullable<AgentDeps['sink']>['append']>[0]) => void;
   logBroken: () => boolean;
+  /** Writes a record the next step depends on: false when it could not be written (the log is then broken). */
+  tryRecord: (rec: Parameters<NonNullable<AgentDeps['sink']>['append']>[0]) => boolean;
+  /** Emits the `session_log` error when a failed `tryRecord` has not said so yet. */
+  announceLogBroken: () => void;
+  /** The user message this turn pushed: compaction keeps it word for word. */
+  userMessage?: ChatMessage;
+  /** Compactions that succeeded in this turn, and forced ones (after a refusal as too big) tried. */
+  compactions: number;
+  forced: number;
   /** Every tool call id of the session so far (the history's, and this turn's). */
   usedIds: Set<string>;
   /** Calls of the latest assistant message that have no tool message yet. */
@@ -345,7 +361,23 @@ interface TurnCtx {
 }
 
 function push(t: TurnCtx, message: ChatMessage): void {
-  t.state.history.push(message);
+  const { state } = t;
+  const before = state.history.length;
+  state.history.push(message);
+  if (t.deps.compaction !== undefined) {
+    // where each message came from, for the compaction record (only for a history this loop built from empty)
+    const tr = state.trace;
+    if (tr !== undefined) {
+      if (tr.seqs.length === before && tr.turns.length === before) {
+        tr.seqs.push(tr.nextSeq++);
+        tr.turns.push(t.turn);
+      } else {
+        delete state.trace;
+      }
+    } else if (before === 0 && state.summary === undefined) {
+      state.trace = { nextSeq: 2, seqs: [1], turns: [t.turn] };
+    }
+  }
   t.record({
     type: 'message',
     turn: t.turn,
@@ -542,6 +574,8 @@ type ModelResult =
       outcomeUnknown: boolean;
       /** Set for a refusal by the relay (`relay_http`). */
       httpStatus?: number;
+      /** The relay (or the model behind it) refused the request as too big for the context. */
+      overflow?: boolean;
     };
 
 const STREAM_CODES = {
@@ -607,6 +641,7 @@ function describeFailure(t: TurnCtx, err: unknown, partial: string): ModelResult
       retryable: false,
       outcomeUnknown: unknown,
       httpStatus: failure.status,
+      ...(isOverflowFailure(failure) ? { overflow: true } : {}),
     };
   }
   if (failure?.kind === 'network') {
@@ -643,8 +678,10 @@ async function streamOnce(t: TurnCtx): Promise<ModelResult> {
   let iterator: AsyncIterator<ChatEvent> | undefined;
   let exhausted = false;
   let promptEstimate = 0;
+  let historyLength = 0;
 
   try {
+    historyLength = state.history.length;
     const specs = deps.tools.specs();
     const messages: ChatMessage[] = [
       { role: 'system', content: deps.systemPrompt },
@@ -702,9 +739,23 @@ async function streamOnce(t: TurnCtx): Promise<ModelResult> {
   }
 
   const partialText = t.display.render(raw);
+  // A count that is not a sane number (NaN, negative, infinite, absurd) is as good as none: the estimate is used.
+  const sane = (n: unknown): n is number =>
+    typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= MAX_REPORTED_TOKENS;
   const usageFor = (): void => {
-    if (done?.usage) addUsage(t, done.usage.promptTokens, done.usage.completionTokens, false);
-    else addUsage(t, promptEstimate, estimateTokens(raw), true);
+    const u = done?.usage;
+    if (u !== undefined && sane(u.promptTokens) && sane(u.completionTokens)) {
+      addUsage(t, u.promptTokens, u.completionTokens, false);
+      // what the relay says the prompt weighed is the best number for the next trigger
+      if (
+        deps.compaction !== undefined &&
+        done !== undefined &&
+        !done.partial &&
+        done.finishReason !== 'error'
+      ) {
+        meterOf(state).observe(u.promptTokens, historyLength, false);
+      }
+    } else addUsage(t, promptEstimate, estimateTokens(raw), true);
   };
 
   if (failure !== undefined || t.signal.aborted) {
@@ -1004,6 +1055,81 @@ function stopWith(stopReason: StopReason, detailCode: DetailCode, detail: string
 
 const TOKEN_BUDGET_DETAIL = 'The session token budget is used up.';
 
+/** The relay (or every model it tried) refused the request as too big for the context. */
+function isOverflowFailure(f: BackendFailure): boolean {
+  if (f.kind !== 'http') return false;
+  if (f.type === 'context_length' || f.type === 'request_too_large') return true;
+  return (
+    f.attempts !== undefined &&
+    f.attempts.length > 0 &&
+    f.attempts.every((a) => a.class === 'context_length')
+  );
+}
+
+/** What a compaction that ended the turn means for the outcome; undefined when the turn goes on. */
+function compactionStop(v: {
+  stop?: 'aborted' | 'log_broken' | 'context_full' | undefined;
+}): Outcome | undefined {
+  switch (v.stop) {
+    case undefined:
+      return undefined;
+    case 'aborted':
+      return { stopReason: 'aborted' };
+    case 'log_broken':
+      return stopWith('error', 'log_broken', LOG_BROKEN_DETAIL);
+    case 'context_full':
+      return stopWith('budget', 'context_full', CONTEXT_FULL_DETAIL);
+  }
+}
+
+/** The checks that must hold again after a compaction (it takes time and spends tokens). */
+function afterCompaction(t: TurnCtx): Outcome | undefined {
+  if (t.signal.aborted) return { stopReason: 'aborted' };
+  if (t.logBroken()) return stopWith('error', 'log_broken', LOG_BROKEN_DETAIL);
+  if (t.state.totalTokens >= t.deps.limits.sessionTokenBudget) {
+    return stopWith('budget', 'token_budget', TOKEN_BUDGET_DETAIL);
+  }
+  return undefined;
+}
+
+/** What compaction is lent by this turn: its signal, its log, its tallies. */
+function hostFor(t: TurnCtx): CompactionHost {
+  return {
+    deps: t.deps,
+    state: t.state,
+    signal: t.signal,
+    turn: t.turn,
+    emit: t.emit,
+    record: t.record,
+    tryRecord: t.tryRecord,
+    announceLogBroken: t.announceLogBroken,
+    spend: (u, withRecord) => {
+      const ok = (n: number): boolean => Number.isFinite(n) && n >= 0 && n <= MAX_REPORTED_TOKENS;
+      const p = ok(u.promptTokens) ? u.promptTokens : 0;
+      const c = ok(u.completionTokens) ? u.completionTokens : 0;
+      t.state.totalTokens += p + c;
+      if (p + c > 0) {
+        t.usage.promptTokens += p;
+        t.usage.completionTokens += c;
+        t.usage.estimated ||= u.estimated === true;
+      }
+      if (withRecord) {
+        t.record({
+          type: 'usage',
+          turn: t.turn,
+          promptTokens: p,
+          completionTokens: c,
+          estimated: u.estimated === true,
+        });
+      }
+    },
+    ...(t.userMessage !== undefined ? { currentUser: t.userMessage } : {}),
+    compacted: () => {
+      t.compactions++;
+    },
+  };
+}
+
 async function drive(t: TurnCtx, userText: string): Promise<Outcome> {
   const { deps, state } = t;
   const limits = deps.limits;
@@ -1011,8 +1137,11 @@ async function drive(t: TurnCtx, userText: string): Promise<Outcome> {
   if (state.totalTokens >= limits.sessionTokenBudget) {
     return stopWith('budget', 'token_budget', TOKEN_BUDGET_DETAIL);
   }
-  push(t, { role: 'user', content: t.display.render(userText) });
+  const userMessage: ChatMessage = { role: 'user', content: t.display.render(userText) };
+  push(t, userMessage);
+  t.userMessage = userMessage;
   t.pushedUser = true;
+  if (state.compaction !== undefined) state.compaction.auto = 0;
 
   for (;;) {
     if (t.signal.aborted) return { stopReason: 'aborted' };
@@ -1021,7 +1150,37 @@ async function drive(t: TurnCtx, userText: string): Promise<Outcome> {
       return stopWith('budget', 'token_budget', TOKEN_BUDGET_DETAIL);
     }
 
-    const r = await callModel(t);
+    // No tool call is open here (the previous group is complete), so the history may be replaced.
+    if (deps.compaction !== undefined) {
+      const stop = compactionStop(await compactBeforeCall(hostFor(t)));
+      if (stop !== undefined) return stop;
+      // the summariser call was paid for from the same budget, and took time
+      const again = afterCompaction(t);
+      if (again !== undefined) return again;
+    }
+
+    let r = await callModel(t);
+    // The model refused the request as too big: compact now, once, and send it again. A second refusal right
+    // after (or a refusal that compaction cannot help) ends the turn.
+    if (
+      deps.compaction !== undefined &&
+      r.kind === 'failed' &&
+      r.overflow === true &&
+      r.text === ''
+    ) {
+      if (t.forced >= deps.compaction.settings.maxAutoPerTurn) {
+        return stopWith('budget', 'context_full', CONTEXT_FULL_DETAIL);
+      }
+      t.forced++;
+      const c = await compactAfterOverflow(hostFor(t));
+      if (!c.done) return compactionStop({ stop: c.stop }) ?? { stopReason: 'aborted' };
+      const again = afterCompaction(t);
+      if (again !== undefined) return again;
+      r = await callModel(t);
+      if (r.kind === 'failed' && r.overflow === true && r.text === '') {
+        return stopWith('budget', 'context_full', CONTEXT_FULL_DETAIL);
+      }
+    }
     if (r.kind === 'aborted' || r.kind === 'failed') {
       // what had arrived is kept (history, log) and announced, so a consumer can close its streaming block
       if (r.text !== '') {
@@ -1110,12 +1269,12 @@ export async function runTurn(
   signal: AbortSignal,
   emit: (e: AgentEvent) => void,
 ): Promise<{ stopReason: StopReason }> {
-  if (running.has(state)) throw new TypeError('runTurn is already running for this state.');
-  running.add(state);
+  if (busyStates.has(state)) throw new TypeError('runTurn is already running for this state.');
+  busyStates.add(state);
   try {
     return await runTurnOnce(deps, state, userText, signal, emit);
   } finally {
-    running.delete(state);
+    busyStates.delete(state);
   }
 }
 
@@ -1158,6 +1317,25 @@ async function runTurnOnce(
       logError();
     }
   };
+  // A record the next step depends on (a compaction): the caller learns of the failure and says so itself.
+  let logErrorPending = false;
+  const tryRecord: TurnCtx['tryRecord'] = (rec) => {
+    if (deps.sink === undefined) return true;
+    if (logBroken()) return false;
+    try {
+      deps.sink.append(rec);
+      return true;
+    } catch {
+      brokenLogs.set(state, deps.sink);
+      logErrorPending = true;
+      return false;
+    }
+  };
+  const announceLogBroken = (): void => {
+    if (!logErrorPending) return;
+    logErrorPending = false;
+    logError();
+  };
 
   // The turn's own signal: the caller's, or the wall-clock budget running out.
   const ac = new AbortController();
@@ -1182,6 +1360,10 @@ async function runTurnOnce(
     emit: safeEmit,
     record,
     logBroken,
+    tryRecord,
+    announceLogBroken,
+    compactions: 0,
+    forced: 0,
     usedIds: toolCallIds(state.history),
     open: [],
     proposed: new Set(),
@@ -1253,6 +1435,7 @@ async function runTurnOnce(
     usage,
     toolCalls: t.toolCalls,
     deniedCount: t.denied,
+    ...(t.compactions > 0 ? { compactions: t.compactions } : {}),
     ...(outcome.detail !== undefined && outcome.detailCode !== undefined
       ? { detail: outcome.detail, detailCode: outcome.detailCode }
       : {}),
