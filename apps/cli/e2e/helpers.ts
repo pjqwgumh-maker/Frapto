@@ -91,6 +91,12 @@ export function registerChild(c: ChildProcess, alsoKill?: () => number): void {
   }
 }
 
+/** Lets another helper run a function when the tests clean up (a process it started that `registerChild` cannot hold). */
+export function registerCleanup(f: () => void): () => void {
+  cleanups.add(f);
+  return () => cleanups.delete(f);
+}
+
 export function spawnFrapto(args: string[], o: RunOptions): FraptoProc {
   const env: Record<string, string> = { PATH: process.env['PATH'] ?? '' };
   for (const [k, v] of Object.entries(o.env ?? {})) {
