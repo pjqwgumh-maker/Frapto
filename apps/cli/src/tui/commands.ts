@@ -40,6 +40,7 @@ export const COMMANDS: readonly CommandInfo[] = [
     help: 'tui.help.approval',
   },
   { name: 'route', aliases: [], usage: '/route <name>', help: 'tui.help.route' },
+  { name: 'trust', aliases: [], usage: '/trust', help: 'tui.help.trust' },
   { name: 'status', aliases: [], usage: '/status', help: 'tui.help.status' },
   { name: 'exit', aliases: ['quit'], usage: '/exit', help: 'tui.help.exit' },
 ];
@@ -50,6 +51,7 @@ export type Plan =
   | { do: 'new' }
   | { do: 'undo' }
   | { do: 'resume' }
+  | { do: 'trust' }
   | { do: 'status' }
   | { do: 'approval'; mode: ApprovalMode }
   | { do: 'route'; route: string }
@@ -79,6 +81,8 @@ export function planCommand(p: ParsedSlash, ctx: PlanContext): Plan {
       return ctx.busy ? busy : { do: 'resume' };
     case 'undo':
       return ctx.busy ? busy : { do: 'undo' };
+    case 'trust':
+      return ctx.busy ? busy : { do: 'trust' };
     case 'approval': {
       const [want, confirm, ...extra] = p.args;
       if (want === undefined)

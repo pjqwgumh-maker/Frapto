@@ -13,7 +13,9 @@ import { EXIT, STOP_SIGNALS, signalExitCode, type StopSignal } from '../exit.ts'
 import { createTranslator, detectLanguage } from '../messages/index.ts';
 import type { SignalProc } from '../main.ts';
 import { App } from './App.tsx';
+import { createGuardedStdin, type GuardedStdin } from './guarded-stdin.ts';
 import { createApproverBridge, createHost } from './host-runtime.ts';
+import { createTrustOffers } from './trust-offers.ts';
 import { detectTheme } from './theme.ts';
 
 export interface TuiTerminal {
@@ -79,17 +81,21 @@ export async function runTui(o: TuiRun): Promise<number> {
   }
 
   const bridge = createApproverBridge();
+  // what the project asks to be trusted with is kept for /trust; nothing is trusted without the person saying so
+  const offers = createTrustOffers();
   const base: Omit<ComposeOptions, 'args' | 'approver'> = {
     env: o.env,
     cwd: o.cwd,
     version: o.version,
     redactor: o.redact,
+    trust: offers.callbacks,
     ...(o.home !== undefined ? { home: o.home } : {}),
     ...(o.fetch !== undefined ? { fetch: o.fetch } : {}),
     ...(o.discover !== undefined ? { discover: o.discover } : {}),
   };
   let rt: Runtime | undefined;
   let instance: ReturnType<typeof render> | undefined;
+  let guarded: GuardedStdin | undefined;
   let restored = false;
   const restore = (): void => {
     if (restored) return;
@@ -99,6 +105,7 @@ export async function runTui(o: TuiRun): Promise<number> {
     } catch {
       /* the terminal is restored below whatever Ink managed */
     }
+    guarded?.dispose();
     try {
       terminal.stdout.write(RESTORE);
     } catch {
@@ -141,7 +148,9 @@ export async function runTui(o: TuiRun): Promise<number> {
       cwd: rt.workspace.root,
       t,
       bridge,
+      offers,
       recompose: ({ resume, approval, route }) => {
+        offers.clear();
         const rest = { ...o.args };
         delete rest.resume;
         return compose({
@@ -169,6 +178,8 @@ export async function runTui(o: TuiRun): Promise<number> {
     terminal.stdin.once('close', gone);
     terminal.stdout.on('error', gone);
 
+    // Ink reads the terminal through the paste guard: what a paste says is never a key
+    guarded = createGuardedStdin(terminal.stdin);
     instance = render(
       <App
         host={host}
@@ -179,7 +190,7 @@ export async function runTui(o: TuiRun): Promise<number> {
       />,
       {
         stdout: terminal.stdout as NodeJS.WriteStream,
-        stdin: terminal.stdin as NodeJS.ReadStream,
+        stdin: guarded as unknown as NodeJS.ReadStream,
         // Ctrl-C is a key of the program (stop the turn / deny / quit), not a signal Ink should act on
         exitOnCtrlC: false,
         patchConsole: false,

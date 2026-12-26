@@ -196,6 +196,27 @@ describe('loadProjectRules', () => {
     expect(await store.isTrusted(realpathSync(proj), sha(FILE))).toBe(true);
   });
 
+  it('the question names the pair a yes records, so a caller that answers later can record the same one', async () => {
+    put(FILE);
+    const store = openTrustStore(data);
+    const offers: { key: string; sha256: string }[] = [];
+    const r = await loadProjectRules({
+      root: proj,
+      store,
+      ask: (_s, offer) => {
+        offers.push(offer);
+        return Promise.resolve(false);
+      },
+    });
+    expect(r.trusted).toBe(false);
+    expect(offers).toEqual([{ key: realpathSync(proj), sha256: sha(FILE) }]);
+    // recording that pair later is exactly what a yes would have done
+    await store.trust(offers[0]?.key ?? '', offers[0]?.sha256 ?? '');
+    const again = await loadProjectRules({ root: proj, store: openTrustStore(data) });
+    expect(again.trusted).toBe(true);
+    expect(again.rules.allow).toHaveLength(1);
+  });
+
   it('no, an error, or anything but true means untrusted and nothing is recorded', async () => {
     put(FILE);
     for (const ask of [

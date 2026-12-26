@@ -281,7 +281,11 @@ function summarise(root: string, sha256: string, allow: Rule[]): string | undefi
 export async function loadProjectRules(o: {
   root: string;
   store: TrustStore;
-  ask?: (rulesSummary: string) => Promise<boolean>;
+  /**
+   * `offer` says what a "yes" would be recorded as: the pair (`key`: the project's real path, `sha256`: the file's
+   * digest). A caller that cannot ask in place may keep it and record the pair later with `TrustStore.trust`.
+   */
+  ask?: (rulesSummary: string, offer: { key: string; sha256: string }) => Promise<boolean>;
 }): Promise<{
   rules: RuleSet;
   trusted: boolean;
@@ -345,7 +349,7 @@ export async function loadProjectRules(o: {
       );
     } else {
       try {
-        answer = await o.ask(summary);
+        answer = await o.ask(summary, { key: real, sha256: f.sha256 });
       } catch {
         answer = false;
       }

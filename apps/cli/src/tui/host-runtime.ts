@@ -17,6 +17,7 @@ import {
 import type { Runtime } from '../compose.ts';
 import type { Translator } from '../messages/index.ts';
 import { runUndo, type UndoOutcome } from '../undo.ts';
+import type { TrustOffers } from './trust-offers.ts';
 import type {
   ApprovalHandler,
   ApprovalRequest,
@@ -38,7 +39,11 @@ export function createApproverBridge(): ApproverBridge {
       request(req: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision> {
         const h = handler;
         if (h === undefined || signal.aborted) return Promise.resolve('reject');
-        return h(req, signal).catch((): ApprovalDecision => 'reject');
+        try {
+          return h(req, signal).catch((): ApprovalDecision => 'reject');
+        } catch {
+          return Promise.resolve('reject'); // a handler that throws at once is a no, not an exception for the loop
+        }
       },
     },
     attach(h) {
@@ -54,6 +59,8 @@ export interface HostOptions {
   cwd: string;
   t: Translator;
   bridge: ApproverBridge;
+  /** What compose asked about trust (for /trust). */
+  offers: TrustOffers;
   /** Composes a replacement runtime: `resume` is a session id, or absent for a new session. */
   recompose(o: { resume?: string; approval: string; route: string }): Promise<Runtime>;
   resumed?: { messages: number };
@@ -139,6 +146,33 @@ export function createHost(o: HostOptions): TuiHost {
         project: rt.project,
         userRules: rt.userRuleCount,
         tainted: rt.state.tainted,
+      };
+    },
+    trustOffers: () => o.offers.list(),
+    async trust() {
+      const list = o.offers.list();
+      if (list.length === 0) return { warnings: [], granted: 0 };
+      // record first: a crash after this leaves the project trusted, which is what the person said
+      for (const offer of list) await rt.trustStore.trust(offer.key, offer.sha256);
+      o.offers.clear();
+      const approval = rt.engine.getMode();
+      const route = rt.deps.model;
+      const id = rt.session?.id;
+      // the session's lock is held by the running runtime: let it go before the same session is opened again
+      rt.dispose();
+      turnStart = new Map();
+      let next: Runtime;
+      try {
+        next = await o.recompose({ ...(id !== undefined ? { resume: id } : {}), approval, route });
+      } catch {
+        // the session could not be opened again: carry on in a new one rather than with a closed one
+        next = await o.recompose({ approval, route });
+      }
+      rt = next;
+      return {
+        ...(next.session !== undefined ? { sessionId: next.session.id } : {}),
+        warnings: next.warnings.slice(),
+        granted: list.length,
       };
     },
     attachApprover(h) {

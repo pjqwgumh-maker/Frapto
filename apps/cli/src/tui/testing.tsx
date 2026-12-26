@@ -11,6 +11,7 @@ import type React from 'react';
 import { render } from 'ink';
 import { PassThrough, Writable } from 'node:stream';
 import { graphemes, graphemeWidth } from './width.ts';
+import { createGuardedStdin } from './guarded-stdin.ts';
 
 interface Cell {
   ch: string;
@@ -35,8 +36,13 @@ export interface Terminal {
   raw: string[];
 }
 
-export function createTerminal(): Terminal {
+/**
+ * A terminal with a screen of `rows` rows: what scrolls off the top is scrollback, and the cursor cannot move above
+ * the first row of the screen (which is how a live region taller than the screen ends up repeated in scrollback).
+ */
+export function createTerminal(rows = Number.POSITIVE_INFINITY): Terminal {
   const lines: Cell[][] = [[]];
+  let top = 0;
   let row = 0;
   let col = 0;
   let sgr = '';
@@ -80,10 +86,10 @@ export function createTerminal(): Terminal {
         else sgr += whole;
         return;
       case 'A':
-        row = Math.max(0, row - k);
+        row = Math.max(top, row - k);
         return;
       case 'B':
-        row += k;
+        row = Math.min(top + rows - 1, row + k);
         lineAt(row);
         return;
       case 'C':
@@ -109,11 +115,15 @@ export function createTerminal(): Terminal {
         return;
       }
       case 'J': {
-        if (params === '2' || params === '3') {
-          lines.length = 1;
-          (lines[0] as Cell[]).length = 0;
-          row = 0;
-          col = 0;
+        if (params === '2') {
+          for (let r = top; r < lines.length; r++) (lines[r] as Cell[]).length = 0;
+          return;
+        }
+        if (params === '3') {
+          // the scrollback goes (the screen stays)
+          lines.splice(0, top);
+          row -= top;
+          top = 0;
           return;
         }
         lineAt(row).length = Math.min(lineAt(row).length, col);
@@ -121,7 +131,7 @@ export function createTerminal(): Terminal {
         return;
       }
       case 'H':
-        row = 0;
+        row = top;
         col = 0;
         return;
       default:
@@ -167,6 +177,7 @@ export function createTerminal(): Terminal {
         row += 1;
         col = 0;
         lineAt(row);
+        if (row - top >= rows) top = row - rows + 1;
         i += 1;
         continue;
       }
@@ -288,13 +299,15 @@ export function renderForTest(
   el: React.ReactElement,
   o: { columns?: number; rows?: number; screenReader?: boolean } = {},
 ): TestRender {
-  const terminal = createTerminal();
+  const terminal = createTerminal(o.rows ?? 40);
   const stdout = new FakeStdout(o.columns ?? 80, o.rows ?? 40, terminal);
   const stdin = new FakeStdin();
+  // Ink reads what the tests write through the same paste guard as the real terminal
+  const guarded = createGuardedStdin(stdin);
   const frames: string[] = [];
   const instance = render(el, {
     stdout: stdout as unknown as NodeJS.WriteStream,
-    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdin: guarded as unknown as NodeJS.ReadStream,
     exitOnCtrlC: false,
     patchConsole: false,
     interactive: true,
@@ -330,7 +343,10 @@ export function renderForTest(
       instance.rerender(next);
       await settle();
     },
-    unmount: () => instance.unmount(),
+    unmount: () => {
+      instance.unmount();
+      guarded.dispose();
+    },
     waitUntilExit: () => instance.waitUntilExit(),
   };
 }
@@ -346,6 +362,7 @@ import {
 } from '@frapto/agent-core';
 import { createTranslator, type Lang } from '../messages/index.ts';
 import type { UndoOutcome } from '../undo.ts';
+import type { TrustOffer } from './trust-offers.ts';
 import type {
   ApprovalHandler,
   ApprovalRequest,
@@ -370,6 +387,10 @@ export interface FakeHost extends TuiHost {
   sessions: SessionListing[];
   undoOutcome: UndoOutcome;
   undoPrompts: UndoPrompts | undefined;
+  /** What /trust offers (empty: nothing waits). */
+  offers: TrustOffer[];
+  /** What `trust()` does: resolves, or rejects with this message. */
+  trustFails: string | undefined;
   /** What the loop does for an approval: emits the request event, then asks the handler. */
   ask(turn: FakeTurn, req: Partial<ApprovalRequest> & { id: string }): Promise<ApprovalDecision>;
 }
@@ -395,6 +416,8 @@ export function createFakeHost(
     disposed: 0,
     sessions: [],
     undoPrompts: undefined,
+    offers: [],
+    trustFails: undefined,
     undoOutcome: { kind: 'undone', lines: ['Undid turn 1.', 'restored: a.txt'] },
     run(prompt, signal, emit) {
       return new Promise<void>((resolve) => {
@@ -424,6 +447,14 @@ export function createFakeHost(
       userRules: 0,
       tainted: false,
     }),
+    trustOffers: () => host.offers.slice(),
+    trust: () => {
+      host.calls.push('trust');
+      if (host.trustFails !== undefined) return Promise.reject(new Error(host.trustFails));
+      const granted = host.offers.length;
+      host.offers = [];
+      return Promise.resolve({ sessionId: 's_0123456789abcdef', warnings: [], granted });
+    },
     attachApprover(h) {
       host.handler = h;
     },

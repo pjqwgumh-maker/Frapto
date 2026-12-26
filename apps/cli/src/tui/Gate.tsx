@@ -6,16 +6,15 @@
 import { Box, Text } from 'ink';
 import type { ReactElement } from 'react';
 import type { Translator } from '../messages/index.ts';
+import { titleTool, type GateLine, type GatePlan } from './gate-plan.ts';
 import type { PendingApproval } from './reducer.ts';
 import { railStyle } from './Transcript.tsx';
-import { scrub, scrubLine } from './safe.ts';
+import { GATE_TAG, scrub, scrubLine } from './safe.ts';
 import type { Theme } from './theme.ts';
+import { wrapProse } from './width.ts';
 
-/** Lines of a diff shown at the gate. */
-export const DIFF_LINES = 60;
-const MAX_PATHS = 6;
-/** Below this width the three keys are stacked, one per row. */
-const STACK_BELOW = 56;
+/** Below this width the keys are stacked, one per row. */
+export const STACK_BELOW = 56;
 
 const gap = (n: number): string => ' '.repeat(n);
 
@@ -37,92 +36,86 @@ function KeyRow({
   );
 }
 
-function Diff({ theme, diff, t }: { theme: Theme; diff: string; t: Translator }): ReactElement {
-  const lines = scrub(diff).split('\n');
-  const shown = lines.slice(0, DIFF_LINES);
-  const more = lines.length - shown.length;
-  return (
-    <Box flexDirection="column" marginTop={1}>
-      {shown.map((l, i) => (
-        <Text
-          key={i}
-          {...theme.paint(l.startsWith('+') ? 'kept' : l.startsWith('-') ? 'struck' : 'quiet')}
-        >
-          {l === '' ? gap(1) : l}
-        </Text>
-      ))}
-      {more > 0 ? (
-        <Text {...theme.paint('quiet')}>{t('tui.approval.more', { count: more })}</Text>
-      ) : null}
-    </Box>
-  );
+/** What the gate needs besides the approval: the cut body and where the pager is. */
+export interface GateView {
+  plan: GatePlan;
+  /** The pager is open and shows `all` from this row. */
+  pager?: { top: number; height: number } | undefined;
 }
 
-export function Gate({
-  approval,
-  theme,
-  t,
-  width,
-}: {
-  approval: PendingApproval;
-  theme: Theme;
-  t: Translator;
-  width: number;
-}): ReactElement {
-  const a = approval.summary;
-  const tool = scrubLine(approval.tool);
-  // a path the summary already names is not listed a second time (the summary is the engine's own text too)
-  const named = a.paths.filter((p) => !a.summary.includes(p));
-  const paths = named.slice(0, MAX_PATHS);
-  const body = (
-    <>
-      <Text>{scrub(a.summary)}</Text>
-      {a.command !== undefined ? (
-        <Box marginTop={1}>
-          <Text {...theme.paint('strong')}>{scrub(a.command)}</Text>
-        </Box>
-      ) : null}
-      {paths.map((p, i) => (
-        <Text key={i} {...theme.paint('quiet')}>
-          {scrub(p)}
-        </Text>
-      ))}
-      {named.length > paths.length ? (
-        <Text {...theme.paint('quiet')}>{theme.glyph('ellipsis')}</Text>
-      ) : null}
-      {a.diff !== undefined && a.diff !== '' ? <Diff theme={theme} diff={a.diff} t={t} /> : null}
-      {approval.hazards > 0 ? (
-        <Text {...theme.paint('gate')}>
-          {theme.glyph('warn') + gap(1) + t('tui.approval.hazards', { count: approval.hazards })}
-        </Text>
-      ) : null}
-      {approval.nonAscii > 0 ? (
-        <Text {...theme.paint('gate')}>
-          {theme.glyph('warn') + gap(1) + t('tui.approval.non_ascii', { count: approval.nonAscii })}
-        </Text>
-      ) : null}
-      {a.previewIncomplete === true ? (
-        <Text {...theme.paint('gate')}>
-          {theme.glyph('warn') + gap(1) + t('tui.approval.incomplete')}
-        </Text>
-      ) : null}
-      <Text {...theme.paint('quiet')}>{scrub(approval.reason)}</Text>
-    </>
-  );
+/** The rows the pager shows and the text of its position line. */
+export function pagerWindow(
+  plan: GatePlan,
+  pager: { top: number; height: number },
+): { rows: GateLine[]; from: number; to: number; total: number; top: number } {
+  const total = plan.all.length;
+  const top = Math.max(0, Math.min(pager.top, Math.max(0, total - pager.height)));
+  const rows = plan.all.slice(top, top + pager.height);
+  return { rows, from: top + 1, to: top + rows.length, total, top };
+}
 
+/** The keys offered (the same list for the drawn and the plain gate). */
+export function gateKeys(
+  approval: PendingApproval,
+  view: GateView,
+): { y: boolean; n: boolean; a: boolean; v: 'view' | 'back' | undefined } {
+  return {
+    y: true,
+    n: true,
+    a: approval.canRemember && !view.plan.truncated,
+    v: view.pager !== undefined ? 'back' : view.plan.truncated ? 'view' : undefined,
+  };
+}
+
+/** One key of the legend. */
+export interface LegendKey {
+  key: string;
+  label: string;
+}
+
+/**
+ * The frame of a question to the person: the heavy bar on every row, the inverse title, the rows of the body, the
+ * keys, and the pager's position. Plain mode gets the same content as linear text where EVERY row starts with the
+ * mark only the program writes.
+ */
+export function QuestionFrame({
+  theme,
+  width,
+  title,
+  tool,
+  rows,
+  position,
+  keys,
+  plainTitle,
+  plainKeys,
+}: {
+  theme: Theme;
+  width: number;
+  title: string;
+  tool: string;
+  rows: readonly GateLine[];
+  /** Rows under the keys (where the pager is). */
+  position: readonly string[];
+  keys: readonly LegendKey[];
+  plainTitle: string;
+  plainKeys: string;
+}): ReactElement {
   if (theme.plain) {
-    // linear text for a screen reader: what, why, then which keys
+    const tag = GATE_TAG + gap(1);
+    const out: string[] = [
+      tag + plainTitle,
+      ...rows.map((l) => tag + l.text),
+      ...position.map((l) => tag + l),
+      tag + plainKeys,
+    ];
     return (
       <Box flexDirection="column" width={width} marginTop={1}>
-        <Text>{t('tui.approval.sr', { tool })}</Text>
-        {body}
-        <Text>
-          {approval.canRemember ? t('tui.approval.sr_keys_always') : t('tui.approval.sr_keys')}
-        </Text>
+        {out.map((l, i) => (
+          <Text key={i}>{l}</Text>
+        ))}
       </Box>
     );
   }
-
   const stacked = width < STACK_BELOW;
   return (
     <Box
@@ -137,21 +130,137 @@ export function Gate({
       borderLeftColor={theme.paint('gate').color}
     >
       <Box>
-        <Text {...theme.paint('band')}>{gap(1) + t('tui.approval.title') + gap(1)}</Text>
+        <Text {...theme.paint('band')}>{gap(1) + title + gap(1)}</Text>
         <Text>{gap(2)}</Text>
-        <Text {...theme.paint('strong')}>{tool}</Text>
+        <Text {...theme.paint('strong')} wrap="truncate-end">
+          {tool}
+        </Text>
       </Box>
       <Box flexDirection="column" marginTop={1}>
-        {body}
+        {rows.map((l, i) => (
+          <Text key={i} {...theme.paint(l.role)}>
+            {l.text === '' ? gap(1) : l.text}
+          </Text>
+        ))}
       </Box>
       <Box marginTop={1} flexDirection={stacked ? 'column' : 'row'} gap={stacked ? 0 : 4}>
-        <KeyRow theme={theme} keyName="y" label={t('tui.approval.allow_once')} />
-        <KeyRow theme={theme} keyName="n" label={t('tui.approval.deny')} />
-        {approval.canRemember ? (
-          <KeyRow theme={theme} keyName="a" label={t('tui.approval.always')} />
-        ) : null}
+        {keys.map((k) => (
+          <KeyRow key={k.key} theme={theme} keyName={k.key} label={k.label} />
+        ))}
       </Box>
+      {position.length > 0 ? (
+        <Box flexDirection="column">
+          {position.map((l, i) => (
+            <Text key={i} {...theme.paint('quiet')}>
+              {l}
+            </Text>
+          ))}
+        </Box>
+      ) : null}
     </Box>
+  );
+}
+
+/** The legend of the pager's position line: where the window is and how to move it. */
+export function pagerPosition(
+  t: Translator,
+  win: { from: number; to: number; total: number },
+  width: number,
+): string[] {
+  return wrapProse(
+    t('tui.approval.position', { from: win.from, to: win.to, total: win.total }) +
+      gap(3) +
+      t('tui.approval.scroll'),
+    Math.max(10, width - 2),
+  );
+}
+
+export function Gate({
+  approval,
+  theme,
+  t,
+  width,
+  view,
+}: {
+  approval: PendingApproval;
+  theme: Theme;
+  t: Translator;
+  width: number;
+  view: GateView;
+}): ReactElement {
+  const keys = gateKeys(approval, view);
+  const win = view.pager !== undefined ? pagerWindow(view.plan, view.pager) : undefined;
+  const legend: LegendKey[] = [
+    { key: 'y', label: t('tui.approval.allow_once') },
+    { key: 'n', label: t('tui.approval.deny') },
+    ...(keys.a ? [{ key: 'a', label: t('tui.approval.always') }] : []),
+    ...(keys.v !== undefined
+      ? [
+          {
+            key: 'v',
+            label: keys.v === 'back' ? t('tui.approval.view_back') : t('tui.approval.view_full'),
+          },
+        ]
+      : []),
+  ];
+  return (
+    <QuestionFrame
+      theme={theme}
+      width={width}
+      title={t('tui.approval.title')}
+      tool={titleTool(approval)}
+      rows={win !== undefined ? win.rows : view.plan.inline}
+      position={win !== undefined ? pagerPosition(t, win, width) : []}
+      keys={legend}
+      plainTitle={t('tui.approval.sr', { tool: titleTool(approval) })}
+      plainKeys={
+        (keys.a ? t('tui.approval.sr_keys_always') : t('tui.approval.sr_keys')) +
+        (keys.v === 'view' ? gap(1) + t('tui.approval.sr_view') : '')
+      }
+    />
+  );
+}
+
+/** `/trust`: what the project asks to be trusted with, and the question. Default no: only y says yes. */
+export function TrustQuestion({
+  theme,
+  t,
+  width,
+  view,
+  mayAccept,
+}: {
+  theme: Theme;
+  t: Translator;
+  width: number;
+  view: GateView;
+  /** y is offered (the whole text has been read, or it fits). */
+  mayAccept: boolean;
+}): ReactElement {
+  const win = view.pager !== undefined ? pagerWindow(view.plan, view.pager) : undefined;
+  const legend: LegendKey[] = [
+    ...(mayAccept ? [{ key: 'y', label: t('tui.trust.yes') }] : []),
+    { key: 'n', label: t('tui.trust.no') },
+    ...(view.pager !== undefined
+      ? [{ key: 'v', label: t('tui.approval.view_back') }]
+      : view.plan.truncated
+        ? [{ key: 'v', label: t('tui.approval.view_full') }]
+        : []),
+  ];
+  return (
+    <QuestionFrame
+      theme={theme}
+      width={width}
+      title={t('tui.trust.title')}
+      tool=""
+      rows={win !== undefined ? win.rows : view.plan.inline}
+      position={win !== undefined ? pagerPosition(t, win, width) : []}
+      keys={legend}
+      plainTitle={t('tui.trust.sr')}
+      plainKeys={
+        (mayAccept ? t('tui.trust.sr_keys') : t('tui.trust.read_all')) +
+        (view.plan.truncated && view.pager === undefined ? gap(1) + t('tui.approval.sr_view') : '')
+      }
+    />
   );
 }
 

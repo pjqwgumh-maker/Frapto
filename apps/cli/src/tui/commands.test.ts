@@ -52,6 +52,7 @@ describe('planCommand', () => {
     expect(plan('/clear')).toEqual({ do: 'new' });
     expect(plan('/new')).toEqual({ do: 'new' });
     expect(plan('/undo')).toEqual({ do: 'undo' });
+    expect(plan('/trust')).toEqual({ do: 'trust' });
     expect(plan('/status')).toEqual({ do: 'status' });
     expect(plan('/resume')).toEqual({ do: 'resume' });
   });
@@ -81,7 +82,14 @@ describe('planCommand', () => {
   });
 
   it('commands that change the session are refused while a turn runs', () => {
-    for (const line of ['/new', '/undo', '/resume', '/approval auto-edit', '/route x/y']) {
+    for (const line of [
+      '/new',
+      '/undo',
+      '/trust',
+      '/resume',
+      '/approval auto-edit',
+      '/route x/y',
+    ]) {
       expect(plan(line, { busy: true })).toMatchObject({ do: 'notice', key: 'tui.cmd.busy' });
     }
     expect(plan('/help', { busy: true })).toEqual({ do: 'help' });

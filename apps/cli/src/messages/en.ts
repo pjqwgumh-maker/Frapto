@@ -77,12 +77,16 @@ export const en = {
     'The working directory is your home directory or contains it. Files there can include secrets and dotfiles; start frapto in a project directory.',
   'warn.project_allow_ignored':
     '{count} allow rule(s) in .frapto/permissions.toml are ignored: this project is not trusted yet (trust cannot be given with -p).',
+  'warn.project_allow_ignored_ask':
+    '{count} allow rule(s) in .frapto/permissions.toml are ignored: this project is not trusted yet. Type /trust to review them and decide.',
   'warn.rules_problem': 'Permission rules: {problem}',
   'warn.session_problem': 'Session: {problem}',
   'warn.env_relay':
     'The relay comes from FRAPTO_RELAY_URL and is not on this machine: prompts and file contents are sent to {host}',
   'warn.instructions_untrusted':
     'Instructions in this project (FRAPTO.md or AGENTS.md) are not used: the project is not trusted yet.',
+  'warn.instructions_untrusted_ask':
+    'Instructions in this project (FRAPTO.md or AGENTS.md) are not used: the project is not trusted yet. Type /trust to review them and decide.',
   'warn.instructions_skipped': 'Instructions: {problem}',
   'warn.full_auto_flag':
     '--approval full-auto: commands and edits run without asking, except those that always need a confirmation (these are denied in -p).',
@@ -204,6 +208,7 @@ export const en = {
   'tui.help.approval': 'show or set when to ask before acting',
   'tui.help.route': 'show or set the relay route',
   'tui.help.status': 'show the session, route and settings',
+  'tui.help.trust': 'review what this project asks you to trust, and decide',
   'tui.help.exit': 'leave (Ctrl-D on an empty line does the same)',
   'tui.help.keys':
     'Enter sends   \\ then Enter: new line   Up/Down: earlier messages   Ctrl-C: stop, again: quit',
@@ -225,6 +230,33 @@ export const en = {
   'tui.approval.non_ascii': '{count} non-ASCII characters; check that they are what you expect',
   'tui.approval.incomplete': 'The preview is incomplete, so this cannot be remembered.',
   'tui.approval.more': '{count} more lines not shown',
+  'tui.approval.hidden_lines': '... {count} lines hidden ...',
+  'tui.approval.truncated':
+    'Only part of this is shown, so it cannot be remembered. Press v to read all of it.',
+  'tui.approval.view_full': 'view all',
+  'tui.approval.view_back': 'back to the question',
+  'tui.approval.scroll': 'Up/Down PgUp/PgDn Home/End scroll',
+  'tui.approval.position': 'rows {from}-{to} of {total}',
+  'tui.approval.sr_view': 'Press v to read all of it.',
+  'tui.speaker.you': 'You:',
+  'tui.speaker.assistant': 'Assistant:',
+  'tui.trust.none': 'Nothing in this project is waiting for trust.',
+  'tui.trust.title': 'Trust this project?',
+  'tui.trust.project': 'These allow rules would apply WITHOUT asking (.frapto/permissions.toml):',
+  'tui.trust.instructions': 'These files would be sent to the model as instructions:',
+  'tui.trust.file': '{label}   {bytes} bytes',
+  'tui.trust.file_cut': '{label}   {bytes} bytes (only the start was read)',
+  'tui.trust.hidden': '{count} hidden or control characters in this file (shown escaped)',
+  'tui.trust.digest':
+    'Trust is for exactly this content (sha256 {digest}...). If it changes, you are asked again.',
+  'tui.trust.yes': 'trust it',
+  'tui.trust.no': 'do not trust',
+  'tui.trust.read_all': 'Read all of it first: press v, then scroll to the end.',
+  'tui.trust.sr': 'Trust this project? Nothing is trusted unless you press y.',
+  'tui.trust.sr_keys': 'Press y to trust it, or n to leave it untrusted.',
+  'tui.trust.done':
+    'Trusted. The session was opened again with the project settings in effect (the conversation is kept).',
+  'tui.trust.declined': 'Not trusted. Nothing was recorded.',
   'tui.approval.sr': 'Approval needed. {tool}.',
   'tui.approval.sr_keys_always': 'Press y to allow once, n to deny, or a to always allow.',
   'tui.approval.sr_keys': 'Press y to allow once or n to deny.',

@@ -43,7 +43,9 @@ import {
   type AuditEntry,
   type Checkpointer,
   type Display,
+  type ProjectInstructionsOffer,
   type Redactor,
+  type TrustStore,
 } from '@frapto/agent-core';
 import {
   createRelayBackend,
@@ -82,8 +84,10 @@ export interface ComposeOptions {
   audit?: (e: AuditEntry) => void;
   /** Asked when a project file wants trust. Absent (as in -p): nothing is trusted that is not already recorded. */
   trust?: {
-    project?: (rulesSummary: string) => Promise<boolean>;
-    instructions?: (offer: { sha256: string }) => Promise<boolean>;
+    /** `offer` is what a yes is recorded as (the store's key and the file's digest). */
+    project?: (rulesSummary: string, offer: { key: string; sha256: string }) => Promise<boolean>;
+    /** The offer as the loader made it (labels, sizes, an escaped preview) and the store's key. */
+    instructions?: (offer: ProjectInstructionsOffer & { key: string }) => Promise<boolean>;
   };
   t?: Translator;
   /** Told the user's settings as soon as they are read (so that an error later on is shown in their language). */
@@ -105,6 +109,8 @@ export interface Runtime {
   display: Display;
   dirs: Dirs;
   project: { trusted: boolean; ignoredAllowCount: number };
+  /** Where trust is recorded (for a person who decides later, in the interactive mode). */
+  trustStore: TrustStore;
   userRuleCount: number;
   reservedTokens: number;
   /**
@@ -290,8 +296,14 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
   for (const p of project.problems) {
     warnings.push(t('warn.rules_problem', { problem: display.render(p) }));
   }
+  // where a person can decide (the interactive mode passes the callbacks), the warning says how
+  const canAsk = o.trust !== undefined;
   if (project.ignoredAllowCount > 0) {
-    warnings.push(t('warn.project_allow_ignored', { count: project.ignoredAllowCount }));
+    warnings.push(
+      t(canAsk ? 'warn.project_allow_ignored_ask' : 'warn.project_allow_ignored', {
+        count: project.ignoredAllowCount,
+      }),
+    );
   }
   const engine = new PermissionEngine({
     mode,
@@ -329,7 +341,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
       if (ask === undefined) return false;
       let yes = false;
       try {
-        yes = (await ask({ sha256: offer.sha256 })) === true;
+        yes = (await ask({ ...offer, key })) === true;
       } catch {
         yes = false;
       }
@@ -346,7 +358,9 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
   const untrusted =
     instructions.projectDigest !== undefined &&
     !instructions.sources.some((s) => s.startsWith('project:'));
-  if (untrusted) warnings.push(t('warn.instructions_untrusted'));
+  if (untrusted) {
+    warnings.push(t(canAsk ? 'warn.instructions_untrusted_ask' : 'warn.instructions_untrusted'));
+  }
   for (const s of instructions.skipped) {
     if (untrusted && /not trusted yet$/.test(s)) continue;
     warnings.push(t('warn.instructions_skipped', { problem: display.render(s) }));
@@ -438,6 +452,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     display,
     dirs,
     project: { trusted: project.trusted, ignoredAllowCount: project.ignoredAllowCount },
+    trustStore: store,
     userRuleCount: user.rules.deny.length + user.rules.allow.length,
     reservedTokens,
     setApproval: () => undefined,

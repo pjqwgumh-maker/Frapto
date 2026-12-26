@@ -19,10 +19,19 @@ import {
   useCursor,
   useInput,
   usePaste,
+  useStdin,
   useWindowSize,
   type DOMElement,
 } from 'ink';
-import { useCallback, useEffect, useReducer, useRef, useState, type ReactElement } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ReactElement,
+} from 'react';
 import type { AgentEvent, ApprovalDecision } from '@frapto/agent-core';
 import { COMMANDS, parseSlash, planCommand, type ParsedSlash } from './commands.ts';
 import {
@@ -48,11 +57,14 @@ import {
   wordRight,
   type EditorState,
 } from './editor.ts';
-import { Confirm, Gate, Picker, type PickerRow } from './Gate.tsx';
+import { Confirm, Gate, Picker, STACK_BELOW, TrustQuestion, type PickerRow } from './Gate.tsx';
+import { planGate, planTrust, type GatePlan } from './gate-plan.ts';
+import type { TrustOffer } from './trust-offers.ts';
+import type { GuardedStdin } from './guarded-stdin.ts';
 import type { ApprovalRequest, TuiHost } from './host.ts';
 import { PromptView, StatusLine } from './Prompt.tsx';
 import { initialState, reduce, type UiAction } from './reducer.ts';
-import { scrubLine } from './safe.ts';
+import { GATE_TAG, scrubLine } from './safe.ts';
 import { textWidth, type Theme } from './theme.ts';
 import { ItemView, Welcome } from './Transcript.tsx';
 import { padCells } from './width.ts';
@@ -74,7 +86,8 @@ const MAX_QUEUE = 20;
 
 type Modal =
   | { kind: 'picker'; rows: PickerRow[]; index: number }
-  | { kind: 'confirm'; text: string; resolve: (yes: boolean) => void; shownAt: number };
+  | { kind: 'confirm'; text: string; resolve: (yes: boolean) => void; shownAt: number }
+  | { kind: 'trust'; offers: TrustOffer[]; shownAt: number };
 
 interface GateEntry {
   id: string;
@@ -127,21 +140,31 @@ export function App({
   host,
   theme,
   onExit,
-  approvalGuardMs = 350,
+  approvalGuardMs = 500,
   batchMs = 40,
   approveDelayMs = 12,
 }: AppProps): ReactElement {
   const { t, display } = host;
-  const { columns } = useWindowSize();
+  const { columns, rows } = useWindowSize();
+  const { stdin } = useStdin();
+  const guardedIn = stdin as unknown as Partial<
+    Pick<GuardedStdin, 'lastDroppedAt' | 'discardPending'>
+  >;
+  const droppedAt = (): number => guardedIn.lastDroppedAt?.() ?? 0;
   const width = textWidth(columns);
 
   const [state, dispatch] = useReducer(reduce, undefined, () =>
-    initialState({ mode: host.initial.mode, route: host.initial.route }),
+    initialState({
+      mode: host.initial.mode,
+      route: host.initial.route,
+      viewport: { rows, columns: width },
+    }),
   );
   const [editor, setEditorState] = useState<EditorState>(() => emptyEditor());
   const [modal, setModalState] = useState<Modal | undefined>(undefined);
   const [armed, setArmed] = useState(false);
   const [elapsed, setElapsed] = useState<number | undefined>(undefined);
+  const [pagerTop, setPagerTopState] = useState<number | undefined>(undefined);
 
   // ---- refs: what handlers need to see NOW (state is only current after the next render)
   const editorRef = useRef(editor);
@@ -155,6 +178,12 @@ export function App({
   const queueRef = useRef<string[]>([]);
   const gateRef = useRef<GateEntry | undefined>(undefined);
   const deferRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastKeyRef = useRef(0);
+  const planRef = useRef<GatePlan | undefined>(undefined);
+  const pagerRef = useRef<number | undefined>(undefined);
+  const pagerHeightRef = useRef(3);
+  /** The person has scrolled to the end of a trust text that did not fit. */
+  const readAllRef = useRef(false);
   const exitedRef = useRef(false);
   const mountedRef = useRef(true);
   const sizeRef = useRef(width);
@@ -163,6 +192,10 @@ export function App({
   const setEditor = useCallback((e: EditorState): void => {
     editorRef.current = e;
     setEditorState(e);
+  }, []);
+  const setPager = useCallback((top: number | undefined): void => {
+    pagerRef.current = top;
+    setPagerTopState(top);
   }, []);
   const setModal = useCallback((m: Modal | undefined): void => {
     modalRef.current = m;
@@ -254,6 +287,8 @@ export function App({
           };
           signal.addEventListener('abort', onAbort, { once: true });
           gateRef.current = entry;
+          // what was typed before the question existed cannot answer it
+          guardedIn.discardPending?.();
         }),
     );
     return () => {
@@ -418,6 +453,18 @@ export function App({
             else note('tui.new_session_none');
           });
           return;
+        case 'trust': {
+          const offers = host.trustOffers();
+          if (offers.length === 0) {
+            note('tui.trust.none');
+            return;
+          }
+          // what was typed ahead is not an answer to a question that was not on the screen yet
+          guardedIn.discardPending?.();
+          readAllRef.current = false;
+          setModal({ kind: 'trust', offers, shownAt: Date.now() });
+          return;
+        }
         case 'undo':
           void whileBusy(async () => {
             note('tui.undo.running');
@@ -488,17 +535,21 @@ export function App({
       input: string,
       key: { ctrl: boolean; meta: boolean },
       allowed: string,
-      shownAt: number,
+      /** When the person last touched the keyboard or the question opened, whichever is later. */
+      since: number,
+      openedAt: number,
       no: () => void,
-      guard: boolean,
     ) => {
       // returns nothing; shared by the gate and the /undo question
-      if (guard && Date.now() - shownAt < approvalGuardMs) return;
+      const now = Date.now();
+      if (now - since < approvalGuardMs) return;
       if (key.ctrl || key.meta) return;
       if (input.length !== 1) return;
       const k = input.toLowerCase();
       if (k === 'n' || k === 'r') no();
       else if (allowed.includes(k)) {
+        // "always" is a decision about the future: it needs a person who has read the question for a while
+        if (k === 'a' && now - openedAt < 2 * approvalGuardMs) return;
         deferRef.current = setTimeout(() => {
           deferRef.current = undefined;
           yes();
@@ -510,6 +561,10 @@ export function App({
 
   const onKey = useCallback(
     (input: string, key: Parameters<Parameters<typeof useInput>[0]>[1]): void => {
+      // ---- the quiet time before a question may be answered counts EVERY key, the ignored ones too
+      const idleSince = Math.max(lastKeyRef.current, droppedAt());
+      lastKeyRef.current = Date.now();
+
       // ---- Ctrl-C works everywhere
       if (key.ctrl && input === 'c') {
         if (deferRef.current !== undefined) {
@@ -551,18 +606,37 @@ export function App({
       // ---- the approval gate
       const g = gateRef.current;
       if (g !== undefined) {
+        const plan = planRef.current;
+        const top = pagerRef.current;
+        // `v` reads the whole text in a pager; it answers nothing, so it needs no quiet time
+        if (!key.ctrl && !key.meta && input === 'v' && plan?.truncated === true) {
+          setPager(top === undefined ? 0 : undefined);
+          return;
+        }
+        if (top !== undefined && plan?.truncated === true) {
+          const h = pagerHeightRef.current;
+          const last = Math.max(0, plan.all.length - h);
+          if (key.upArrow) return setPager(Math.max(0, top - 1));
+          if (key.downArrow) return setPager(Math.min(last, top + 1));
+          if (key.pageUp) return setPager(Math.max(0, top - h + 1));
+          if (key.pageDown) return setPager(Math.min(last, top + h - 1));
+          if (key.home) return setPager(0);
+          if (key.end) return setPager(last);
+          if (key.escape) return setPager(undefined); // leaves the pager; the question stays
+        }
+        const since = Math.max(idleSince, g.shownAt);
         if (key.return || key.escape) {
-          if (Date.now() - g.shownAt >= approvalGuardMs) settleGate('reject');
+          if (Date.now() - since >= approvalGuardMs) settleGate('reject');
           return;
         }
         decide(
           () => undefined,
           input,
           key,
-          g.canRemember ? 'ya' : 'y',
+          g.canRemember && plan?.truncated !== true ? 'ya' : 'y',
+          since,
           g.shownAt,
           () => settleGate('reject'),
-          true,
         );
         // an allow key was accepted: replace the placeholder action with the real one
         if (deferRef.current !== undefined) {
@@ -576,8 +650,65 @@ export function App({
         return;
       }
 
-      // ---- the /undo question
+      // ---- the /trust question: default no; only y, after the quiet time and after the whole text was read
       const m = modalRef.current;
+      if (m !== undefined && m.kind === 'trust') {
+        const plan = planRef.current;
+        const top = pagerRef.current;
+        const full = plan?.truncated === true;
+        if (!key.ctrl && !key.meta && input === 'v' && full) {
+          setPager(top === undefined ? 0 : undefined);
+          return;
+        }
+        if (top !== undefined && full && plan !== undefined) {
+          const h = pagerHeightRef.current;
+          const last = Math.max(0, plan.all.length - h);
+          const go = (n: number): void => {
+            const to = Math.max(0, Math.min(last, n));
+            if (to >= last) readAllRef.current = true;
+            setPager(to);
+          };
+          if (key.upArrow) return go(top - 1);
+          if (key.downArrow) return go(top + 1);
+          if (key.pageUp) return go(top - h + 1);
+          if (key.pageDown) return go(top + h - 1);
+          if (key.home) return go(0);
+          if (key.end) return go(last);
+          if (key.escape) return setPager(undefined);
+        }
+        const close = (): void => {
+          if (modalRef.current !== m) return;
+          setModal(undefined);
+          setPager(undefined);
+        };
+        const since = Math.max(idleSince, m.shownAt);
+        if (key.return || key.escape) {
+          if (Date.now() - since >= approvalGuardMs) close();
+          return;
+        }
+        if (full && !readAllRef.current) {
+          // the text did not fit and has not been read to its end: nothing but "no" is on offer
+          if (Date.now() - since >= approvalGuardMs && input.toLowerCase() === 'n') close();
+          return;
+        }
+        decide(() => undefined, input, key, 'y', since, m.shownAt, close);
+        if (deferRef.current !== undefined) {
+          clearTimeout(deferRef.current);
+          deferRef.current = setTimeout(() => {
+            deferRef.current = undefined;
+            if (modalRef.current !== m) return;
+            close();
+            void whileBusy(async () => {
+              const r = await host.trust();
+              for (const w of r.warnings) say(w, 'warn');
+              note('tui.trust.done');
+            });
+          }, approveDelayMs);
+        }
+        return;
+      }
+
+      // ---- the /undo question
       if (m !== undefined && m.kind === 'confirm') {
         const answer = (yes: boolean): void => {
           if (modalRef.current !== m) return;
@@ -593,9 +724,9 @@ export function App({
           input,
           key,
           'y',
+          Math.max(idleSince, m.shownAt),
           m.shownAt,
           () => answer(false),
-          true,
         );
         if (deferRef.current !== undefined) {
           clearTimeout(deferRef.current);
@@ -700,6 +831,7 @@ export function App({
       send,
       setEditor,
       setModal,
+      setPager,
       settleGate,
       submitLine,
       whileBusy,
@@ -708,6 +840,7 @@ export function App({
   useInput(onKey);
 
   usePaste((text) => {
+    lastKeyRef.current = Date.now();
     // a paste is text for the prompt and nothing else: it never answers a question and never sends
     if (gateRef.current !== undefined || modalRef.current !== undefined) return;
     arm(false);
@@ -716,17 +849,32 @@ export function App({
     if (r.truncated) note('tui.input_truncated', undefined, 'warn');
   });
 
-  // ---- the elapsed-time counter: only with motion, and never left running
+  // ---- the screen changed size: the live answer is cut again to what fits
+  useEffect(() => {
+    dispatch({ type: 'viewport', rows, columns: width });
+  }, [rows, width]);
+
+  // ---- the elapsed-time counter: only with motion, at most once a second, and not while a question waits (nothing on
+  // screen changes by itself then: a redraw is a chance for the terminal to repeat what is already there)
+  const startedRef = useRef<number | undefined>(undefined);
+  const questionOpen = state.pendingApproval !== undefined || modal !== undefined;
   useEffect(() => {
     if (!state.busy || !theme.motion) {
+      startedRef.current = undefined;
       setElapsed(undefined);
       return undefined;
     }
-    const started = Date.now();
-    setElapsed(0);
-    const id = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    if (startedRef.current === undefined) {
+      startedRef.current = Date.now();
+      setElapsed(0);
+    }
+    if (questionOpen) return undefined;
+    const id = setInterval(
+      () => setElapsed(Math.floor((Date.now() - (startedRef.current ?? Date.now())) / 1000)),
+      1000,
+    );
     return () => clearInterval(id);
-  }, [state.busy, theme.motion]);
+  }, [state.busy, theme.motion, questionOpen]);
 
   // ---- leaving
   useEffect(() => {
@@ -754,6 +902,37 @@ export function App({
   } else {
     setCursorPosition(undefined);
   }
+
+  // ---- the gate: the engine's summary cut to the room the screen has
+  const approval = state.pendingApproval;
+  const stackedKeys = width < STACK_BELOW;
+  // title, margins, keys (four when stacked), the status line and a little room for what is live above
+  const gateBudget = Math.max(4, rows - (stackedKeys ? 12 : 9));
+  const gateWidth = theme.plain ? width - (GATE_TAG.length + 1) : width - 2;
+  const trustOffers = modal?.kind === 'trust' ? modal.offers : undefined;
+  const plan = useMemo(
+    () =>
+      approval !== undefined
+        ? planGate({ approval, theme, t, width: gateWidth, budget: gateBudget })
+        : trustOffers !== undefined
+          ? planTrust({
+              offers: trustOffers,
+              display,
+              theme,
+              t,
+              width: gateWidth,
+              budget: gateBudget,
+            })
+          : undefined,
+    [approval, trustOffers, display, theme, t, gateWidth, gateBudget],
+  );
+  planRef.current = plan;
+  pagerHeightRef.current = Math.max(3, gateBudget - 2);
+  const approvalId = approval?.id;
+  useEffect(() => {
+    setPager(undefined);
+  }, [approvalId, trustOffers, setPager]);
+  const pagerOpen = pagerTop !== undefined && plan?.truncated === true;
 
   // ---- drawing
   const entries: Entry[] = [];
@@ -794,8 +973,29 @@ export function App({
           </Text>
         </Box>
       ))}
-      {state.pendingApproval !== undefined ? (
-        <Gate approval={state.pendingApproval} theme={theme} t={t} width={width} />
+      {approval !== undefined && plan !== undefined ? (
+        <Gate
+          approval={approval}
+          theme={theme}
+          t={t}
+          width={width}
+          view={{
+            plan,
+            pager: pagerOpen ? { top: pagerTop, height: pagerHeightRef.current } : undefined,
+          }}
+        />
+      ) : null}
+      {modal?.kind === 'trust' && plan !== undefined ? (
+        <TrustQuestion
+          theme={theme}
+          t={t}
+          width={width}
+          view={{
+            plan,
+            pager: pagerOpen ? { top: pagerTop, height: pagerHeightRef.current } : undefined,
+          }}
+          mayAccept={plan.truncated !== true || readAllRef.current}
+        />
       ) : null}
       {modal?.kind === 'confirm' ? <Confirm text={modal.text} theme={theme} width={width} /> : null}
       {modal?.kind === 'picker' ? (

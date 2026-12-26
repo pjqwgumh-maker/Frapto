@@ -512,6 +512,69 @@ describe('compose: project instructions', () => {
   });
 });
 
+describe('compose: trust offers for the interactive mode', () => {
+  it('the instructions callback gets the digest, the store key and what the files say', async () => {
+    writeFileSync(join(h.workspace, 'FRAPTO.md'), 'Always use tabs. NOTE-FROM-REPO');
+    const seen: { key: string; sha256: string; files: { label: string; preview: string }[] }[] = [];
+    const rt = await build({
+      trust: {
+        instructions: (offer) => {
+          seen.push(offer);
+          return Promise.resolve(false);
+        },
+      },
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(seen[0]?.key).toContain('instructions');
+    expect(seen[0]?.files[0]?.label).toBe('project:FRAPTO.md');
+    expect(seen[0]?.files[0]?.preview).toContain('NOTE-FROM-REPO');
+    // the pair it names is what trusting records: the next start includes the file
+    await rt.trustStore.trust(seen[0]?.key ?? '', seen[0]?.sha256 ?? '');
+    rt.dispose();
+    expect((await build()).deps.systemPrompt).toContain('NOTE-FROM-REPO');
+  });
+
+  it('the project-rules callback gets the pair a yes would record', async () => {
+    mkdirSync(join(h.workspace, '.frapto'));
+    writeFileSync(
+      join(h.workspace, '.frapto', 'permissions.toml'),
+      '[[allow]]\ntool = "run_command"\nmatch = ["ls *"]\n',
+    );
+    const seen: { summary: string; key: string; sha256: string }[] = [];
+    const rt = await build({
+      trust: {
+        project: (summary, offer) => {
+          seen.push({ summary, ...offer });
+          return Promise.resolve(false);
+        },
+      },
+    });
+    expect(rt.project.trusted).toBe(false);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.summary).toContain('ls *');
+    await rt.trustStore.trust(seen[0]?.key ?? '', seen[0]?.sha256 ?? '');
+    rt.dispose();
+    expect((await build()).project.trusted).toBe(true);
+  });
+
+  it('the warnings name /trust only where someone can answer it', async () => {
+    mkdirSync(join(h.workspace, '.frapto'));
+    writeFileSync(
+      join(h.workspace, '.frapto', 'permissions.toml'),
+      '[[allow]]\ntool = "run_command"\nmatch = ["ls *"]\n',
+    );
+    writeFileSync(join(h.workspace, 'FRAPTO.md'), 'x');
+    const plain = (await build()).warnings.join('\n');
+    expect(plain).not.toContain('/trust');
+    const tui = (await build({ trust: { project: () => Promise.resolve(false) } })).warnings.join(
+      '\n',
+    );
+    expect(tui).toContain('/trust');
+    expect(tui.match(/\/trust/g)).toHaveLength(2);
+  });
+});
+
 describe('compose: dispose', () => {
   it('is idempotent and closes the session (the file is complete and the lock is released)', async () => {
     const rt = await build();

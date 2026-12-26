@@ -7,7 +7,7 @@ import type { ReactElement } from 'react';
 import type { Display } from '@frapto/agent-core';
 import type { Translator, MessageKey } from '../messages/index.ts';
 import type { Item, ToolStatus } from './reducer.ts';
-import { scrub, scrubLine } from './safe.ts';
+import { neutraliseMarks, scrub, scrubLine } from './safe.ts';
 import type { Theme } from './theme.ts';
 import { cellWidth, padCells, truncateCells, wrapProse } from './width.ts';
 
@@ -106,7 +106,12 @@ function ToolLine({
   // the summary column starts after the glyph, the label and the tool name; when that leaves little room (a narrow
   // terminal) the summary goes on its own row below, indented under the glyph's text
   const sumW = narrow ? width - 2 : width - (2 + lw + toolW);
-  const sumRows = wrapProse(summary, Math.max(8, sumW)).join('\n');
+  // two rows at most: a command of 60 000 characters is a line of the ledger, not a screenful
+  const sumWrapped = wrapProse(summary, Math.max(8, sumW));
+  const sumRows =
+    sumWrapped.length <= 2
+      ? sumWrapped.join('\n')
+      : `${sumWrapped[0]}\n${truncateCells(`${sumWrapped[1]} ${sumWrapped.slice(2).join(' ')}`, Math.max(8, sumW))}`;
   return (
     <Box flexDirection="column" width={width}>
       <Box width={width}>
@@ -212,14 +217,27 @@ export function ItemView(props: ViewProps & { item: Item }): ReactElement {
           borderRight={false}
           borderLeftColor={theme.paint('proof').color}
         >
-          <Text>{wrapProse(scrub(item.text), width - 2).join('\n')}</Text>
+          <Text>
+            {wrapProse(
+              (theme.plain ? t('tui.speaker.you') + gap(1) : '') +
+                neutraliseMarks(scrub(item.text)),
+              width - 2,
+            ).join('\n')}
+          </Text>
         </Box>
       );
     case 'assistant':
       return (
         <Box width={width} flexDirection="column" marginTop={item.cont === true ? 0 : 1}>
           <Box paddingLeft={2} width={width}>
-            <Text>{wrapProse(scrub(display.render(item.text)), width - 2).join('\n')}</Text>
+            <Text>
+              {wrapProse(
+                // without the rail and the indent, who speaks has to be said (not for the rest of a long answer)
+                (theme.plain && item.cont !== true ? t('tui.speaker.assistant') + gap(1) : '') +
+                  neutraliseMarks(scrub(display.render(item.text))),
+                width - 2,
+              ).join('\n')}
+            </Text>
           </Box>
           {item.partial === true ? (
             <Box paddingLeft={2}>

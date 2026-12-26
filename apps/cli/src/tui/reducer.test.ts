@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import type { ActionSummary, AgentEvent } from '@frapto/agent-core';
 import {
   LIVE_MAX_CHARS,
-  LIVE_MAX_LINES,
+  cutPoint,
+  liveRows,
+  rowsOf,
   initialState,
   reduce,
   type Item,
@@ -210,17 +212,61 @@ describe('reduce', () => {
   });
 
   it('a long streaming answer is cut into finished pieces and a small live tail', () => {
-    const lines = Array.from({ length: LIVE_MAX_LINES * 3 }, (_, i) => `line ${i}`).join('\n');
+    const lines = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n');
     let s = start();
     for (let i = 0; i < lines.length; i += 50) {
       s = run(s, { type: 'message_delta', text: lines.slice(i, i + 50) });
     }
     const live = s.items[s.items.length - 1] as Extract<Item, { kind: 'assistant' }>;
     expect(live.done).toBe(false);
-    expect(live.text.split('\n').length).toBeLessThanOrEqual(LIVE_MAX_LINES + 1);
+    expect(rowsOf(live.text, 80)).toBeLessThanOrEqual(liveRows(24));
     expect(s.printed).toBe(s.items.length - 1); // everything but the tail went to the scrollback
     const all = s.items.map((i) => (i as { text: string }).text).join('');
     expect(all).toBe(lines); // nothing lost, nothing doubled
+  });
+
+  it('the room for a live answer follows the screen: rows - 6, at least 4', () => {
+    expect(liveRows(24)).toBe(18);
+    expect(liveRows(12)).toBe(6);
+    expect(liveRows(5)).toBe(4);
+    const text = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n');
+    for (const rows of [10, 24, 50]) {
+      let s = initialState({ mode: 'suggest', route: 'r', viewport: { rows, columns: 80 } });
+      for (let i = 0; i < text.length; i += 30) {
+        s = run(s, { type: 'message_delta', text: text.slice(i, i + 30) });
+        const live = s.items[s.items.length - 1] as Extract<Item, { kind: 'assistant' }>;
+        expect(rowsOf(live.text, 80), `rows ${rows}`).toBeLessThanOrEqual(liveRows(rows));
+      }
+      const all = s.items.map((i) => (i as { text: string }).text).join('');
+      expect(all).toBe(text);
+    }
+  });
+
+  it('wrapped rows count, not newlines: a long paragraph in a narrow terminal is cut', () => {
+    const para = 'word '.repeat(200);
+    let s = initialState({ mode: 'suggest', route: 'r', viewport: { rows: 20, columns: 40 } });
+    s = run(s, { type: 'message_delta', text: para });
+    const live = s.items[s.items.length - 1] as Extract<Item, { kind: 'assistant' }>;
+    expect(rowsOf(live.text, 40)).toBeLessThanOrEqual(liveRows(20));
+    expect(s.items.map((i) => (i as { text: string }).text).join('')).toBe(para);
+  });
+
+  it('a resize cuts the live answer again, and growing back changes nothing', () => {
+    const text = Array.from({ length: 30 }, (_, i) => `line ${i}`).join('\n');
+    let s = initialState({ mode: 'suggest', route: 'r', viewport: { rows: 60, columns: 80 } });
+    s = run(s, { type: 'message_delta', text });
+    expect(s.items).toHaveLength(1);
+    s = run(s, { type: 'viewport', rows: 12, columns: 80 });
+    const live = s.items[s.items.length - 1] as Extract<Item, { kind: 'assistant' }>;
+    expect(rowsOf(live.text, 80)).toBeLessThanOrEqual(liveRows(12));
+    const n = s.items.length;
+    s = run(s, { type: 'viewport', rows: 60, columns: 80 });
+    expect(s.items).toHaveLength(n);
+    expect(s.items.map((i) => (i as { text: string }).text).join('')).toBe(text);
+  });
+
+  it('cutPoint leaves short answers alone', () => {
+    expect(cutPoint('a\nb\nc', { rows: 24, columns: 80 })).toBe(-1);
   });
 
   it('one very long line is cut too, and never inside a surrogate pair', () => {

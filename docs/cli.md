@@ -37,13 +37,25 @@ frapto: Interactive mode needs a terminal (standard input and output must both b
 | Ctrl-C               | idle                    | clears the text; press again on an empty prompt to quit (exit 130)  |
 | Ctrl-D               | empty prompt, idle      | quit                                                                |
 | `y`                  | approval gate           | allow this one action                                               |
-| `a`                  | approval gate           | allow this kind of action for the rest of the session (only offered when the engine says it can be remembered) |
+| `a`                  | approval gate           | allow this kind of action for the rest of the session (only offered when the engine says it can be remembered and the whole action is shown; not accepted in the first second) |
+| `v`                  | approval gate, `/trust` | read the whole text in a pager (Up/Down, PgUp/PgDn, Home/End; Esc leaves the pager) when it did not fit |
 | `n`, `r`, Esc, Enter | approval gate           | decline. There is no default-allow: Enter declines                  |
 | Ctrl-C               | approval gate           | decline and stop the turn                                           |
 
-At the gate, a key counts only when it arrives alone. A pasted `y` followed by a newline, bracketed paste and any
-multi-character input are ignored, and keys typed within the first 350 ms after the gate appears are ignored too,
-so type-ahead from the previous message cannot answer a question you have not seen.
+At the gate a key counts only when it arrives alone and after a quiet moment: the gate ignores every key until half a
+second has passed since you last touched the keyboard (a key it ignores restarts the wait, so typing that was already
+under way cannot answer it), and what you had typed ahead is thrown away when the question appears. A pasted `y`,
+bracketed paste and any multi-character input never answer it.
+
+Paste is handled by the program, not trusted to the terminal: everything between the start marker and the FIRST end
+marker is text and nothing else (control characters in it are removed), a stray or repeated end marker is dropped
+together with the text that follows it in the same chunk, and for 200 ms after any paste every key but Ctrl-C is
+ignored. Pasted text goes into the prompt only; a pasted newline never sends it, and a pasted `y` never answers a
+question.
+
+A long command or diff in the approval question is cut to the screen (the title, the tool and the keys always stay in
+view) with a "N lines hidden" marker. `v` opens the whole text. A cut question is marked incomplete, so `a` (always)
+is not offered for it; `y` and `n` still work.
 
 ### Slash commands
 
@@ -55,6 +67,7 @@ so type-ahead from the previous message cannot answer a question you have not se
 | `/undo`                        |           | undo the last turn's file changes (shows a report; asks before restoring files outside the workspace) |
 | `/approval [mode]`             | `/mode`   | show or set the approval mode (`suggest`, `auto-edit`, `full-auto`); `full-auto` needs `/approval full-auto confirm` |
 | `/route <name>`                |           | switch the model route                                                 |
+| `/trust`                       |           | review what this project asks you to trust (its permission rules, its instructions) and decide |
 | `/status`                      |           | session, route, approval mode, token estimate, undo state              |
 | `/exit`                        | `/quit`   | quit                                                                   |
 
@@ -87,7 +100,17 @@ down to 40 columns (below 56 columns the gate's keys stack vertically).
   SIGHUP 129), a closed terminal and an unexpected error.
 - Running shell commands are stopped with their whole process group on exit.
 
-### Not in this version
+### Trust
 
-- The trust questions for a project's own permission rules and instructions are not asked in the interactive mode yet:
-  as in `-p` mode, nothing from a project is trusted unless it was recorded as trusted before.
+A project can carry its own allow rules (`.frapto/permissions.toml`) and instructions (`FRAPTO.md`, `AGENTS.md`).
+Neither is used until you trust exactly that content. The interactive mode never asks by itself in the middle of what
+you are typing: it says at the start that something is not trusted yet, and `/trust` shows it. The question lists the
+rules, or the files with their sizes and an escaped preview, and the digest the decision is recorded against. It
+defaults to no: only `y`, after the quiet moment, trusts it (Enter, Esc and `n` do not), there is no "always", a paste
+cannot answer it, and when the text does not fit the screen `y` is only accepted after you have scrolled to the end
+(`v`). On yes the decision is recorded and the session is opened again, the same session with its conversation, with the
+project settings in effect. If the file changes, trust ends and `/trust` offers the new content.
+
+`-p` cannot ask: it ignores project allow rules and instructions that are not already trusted and says so on stderr.
+Trust given in the interactive mode is what `-p` then relies on. There is no `frapto trust` command and no
+`--trust-project` flag in this version.

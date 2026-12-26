@@ -10,6 +10,7 @@
 //    display, so nothing here depends on that.
 //  - What a `retrying` event discards is the live text of the failed model call. A piece that already went to the
 //    scrollback cannot be taken back; the notice says the answer is repeated.
+import { wrapProse } from './width.ts';
 import type { ActionSummary, AgentEvent, ApprovalMode } from '@frapto/agent-core';
 import type { RelayMeta, Usage } from '@frapto/relay-client';
 import type { MessageKey, Params } from '../messages/index.ts';
@@ -70,6 +71,14 @@ export interface UiState {
   nextKey: number;
   /** Where the current model call's items start (what a `retrying` takes back). */
   callStart: number;
+  /** The screen: how much of a live answer may stay in the redrawn part. */
+  viewport: Viewport;
+}
+
+export interface Viewport {
+  rows: number;
+  /** Columns of text (already capped, as the views get it). */
+  columns: number;
 }
 
 export type UiAction =
@@ -80,15 +89,28 @@ export type UiAction =
   | { type: 'mode'; mode: ApprovalMode }
   | { type: 'route'; route: string }
   | { type: 'reset' }
+  | { type: 'viewport'; rows: number; columns: number }
   | { type: 'approval_dropped'; id: string };
 
-/** A live answer longer than this is cut into a finished piece and a live tail. */
-export const LIVE_MAX_LINES = 24;
-export const LIVE_KEEP_LINES = 6;
+/**
+ * A live answer taller than the screen allows is cut into a finished piece (handed to the scrollback once) and a
+ * live tail: Ink redraws the live region on every change, and a region taller than the screen is written into
+ * scrollback again each time. The room is the screen less the status line, the prompt and a margin.
+ */
+export const LIVE_RESERVED_ROWS = 6;
+export const LIVE_MIN_ROWS = 4;
+/** Whatever the screen, an answer this long (in characters) is cut. */
 export const LIVE_MAX_CHARS = 6000;
 export const LIVE_KEEP_CHARS = 200;
 
-export function initialState(o: { mode: ApprovalMode; route: string }): UiState {
+export const liveRows = (rows: number): number =>
+  Math.max(LIVE_MIN_ROWS, rows - LIVE_RESERVED_ROWS);
+
+export function initialState(o: {
+  mode: ApprovalMode;
+  route: string;
+  viewport?: Viewport;
+}): UiState {
   return {
     items: [],
     busy: false,
@@ -101,6 +123,7 @@ export function initialState(o: { mode: ApprovalMode; route: string }): UiState 
     turn: 0,
     nextKey: 1,
     callStart: 0,
+    viewport: o.viewport ?? { rows: 24, columns: 80 },
   };
 }
 
@@ -137,28 +160,66 @@ function replaceAt(items: Item[], i: number, item: Item): Item[] {
   return out;
 }
 
-/** Where to cut a growing live answer so that a finished head can be handed over, or -1. */
-export function cutPoint(text: string): number {
-  let lines = 0;
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lines++;
-  if (lines > LIVE_MAX_LINES) {
-    // keep the last LIVE_KEEP_LINES lines (and the partial one) live
-    let seen = 0;
-    for (let i = text.length - 1; i >= 0; i--) {
-      if (text.charCodeAt(i) === 10 && ++seen === LIVE_KEEP_LINES) return i + 1;
+/** Rows a text takes when wrapped as the transcript wraps model text (indented by two). */
+export const rowsOf = (text: string, columns: number): number =>
+  wrapProse(text, Math.max(8, columns - 2)).length;
+
+/** A cut inside one long paragraph: at a space when there is one, never between the halves of a surrogate pair. */
+function cutInside(text: string, from: number, limit: number): number {
+  const lim = Math.max(from, limit);
+  let at = text.lastIndexOf(' ', lim);
+  at = at > from ? at + 1 : lim;
+  const c = text.charCodeAt(at - 1);
+  if (c >= 0xd800 && c <= 0xdbff) at -= 1;
+  return at > 0 && at < text.length ? at : -1;
+}
+
+/**
+ * Where to cut a growing live answer so that a finished head can be handed over, or -1. The tail that stays live is
+ * a third of the room (at least two rows): the cut falls on a paragraph start, or inside one long paragraph.
+ */
+export function cutPoint(text: string, view: Viewport): number {
+  const room = liveRows(view.rows);
+  const keep = Math.max(2, Math.floor(room / 3));
+  const w = Math.max(8, view.columns - 2);
+  const tooLong = text.length > LIVE_MAX_CHARS;
+  if (!tooLong && rowsOf(text, view.columns) <= room) return -1;
+  let rows = 0;
+  let paraEnd = text.length;
+  let tailStart = text.length;
+  for (;;) {
+    const start = paraEnd === 0 ? 0 : text.lastIndexOf('\n', paraEnd - 1) + 1;
+    const r = wrapProse(text.slice(start, paraEnd), w).length;
+    if (rows + r > keep) {
+      if (rows === 0) return cutInside(text, start, text.length - keep * w);
+      return tailStart < text.length ? tailStart : -1;
     }
+    rows += r;
+    tailStart = start;
+    if (start === 0) {
+      return tooLong ? cutInside(text, 0, text.length - LIVE_KEEP_CHARS) : -1;
+    }
+    paraEnd = start - 1;
   }
-  if (text.length > LIVE_MAX_CHARS) {
-    const limit = text.length - LIVE_KEEP_CHARS;
-    let at = Math.max(text.lastIndexOf('\n', limit), text.lastIndexOf(' ', limit));
-    if (at <= 0) at = limit;
-    else at += 1;
-    // never between the halves of a surrogate pair
-    const c = text.charCodeAt(at - 1);
-    if (c >= 0xd800 && c <= 0xdbff) at -= 1;
-    return at > 0 ? at : -1;
-  }
-  return -1;
+}
+
+/** Hands the finished head of a too tall live answer to the scrollback. */
+function cutLive(s: UiState): UiState {
+  const live = s.items[s.items.length - 1];
+  if (live === undefined || live.kind !== 'assistant' || live.done) return s;
+  const cut = cutPoint(live.text, s.viewport);
+  if (cut <= 0 || cut >= live.text.length) return s;
+  const head: Item = {
+    kind: 'assistant',
+    key: s.nextKey,
+    text: live.text.slice(0, cut),
+    done: true,
+    ...(live.cont === true ? { cont: true as const } : {}),
+  };
+  const tail: Item = { ...live, text: live.text.slice(cut), cont: true };
+  const items = s.items.slice(0, -1);
+  items.push(head, tail);
+  return { ...s, items, nextKey: s.nextKey + 1 };
 }
 
 function appendDelta(s: UiState, text: string): UiState {
@@ -172,21 +233,7 @@ function appendDelta(s: UiState, text: string): UiState {
   } else {
     next = push(s, (key) => ({ kind: 'assistant', key, text, done: false }));
   }
-  const live = next.items[next.items.length - 1];
-  if (live === undefined || live.kind !== 'assistant') return next;
-  const cut = cutPoint(live.text);
-  if (cut <= 0 || cut >= live.text.length) return next;
-  const head: Item = {
-    kind: 'assistant',
-    key: next.nextKey,
-    text: live.text.slice(0, cut),
-    done: true,
-    ...(live.cont === true ? { cont: true as const } : {}),
-  };
-  const tail: Item = { ...live, text: live.text.slice(cut), cont: true };
-  const items = next.items.slice(0, -1);
-  items.push(head, tail);
-  return { ...next, items, nextKey: next.nextKey + 1 };
+  return cutLive(next);
 }
 
 function finishLive(s: UiState, partial: boolean): UiState {
@@ -253,11 +300,15 @@ function step(s: UiState, a: AgentEvent | UiAction): UiState {
       return { ...s, route: a.route };
     case 'reset':
       return {
-        ...initialState({ mode: s.mode, route: s.route }),
+        ...initialState({ mode: s.mode, route: s.route, viewport: s.viewport }),
         usage: { promptTokens: 0, completionTokens: 0 },
         epoch: s.epoch + 1,
         queue: s.queue,
       };
+    case 'viewport':
+      return a.rows === s.viewport.rows && a.columns === s.viewport.columns
+        ? s
+        : cutLive({ ...s, viewport: { rows: a.rows, columns: a.columns } });
     case 'approval_dropped':
       return s.pendingApproval?.id === a.id ? { ...s, pendingApproval: undefined } : s;
 

@@ -170,7 +170,7 @@ Resume a session
 | screen reader (`INK_SCREEN_READER=true`, `FRAPTO_PLAIN=1`) | linear text, no bars: "Approval needed. run_command wants to run: ... Press y to allow once, n to deny." |
 | Japanese UI                     | every string from `messages/ja.ts`; layout uses cell widths (full-width characters count 2)       |
 | 40 columns                      | no alignment columns, stacked keys, text wraps by cell width                                      |
-| slow terminal / huge output     | deltas are coalesced; the live region holds at most about 24 lines, older lines go to scrollback  |
+| slow terminal / huge output     | deltas are coalesced; the live region holds at most `rows - 6` rows (min 4), older text goes to scrollback once |
 
 ## 6. Review of this plan against the generic defaults
 
@@ -193,5 +193,38 @@ Resume a session
   the engine and are shown as they are, never escaped twice.
 * The gate text comes from the engine (tool name, summary, command, diff, reason). No model prose is in it.
 * Only a single, deliberate key press answers the gate: `y`, `n`, `a`, `r` (reject), Enter (deny), Esc (deny), Ctrl-C
-  (deny and stop the turn). A paste (bracketed or not) or two keys in one burst are ignored, and so is every key in the
-  first 350 ms after the gate appears (type-ahead). There is no default that allows.
+  (deny and stop the turn). A paste (bracketed or not) or two keys in one burst are ignored. There is no default that
+  allows. What counts as "deliberate":
+  * **Quiet period.** A decision key is accepted only when at least 500 ms have passed since the LAST key of any kind
+    (and since the gate opened). A key that is ignored restarts the wait, so type-ahead (a person typing at 120 ms a
+    key) can never reach it. Whatever was typed ahead is flushed when a gate opens. `a` also needs one full second
+    since the gate opened. A second key within 12 ms of an accepted `y` cancels it.
+  * **Paste is owned by the program** (`paste-guard.ts`, `guarded-stdin.ts`, between the terminal and Ink). The text
+    between the start marker and the FIRST end marker is inert (escapes and controls removed, 1 MiB cap) and goes to
+    the prompt only. A stray end marker, or a start marker inside the quiet window, is dropped with the rest of its
+    chunk (it is the tail of a paste whose start was lost). For 200 ms after any paste only Ctrl-C passes. The three
+    reproducers of the review (`...201~y...201~`, `/approval full-auto confirm` then Enter, a prompt then Enter) are
+    tests, as is every split of them across chunks.
+* **The gate always fits.** The question is built to the terminal's rows (`gate-plan.ts`): the title, the tool, the
+  summary (3 rows), the warnings, the reason, the paths and the key legend are pinned; the command or diff gets the
+  rest, cut as head and tail with "N lines hidden" in the middle. A cut question is marked incomplete, `a` is not
+  offered for it, and `v` opens a pager over the whole text (Up/Down/PgUp/PgDn/Home/End; Esc leaves the pager, it does
+  not deny). The elapsed-time ticker does not run while a question is open (nothing else on screen changes, so there
+  is no redraw that could repeat scrollback), and otherwise updates inside the live region at most once a second.
+* **The live answer is cut to the rows.** The live region holds at most `rows - 6` rows (never fewer than 4), counted
+  after wrapping; older text moves to scrollback once and is never drawn again. The cut is made again when the window
+  is resized. A live region as tall as the terminal would make Ink clear and redraw it, repeating scrollback, which is
+  what the rule prevents.
+* **Who speaks, in plain mode.** User text starts with "You:" and the model's with "Assistant:". Every row of a real
+  question starts with the program's own tag `[GATE]`; a line of model or user text that starts like one (that tag in
+  any case, spacing or full-width form, or one of the rail glyphs) has its first character replaced by a visible mark
+  (`neutraliseMarks`).
+* **Trust is asked on request, by `/trust`** (`trust-offers.ts`, `TrustQuestion` in `Gate.tsx`). While the session
+  starts, the callbacks compose is given record what the project offered (the rules, or the files with sizes, escaped
+  previews and the digest) and answer no. `/trust` shows it through the display and the scrubber, capped by the
+  rows; it defaults to no, accepts only `y` after the quiet period (no `a`, paste ignored), and when the text did not
+  fit, only after the pager reached the end. On yes the store records the pair, and the runtime is opened again with
+  the same session id (the old session is closed first, its lock is released).
+* **Scrubbing is its own layer.** `scrub` does not depend on Ink's sanitiser; `scrub-load-bearing.test.tsx` replaces
+  Ink's with the identity and sends hostile text through every path. It also replaces lone surrogates and the
+  supplementary variation selectors, and keeps at most three combining marks on a character.

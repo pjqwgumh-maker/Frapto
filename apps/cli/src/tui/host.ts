@@ -11,6 +11,7 @@ import type {
 } from '@frapto/agent-core';
 import type { Translator } from '../messages/index.ts';
 import type { UndoOutcome } from '../undo.ts';
+import type { TrustOffer } from './trust-offers.ts';
 
 export type ApprovalRequest = Parameters<Approver['request']>[0];
 
@@ -63,6 +64,13 @@ export interface TuiHost {
   listSessions(): Promise<SessionListing[]>;
   resume(id: string): Promise<{ sessionId?: string; warnings: string[]; messages: number }>;
   status(): HostStatus;
+  /** What the project asked to be trusted with (project permission rules, instructions); empty when nothing waits. */
+  trustOffers(): TrustOffer[];
+  /**
+   * Records trust for the offers that wait and opens the session again with them in effect (the same session when
+   * it has one). Resolves with the lines to show; rejects when it could not.
+   */
+  trust(): Promise<{ sessionId?: string; warnings: string[]; granted: number }>;
   /** The App registers who answers approvals (and removes itself on unmount). */
   attachApprover(handler: ApprovalHandler | undefined): void;
   /** Closes the session files and stops running commands. Idempotent. */

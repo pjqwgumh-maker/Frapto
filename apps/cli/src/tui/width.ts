@@ -10,9 +10,13 @@ const segmenter: Intl.Segmenter | undefined =
     ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
     : undefined;
 
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+
 /** The user-perceived characters of `text` (a combining sequence or an emoji sequence is one). */
 export function graphemes(text: string): string[] {
   if (text === '') return [];
+  // printable ASCII: every character is one grapheme (the common case, and the segmenter is slow)
+  if (PRINTABLE_ASCII.test(text)) return text.split('');
   if (segmenter === undefined) return Array.from(text);
   const out: string[] = [];
   for (const s of segmenter.segment(text)) out.push(s.segment);
@@ -58,6 +62,7 @@ function isWide(cp: number): boolean {
 export function graphemeWidth(g: string): number {
   if (g === '') return 0;
   const cp = g.codePointAt(0) ?? 0;
+  if (cp >= 0x20 && cp < 0x7f) return 1;
   if (cp === 0x09) return 1; // a tab never reaches layout (it is replaced first); count it as one
   if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) return 0;
   if (ZERO.test(g)) return 0;

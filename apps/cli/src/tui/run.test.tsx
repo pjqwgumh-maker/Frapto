@@ -2,11 +2,25 @@
 //
 // The whole interactive mode end to end: main() -> compose -> App on a fake terminal -> the fake relay.
 import { EventEmitter } from 'node:events';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// counts the calls that kill the shell process groups, and still makes them
+const killed = vi.hoisted(() => ({ calls: 0 }));
+vi.mock('@frapto/agent-core', async (orig) => {
+  const real = await orig<typeof import('@frapto/agent-core')>();
+  return {
+    ...real,
+    killActiveShellGroups: (): void => {
+      killed.calls++;
+      real.killActiveShellGroups();
+    },
+  };
+});
 import { EXIT } from '../exit.ts';
 import { main, type Io } from '../main.ts';
+import { RESTORE } from './run.tsx';
 import { startHarness, type Harness } from '../testing.ts';
 import { FakeStdin, FakeStdout, createTerminal, type Terminal } from './testing.tsx';
 
@@ -120,7 +134,7 @@ describe('the interactive mode, end to end', () => {
     expect(s.screen()).toContain('hello.txt');
     expect(s.screen()).toContain('+hi there');
     expect(existsSync(join(h.workspace, 'hello.txt'))).toBe(false); // nothing happens before the answer
-    await sleep(400); // past the type-ahead guard
+    await sleep(600); // past the type-ahead guard (500 ms of quiet)
     await s.type('y');
     await s.until((x) => x.includes('I wrote it.'), 'the final answer');
     expect(readFileSync(join(h.workspace, 'hello.txt'), 'utf8')).toBe('hi there\n');
@@ -150,7 +164,7 @@ describe('the interactive mode, end to end', () => {
     await s.type('\r');
     await s.until((x) => x.includes('Approval needed'), 'the gate');
     expect(s.screen()).toContain('touch marker.txt');
-    await sleep(400);
+    await sleep(600);
     await s.type('n');
     await s.until((x) => x.includes('Understood, I did not run it.'), 'the answer');
     expect(s.screen()).toMatch(/○ declined\s+run_command/);
@@ -193,6 +207,21 @@ describe('the interactive mode, end to end', () => {
     expect(s.proc.listenerCount('SIGTERM')).toBe(0);
   });
 
+  it('every stop signal kills the running shell commands before the program leaves', async () => {
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+      const s = start();
+      await s.until((x) => x.includes('frapto'), 'the welcome');
+      const before = killed.calls;
+      s.proc.emit(sig);
+      expect(killed.calls, sig).toBeGreaterThan(before); // at the signal itself, not only at the end
+      await s.result;
+    }
+  });
+
+  it('the string that gives the terminal back switches on the cursor, and off bracketed paste, sync output and styles', () => {
+    expect(RESTORE).toBe('\x1b[?25h\x1b[?2004l\x1b[?2026l\x1b[0m');
+  });
+
   it('no relay: exit 3 with the message, and the screen was never drawn', async () => {
     const s = start([], { FRAPTO_HOME: join(h.fraptoHome, 'nothing') });
     expect(await s.result).toBe(EXIT.relayUnavailable);
@@ -214,4 +243,41 @@ describe('the interactive mode, end to end', () => {
     await s.type('\x04');
     await s.result;
   });
+
+  it('/trust: the warning names it, y records trust and opens the same session again with the file in effect', async () => {
+    writeFileSync(join(h.workspace, 'FRAPTO.md'), 'Always use tabs. NOTE-FROM-REPO');
+    h.relay.script([
+      { kind: 'text', text: 'one' },
+      { kind: 'text', text: 'two' },
+    ]);
+    const s = start();
+    await s.until((x) => x.includes('/trust'), 'the warning that names /trust');
+    await s.type('hello');
+    await s.type('\r');
+    await s.until((x) => x.includes('one'), 'the first answer');
+    await s.until((x) => !/Ctrl-C stops/.test(x), 'the turn to end');
+    expect(JSON.stringify(h.relay.requests.at(-1)?.body)).not.toContain('NOTE-FROM-REPO');
+    const before = /session (s_[0-9a-z]+)/.exec(s.screen())?.[1];
+    expect(before).toBeDefined();
+    await s.type('/trust');
+    await s.type('\r');
+    await s.until((x) => x.includes('Trust this project?'), 'the question');
+    expect(s.screen()).toContain('NOTE-FROM-REPO');
+    await sleep(600);
+    await s.type('y');
+    await s.until((x) => x.includes('Trusted.'), 'the notice');
+    await s.type('again');
+    await s.type('\r');
+    await s.until((x) => x.includes('two'), 'the second answer');
+    const body = JSON.stringify(h.relay.requests.at(-1)?.body);
+    expect(body).toContain('NOTE-FROM-REPO'); // in effect now
+    expect(body).toContain('hello'); // the conversation is the same one
+    await s.until((x) => !/Ctrl-C stops/.test(x), 'the turn to end');
+    await s.type('/status');
+    await s.type('\r');
+    await s.until((x) => x.includes(`session ${before ?? ''}`), 'the same session');
+    await s.type('\x04');
+    expect(await s.result).toBe(0);
+    restored(s);
+  }, 20000);
 });

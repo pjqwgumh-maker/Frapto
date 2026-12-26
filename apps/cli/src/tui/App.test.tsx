@@ -136,7 +136,9 @@ describe('idle screen and input', () => {
     expect(t.prompt).toBe('line one \nline two');
     t.end();
     await r.settle();
-    const t2 = await submit(r, host, paste('a\nb\nc'));
+    await r.press(paste('a\nb\nc'));
+    await r.settle(260); // after a paste the terminal is ignored for 200 ms (see paste.test.tsx)
+    const t2 = await submit(r, host, '');
     expect(t2.prompt).toBe('a\nb\nc');
   });
 
@@ -463,7 +465,7 @@ describe('the approval gate', () => {
     expect(r.screen()).toMatch(/◐ waiting\s+run_command/);
   });
 
-  it('shows the first 60 lines of a diff, says how many are left, and flags hazards and an incomplete preview', async () => {
+  it('cuts a long diff to the screen (head and tail), says how many rows are hidden, and flags hazards and an incomplete preview', async () => {
     const diff = Array.from({ length: 80 }, (_, i) =>
       i % 2 === 0 ? `+added ${i}` : `-removed ${i}`,
     ).join('\n');
@@ -476,9 +478,9 @@ describe('the approval gate', () => {
     });
     const s = r.screen();
     expect(s).toContain('+added 0');
-    expect(s).toContain('-removed 59'.replace('59', '59'));
-    expect(s).not.toContain('added 60');
-    expect(s).toMatch(/20 more lines/);
+    expect(s).toContain('-removed 79'); // the tail is shown too
+    expect(s).not.toContain('added 40');
+    expect(s).toMatch(/\d+ lines hidden/);
     expect(s).toMatch(/2 hidden or control characters/);
     expect(s).toMatch(/3 non-ASCII/);
     expect(s).toMatch(/preview is incomplete/i);
@@ -556,7 +558,7 @@ describe('the approval gate', () => {
     await r.press('y\r');
     r.stdin.write('y');
     r.stdin.write('\r');
-    await r.settle(40);
+    await r.settle(260);
     expect(got()).toBeUndefined();
     await r.press('y');
     expect(got()).toBe('approve');

@@ -75,12 +75,16 @@ export const ja: Record<keyof typeof en, string> = {
     '作業ディレクトリがホームディレクトリか、それを含んでいます。秘密を含むファイルがあるかもしれません。プロジェクトのディレクトリで frapto を起動してください。',
   'warn.project_allow_ignored':
     '.frapto/permissions.toml の許可ルール {count} 件を無視します。このプロジェクトはまだ信頼されていません（-p では信頼を記録できません）。',
+  'warn.project_allow_ignored_ask':
+    '.frapto/permissions.toml の許可ルール {count} 件を無視します。このプロジェクトはまだ信頼されていません。/trust と入力すると内容を確認して決められます。',
   'warn.rules_problem': '権限ルール: {problem}',
   'warn.session_problem': 'セッション: {problem}',
   'warn.env_relay':
     'Relay は FRAPTO_RELAY_URL から取得され、このマシン上にありません。プロンプトとファイルの内容が {host} に送られます',
   'warn.instructions_untrusted':
     'このプロジェクトの指示（FRAPTO.md / AGENTS.md）は、まだ信頼されていないため使いません。',
+  'warn.instructions_untrusted_ask':
+    'このプロジェクトの指示（FRAPTO.md / AGENTS.md）は、まだ信頼されていないため使いません。/trust と入力すると内容を確認して決められます。',
   'warn.instructions_skipped': '指示ファイル: {problem}',
   'warn.full_auto_flag':
     '--approval full-auto: 常に確認が必要なもの（-p では拒否されます）を除き、コマンドと編集を確認なしで実行します。',
@@ -211,6 +215,7 @@ export const ja: Record<keyof typeof en, string> = {
   'tui.help.approval': '操作の前に確認する条件を表示・設定する',
   'tui.help.route': 'Relay のルートを表示・設定する',
   'tui.help.status': 'セッション・ルート・設定を表示する',
+  'tui.help.trust': 'このプロジェクトが信頼を求めている内容を確認して決める',
   'tui.help.exit': '終了する（空の入力で Ctrl-D でも終了）',
   'tui.help.keys':
     'Enter: 送信   行末の \\ + Enter: 改行   上下: 以前のメッセージ   Ctrl-C: 停止、もう一度で終了',
@@ -233,6 +238,34 @@ export const ja: Record<keyof typeof en, string> = {
     'ASCII 以外の文字が {count} 個含まれています。意図した文字か確認してください',
   'tui.approval.incomplete': 'プレビューが不完全なため、この操作は記憶できません。',
   'tui.approval.more': '表示していない行があと {count} 行あります',
+  'tui.approval.hidden_lines': '... {count} 行を省略 ...',
+  'tui.approval.truncated':
+    '一部だけを表示しています。そのため「いつも許可」はできません。v で全体を読めます。',
+  'tui.approval.view_full': '全体を見る',
+  'tui.approval.view_back': '確認に戻る',
+  'tui.approval.scroll': '↑↓ PgUp/PgDn Home/End でスクロール',
+  'tui.approval.position': '{from}-{to} 行目 / 全 {total} 行',
+  'tui.approval.sr_view': 'v を押すと全体を読めます。',
+  'tui.speaker.you': 'あなた:',
+  'tui.speaker.assistant': 'アシスタント:',
+  'tui.trust.none': 'このプロジェクトに、信頼を待っているものはありません。',
+  'tui.trust.title': 'このプロジェクトを信頼しますか?',
+  'tui.trust.project': '次の許可ルールが、確認なしで適用されます (.frapto/permissions.toml):',
+  'tui.trust.instructions': '次のファイルが、指示としてモデルに送られます:',
+  'tui.trust.file': '{label}   {bytes} バイト',
+  'tui.trust.file_cut': '{label}   {bytes} バイト (先頭だけを読み込みました)',
+  'tui.trust.hidden':
+    'このファイルに、隠れた文字か制御文字が {count} 個あります (エスケープして表示)',
+  'tui.trust.digest':
+    '信頼はこの内容そのものに対するものです (sha256 {digest}...)。変わるとまた確認します。',
+  'tui.trust.yes': '信頼する',
+  'tui.trust.no': '信頼しない',
+  'tui.trust.read_all': '先に全体を読んでください。v を押して、最後までスクロールします。',
+  'tui.trust.sr': 'このプロジェクトを信頼しますか? y を押さない限り、何も信頼しません。',
+  'tui.trust.sr_keys': '信頼するには y、信頼しないままにするには n を押してください。',
+  'tui.trust.done':
+    '信頼しました。プロジェクトの設定を有効にして、セッションを開き直しました (会話は残っています)。',
+  'tui.trust.declined': '信頼しませんでした。何も記録していません。',
   'tui.approval.sr': '承認が必要です。{tool}。',
   'tui.approval.sr_keys_always':
     '今回だけ許可するには y、拒否するには n、常に許可するには a を押してください。',
