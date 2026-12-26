@@ -132,6 +132,10 @@ summarizer_route = ""          # "" = the conversation's own route; a cheaper ro
 summary_max_tokens = 2000      # 200..8,000: the most a summary may use
 keep_recent_tokens = 0         # 0 = a quarter of the window: the newest part is never summarised
 auto_compact = true            # false: only /compact compacts
+
+[app_server]                   # only for `frapto app-server`; only this file can set it (a project cannot)
+allow_trust_grant = false      # true: a client may record trust in a project's files (trust.grant). Leave it off
+                               # unless you trust the client: it could otherwise trust a hostile project's rules
 ```
 
 The file is strict on purpose. It must belong to you and must not be writable by everyone (a group-writable file is read

@@ -67,7 +67,7 @@ Params are closed: a key that is not in the schema is -32602. Results are open.
 | `session.list` | `cwd` | `sessions [{ id, createdAt, preview }]` |
 | `session.send` | `sessionId`, `text` | `turn` (returned when the turn has started) |
 | `session.interrupt` | `sessionId` | `interrupted` (idempotent) |
-| `session.undo` | `sessionId`, `force?`, `confirmPaths?`, `restoreOutsidePaths?` | `status`, the lists of what was and was not undone |
+| `session.undo` | `sessionId`, `force?`, `confirmPaths?`, `restoreOutsidePaths?` | `status`, `restored`, `removed`, `conflicts`, `outside`, `needsConfirmation`, `fullyUndone`, `shellRan`, `truncated`, `turn?` |
 | `session.compact` | `sessionId`, `focus?` | `status`, `beforeTokens?`, `afterTokens?` (returned when done) |
 | `session.setApproval` | `sessionId`, `mode`, `confirmFullAuto?` | `mode` |
 | `session.setRoute` | `sessionId`, `route` | `route` |
@@ -82,7 +82,7 @@ The server asks, the client answers. The answer is closed.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `approval.request` | `sessionId`, `approvalId`, `toolCallId`, `turn`, `tool`, `summary`, `reason`, `canRemember`, `hazards`, `nonAscii`, `timeoutMs` | `decision`: `approve`, `reject` or `approve_always` |
+| `approval.request` | `sessionId`, `approvalId`, `toolCallId`, `turn`, `tool`, `summary`, `reason`, `canRemember`, `hazards`, `nonAscii`, `timeoutMs` | `decision` (`approve`, `reject` or `approve_always`) |
 
 ### What the shapes guarantee
 
@@ -108,19 +108,19 @@ the client does not know) is not an error: the client ignores it, and keeps the 
 | Name | When | Main members |
 | --- | --- | --- |
 | `turn.started` | a turn begins | `turn` |
-| `relay.meta` | the relay answered a model call | `requestId?`, `route?`, `target?`, `attempts?`, `fallbackReason?` |
-| `message.delta` | a piece of the answer (pieces of one model call are joined while the client is slow, up to `MAX_DELTA_CHUNK_BYTES`) | `text` |
-| `message.completed` | the whole answer of one model call | `text`, `partial?`, `truncated?` |
-| `turn.retrying` | the model call broke and is made once more; drop the text shown since the last `relay.meta` | `reason` |
-| `tool.proposed` | the model asked for a tool | `toolCallId`, `tool`, `summary` |
-| `approval.resolved` | a person (or a rule) decided | `toolCallId`, `approvalId?`, `decision` (`approve`, `reject`, `approve_always`, `denied`) |
+| `relay.meta` | the relay answered a model call | `turn`, `attempts?`, `fallbackReason?`, `requestId?`, `route?`, `target?` |
+| `message.delta` | a piece of the answer (pieces of one model call are joined while the client is slow, up to `MAX_DELTA_CHUNK_BYTES`) | `text`, `turn` |
+| `message.completed` | the whole answer of one model call | `text`, `turn`, `partial?`, `truncated?` |
+| `turn.retrying` | the model call broke and is made once more; drop the text shown since the last `relay.meta` | `reason`, `turn` |
+| `tool.proposed` | the model asked for a tool | `summary`, `tool`, `toolCallId`, `turn` |
+| `approval.resolved` | a person (or a rule) decided | `decision` (`approve`, `reject`, `approve_always`, `denied`), `toolCallId`, `turn`, `approvalId?` |
 | `approval.cancelled` | a pending approval ended without an answer, and counts as rejected | `approvalId`, `reason` |
-| `tool.completed` | the tool call is over (also when it was never run) | `toolCallId`, `tool`, `isError`, `preview` |
-| `compaction.started` | the history is being shortened | `reason`, `beforeTokens` |
-| `compaction.completed` | it was shortened | `method`, `beforeTokens`, `afterTokens`, `replacedMessages`, `generation`, `usage` |
-| `compaction.failed` | it was not; `fallback` says what the turn does next | `code`, `message`, `fallback`, `usage?` |
-| `turn.error` | the turn failed | `code`, `message`, `outcomeUnknown?`, `httpStatus?` |
-| `turn.completed` | always the last notification of a turn, exactly once | `stopReason`, `usage`, `toolCalls`, `deniedCount`, `detailCode?`, `compactions?` |
+| `tool.completed` | the tool call is over (also when it was never run) | `isError`, `preview`, `tool`, `toolCallId`, `turn` |
+| `compaction.started` | the history is being shortened | `beforeTokens`, `reason`, `turn` |
+| `compaction.completed` | it was shortened | `afterTokens`, `beforeTokens`, `generation`, `method`, `reason`, `replacedMessages`, `turn`, `usage` |
+| `compaction.failed` | it was not; `fallback` says what the turn does next | `code`, `fallback`, `message`, `reason`, `turn`, `usage?` |
+| `turn.error` | the turn failed | `code`, `message`, `turn`, `httpStatus?`, `outcomeUnknown?` |
+| `turn.completed` | always the last notification of a turn, exactly once | `deniedCount`, `stopReason`, `toolCalls`, `turn`, `usage`, `compactions?`, `detailCode?` |
 | `session.warning` | something a person should know about the session | `text` |
 | `session.closed` | the session is gone (closed, shutdown, disconnect, a broken log) | `reason` |
 
@@ -195,7 +195,7 @@ whose `code` is a short `snake_case` name (for example `unsupported_version`, `i
 | --- | --- | --- |
 | `-32700` | `parse` | the line is not JSON, is too long, or is not UTF-8 |
 | `-32600` | `invalidRequest` | not a valid request: wrong envelope, a batch, a bad or duplicate id |
-| `-32601` | `methodNotFound` | no such method for this sender |
+| `-32601` | `methodNotFound` | no such method for this sender; `trust.grant` is also -32601 with `data.code` `disabled` while the person has not switched it on |
 | `-32602` | `invalidParams` | the params do not match the schema (an unknown key, a wrong type, a limit) |
 | `-32603` | `internal` | the server failed; nothing about why leaves the process |
 | `-32001` | `notInitialized` | `initialize` has not been done |
@@ -210,7 +210,7 @@ whose `code` is a short `snake_case` name (for example `unsupported_version`, `i
 | `-32012` | `sessionError` | the session log or the folder cannot be used |
 | `-32013` | `shuttingDown` | `shutdown` was requested |
 | `-32014` | `staleOffer` | `trust.grant` named a hash that is not what is on disk now |
-| `-32015` | `unsupported` | the request asks for something this server does not do (for example attachments) |
+| `-32015` | `unsupported` | the request asks for something this server does not do (for example attachments); `data.code` `not_implemented` for a method the protocol defines but this server version does not serve yet |
 
 ## Limits
 
@@ -271,6 +271,8 @@ One list, in `packages/app-server-protocol/src/limits.ts`; the client and the se
 - Texts that come from a model or a tool are data. They are sanitised for display and redacted by the server before they are sent, and a client shows them as text.
 - The server answers every refusal with the fixed text of the code. Nothing a client sent is echoed back in an error.
 - Opening a session in a folder never trusts what is in it: project permissions and instructions are used only after `trust.grant` for the hash the person was shown, and only for new sessions.
+- A `route` that is, or contains, a secret-shaped string is refused with -32602 `data.code` `bad_route` (the same check a configuration file's route gets), and a `cwd` that is `/` or inside Frapto's own folders with `bad_cwd`; neither is echoed.
+- `trust.grant` is OFF by default and answers `-32601` with `data.code` `disabled`. The person turns it on with `[app_server] allow_trust_grant = true` in their own `cli.toml`; a project cannot. The reason: a grant needs nothing but the file's hash, which any local client can compute, so a client that was allowed to grant could trust a hostile project's allow rules (and so remove the approval prompts) without ever showing the person the file. A client that wants the person to decide shows `trust.get` and tells the person to edit their configuration.
 - Standard output carries only protocol lines; everything else is standard error.
 
 ## Compatibility

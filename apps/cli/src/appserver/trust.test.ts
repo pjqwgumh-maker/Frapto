@@ -32,6 +32,14 @@ const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
 const dataDir = (): string => join(rig.env.FRAPTO_HOME, 'data');
 const configDir = (): string => join(rig.env.FRAPTO_HOME, 'config');
 
+/** The person has switched trust.grant on in their own configuration. */
+function enableGrant(): void {
+  mkdirSync(configDir(), { recursive: true, mode: 0o700 });
+  writeFileSync(join(configDir(), 'cli.toml'), '[app_server]\nallow_trust_grant = true\n', {
+    mode: 0o600,
+  });
+}
+
 function project(name = 'proj'): string {
   const dir = rig.project(name);
   mkdirSync(join(dir, '.frapto'), { recursive: true });
@@ -88,6 +96,7 @@ describe('trust.get', () => {
   it('a project folder named through a link is looked at as its real self', async () => {
     rig = makeRig();
     await rig.init();
+    enableGrant();
     const dir = project();
     putRules(dir, RULES);
     const link = join(rig.base, 'via-link');
@@ -110,6 +119,7 @@ describe('trust.get', () => {
         expect(text(r)).not.toContain('canary');
       }
     }
+    enableGrant();
     const g = await rig.call('trust.grant', {
       cwd: join(rig.base, 'nothing-canary'),
       kind: 'permissions',
@@ -122,6 +132,7 @@ describe('trust.get', () => {
   it('a damaged rules file is untrusted and cannot be granted (there is no digest to name)', async () => {
     rig = makeRig();
     await rig.init();
+    enableGrant();
     const dir = project();
     putRules(dir, '[[allow]]\ntool = ');
     const r = await rig.call('trust.get', { cwd: dir });
@@ -139,6 +150,7 @@ describe('trust.grant', () => {
   it('trust.grant records trust only for the digest that trust.get showed', async () => {
     rig = makeRig();
     await rig.init();
+    enableGrant();
     const dir = project();
     putRules(dir, RULES);
     const shown = (await rig.call('trust.get', { cwd: dir })).result as {
@@ -163,6 +175,7 @@ describe('trust.grant', () => {
   it('trust.grant with a stale digest is -32014 and records nothing', async () => {
     rig = makeRig();
     await rig.init();
+    enableGrant();
     const dir = project();
     putRules(dir, RULES);
     const old = sha(RULES);
@@ -197,6 +210,7 @@ describe('trust.grant', () => {
   it('instructions: the same rules, under their own key', async () => {
     rig = makeRig();
     await rig.init();
+    enableGrant();
     const dir = project();
     writeFileSync(join(dir, 'AGENTS.md'), 'be careful\n');
     const shown = (await rig.call('trust.get', { cwd: dir })).result as {
@@ -233,12 +247,91 @@ describe('trust.grant', () => {
   it('a grant for a kind that has nothing to trust is stale, not an error of the server', async () => {
     rig = makeRig();
     await rig.init();
+    enableGrant();
     const dir = project();
     for (const kind of ['permissions', 'instructions'] as const) {
       const g = await rig.call('trust.grant', { cwd: dir, kind, sha256: 'a'.repeat(64) });
       expect(g.error?.code, kind).toBe(RPC_ERRORS.staleOffer);
     }
     expect(existsSync(join(dataDir(), 'trusted-projects.json'))).toBe(false);
+  });
+});
+
+describe('trust.grant is off unless the person turned it on', () => {
+  const grantParams = (dir: string): Record<string, unknown> => ({
+    cwd: dir,
+    kind: 'permissions',
+    sha256: sha(RULES),
+  });
+  const trustFile = (): string => join(dataDir(), 'trusted-projects.json');
+
+  it('by default it is disabled, records nothing, and trust.get still works', async () => {
+    rig = makeRig();
+    await rig.init();
+    const dir = project();
+    putRules(dir, RULES);
+    const r = await rig.call('trust.grant', grantParams(dir));
+    expect(r.error).toMatchObject({
+      code: RPC_ERRORS.methodNotFound,
+      data: { code: 'disabled' },
+    });
+    expect(existsSync(trustFile())).toBe(false);
+    expect((await rig.call('trust.get', { cwd: dir })).result).toMatchObject({
+      permissions: { state: 'untrusted' },
+    });
+  });
+
+  it('a config file without the key, or with false, leaves it off', async () => {
+    rig = makeRig();
+    await rig.init();
+    const dir = project();
+    putRules(dir, RULES);
+    mkdirSync(configDir(), { recursive: true, mode: 0o700 });
+    for (const body of ['route = "a/b"\n', '[app_server]\nallow_trust_grant = false\n']) {
+      writeFileSync(join(configDir(), 'cli.toml'), body, { mode: 0o600 });
+      expect((await rig.call('trust.grant', grantParams(dir))).error?.data?.code).toBe('disabled');
+    }
+    expect(existsSync(trustFile())).toBe(false);
+  });
+
+  it('the person switching it on in their own config enables it', async () => {
+    rig = makeRig();
+    await rig.init();
+    const dir = project();
+    putRules(dir, RULES);
+    enableGrant();
+    expect((await rig.call('trust.grant', grantParams(dir))).ok).toBe(true);
+    expect(existsSync(trustFile())).toBe(true);
+  });
+
+  it('a project cannot switch it on: its own files are not read for this', async () => {
+    rig = makeRig();
+    await rig.init();
+    const dir = project();
+    putRules(dir, RULES);
+    for (const name of ['cli.toml', 'config.toml', 'frapto.toml']) {
+      writeFileSync(join(dir, '.frapto', name), '[app_server]\nallow_trust_grant = true\n');
+      writeFileSync(join(dir, name), '[app_server]\nallow_trust_grant = true\n');
+    }
+    const r = await rig.call('trust.grant', grantParams(dir));
+    expect(r.error?.data?.code).toBe('disabled');
+    expect(existsSync(trustFile())).toBe(false);
+  });
+
+  it('a value that is not true or false is a config error, not a yes', async () => {
+    rig = makeRig();
+    await rig.init();
+    const dir = project();
+    mkdirSync(configDir(), { recursive: true, mode: 0o700 });
+    writeFileSync(join(configDir(), 'cli.toml'), '[app_server]\nallow_trust_grant = "yes"\n', {
+      mode: 0o600,
+    });
+    const r = await rig.call('trust.grant', grantParams(dir));
+    expect(r.error).toMatchObject({ code: RPC_ERRORS.configError, data: { reason: 'wrong_type' } });
+    writeFileSync(join(configDir(), 'cli.toml'), '[app_server]\nbogus = true\n', { mode: 0o600 });
+    expect((await rig.call('trust.grant', grantParams(dir))).error?.code).toBe(
+      RPC_ERRORS.configError,
+    );
   });
 });
 

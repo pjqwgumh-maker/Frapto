@@ -21,7 +21,8 @@ import {
 } from '@frapto/app-server-protocol';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TrustService } from './trust.ts';
 import { ConfigError } from '../config.ts';
 import { deferred, fakeRuntime, makeRig, settle, sid, until, type Rig } from './testkit.ts';
 import { SERVER_HANDLER_TIMEOUT_MS } from './server.ts';
@@ -347,6 +348,126 @@ describe('session.start', () => {
   });
 });
 
+describe('the route of a session', () => {
+  it('a route that looks like a secret is refused before anything is composed, and never echoed', async () => {
+    const registered = 'frl_registered-token-0123456789abcdef';
+    rig = makeRig({ redact: createRedactor([registered]) });
+    await rig.init();
+    for (const route of [
+      registered,
+      'sk-live-abcdefghijklmnop1234',
+      'ghp_abcdefghijklmnopqrstuvwxyz0123456789',
+      'AKIAABCDEFGHIJKLMNOP',
+      `my/${registered}`,
+    ]) {
+      for (const method of ['session.start', 'session.resume'] as const) {
+        const params =
+          method === 'session.start'
+            ? { cwd: rig.workspace, route }
+            : { cwd: rig.workspace, sessionId: 'latest', route };
+        const r = await rig.call(method, params);
+        expect(r.error, route).toMatchObject({
+          code: RPC_ERRORS.invalidParams,
+          data: { code: 'bad_route' },
+        });
+        expect(text(r)).not.toContain(route);
+        expect(text(r)).not.toContain('abcdefghijklmnop');
+      }
+    }
+    expect(rig.store.calls).toHaveLength(0);
+    // a plain route still works, and is what is reported
+    const ok = await rig.call('session.start', { cwd: rig.workspace, route: 'my/route-1' });
+    expect(ok.result).toMatchObject({ route: 'my/route-1' });
+  });
+
+  it('the route that is reported is redacted even when the runtime holds a secret there', async () => {
+    const registered = 'frl_registered-token-0123456789abcdef';
+    rig = makeRig({ redact: createRedactor([registered]) });
+    rig.store.defaults = { route: registered };
+    await rig.init();
+    const r = await rig.call('session.start', { cwd: rig.workspace });
+    expect(text(r)).not.toContain(registered);
+    // and the session was not left behind when the answer was refused
+    expect(rig.server.stats.sessions + rig.server.stats.starting).toBe(r.ok ? 1 : 0);
+  });
+});
+
+describe('folders that cannot be a workspace', () => {
+  it("/, Frapto's own folders and what links to them are refused, with no path in the answer", async () => {
+    rig = makeRig();
+    await rig.init();
+    const home = rig.env.FRAPTO_HOME;
+    const inside = join(home, 'run', 'deep');
+    for (const d of ['config', 'data', 'run']) mkdirSync(join(home, d), { recursive: true });
+    mkdirSync(inside, { recursive: true });
+    const link = join(rig.base, 'to-run');
+    symlinkSync(join(home, 'run'), link);
+    const refused = [
+      '/',
+      home,
+      join(home, 'config'),
+      join(home, 'data'),
+      join(home, 'run'),
+      inside,
+      link,
+    ];
+    for (const cwd of refused) {
+      for (const [method, params] of [
+        ['session.start', { cwd }],
+        ['session.resume', { cwd, sessionId: 'latest' }],
+        ['session.list', { cwd }],
+        ['trust.get', { cwd }],
+      ] as const) {
+        const r = await rig.call(method, params);
+        expect(r.error, `${method} ${cwd}`).toMatchObject({
+          code: RPC_ERRORS.invalidParams,
+          data: { code: 'bad_cwd' },
+        });
+        expect(text(r)).not.toContain(home);
+      }
+    }
+    expect(rig.store.calls).toHaveLength(0);
+    // an ordinary project next to them is fine
+    expect((await rig.call('session.start', { cwd: rig.workspace })).ok).toBe(true);
+  });
+});
+
+describe('an answer that does not fit its schema is never sent', () => {
+  it('a handler that returns something else is -32603 invalid_result, with nothing of it in the answer', async () => {
+    const spy = vi
+      .spyOn(TrustService.prototype, 'get')
+      .mockResolvedValue({ permissions: 'frl_not-a-state', extra: '/secret/path' } as never);
+    try {
+      rig = makeRig();
+      await rig.init();
+      const r = await rig.call('trust.get', { cwd: rig.workspace });
+      expect(r.ok).toBe(false);
+      expect(r.error).toMatchObject({
+        code: RPC_ERRORS.internal,
+        data: { code: 'invalid_result' },
+      });
+      expect(text(r)).not.toContain('frl_not-a-state');
+      expect(text(r)).not.toContain('/secret/path');
+      // the server's own check, without the peer's second one behind it
+      const direct = await rig.server
+        .handle(
+          'trust.get',
+          { cwd: rig.workspace },
+          { id: 9, signal: new AbortController().signal },
+        )
+        .then(
+          (v) => ({ v }),
+          (e: unknown) => ({ e }),
+        );
+      expect(direct).toMatchObject({
+        e: { code: RPC_ERRORS.internal, data: { code: 'invalid_result' } },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe('what an error may say', () => {
   const failWith = async (e: unknown): Promise<ReturnType<Rig['call']>> => {
     rig = makeRig();
@@ -456,6 +577,91 @@ describe('what an error may say', () => {
     );
     expect(rig.store.built.every((r) => r.disposeCount === 1)).toBe(true);
     expect(rig.server.stats.sessions).toBe(0);
+  });
+});
+
+describe('a start that fails after the runtime exists leaves nothing behind', () => {
+  const broken: [string, (rt: ReturnType<typeof fakeRuntime>) => void][] = [
+    [
+      'the result is not valid (a route the protocol refuses)',
+      (rt) => {
+        (rt.deps as { model: string }).model = 'has space';
+      },
+    ],
+    [
+      'the display throws on a warning',
+      (rt) => {
+        rt.warnings.push('w');
+        (rt.display as { render: (t: string) => string }).render = () => {
+          throw new Error('display broke /secret/path');
+        };
+      },
+    ],
+    [
+      'the engine cannot report its mode',
+      (rt) => {
+        (rt.engine as { getMode: () => string }).getMode = () => 'turbo';
+      },
+    ],
+  ];
+  for (const [name, mutate] of broken) {
+    for (const how of ['start', 'resume'] as const) {
+      it(`${how}: ${name}`, async () => {
+        rig = makeRig();
+        const first = await rig.open();
+        await rig.call('session.close', { sessionId: first });
+        const built = rig.store.built.length;
+        rig.store.next = (req) => {
+          const rt = fakeRuntime({
+            id: first,
+            root: req.cwd,
+            onDispose: () => rig.store.locks.delete(first),
+          });
+          rig.store.locks.add(first);
+          rig.store.built.push(rt);
+          mutate(rt);
+          if (how === 'resume') (rt.state as { history: unknown[] }).history = [];
+          return Promise.resolve(rt);
+        };
+        const r =
+          how === 'start'
+            ? await rig.call('session.start', { cwd: rig.workspace })
+            : await rig.call('session.resume', { cwd: rig.workspace, sessionId: first });
+        expect(r.ok).toBe(false);
+        expect(text(r)).not.toContain('/secret');
+        expect(rig.store.built).toHaveLength(built + 1);
+        expect(rig.store.built.at(-1)!.disposeCount).toBe(1);
+        expect(rig.store.locks.size).toBe(0);
+        expect(rig.server.stats).toMatchObject({ sessions: 0, starting: 0 });
+      });
+    }
+  }
+
+  it('resume: a transcript that cannot be built', async () => {
+    rig = makeRig();
+    const first = await rig.open();
+    await rig.call('session.close', { sessionId: first });
+    rig.store.defaults = {};
+    rig.store.next = (req) => {
+      const rt = fakeRuntime({
+        id: first,
+        root: req.cwd,
+        onDispose: () => rig.store.locks.delete(first),
+      });
+      rig.store.locks.add(first);
+      rig.store.built.push(rt);
+      Object.defineProperty(rt.state, 'history', {
+        get() {
+          throw new Error('history broke');
+        },
+      });
+      return Promise.resolve(rt);
+    };
+    const r = await rig.call('session.resume', { cwd: rig.workspace, sessionId: first });
+    expect(r.error?.code).toBe(RPC_ERRORS.internal);
+    expect(rig.store.built.at(-1)!.disposeCount).toBe(1);
+    expect(rig.store.locks.size).toBe(0);
+    expect(rig.server.stats).toMatchObject({ sessions: 0, starting: 0 });
   });
 });
 

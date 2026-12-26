@@ -58,6 +58,12 @@ export interface CliConfig {
   shell: { timeoutMs: number; envPassthrough: string[] };
   paths: { protected: string[] };
   context: ContextConfig;
+  /**
+   * The app-server (`frapto app-server`). Read from the person's own file only: a project has no way to set it.
+   * `allowTrustGrant`: the client may record trust in a project's files (`trust.grant`). Off unless written here,
+   * because a local client could otherwise trust a hostile project's permission rules without the person's say.
+   */
+  appServer: { allowTrustGrant: boolean };
 }
 
 export type ConfigErrorCode =
@@ -112,6 +118,7 @@ export function defaultConfig(): CliConfig {
       keepRecentTokens: 0,
       autoCompact: true,
     },
+    appServer: { allowTrustGrant: false },
   };
 }
 
@@ -186,11 +193,21 @@ const isTable = (v: unknown): v is Table =>
 const SECRET_KEY =
   /(token|secret|passw|credential|bearer|api[-_]?key|(^|[-_])key($|[-_])|(^|[-_])auth($|[-_]))/i;
 
-const KNOWN_TOP = new Set(['route', 'approval', 'language', 'limits', 'shell', 'paths', 'context']);
+const KNOWN_TOP = new Set([
+  'route',
+  'approval',
+  'language',
+  'limits',
+  'shell',
+  'paths',
+  'context',
+  'app_server',
+]);
 const KNOWN_NESTED: Record<string, Set<string>> = {
   limits: new Set(['max_tool_calls_per_turn', 'max_total_tokens', 'tool_result_max_chars']),
   shell: new Set(['timeout_ms', 'env_passthrough']),
   paths: new Set(['protected']),
+  app_server: new Set(['allow_trust_grant']),
   context: new Set([
     'window_tokens',
     'trigger_ratio',
@@ -370,6 +387,12 @@ export async function loadCliConfig(
       paths['protected'],
       (s) => s.length > 0 && s.length <= 4096 && !s.includes('\0'),
     );
+  }
+  const appServer = doc['app_server'] as Table | undefined;
+  if (appServer !== undefined && appServer['allow_trust_grant'] !== undefined) {
+    if (typeof appServer['allow_trust_grant'] !== 'boolean')
+      throw new ConfigError('wrong_type', { key: 'app_server.allow_trust_grant' });
+    config.appServer.allowTrustGrant = appServer['allow_trust_grant'];
   }
   const context = doc['context'] as Table | undefined;
   if (context !== undefined) {

@@ -246,7 +246,7 @@ describe('every message of the samples is valid, and the independent evaluator a
           rest,
           { ...obj, [k]: 12345.5 },
           { ...obj, [k]: null },
-          { ...obj, [k]: 'x'.repeat(5000000) },
+          { ...obj, [k]: 'x'.repeat(524_289) },
         );
       }
       for (const m of mutants) {

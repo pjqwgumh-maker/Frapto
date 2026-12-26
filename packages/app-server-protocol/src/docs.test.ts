@@ -9,7 +9,7 @@ import { RPC_ERRORS } from './errors';
 import * as limits from './limits';
 import { METHODS, SERVER_REQUESTS } from './methods';
 import { NOTIFICATIONS, RESERVED_NOTIFICATIONS } from './notifications';
-import { validate, type Schema } from './schema';
+import { toJsonSchema, validate, type Schema } from './schema';
 
 const SPEC = fileURLToPath(new URL('../../../spec/app-server.protocol.md', import.meta.url));
 const md = readFileSync(SPEC, 'utf8');
@@ -143,6 +143,74 @@ describe('the examples in the document validate against their schemas', () => {
         expect(have.has(`server_request ${n} ${part}`), `${n} ${part}`).toBe(true);
     for (const n of Object.keys(NOTIFICATIONS))
       expect(have.has(`notification ${n} params`), n).toBe(true);
+  });
+});
+
+describe('the member tables of the document are the members of the schema', () => {
+  type Obj = { properties?: Record<string, unknown>; required?: string[] };
+  /** The members a table cell names: backticked words that are not inside (), {} or [] (those are sub-members, values or prose). */
+  const named = (cell: string): string[] => {
+    let flat = cell;
+    for (;;) {
+      const next = flat.replace(/\([^()]*\)|\{[^{}]*\}|\[[^[\]]*\]/g, '');
+      if (next === flat) break;
+      flat = next;
+    }
+    return [...flat.matchAll(/`([A-Za-z][A-Za-z0-9]*)\??\s*`/g)].map((m) => m[1]!);
+  };
+  const sameMembers = (what: string, cell: string, schema: Schema, skip: string[] = []): void => {
+    const sc = toJsonSchema(schema) as unknown as Obj;
+    const props = Object.keys(sc.properties ?? {}).filter((p) => !skip.includes(p));
+    const required = (sc.required ?? []).filter((p) => !skip.includes(p));
+    const got = named(cell);
+    for (const g of got)
+      expect(
+        props,
+        `${what}: the document names \`${g}\`, the schema has no such member`,
+      ).toContain(g);
+    for (const r of required)
+      expect(got, `${what}: the schema requires \`${r}\`, the document does not name it`).toContain(
+        r,
+      );
+  };
+
+  test('client requests: the Params and Result cells name members that exist, and every required one', () => {
+    for (const r of tableRows('Client requests')) {
+      const name = ticked(r[0]);
+      if (name === undefined) continue;
+      const def = METHODS[name as keyof typeof METHODS];
+      sameMembers(`${name} params`, r[1] ?? '', def.params);
+      // "as session.start, and transcript": the result of the other method plus the named ones
+      const asOther = /^as `([a-z.]+)`/.exec(r[2] ?? '');
+      if (asOther !== null) {
+        const other = toJsonSchema(
+          METHODS[asOther[1]! as keyof typeof METHODS].result,
+        ) as unknown as Obj;
+        const cell = `${(r[2] ?? '').replace(/^as `[a-z.]+`,?/, '')} ${(other.required ?? []).map((n) => `\`${n}\``).join(' ')}`;
+        sameMembers(`${name} result`, cell, def.result);
+      } else sameMembers(`${name} result`, r[2] ?? '', def.result);
+    }
+  });
+
+  test('server requests', () => {
+    for (const r of tableRows('Server requests')) {
+      const name = ticked(r[0]);
+      if (name === undefined) continue;
+      const def = SERVER_REQUESTS[name as keyof typeof SERVER_REQUESTS];
+      sameMembers(`${name} params`, r[1] ?? '', def.params);
+      sameMembers(`${name} result`, r[2] ?? '', def.result);
+    }
+  });
+
+  test('notifications: the Main members cell names members that exist and every required one (sessionId and seq are common)', () => {
+    for (const r of tableRows('Notifications')) {
+      const name = ticked(r[0]);
+      if (name === undefined || !(name in NOTIFICATIONS)) continue;
+      sameMembers(name, r[2] ?? '', NOTIFICATIONS[name as keyof typeof NOTIFICATIONS].params, [
+        'sessionId',
+        'seq',
+      ]);
+    }
   });
 });
 

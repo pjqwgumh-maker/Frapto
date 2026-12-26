@@ -2,7 +2,9 @@
 //
 // The state machine of one session and the transcript a resumed session shows.
 import { RPC_ERRORS } from '@frapto/app-server-protocol';
+import { createRedactor, makeSummaryMessage, wrapToolResult } from '@frapto/agent-core';
 import { describe, expect, it } from 'vitest';
+import type { ChatMessage } from '@frapto/relay-client';
 import { fakeRuntime, sid } from './testkit.ts';
 import { SessionHandle, buildTranscript, type SessionState } from './session.ts';
 
@@ -136,5 +138,60 @@ describe('buildTranscript', () => {
     });
     for (const i of buildTranscript(rt))
       expect((i as { turn?: number }).turn ?? 1).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('buildTranscript: made safe first, cut after, and the limits are exact', () => {
+  const TOKEN = 'frl_registered-token-0123456789abcdef';
+  const redact = createRedactor([TOKEN]);
+  const rtOf = (history: ChatMessage[]) =>
+    fakeRuntime({ id: sid(1), root: '/tmp/x', history, turn: 1, redact });
+  const toolMsg = (body: string): ChatMessage => ({
+    role: 'tool',
+    toolCallId: 'call_1',
+    content: wrapToolResult('read_file', 'call_1', body, false, '0123456789abcdef'),
+  });
+  const summaryMsg = (text: string): ChatMessage =>
+    makeSummaryMessage({ text, generation: 1, coversThroughTurn: 1, files: [], undoneTurns: [] })
+      .message;
+  const noSplit = (text: string): void => {
+    expect(text).not.toContain('frl_');
+    expect(text).not.toContain('registered');
+  };
+
+  it('a secret that starts just before the cut is not left half-written (assistant)', () => {
+    const rt = rtOf([
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: 'x'.repeat(3995) + TOKEN },
+    ]);
+    const items = buildTranscript(rt);
+    noSplit((items[1] as { text: string }).text);
+  });
+
+  it('a secret that starts just before the cut is not left half-written (tool body)', () => {
+    const rt = rtOf([{ role: 'user', content: 'hi' }, toolMsg('y'.repeat(195) + TOKEN)]);
+    const item = buildTranscript(rt).find((i) => i.kind === 'tool') as { text: string };
+    expect(item).toBeDefined();
+    noSplit(item.text);
+  });
+
+  it('a secret that starts just before the cut is not left half-written (summary)', () => {
+    const rt = rtOf([summaryMsg('z'.repeat(995) + TOKEN), { role: 'user', content: 'hi' }]);
+    const item = buildTranscript(rt).find((i) => i.kind === 'summary') as { text: string };
+    expect(item).toBeDefined();
+    noSplit(item.text);
+  });
+
+  it('the limits are exactly 1000 characters for a summary and 200 for a tool body', () => {
+    const rt = rtOf([
+      summaryMsg('s'.repeat(1500)),
+      { role: 'user', content: 'hi' },
+      toolMsg('t'.repeat(500)),
+    ]);
+    const items = buildTranscript(rt);
+    const sum = items.find((i) => i.kind === 'summary') as { text: string };
+    const tool = items.find((i) => i.kind === 'tool') as { text: string };
+    expect([...sum.text]).toHaveLength(1000);
+    expect([...tool.text]).toHaveLength(200);
   });
 });

@@ -8,6 +8,7 @@ import {
   SESSION_ID_RE,
   SessionError,
   createDisplay,
+  createRedactor,
   listSessions,
   openTrustStore,
   type ApprovalMode,
@@ -39,7 +40,7 @@ import {
 } from '@frapto/app-server-protocol';
 import { discoverRelay, RelayUnavailableError, type RelayConnection } from '@frapto/relay-client';
 import { realpath, stat } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { dirname, basename, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { UsageError } from '../args.ts';
 import { resolveLocations, type Runtime } from '../compose.ts';
 import { ConfigError, configPath, contextSettings, loadCliConfig } from '../config.ts';
@@ -98,6 +99,22 @@ const realClock: PeerClock = {
   clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout),
 };
 
+/** A path that may not exist yet, as its real self: the real path of the deepest existing ancestor plus the rest. */
+async function realish(p: string): Promise<string> {
+  const rest: string[] = [];
+  let cur = resolve(p);
+  for (;;) {
+    try {
+      return join(await realpath(cur), ...rest);
+    } catch {
+      const up = dirname(cur);
+      if (up === cur) return resolve(p);
+      rest.unshift(basename(cur));
+      cur = up;
+    }
+  }
+}
+
 const err = (code: number, data?: { code: string; [k: string]: unknown }): RpcError =>
   new RpcError(code, data);
 const badParams = (code: string): RpcError => err(RPC_ERRORS.invalidParams, { code });
@@ -115,6 +132,8 @@ export class AppServer {
   readonly #o: AppServerOptions;
   readonly #clock: PeerClock;
   readonly #display: ReturnType<typeof createDisplay>;
+  /** The patterns of token-shaped strings, without any registered secret (what a config file's route is held to). */
+  readonly #patterns = createRedactor([]);
   readonly #handles = new Map<string, SessionHandle>();
   readonly #closed = new Set<string>();
   readonly #composing = new Set<Promise<unknown>>();
@@ -205,6 +224,10 @@ export class AppServer {
         return this.#trustService().get(root, this.#locations().dirs.config);
       }
       case 'trust.grant': {
+        // off unless the person's own configuration says so (see CliConfig.appServer)
+        const { config } = await loadCliConfig(configPath(this.#locations().dirs));
+        if (!config.appServer.allowTrustGrant)
+          throw err(RPC_ERRORS.methodNotFound, { code: 'disabled' });
         const root = await this.#realCwd(p['cwd']);
         await this.#trustService().grant(
           root,
@@ -295,10 +318,30 @@ export class AppServer {
       const real = await realpath(raw);
       if (!(await stat(real)).isDirectory()) throw new Error('not a directory');
       if ([...real].length > MAX_CWD_CHARS || real.includes('\0')) throw new Error('too long');
+      if (real === parse(real).root) throw new Error('the root of a file system');
+      if (await this.#isFraptoOwn(real)) throw new Error("Frapto's own folders");
       return real;
     } catch {
       throw badParams('bad_cwd');
     }
+  }
+
+  /**
+   * Frapto's own folders (FRAPTO_HOME and the configuration, data and run folders, wherever they are) and
+   * everything below them are not a workspace: a session there could read the relay's token file or rewrite
+   * the trust store with its own tools. A folder that CONTAINS them is refused by `compose` (dir_in_workspace).
+   * The home directory itself is allowed, as in the TUI (compose warns about it).
+   */
+  async #isFraptoOwn(real: string): Promise<boolean> {
+    const { dirs } = this.#locations();
+    const own = [dirs.config, dirs.data, dirs.run];
+    const fh = this.#o.env['FRAPTO_HOME'];
+    if (fh !== undefined && fh !== '') own.push(fh);
+    for (const d of own) {
+      const r = await realish(d);
+      if (real === r || real.startsWith(r.endsWith(sep) ? r : r + sep)) return true;
+    }
+    return false;
   }
 
   #locations(): ReturnType<typeof resolveLocations> {
@@ -332,6 +375,8 @@ export class AppServer {
     if (p.approvalMode === 'full-auto' && p.confirmFullAuto !== true) {
       throw badParams('confirm_full_auto');
     }
+    // a route that is, or contains, a secret is refused the way a config file's is, and is never repeated
+    if (p.route !== undefined && !this.#isPlainRoute(p.route)) throw badParams('bad_route');
     const root = await this.#realCwd(p.cwd);
     // the slot is taken now, before anything slow: concurrent starts cannot, together, pass the limit
     if (this.#handles.size + this.#starting >= this.#o.limits.maxSessions) {
@@ -402,6 +447,14 @@ export class AppServer {
     }
   }
 
+  #isPlainRoute(route: string): boolean {
+    return (
+      /^[\x21-\x7e]{1,100}$/.test(route) &&
+      this.#o.redact(route) === route &&
+      this.#patterns(route) === route
+    );
+  }
+
   #disposeQuietly(rt: Runtime): void {
     try {
       rt.dispose();
@@ -419,55 +472,68 @@ export class AppServer {
     release: () => void,
   ): Promise<unknown> {
     const fail = (e: RpcError): never => {
-      this.#disposeQuietly(rt);
       throw e;
     };
-    const id = rt.session?.id;
-    if (typeof id !== 'string' || !SESSION_ID_RE.test(id)) {
-      return fail(err(RPC_ERRORS.sessionError, { code: 'session_unusable' }));
-    }
-    if (this.#isDown) return fail(err(RPC_ERRORS.shuttingDown));
-    if (gone()) return fail(err(RPC_ERRORS.internal, { code: 'cancelled' }));
-    if (this.#handles.has(id))
-      return fail(err(RPC_ERRORS.sessionError, { code: 'session_locked' }));
-
-    // the client cannot have more than it confirmed: not even what the local configuration would give
-    const confirmed =
-      p.confirmFullAuto === true &&
-      (p.approvalMode === undefined || p.approvalMode === 'full-auto');
-    const extra: string[] = [];
-    if (rt.engine.getMode() === 'full-auto' && !confirmed) {
-      rt.setApproval('suggest');
-      extra.push(
-        'The local configuration asks for full-auto; the session runs in suggest mode unless full-auto is confirmed.',
-      );
-      if (rt.engine.getMode() === 'full-auto') {
-        return fail(err(RPC_ERRORS.sessionError, { code: 'mode_not_applied' }));
+    let registered = false;
+    try {
+      const id = rt.session?.id;
+      if (typeof id !== 'string' || !SESSION_ID_RE.test(id)) {
+        return fail(err(RPC_ERRORS.sessionError, { code: 'session_unusable' }));
       }
+      if (this.#isDown) return fail(err(RPC_ERRORS.shuttingDown));
+      if (gone()) return fail(err(RPC_ERRORS.internal, { code: 'cancelled' }));
+      if (this.#handles.has(id))
+        return fail(err(RPC_ERRORS.sessionError, { code: 'session_locked' }));
+
+      // the client cannot have more than it confirmed: not even what the local configuration would give
+      const confirmed =
+        p.confirmFullAuto === true &&
+        (p.approvalMode === undefined || p.approvalMode === 'full-auto');
+      const extra: string[] = [];
+      if (rt.engine.getMode() === 'full-auto' && !confirmed) {
+        rt.setApproval('suggest');
+        extra.push(
+          'The local configuration asks for full-auto; the session runs in suggest mode unless full-auto is confirmed.',
+        );
+        if (rt.engine.getMode() === 'full-auto') {
+          return fail(err(RPC_ERRORS.sessionError, { code: 'mode_not_applied' }));
+        }
+      }
+
+      const trust = await this.#trustStates(root);
+      if (this.#isDown) return fail(err(RPC_ERRORS.shuttingDown));
+      if (gone()) return fail(err(RPC_ERRORS.internal, { code: 'cancelled' }));
+
+      // the whole answer is made and checked BEFORE the session is entered in the table: whatever fails here
+      // disposes the runtime (and so frees its lock), and the client was never told of a session
+      const warnings = [...rt.warnings, ...extra]
+        .slice(0, MAX_WARNINGS)
+        .map((w) => cut(this.#o.redact(rt.display.render(String(w))), MAX_WARNING_CHARS));
+      const result: Record<string, unknown> = {
+        sessionId: id,
+        cwd: cut(rt.workspace.root, MAX_CWD_CHARS),
+        approvalMode: rt.engine.getMode(),
+        route: this.#o.redact(String(rt.deps.model)),
+        warnings,
+        trust,
+      };
+      if (resuming) result['transcript'] = buildTranscript(rt);
+      const checked = validate(
+        METHODS[resuming ? 'session.resume' : 'session.start'].result,
+        result,
+      );
+      if (!checked.ok) return fail(err(RPC_ERRORS.internal, { code: 'invalid_result' }));
+
+      // from here to the return nothing can throw and nothing waits
+      this.#handles.set(id, new SessionHandle(id, rt));
+      this.#closed.delete(id);
+      registered = true;
+      release();
+      return checked.value;
+    } catch (e) {
+      if (!registered) this.#disposeQuietly(rt);
+      throw e;
     }
-
-    const trust = await this.#trustStates(root);
-    if (this.#isDown) return fail(err(RPC_ERRORS.shuttingDown));
-    if (gone()) return fail(err(RPC_ERRORS.internal, { code: 'cancelled' }));
-
-    const handle = new SessionHandle(id, rt);
-    this.#handles.set(id, handle);
-    this.#closed.delete(id);
-    release();
-
-    const warnings = [...rt.warnings, ...extra]
-      .slice(0, MAX_WARNINGS)
-      .map((w) => cut(this.#o.redact(rt.display.render(String(w))), MAX_WARNING_CHARS));
-    const result: Record<string, unknown> = {
-      sessionId: id,
-      cwd: cut(rt.workspace.root, MAX_CWD_CHARS),
-      approvalMode: rt.engine.getMode(),
-      route: rt.deps.model,
-      warnings,
-      trust,
-    };
-    if (resuming) result['transcript'] = buildTranscript(rt);
-    return result;
   }
 
   // -------------------------------------------------------------------------------------------------- queries
