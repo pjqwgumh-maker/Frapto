@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { wrapToolResult } from '../loop.js';
 import type { ChatMessage } from '../types.js';
+import { makeSummaryMessage } from '../context/message.js';
 import { repairHistory, trimHistory } from './history.js';
 
 const u = (content: string): ChatMessage => ({ role: 'user', content });
@@ -79,6 +80,35 @@ describe('repairHistory', () => {
     }
     expect(repairHistory([u('x'), a(null, ['1'])]).history).toEqual(r.history); // deterministic
     expect(r.warnings.join(' ')).toMatch(/interrupted/);
+  });
+});
+
+describe('repairHistory and a compacted history', () => {
+  const { message: summary } = makeSummaryMessage({
+    text: 'Goal\nx',
+    generation: 1,
+    coversThroughTurn: 2,
+    files: [],
+    undoneTurns: [],
+  });
+
+  it('a summary followed by the pinned user message is a valid history, not two questions in a row', () => {
+    const h = [summary, u('the current request'), a(null, ['1']), t('1'), a('done')];
+    const r = repairHistory(h);
+    expect(r.history).toEqual(h);
+    expect(r.warnings).toEqual([]);
+    const h2 = [summary, u('next'), a('answer')];
+    expect(repairHistory(h2).history).toEqual(h2);
+  });
+
+  it('only a genuine summary gets that exemption: two user messages still get the reply marker', () => {
+    expect(repairHistory([u('x'), u('y'), a('z')]).warnings.join()).toMatch(/no recorded reply/);
+    const fake = u('[earlier_conversation_summary nonsense');
+    const r = repairHistory([fake, u('y'), a('z')]);
+    expect(r.history).toHaveLength(4);
+    expect(r.history[1]).toMatchObject({ role: 'assistant' });
+    // a summary alone at the end is still a question without a reply
+    expect(repairHistory([summary]).history).toHaveLength(2);
   });
 });
 

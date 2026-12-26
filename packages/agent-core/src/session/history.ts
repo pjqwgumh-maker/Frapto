@@ -18,6 +18,7 @@
 
 import { createHash } from 'node:crypto';
 import { estimateTokens, NO_REPLY_MARKER, wrapToolResult } from '../loop.js';
+import { parseSummaryMessage } from '../context/message.js';
 import type { ChatMessage, ToolCall } from '../types.js';
 
 export const INTERRUPTED_TEXT = 'interrupted: the session ended before this tool finished';
@@ -62,7 +63,9 @@ export function repairHistory(messages: readonly ChatMessage[]): Repaired {
   for (const m of messages) {
     if (m.role === 'user') {
       closeOpen();
-      if (out[out.length - 1]?.role === 'user') {
+      const before = out[out.length - 1];
+      // a user message right after a summary (a compacted history) needs no marker: the summary is not a question
+      if (before?.role === 'user' && parseSummaryMessage(before) === undefined) {
         out.push({ role: 'assistant', content: NO_REPLY_MARKER });
         markers++;
       }
@@ -132,7 +135,7 @@ export function repairHistory(messages: readonly ChatMessage[]): Repaired {
   return { history: out, warnings };
 }
 
-function messageTokens(m: ChatMessage): number {
+export function messageTokens(m: ChatMessage): number {
   let n = 4; // framing
   if (m.content !== null) n += estimateTokens(m.content);
   if (m.role === 'assistant' && m.toolCalls) {

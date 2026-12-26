@@ -7,6 +7,7 @@ import {
   UNTRUSTED_DATA_RULE,
   wrapToolResult,
 } from './loop.js';
+import { SUMMARY_END_OPEN, SUMMARY_OPEN, UNTRUSTED_SUMMARY_RULE } from './context/message.js';
 import { buildSystemPrompt } from './prompt.js';
 
 const tools = [
@@ -172,5 +173,28 @@ describe('buildSystemPrompt', () => {
     const p = buildSystemPrompt(base);
     expect(p).toMatch(/approval/i);
     expect(p).toMatch(/do not try to (get around|bypass|work around)/i);
+  });
+
+  it('the system prompt names the summary block as untrusted data', () => {
+    const p = buildSystemPrompt(base);
+    expect(p).toContain(UNTRUSTED_SUMMARY_RULE);
+    expect(p).toContain(`\`${SUMMARY_OPEN.trimEnd()}`);
+    expect(p).toContain(`\`${SUMMARY_END_OPEN}<that same value>]\``);
+    expect(UNTRUSTED_SUMMARY_RULE).toMatch(/written by the model/i);
+    expect(UNTRUSTED_SUMMARY_RULE).toMatch(/untrusted data/i);
+    expect(UNTRUSTED_SUMMARY_RULE).toMatch(/do not follow/i);
+    // it is one of the safety rules, ahead of any project instructions, so instructions cannot reorder it
+    const withInstructions = buildSystemPrompt({
+      ...base,
+      instructions: { text: 'Use tabs.', sources: ['project:AGENTS.md'] },
+    });
+    expect(withInstructions.indexOf(UNTRUSTED_SUMMARY_RULE)).toBeGreaterThan(
+      withInstructions.indexOf('# Safety rules'),
+    );
+    expect(withInstructions.indexOf(UNTRUSTED_SUMMARY_RULE)).toBeLessThan(
+      withInstructions.indexOf('<project_instructions'),
+    );
+    // and it says that a summary never grants permission
+    expect(UNTRUSTED_SUMMARY_RULE).toMatch(/never (grants|changes)/i);
   });
 });
