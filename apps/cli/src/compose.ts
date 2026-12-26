@@ -65,6 +65,8 @@ import { openAuditLog } from './audit.ts';
 import { ConfigError, configPath, loadCliConfig, type CliConfig } from './config.ts';
 import { createTranslator, detectLanguage, type Translator } from './messages/index.ts';
 
+export type ReloadResult = { ok: false } | { ok: true; warnings: string[] };
+
 /** The most history a resumed session sends (estimated tokens, the whole request counted). */
 export const MAX_HISTORY_TOKENS = 100_000;
 
@@ -125,10 +127,12 @@ export interface Runtime {
   /**
    * Replaces the history of the running session with what the session file says (after `/undo`, which changes the
    * file, and compaction, which the history cannot undo by itself). The turn counter and the token total stay (turn
-   * numbers are never reused). Returns false and changes nothing when there is no session file, when a turn is
-   * running, or when the file cannot be read.
+   * numbers are never reused). Nothing is cut to fit (a resume does that once; what a reload cuts is what the
+   * history already lacked). `ok` is false, and nothing changes, when there is no session file, when a turn is
+   * running, or when the file cannot be read. `warnings` are the problems the file has that the person was not
+   * already told when the session was opened (localised, sanitised).
    */
-  reloadHistory(): Promise<boolean>;
+  reloadHistory(): Promise<ReloadResult>;
   /** Everything worth telling the person that is not an error (already localised, redacted, sanitised). */
   warnings: string[];
   dispose(): void;
@@ -472,7 +476,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     reservedTokens,
     setApproval: () => undefined,
     setRoute: () => undefined,
-    reloadHistory: () => Promise.resolve(false),
+    reloadHistory: () => Promise.resolve({ ok: false }),
     warnings,
     dispose: () => undefined,
   };
@@ -483,30 +487,39 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
   rt.setRoute = (r: string): void => {
     rt.deps = { ...rt.deps, model: r };
   };
-  rt.reloadHistory = async (): Promise<boolean> => {
+  rt.reloadHistory = async (): Promise<ReloadResult> => {
+    const no: ReloadResult = { ok: false };
     const sid = rt.session?.id;
     // the loop holds indexes into the history while a turn runs: nothing may replace it meanwhile
-    if (sid === undefined || isTurnInProgress(rt.state)) return false;
+    if (sid === undefined || isTurnInProgress(rt.state)) return no;
     try {
+      // The history in memory may have been cut when the session was resumed (the oldest turns did not fit). What was
+      // cut stays out: the first message the history holds is where the reload starts. Nothing else is cut, so a long
+      // conversation that grew live is not shortened by an /undo.
+      const first = rt.state.trace?.seqs.find((n) => n > 0);
       const fresh = await loadSession({
         dataDir: dirs.data,
         root: workspace.root,
         id: sid,
         redact,
-        maxHistoryTokens: MAX_HISTORY_TOKENS,
-        reservedTokens,
+        ...(first !== undefined ? { keepFromSeq: first } : {}),
       });
       // a turn may have started while the file was read
-      if (isTurnInProgress(rt.state)) return false;
+      if (isTurnInProgress(rt.state)) return no;
       const st = rt.state;
       st.history = fresh.history;
       st.trace = fresh.trace;
       if (fresh.summary !== undefined) st.summary = fresh.summary;
       else delete st.summary;
       forgetContextObservation(st);
-      return true;
+      // what was already said when the session was opened is not said again
+      const said = new Set(warnings);
+      const news = fresh.warnings
+        .map((w) => t('warn.session_problem', { problem: display.render(w) }))
+        .filter((w) => !said.has(w));
+      return { ok: true, warnings: news };
     } catch {
-      return false;
+      return no;
     }
   };
   const backend = createRelayBackend(connection, {

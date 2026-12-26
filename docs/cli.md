@@ -237,6 +237,12 @@ repository and it is **not** a general undo:
 - **Changes made by commands are not undone.** What `run_command` did (a file a script wrote, `git commit`, `npm install`,
   `rm`, a database migration) is outside the journal. If a turn only ran commands, `/undo` still uses up a step and
   restores nothing.
+- **The model forgets the undone turn.** After a full `/undo` the conversation no longer contains that turn (your
+  request, its answers and tool calls), so the next request does not mention it; `--resume` shows the same history.
+  Nothing else in the conversation is cut, however long it is. A turn that ran a command, or left a file outside the
+  workspace, is **not** forgotten: its effects are still there, so it stays in the conversation, is not recorded as
+  undone, and `/undo` says so. The step is still used up. If the conversation cannot be reloaded from the session
+  file, `/undo` says that too, and the model may still see the turn.
 - A file you edited yourself after the agent did is not overwritten silently: `/undo` reports the conflict and leaves it.
   A turn with a conflict blocks undoing the older ones.
 - Writes outside the workspace are listed in the report and are not restored unless you confirm.

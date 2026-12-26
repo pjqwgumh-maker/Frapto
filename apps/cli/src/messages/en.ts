@@ -141,6 +141,8 @@ export const en = {
   'undo.reason.io_error': 'the file system refused',
   'undo.history_kept':
     'The files are restored, but the conversation could not be reloaded from the session file. The model may still see turn {turn}; start a new session if that matters.',
+  'undo.history_effects':
+    'The conversation still contains turn {turn}: a command ran or a file outside the project was left, so what the turn did is still in effect and the model keeps knowing about it. Files that could be restored were.',
   'undo.shell_ran': 'A shell command ran in this turn. What it did is NOT undone.',
   'undo.outside': 'outside the project: {path} ({status})',
   'undo.outside_left': 'left as it is',
