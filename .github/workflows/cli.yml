@@ -44,8 +44,10 @@ jobs:
       - run: pnpm test:scripts
 
   e2e:
-    # Builds the real relay (Go) and drives the built dist/frapto.mjs against it with a fake upstream
-    # provider. No network, no provider keys.
+    # Builds the real relay (Go) and the CLI bundle (both by the suite's globalSetup, into temp directories) and
+    # drives the bundle against the relay with a fake upstream provider; the terminal tests use python3's pty
+    # module (on the runner image). Linux only: the real relay and the pty are not run on the other systems.
+    # No network, no provider keys.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -62,7 +64,6 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build:cli
       - run: pnpm e2e:cli
 
   bundle:
