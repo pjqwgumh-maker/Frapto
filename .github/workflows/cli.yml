@@ -89,7 +89,9 @@ jobs:
           retention-days: 7
 
   bundle:
-    # Task 17 adds the bundle checks (no secrets, licenses, size). For now it only proves the bundle builds.
+    # The release artifact, built and checked but never published: no secrets, no registry token, no `npm publish`.
+    # Publishing (with provenance) is a later, separate decision; `private: true` in apps/cli/package.json also stops
+    # an accidental one. Code signing is not set up yet (see docs/cli.md); the tarball is unsigned.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -103,3 +105,34 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:cli
+      - name: The build is reproducible (a second build is byte-identical)
+        shell: bash
+        run: |
+          sha256sum apps/cli/dist/frapto.mjs | tee "$RUNNER_TEMP/first.sha256"
+          NODE_ENV=development pnpm build:cli
+          sha256sum -c "$RUNNER_TEMP/first.sha256"
+      - name: Third-party licences are up to date with the bundle
+        run: pnpm licenses:cli:check
+      - name: Bundle checks (self-contained, no secrets, no dev code, no eval, size, package contents)
+        run: pnpm check:cli-bundle
+      - name: NOTICE names every bundled package
+        run: pnpm check:cli-notice
+      - name: The bundle runs on the pinned Node (.nvmrc)
+        shell: bash
+        run: node apps/cli/dist/frapto.mjs --version
+      - name: Pack the release artifact (a local tarball; nothing is published)
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/pack" ./apps/cli
+          tar -tzf "$RUNNER_TEMP/pack"/frapto-*.tgz | tee "$RUNNER_TEMP/pack/listing.txt"
+          cp "$RUNNER_TEMP/pack"/frapto-*.tgz "$RUNNER_TEMP/pack/listing.txt" "$GITHUB_WORKSPACE/"
+      - name: Keep the tarball
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: frapto-cli-package
+          path: |
+            frapto-*.tgz
+            listing.txt
+          if-no-files-found: error
+          retention-days: 7

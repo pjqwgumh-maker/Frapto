@@ -132,3 +132,88 @@ to standard error. `--output-format json` prints one JSON document instead (`ver
   answers 401 (the relay was restarted with a new token). A token given in `FRAPTO_RELAY_TOKEN` is fixed for the life of
   the process: after the relay rotates it the request fails with exit code 1 and a line that says so; start `frapto`
   again with the new token.
+
+## Install and build
+
+**Status: nothing is published.** `apps/cli/package.json` has `"private": true`, so `npm publish` refuses, and no
+workflow publishes or holds a registry token. What exists is the build of the artifact and the checks on it. The
+`publishConfig` (public access, provenance) is a placeholder for the day that is decided; the package name `frapto`
+may not be available (see the open questions in the Phase 3a plan).
+
+### The package (the main way)
+
+The CLI is one file, `apps/cli/dist/frapto.mjs`: ESM with a `#!/usr/bin/env node` line and the executable bit, with
+every dependency (Ink, React, the yoga layout engine as inlined wasm, the workspace packages) bundled in. `npm` links
+it as the `frapto` command (`bin`). The package has no runtime dependencies, no install scripts, and needs Node.js
+22.12 or newer (`engines`).
+
+```
+pnpm install --frozen-lockfile
+pnpm build:cli                # apps/cli/dist/frapto.mjs
+node apps/cli/dist/frapto.mjs --version
+(cd apps/cli && npm pack --dry-run)   # what would be published: nothing is sent anywhere
+```
+
+`npm pack` contains exactly `dist/frapto.mjs`, `package.json`, `README.md`, `LICENSE` (Apache-2.0), `NOTICE` and
+`THIRD_PARTY_LICENSES.txt`. No source, no source map, no tests.
+
+What was run, on Linux x64 only: Node.js v22.23.5 and v24.22.3 (`--version`, `-p` against the fake relay, the real
+relay in the end-to-end suite on Node 22). Node 20 is below `engines` and was not tried. `frapto --version` takes about
+115 ms on Node 22 (median of ten runs; the unit test allows 300 ms). **macOS and Windows are UNVERIFIED**: the unit
+tests run on them in CI, and on Windows without failing the workflow, but the bundle was never run there while this was
+written, and the end-to-end suite (real relay, pseudo terminal) is Linux only.
+
+### What the build guarantees, and how it is checked
+
+`pnpm check:cli-bundle` (and, on the unbuilt tree, `apps/cli/src/bundle.test.ts`, which builds the bundle itself):
+
+- the build is reproducible: the same bytes on a second build, from another checkout path, and with any `NODE_ENV` in
+  the caller's shell (`development`, `test`, `production`, empty). The build pins the production JSX runtime and
+  `process.env.NODE_ENV` itself;
+- no import of anything but Node built-ins, no `node_modules` needed: the bundle is copied into an empty directory and
+  run there with an empty environment (`--version`, `--help`);
+- no development code: the `DEV` switch of Ink (React DevTools, a read of its own `package.json`) is removed at build
+  time and the build fails if Ink changes shape; nothing of `testing.ts` or the test kit is in the file;
+- no source map, no absolute path of the build machine (`/home/...`, `/root`, `C:\Users\...`), no token-shaped string
+  or build-environment secret value;
+- no `eval` or `new Function` except the one documented place: the search tool runs a user's regular expression in a
+  worker thread whose source is a string (`eval: true`) so that a catastrophic expression can be abandoned;
+- a size budget of 1.7 MB (the bundle is 1.49 MB, unminified on purpose so that it can be read and audited);
+- the package files above and nothing else.
+
+### Licences
+
+Frapto is Apache-2.0. The bundle contains 38 third-party packages (all MIT, except ISC for `signal-exit` and
+BSD-3-Clause for `smol-toml`). `pnpm licenses:cli` writes, from the bundle itself and `pnpm-lock.yaml` (not from the
+manifest, which also lists dev-only packages): `apps/cli/THIRD_PARTY_LICENSES.txt` (name, version, licence, lockfile
+integrity, licence text and NOTICE texts of every bundled package), `apps/cli/NOTICE`, and a generated block in the
+repository `NOTICE`. It fails for a licence outside the allow-list (MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause,
+BlueOak-1.0.0, 0BSD; `A OR B` takes the first allowed side and records it; `AND` needs both), for an unknown or missing
+licence and for a package with no licence text. `yoga-layout@3.2.1` ships no licence file; its MIT text with the Meta
+copyright line comes from an explicit, version-pinned override in the script. `pnpm licenses:cli:check` and
+`pnpm check:cli-notice` fail when the committed files are stale or `NOTICE` lacks a bundled package; both run in CI.
+No SBOM is produced: nothing asks for one yet.
+
+### Signing and provenance
+
+**Code signing is staged, not done.** The tarball and the binary are unsigned. Provenance (`npm publish --provenance`
+from a CI run) is configured as a placeholder only. macOS notarization and Windows signing, if the binary is ever
+distributed, are not set up.
+
+### The optional single-file binary (experimental)
+
+`pnpm build:cli:binary` runs `bun build --compile --minify` on the bundle for the machine it runs on. Without `bun` it
+prints `skipped: bun not found` and succeeds. `bun` is not a dependency of this repository and the build never
+downloads it. The script turns off Bun's autoloading of `.env` and `bunfig.toml` from the working directory (otherwise a
+repository could configure the CLI, or run a preload, just by being the current directory).
+
+Tried with bun 1.4.4 on Linux x64 (a file of about 105 MB): `--version`, `-p` through the real relay, `grep` through
+the worker started from a source string, the interactive mode on a pseudo terminal (raw mode in and out), and
+Ctrl-C ending a running command together with its child processes all work, and `.env` / `bunfig.toml` are not
+loaded. One difference: Bun's regular-expression engine does not backtrack catastrophically on `^(a+)+$` the way V8
+does, so the "took too long" path of the search tool is exercised only on Node. **Not tried: any other platform or
+architecture (macOS, Windows, arm64), other Bun versions.** The binary also contains the Bun runtime and the components
+it links (JavaScriptCore is LGPL-2.1), whose licence notices are not part of `THIRD_PARTY_LICENSES.txt`. For that
+reason the binary is **not** a release artifact: it must not be redistributed until Bun's own notices are added to what
+ships with it. The script writes `frapto-bin.licenses.txt` next to it with the Frapto and package texts and a
+statement of this gap.

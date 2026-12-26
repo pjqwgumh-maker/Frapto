@@ -36,7 +36,14 @@ const DRIVER = fileURLToPath(new URL('./pty-driver.py', import.meta.url));
 
 export function spawnPty(
   args: string[],
-  o: { cwd: string; env: Record<string, string | undefined>; rows?: number; cols?: number },
+  o: {
+    cwd: string;
+    env: Record<string, string | undefined>;
+    rows?: number;
+    cols?: number;
+    /** The program and its leading arguments; the default is node and the built bundle. */
+    program?: string[];
+  },
 ): Promise<PtySession> {
   const rows = o.rows ?? 40;
   const cols = o.cols ?? 100;
@@ -47,7 +54,15 @@ export function spawnPty(
   }
   const driver: ChildProcess = spawn(
     'python3',
-    ['-I', DRIVER, String(rows), String(cols), o.cwd, process.execPath, bundlePath(), ...args],
+    [
+      '-I',
+      DRIVER,
+      String(rows),
+      String(cols),
+      o.cwd,
+      ...(o.program ?? [process.execPath, bundlePath()]),
+      ...args,
+    ],
     { env, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] },
   );
   registerChild(driver, () => pid);

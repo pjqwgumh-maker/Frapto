@@ -1,0 +1,50 @@
+Frapto
+Copyright the Frapto contributors
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+==== BEGIN GENERATED: Frapto CLI third-party packages (scripts/collect-cli-licenses.mjs) ====
+Frapto CLI (apps/cli, the npm package "frapto")
+
+The CLI is one bundled file, dist/frapto.mjs. It contains the following third-party packages
+(name, version, licence it is used under). The full licence texts are in THIRD_PARTY_LICENSES.txt,
+which is shipped with the package; NOTICE texts of the packages are included there as well.
+
+  @alcalzone/ansi-tokenize 0.3.2 (MIT)
+  ansi-escapes 7.3.0 (MIT)
+  ansi-regex 6.6.0 (MIT)
+  ansi-styles 6.2.3 (MIT)
+  ansi-styles 7.0.0 (MIT)
+  auto-bind 5.0.1 (MIT)
+  chalk 6.0.1 (MIT)
+  cli-boxes 4.0.1 (MIT)
+  cli-cursor 4.0.0 (MIT)
+  cli-truncate 6.2.1 (MIT)
+  code-excerpt 4.0.0 (MIT)
+  convert-to-spaces 2.0.1 (MIT)
+  environment 1.1.0 (MIT)
+  es-toolkit 1.54.0 (MIT)
+  escape-string-regexp 2.0.0 (MIT)
+  get-east-asian-width 1.7.0 (MIT)
+  indent-string 5.0.0 (MIT)
+  ink 8.0.0 (MIT)
+  is-fullwidth-code-point 5.1.0 (MIT)
+  is-in-ci 2.0.0 (MIT)
+  mimic-fn 2.1.0 (MIT)
+  onetime 5.1.2 (MIT)
+  patch-console 2.0.0 (MIT)
+  quick-lru 7.3.0 (MIT)
+  react 19.3.1 (MIT)
+  react-reconciler 0.34.0 (MIT)
+  restore-cursor 4.0.0 (MIT)
+  scheduler 0.28.0 (MIT)
+  signal-exit 3.0.7 (ISC)
+  slice-ansi 10.0.1 (MIT)
+  smol-toml 1.9.1 (BSD-3-Clause)
+  stack-utils 2.0.6 (MIT)
+  string-width 8.3.0 (MIT)
+  strip-ansi 7.2.0 (MIT)
+  terminal-size 4.0.1 (MIT)
+  widest-line 6.0.0 (MIT)
+  wrap-ansi 10.0.2 (MIT)
+  yoga-layout 3.2.1 (MIT)
+==== END GENERATED ====

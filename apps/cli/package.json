@@ -7,8 +7,22 @@
   "bin": {
     "frapto": "dist/frapto.mjs"
   },
+  "files": [
+    "dist/frapto.mjs",
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "THIRD_PARTY_LICENSES.txt"
+  ],
+  "exports": {
+    "./package.json": "./package.json"
+  },
   "engines": {
     "node": ">=22.12"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "vite build",
@@ -16,17 +30,15 @@
     "test": "vitest run --passWithNoTests",
     "e2e": "vitest run --config e2e/vitest.config.ts"
   },
-  "dependencies": {
+  "devDependencies": {
     "@frapto/agent-core": "workspace:*",
     "@frapto/relay-client": "workspace:*",
-    "ink": "8.0.0",
-    "react": "19.3.1",
-    "smol-toml": "1.9.1"
-  },
-  "devDependencies": {
     "@frapto/relay-testkit": "workspace:*",
     "@types/node": "22.20.8",
     "@types/react": "19.3.4",
+    "ink": "8.0.0",
+    "react": "19.3.1",
+    "smol-toml": "1.9.1",
     "typescript": "5.9.3",
     "vite": "8.4.4",
     "vitest": "5.1.2"

@@ -22,6 +22,11 @@
     "e2e": "pnpm --filter relay-desktop e2e",
     "check:pins": "node scripts/check-pins.mjs",
     "build:cli": "pnpm --filter frapto build",
+    "licenses:cli": "node scripts/collect-cli-licenses.mjs",
+    "licenses:cli:check": "node scripts/collect-cli-licenses.mjs --check",
+    "check:cli-bundle": "node scripts/check-cli-bundle.mjs",
+    "check:cli-notice": "node scripts/check-notice.mjs --cli-bundle apps/cli/dist/frapto.mjs",
+    "build:cli:binary": "node scripts/build-cli-binary.mjs",
     "e2e:cli": "pnpm --filter frapto e2e && pnpm --filter @frapto/relay-client test:real && pnpm --filter @frapto/relay-testkit test:real"
   },
   "devDependencies": {

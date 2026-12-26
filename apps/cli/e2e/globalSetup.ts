@@ -18,21 +18,14 @@ export default async function setup(): Promise<() => void> {
   if (!process.env['FRAPTO_E2E_BUNDLE']) {
     dir = makeTempDir('frapto-e2e-bundle-');
     const root = fileURLToPath(new URL('..', import.meta.url));
-    const nodeEnv = process.env['NODE_ENV'];
-    process.env['NODE_ENV'] = 'production';
-    try {
-      await build({
-        root,
-        configFile: join(root, 'vite.config.ts'),
-        // vitest runs globalSetup with NODE_ENV=test, and the JSX transform would then emit the development runtime
-        mode: 'production',
-        logLevel: 'silent',
-        build: { outDir: join(dir, 'out'), emptyOutDir: true },
-      });
-    } finally {
-      if (nodeEnv === undefined) delete process.env['NODE_ENV'];
-      else process.env['NODE_ENV'] = nodeEnv;
-    }
+    // vite.config.ts fixes the production JSX runtime and NODE_ENV itself, whatever vitest set for this process
+    // (apps/cli/src/bundle.test.ts builds with every NODE_ENV and compares the bytes)
+    await build({
+      root,
+      configFile: join(root, 'vite.config.ts'),
+      logLevel: 'silent',
+      build: { outDir: join(dir, 'out'), emptyOutDir: true },
+    });
     process.env['FRAPTO_E2E_BUNDLE'] = join(dir, 'out', 'frapto.mjs');
   }
   return () => {

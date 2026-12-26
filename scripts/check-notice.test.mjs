@@ -73,3 +73,51 @@ test('ignores @font-face inside CSS comments', () => {
   const r = run('/* @font-face{font-family:"Ghost"} */', 'Foo\n');
   assert.equal(r.status, 0, r.stderr);
 });
+
+// --- the CLI bundle: every third-party package it contains must be named in NOTICE ---------------------------------
+
+function runBundle(bundleText, notice, extra = []) {
+  const dir = mkdtempSync(join(tmpdir(), 'check-notice-cli-'));
+  const bundlePath = join(dir, 'frapto.mjs');
+  const noticePath = join(dir, 'NOTICE');
+  if (bundleText !== undefined) writeFileSync(bundlePath, bundleText);
+  writeFileSync(noticePath, notice);
+  const r = spawnSync(
+    process.execPath,
+    [script, '--cli-bundle', bundlePath, '--notice', noticePath, ...extra],
+    { encoding: 'utf8' },
+  );
+  r.dir = dir;
+  return r;
+}
+const INK_REGION =
+  '// ../../node_modules/.pnpm/ink@8.0.0_react@19.3.1/node_modules/ink/build/ink.js\nconst a = 1;\n';
+const CHALK_REGION =
+  '// ../../node_modules/.pnpm/chalk@6.0.1/node_modules/chalk/source/index.js\nconst b = 1;\n';
+
+test('--cli-bundle fails when a bundled package is missing from NOTICE', () => {
+  const r = runBundle(INK_REGION + CHALK_REGION, 'Frapto\nink 8.0.0 (MIT)\n');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /chalk 6\.0\.1/);
+  assert.doesNotMatch(r.stderr, /ink 8\.0\.0/);
+});
+
+test('--cli-bundle fails when only another version of the package is in NOTICE', () => {
+  const r = runBundle(INK_REGION, 'Frapto\nink 7.0.0 (MIT)\n');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /ink 8\.0\.0/);
+});
+
+test('--cli-bundle passes when every bundled package is listed, first-party modules need no entry', () => {
+  const bundle =
+    INK_REGION + CHALK_REGION + '// ../../packages/agent-core/src/loop.ts\nconst c = 1;\n';
+  const r = runBundle(bundle, 'Frapto\nink 8.0.0 (MIT)\nchalk 6.0.1 (MIT)\n');
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('--cli-bundle fails when the bundle is missing or names no package at all', () => {
+  assert.equal(runBundle(undefined, 'Frapto\n').status, 1);
+  const none = runBundle('console.log(1);\n', 'Frapto\n');
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /no third-party package/);
+});
