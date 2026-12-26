@@ -18,7 +18,12 @@ export const MAX_QUEUE_BYTES = 8_388_608;
 export const MAX_DELTA_CHUNK_BYTES = 16_384;
 /** Sessions open in one server process. */
 export const MAX_SESSIONS = 8;
-/** The longest `session.send` text, in bytes. */
+/**
+ * The longest `session.send` text, in bytes of the text itself, counted BEFORE JSON escaping. The line limit
+ * (MAX_LINE_BYTES_IN) still applies to the encoded message: quotes, backslashes and newlines take 2 bytes and other
+ * control characters 6, so a text of escape-heavy characters is refused at framing (line too long) before this limit
+ * is reached. A text of ordinary characters up to this size fits the line with room for the envelope.
+ */
 export const MAX_SEND_TEXT_BYTES = 524_288;
 /** Protocol errors in a row after which the connection is ended. */
 export const MAX_CONSECUTIVE_PROTOCOL_ERRORS = 50;
