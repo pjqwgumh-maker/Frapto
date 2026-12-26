@@ -282,6 +282,8 @@ export interface ToolContext {
   turn: number;
   /** The id of the tool call (unique for the session, see the event contract). */
   toolCallId: string;
+  /** Who the shell commands of this session belong to (`killShellGroupsOf`). Set once, by the composition root. */
+  shellOwner?: object;
 }
 
 /** `Tool.parse` throws this for arguments it refuses. The message must be short and safe to show the model. */

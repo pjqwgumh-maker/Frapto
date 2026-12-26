@@ -7,10 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@frapto/agent-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@frapto/agent-core')>();
-  return { ...actual, killActiveShellGroups: vi.fn(actual.killActiveShellGroups) };
+  return {
+    ...actual,
+    killActiveShellGroups: vi.fn(actual.killActiveShellGroups),
+    killShellGroupsOf: vi.fn(actual.killShellGroupsOf),
+  };
 });
 
-import { killActiveShellGroups } from '@frapto/agent-core';
+import { killActiveShellGroups, killShellGroupsOf } from '@frapto/agent-core';
 import { compose, type Runtime } from './compose.ts';
 import { EXIT } from './exit.ts';
 import { main } from './main.ts';
@@ -21,13 +25,14 @@ let h: Harness;
 beforeEach(async () => {
   h = await startHarness();
   vi.mocked(killActiveShellGroups).mockClear();
+  vi.mocked(killShellGroupsOf).mockClear();
 });
 afterEach(async () => {
   await h.cleanup();
 });
 
 describe('dispose', () => {
-  it('closes the session and the journal once, stops shell groups once, however often it is called', async () => {
+  it('closes the session and the journal once, stops its own shell groups once, however often it is called', async () => {
     const rt: Runtime = await compose({
       args: h.args(),
       env: h.env,
@@ -41,7 +46,9 @@ describe('dispose', () => {
     rt.dispose();
     rt.dispose();
     expect(closeSession).toHaveBeenCalledTimes(1);
-    expect(killActiveShellGroups).toHaveBeenCalledTimes(1);
+    // its own commands, once; never the whole process's
+    expect(killShellGroupsOf).toHaveBeenCalledTimes(1);
+    expect(killActiveShellGroups).not.toHaveBeenCalled();
   });
 });
 

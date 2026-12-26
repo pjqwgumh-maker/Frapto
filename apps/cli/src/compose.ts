@@ -27,7 +27,7 @@ import {
   grepTool,
   instructionsTrustKey,
   isTurnInProgress,
-  killActiveShellGroups,
+  killShellGroupsOf,
   listDirTool,
   loadInstructions,
   loadProjectRules,
@@ -367,6 +367,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
         redact,
       }),
   });
+  const shellOwner = {};
   const tools = new ToolRegistry([
     readFileTool,
     listDirTool,
@@ -581,6 +582,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
       checkpoint: checkpointer,
       limits,
       env: { passthrough: [...config.shell.envPassthrough] },
+      shellOwner,
     },
     approvalMode: () => engine.getMode(),
     checkpoint: checkpointer,
@@ -601,7 +603,9 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     } catch {
       /* same */
     }
-    killActiveShellGroups();
+    // only this session's commands: the process may hold other sessions (the app-server); the program's own end
+    // (main.ts, bin.ts, the exit hook) still ends every command
+    killShellGroupsOf(shellOwner);
   };
   return rt;
 }

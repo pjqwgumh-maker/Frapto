@@ -63,6 +63,11 @@ export interface ExecOptions {
   shell?: string;
   /** SIGTERM to SIGKILL. Default 2000 ms. */
   termGraceMs?: number;
+  /**
+   * Whoever started the command (a session's runtime). `killShellGroupsOf(owner)` ends only its commands, so that a
+   * program with several sessions can end one without ending the shells of the others.
+   */
+  owner?: object;
 }
 
 export interface ExecResult {
@@ -247,6 +252,7 @@ function signalCommand(leader: number, sig: NodeJS.Signals, shellAlive: boolean)
 // ---------------------------------------------------------------- live commands, ended at exit
 
 interface Active {
+  owner: object | undefined;
   /** The shell has been reaped (its pid no longer names it). */
   exited: boolean;
 }
@@ -257,6 +263,15 @@ let exitHookInstalled = false;
 export function killActiveShellGroups(): void {
   for (const [pid, a] of activeGroups) signalCommand(pid, 'SIGKILL', !a.exited);
   activeGroups.clear();
+}
+
+/** SIGKILL for the commands that were started for `owner` (and no others, those without an owner included). */
+export function killShellGroupsOf(owner: object): void {
+  for (const [pid, a] of activeGroups) {
+    if (a.owner !== owner) continue;
+    signalCommand(pid, 'SIGKILL', !a.exited);
+    activeGroups.delete(pid);
+  }
 }
 
 /** How many commands are running right now (a test hook: a leaked entry would later signal a reused pid). */
@@ -492,7 +507,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
       stream?.on('error', () => undefined); // a destroyed or broken pipe is not a reason to crash
     }
 
-    const entry: Active = { exited: false };
+    const entry: Active = { exited: false, owner: o.owner };
     let exited = false;
     let closed = false;
     let exitCode: number | null = null;

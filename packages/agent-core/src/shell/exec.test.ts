@@ -12,6 +12,7 @@ import {
   activeShellGroupCount,
   execShell,
   killActiveShellGroups,
+  killShellGroupsOf,
   ShellSpawnError,
   type ExecOptions,
 } from './exec.js';
@@ -256,6 +257,42 @@ d('execShell timeouts, aborts and process groups', () => {
 
   it('timeoutMs below 1 or beyond the timer range does not break', async () => {
     expect((await execShell(opts('echo a', { timeoutMs: 2 ** 40 }))).output).toBe('a\n');
+  });
+
+  it('killShellGroupsOf ends the commands of one owner and leaves the others running', async () => {
+    const a = {};
+    const b = {};
+    const ma = marker();
+    const mb = marker();
+    const pa = execShell(opts(ma.sleep, { timeoutMs: 20_000, owner: a }));
+    const pb = execShell(opts(mb.sleep, { timeoutMs: 20_000, owner: b }));
+    expect(
+      await waitFor(
+        () => processesWith(ma.marker).length >= 1 && processesWith(mb.marker).length >= 1,
+      ),
+    ).toBe(true);
+    killShellGroupsOf(b);
+    const rb = await pb;
+    expect(rb.signal).toBe('SIGKILL');
+    // the other owner's command is still running
+    expect(processesWith(ma.marker).length).toBeGreaterThanOrEqual(1);
+    expect(activeShellGroupCount()).toBe(1);
+    // an owner with nothing running, and a command with no owner, are not touched
+    killShellGroupsOf({});
+    expect(processesWith(ma.marker).length).toBeGreaterThanOrEqual(1);
+    killShellGroupsOf(a);
+    expect((await pa).signal).toBe('SIGKILL');
+    expect(activeShellGroupCount()).toBe(0);
+  });
+
+  it('a command with no owner is only ended by killActiveShellGroups', async () => {
+    const m = marker();
+    const p = execShell(opts(m.sleep, { timeoutMs: 20_000 }));
+    expect(await waitFor(() => processesWith(m.marker).length >= 1)).toBe(true);
+    killShellGroupsOf({});
+    expect(processesWith(m.marker).length).toBeGreaterThanOrEqual(1);
+    killActiveShellGroups();
+    expect((await p).signal).toBe('SIGKILL');
   });
 
   it('killActiveShellGroups ends a running command (what the exit hook calls)', async () => {
