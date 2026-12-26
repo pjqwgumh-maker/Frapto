@@ -71,6 +71,9 @@ export interface SummaryState {
 
 // ---------------------------------------------------------------- lines that may never appear in model text
 
+/** `[user]`, `[assistant]`, `[system]`, `[tool]` (any case) at the start of a line. */
+const ROLE_LINE = /^\[(user|assistant|system|tool)\]/i;
+
 /** Prefixes of a line that would pass for a block header, a block end or one of our own sections. */
 function forbiddenLineStarts(): string[] {
   return [SUMMARY_OPEN, TOOL_RESULT_OPEN, SUMMARY_END_OPEN, FILES_PREFIX, UNDONE_PREFIX];
@@ -91,6 +94,8 @@ export function hasForgedMarkerLine(text: string): boolean {
     while (i < nl && /\s/.test(text[i]!)) i++;
     if (i < nl && text.charCodeAt(i) === 0x5b /* [ */) {
       for (const s of starts) if (text.startsWith(s, i)) return true;
+      // a line that passes for a turn of the conversation, as the transcript the summariser read is written
+      if (ROLE_LINE.test(text.slice(i, i + 12))) return true;
     }
     if (nl >= text.length) return false;
     from = nl + 1;

@@ -54,8 +54,10 @@ import {
   compactAfterOverflow,
   compactBeforeCall,
   meterOf,
+  withValidSettings,
   type CompactionHost,
 } from './context/runtime.js';
+import { isPlausiblePromptSize, isSaneCount } from './context/usage.js';
 import { createDisplay, type Display } from './display.js';
 import { CHARS_PER_TOKEN, TOKENS_PER_ASTRAL_CHAR, TOKENS_PER_CJK_CHAR } from './limits.js';
 import { capText } from './terminal.js';
@@ -313,7 +315,6 @@ const LOG_BROKEN_DETAIL =
 type DoneEvent = Extract<ChatEvent, { type: 'done' }>;
 
 /** A token count a backend reports is believed only when it is a sane number (see `usageFor`). */
-const MAX_REPORTED_TOKENS = 1_000_000_000;
 const CONTEXT_FULL_DETAIL =
   'The conversation no longer fits the context of the model and compaction could not make it fit. ' +
   'Start a new session.';
@@ -740,8 +741,7 @@ async function streamOnce(t: TurnCtx): Promise<ModelResult> {
 
   const partialText = t.display.render(raw);
   // A count that is not a sane number (NaN, negative, infinite, absurd) is as good as none: the estimate is used.
-  const sane = (n: unknown): n is number =>
-    typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= MAX_REPORTED_TOKENS;
+  const sane = isSaneCount;
   const usageFor = (): void => {
     const u = done?.usage;
     if (u !== undefined && sane(u.promptTokens) && sane(u.completionTokens)) {
@@ -753,7 +753,9 @@ async function streamOnce(t: TurnCtx): Promise<ModelResult> {
         !done.partial &&
         done.finishReason !== 'error'
       ) {
-        meterOf(state).observe(u.promptTokens, historyLength, false);
+        if (isPlausiblePromptSize(u.promptTokens, promptEstimate)) {
+          meterOf(state).observe(u.promptTokens, historyLength, false);
+        }
       }
     } else addUsage(t, promptEstimate, estimateTokens(raw), true);
   };
@@ -1104,9 +1106,8 @@ function hostFor(t: TurnCtx): CompactionHost {
     tryRecord: t.tryRecord,
     announceLogBroken: t.announceLogBroken,
     spend: (u, withRecord) => {
-      const ok = (n: number): boolean => Number.isFinite(n) && n >= 0 && n <= MAX_REPORTED_TOKENS;
-      const p = ok(u.promptTokens) ? u.promptTokens : 0;
-      const c = ok(u.completionTokens) ? u.completionTokens : 0;
+      const p = isSaneCount(u.promptTokens) ? u.promptTokens : 0;
+      const c = isSaneCount(u.completionTokens) ? u.completionTokens : 0;
       t.state.totalTokens += p + c;
       if (p + c > 0) {
         t.usage.promptTokens += p;
@@ -1272,7 +1273,7 @@ export async function runTurn(
   if (busyStates.has(state)) throw new TypeError('runTurn is already running for this state.');
   busyStates.add(state);
   try {
-    return await runTurnOnce(deps, state, userText, signal, emit);
+    return await runTurnOnce(withValidSettings(deps), state, userText, signal, emit);
   } finally {
     busyStates.delete(state);
   }

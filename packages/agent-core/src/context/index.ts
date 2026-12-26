@@ -29,5 +29,6 @@ export {
   meterOf,
   reservedTokens,
   runCompaction,
+  withValidSettings,
 } from './runtime.js';
 export type { CompactionHost, ManualOptions, ManualResult, Verdict } from './runtime.js';

@@ -380,7 +380,7 @@ describe('numbers that cannot be trusted', () => {
       return k;
     };
     const low = await run(10);
-    expect(low.compaction()).toEqual([]); // 10 tokens plus what was added is far below the trigger: believed
+    expect(low.compaction()).toEqual([]); // too small to be believed, and the estimate is below the trigger too (loop.compaction.review.test.ts holds the case where they differ)
     expect(low.completed().stopReason).toBe('complete');
     // control: the same turn with a report above the trigger compacts
     expect((await run(1700)).compaction()).toEqual(['started:auto', 'completed:summary']);

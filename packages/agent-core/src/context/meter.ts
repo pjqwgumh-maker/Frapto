@@ -9,6 +9,7 @@
 
 import { messageTokens } from '../session/history.js';
 import type { ChatMessage } from '../types.js';
+import { isSaneCount } from './usage.js';
 
 /** The estimate of one message (framing, text and tool calls): the same one `trimHistory` uses. */
 export const estimateMessageTokens: (m: ChatMessage) => number = messageTokens;
@@ -33,7 +34,7 @@ export class ContextMeter {
    * that carried the first `historyLength` messages of the history, plus the system prompt and tool specs.
    */
   observe(promptTokens: number, historyLength: number, estimated: boolean): void {
-    if (!Number.isFinite(promptTokens) || promptTokens < 0) return;
+    if (!isSaneCount(promptTokens) || promptTokens === 0) return;
     if (!Number.isInteger(historyLength) || historyLength < 0) return;
     if (estimated && this.obs !== undefined && !this.obs.estimated) return; // a guess never replaces a real one
     this.obs = { tokens: promptTokens, historyLength, estimated };

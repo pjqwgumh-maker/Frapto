@@ -32,7 +32,8 @@ import type {
 import { compactHistory } from './compact.js';
 import { elideToolResults } from './elide.js';
 import { ContextMeter, estimateHistoryTokens } from './meter.js';
-import { MAX_AFTER_WINDOW, type ContextSettings } from './settings.js';
+import { MAX_AFTER_WINDOW, defaultContextSettings, type ContextSettings } from './settings.js';
+import { isSaneCount } from './usage.js';
 
 // ---------------------------------------------------------------- what is known about a state
 
@@ -69,6 +70,23 @@ function traceOf(state: AgentState): { seqs: number[]; turns: number[] } | undef
   if (t.seqs.length !== state.history.length || t.turns.length !== state.history.length)
     return undefined;
   return t;
+}
+
+/**
+ * The deps with their compaction settings checked again. Settings made by `defaultContextSettings` are valid, but
+ * the type can be built by hand (a NaN window compacts on every call, an infinite one never does): settings that
+ * do not pass are treated as no compaction at all, so the session behaves as it did before compaction existed.
+ */
+export function withValidSettings(deps: AgentDeps): AgentDeps {
+  const cfg = deps.compaction;
+  if (cfg === undefined) return deps;
+  try {
+    return { ...deps, compaction: { settings: defaultContextSettings(cfg.settings) } };
+  } catch {
+    const rest = { ...deps };
+    delete rest.compaction;
+    return rest;
+  }
 }
 
 /** Tokens a request carries besides the history: the system prompt and the tool specs. */
@@ -124,7 +142,8 @@ const MESSAGES: Record<CompactionFailCode, string> = {
 /** The fixed instructions of the summariser (about 600 tokens) and the lines around the data. */
 const SUMMARIZER_OVERHEAD_TOKENS = 800;
 
-const clampTokens = (n: number): number => (Number.isFinite(n) && n >= 0 ? n : 0);
+/** The usage that reaches this module has been cleaned by `compactHistory`; this is the last check before it is written. */
+const clampTokens = (n: number): number => (isSaneCount(n) ? n : 0);
 
 type Fallback = 'continued' | 'elided' | 'stopped';
 
@@ -260,7 +279,9 @@ async function summarise(
     type: 'compaction_completed',
     reason: o.reason,
     method: 'summary',
-    beforeTokens: r.beforeTokens,
+    // the same "before" as in `compaction_started` (what the request was estimated at, from the relay's report when
+    // there is one); `afterTokens` is the estimate of the new history
+    beforeTokens: Math.round(o.estimate),
     afterTokens: r.afterTokens,
     replacedMessages: r.replacedMessages,
     generation: r.summary.generation,
@@ -427,10 +448,11 @@ export type ManualResult =
  * the user asked for a summary. Returns `busy` (and does nothing) while a turn runs.
  */
 export async function runCompaction(
-  deps: AgentDeps,
+  rawDeps: AgentDeps,
   state: AgentState,
   o: ManualOptions,
 ): Promise<ManualResult> {
+  const deps = withValidSettings(rawDeps);
   if (busyStates.has(state)) return { status: 'busy' };
   busyStates.add(state);
   try {

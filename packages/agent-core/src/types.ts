@@ -598,7 +598,8 @@ const INTERRUPTED_REASONS: readonly InterruptedReason[] = [
   'total_timeout',
 ];
 
-const MAX_ATTEMPTS_KEPT = 32;
+/** The most attempts read from a relay error; the same cap as relay-client's `isContextOverflow` (1000). */
+const MAX_ATTEMPTS_KEPT = 1000;
 
 /** The value of an own DATA property: no getter runs, nothing is looked up on the prototype chain. */
 function ownValue(o: object, key: string): unknown {

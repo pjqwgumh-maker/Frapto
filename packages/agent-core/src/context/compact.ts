@@ -17,6 +17,7 @@ import { estimateTokens } from '../loop.js';
 import type { ChatEvent, ChatRequest } from '@frapto/relay-client';
 import type { ChatBackend, ChatMessage, Usage } from '../types.js';
 import { estimateHistoryTokens } from './meter.js';
+import { isSaneCount } from './usage.js';
 import {
   isSummaryMessage,
   makeSummaryMessage,
@@ -373,8 +374,8 @@ export async function compactHistory(o: CompactOptions): Promise<CompactOutcome>
     completionTokens: estimateTokens(got.text),
     estimated: true,
   });
-  // a count that is not a finite, non-negative number (NaN, Infinity, -1) is as good as none
-  const sane = (n: unknown): boolean => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  // a count that is not a whole, sane number (NaN, Infinity, -1, 1.5, 1e12) is as good as none
+  const sane = isSaneCount;
   const reported = got.done?.usage;
   const spent = (): Usage =>
     reported !== undefined && sane(reported.promptTokens) && sane(reported.completionTokens)
