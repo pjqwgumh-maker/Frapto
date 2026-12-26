@@ -112,7 +112,8 @@ export function externalImports(text) {
     if (isBuiltin(spec)) return;
     out.push({ spec, line: lineOf(index), kind: /^\.{0,2}\//.test(spec) ? 'relative' : kind });
   };
-  for (const m of text.matchAll(/^(?:import|export)\b[^\n]*?\bfrom\s*["']([^"']+)["']/gm))
+  // The clause may span lines (`import {\n a,\n b\n} from "x"`) but holds no quote and no semicolon.
+  for (const m of text.matchAll(/^(?:import|export)\b[^;"'`]*?\bfrom\s*["']([^"']+)["']/gm))
     add(m[1], m.index, 'static');
   for (const m of text.matchAll(/^import\s*["']([^"']+)["']/gm)) add(m[1], m.index, 'static');
   for (const m of text.matchAll(/(?<![\w$.])import\(\s*["']([^"']+)["']\s*\)/g))
@@ -132,7 +133,19 @@ const DYNAMIC_CODE = [
   { id: 'indirect-eval', re: /\(\s*0\s*,\s*eval\s*\)/g },
   { id: 'new-Function', re: /\bnew\s+Function\b/g },
   { id: 'Function-call', re: /(?<![\w$])Function\s*\(/g },
-  { id: 'constructor-string', re: /\.constructor\s*\(\s*["'`]/g },
+  // `(async () => {}).constructor(code)`, `Object.getPrototypeOf(function* () {}).constructor(code)`: any call of a constructor
+  { id: 'constructor-call', re: /\.constructor\s*\(/g },
+  { id: 'async-function', re: /\b(?:Async|Generator|AsyncGenerator)Function\b/g },
+  // `globalThis["ev" + "al"](x)`, `Reflect.get(globalThis, name)`: a global looked up by a computed name
+  { id: 'computed-global', re: /(?<![\w$.])(?:globalThis|global)\s*\[/g },
+  { id: 'reflect-global', re: /\bReflect\.get\(\s*(?:globalThis|global)\b/g },
+  // import() / require() of anything that is not a plain string literal (the literal ones are checked by externalImports)
+  { id: 'dynamic-import', re: /(?<![\w$.])import\(\s*(?!["'][^"'\n]*["']\s*[,)])/g },
+  { id: 'dynamic-require', re: /(?<![\w$.])(?:__)?require\(\s*(?!["'][^"'\n]*["']\s*\))/g },
+  { id: 'create-require', re: /(?<![\w$.])createRequire\s*\(/g },
+  // ways to reach node internals or load native code that bypass the import checks
+  { id: 'process-binding', re: /\bprocess\.(?:binding|dlopen|_linkedBinding)\b/g },
+  { id: 'get-builtin-module', re: /\bgetBuiltinModule\b/g },
   { id: 'worker-eval', re: /\beval\s*:\s*(?:true|!0)/g },
   { id: 'vm-import', re: /(?:\bfrom\s*|(?:__)?require\(\s*|import\(\s*)["'](?:node:)?vm["']/g },
   { id: 'vm-call', re: /\bvm\.(?:runIn\w+|compileFunction)\b/g },
@@ -155,4 +168,99 @@ export function dynamicCodeSites(text, regions = moduleRegions(text)) {
     }
   }
   return out.sort((a, b) => a.index - b.index);
+}
+
+/**
+ * Every use of `node:child_process` in a bundle. Rolldown hoists imports to the top of the file and renames bindings
+ * (`spawn$1`), so the import line says nothing about who uses it: the bindings are followed to their uses, and each use
+ * is attributed to the module it is in. Sites: `{ kind, name, module, line }` with kind `import` (a name imported from
+ * child_process: `name` is the imported name, `default` or `*`), `use` (a reference to a binding of such an import,
+ * `name` is the imported name) or `other` (`require`, `import()`, `getBuiltinModule` with the literal "child_process").
+ * Like the dynamic-code scan it is textual and over-inclusive: a word that merely equals a binding in a string counts.
+ */
+export function childProcessSites(text, regions = moduleRegions(text)) {
+  const sites = [];
+  const lineOf = (index) => text.slice(0, index).split('\n').length;
+  const bindings = new Map(); // local name -> imported name
+  const spans = [];
+  const importRe = /^import\b\s*([^;"'`]*?)\s*from\s*["'](?:node:)?child_process["']/gm;
+  for (const m of text.matchAll(importRe)) {
+    spans.push([m.index, m.index + m[0].length]);
+    let clause = m[1].trim();
+    const where = { module: '(imports at the top of the bundle)', line: lineOf(m.index) };
+    const named = /\{([^}]*)\}/.exec(clause);
+    if (named) {
+      for (const part of named[1].split(',')) {
+        const t = part.trim();
+        if (t === '') continue;
+        const [imported, local] = t.split(/\s+as\s+/);
+        bindings.set(local ?? imported, imported);
+        sites.push({ kind: 'import', name: imported, ...where });
+      }
+      clause = clause.replace(named[0], '').trim();
+    }
+    const ns = /\*\s*as\s+([\w$]+)/.exec(clause);
+    if (ns) {
+      bindings.set(ns[1], '*');
+      sites.push({ kind: 'import', name: '*', ...where });
+      clause = clause.replace(ns[0], '').trim();
+    }
+    const def = /^([\w$]+)\s*,?$/.exec(clause);
+    if (def) {
+      bindings.set(def[1], 'default');
+      sites.push({ kind: 'import', name: 'default', ...where });
+    }
+  }
+  for (const [local, imported] of bindings) {
+    const re = new RegExp(`(?<![\\w$.\\-/])${local.replace(/\$/g, '\\$')}(?![\\w$\\-])`, 'g');
+    for (const m of text.matchAll(re)) {
+      if (spans.some(([a, b]) => m.index >= a && m.index < b)) continue;
+      sites.push({
+        kind: 'use',
+        name: imported,
+        module: regionAt(regions, m.index)?.path ?? '(before the first module)',
+        line: lineOf(m.index),
+      });
+    }
+  }
+  const other = [
+    ['require', /(?<![\w$.])(?:__)?require\(\s*["'](?:node:)?child_process["']/g],
+    ['import()', /(?<![\w$.])import\(\s*["'](?:node:)?child_process["']/g],
+    ['getBuiltinModule', /getBuiltinModule\(\s*["'](?:node:)?child_process["']/g],
+  ];
+  for (const [name, re] of other) {
+    for (const m of text.matchAll(re)) {
+      sites.push({
+        kind: 'other',
+        name,
+        module: regionAt(regions, m.index)?.path ?? '(before the first module)',
+        line: lineOf(m.index),
+      });
+    }
+  }
+  return sites;
+}
+
+/**
+ * Every `http(s)://`, `ws(s)://` URL with a literal host in a bundle: `{ host, scheme, module, line }`. A URL whose
+ * host is computed (`https://${host}/`) has no literal host and is not listed.
+ */
+export function urlHosts(text, regions = moduleRegions(text)) {
+  const out = [];
+  for (const m of text.matchAll(
+    /\b(https?|wss?):\/\/(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)/g,
+  )) {
+    out.push({
+      scheme: m[1],
+      host: m[2].replace(/\.$/, ''),
+      module: regionAt(regions, m.index)?.path ?? '(before the first module)',
+      line: text.slice(0, m.index).split('\n').length,
+    });
+  }
+  return out;
+}
+
+/** Is `path` (a module path from the bundle) the first-party file `suffix` (and not a lookalike inside node_modules)? */
+export function isOwnModule(path, suffix) {
+  return !path.includes('node_modules') && (path === suffix || path.endsWith(`/${suffix}`));
 }

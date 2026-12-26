@@ -15,8 +15,78 @@ import {
 } from './collect-cli-licenses.mjs';
 
 const script = fileURLToPath(new URL('./collect-cli-licenses.mjs', import.meta.url));
-const MIT_TEXT =
-  'MIT License\n\nCopyright (c) Alice Example\n\nPermission is hereby granted, free of charge...\n';
+/** Real licence texts, as packages ship them (short holders only): the generator reads them, so they must look right. */
+const MIT_BODY = `Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+`;
+const MIT_TEXT = `MIT License\n\nCopyright (c) Alice Example\n\n${MIT_BODY}`;
+const ISC_TEXT = `ISC License\n\nCopyright (c) Bob Example\n\nPermission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.\n\nTHE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.\n`;
+const BSD_CONDITIONS = `Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+`;
+const BSD_DISCLAIMER = `\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES.\n`;
+const BSD2_TEXT = `BSD 2-Clause License\n\nCopyright (c) Carol Example\n\n${BSD_CONDITIONS}${BSD_DISCLAIMER}`;
+const BSD3_TEXT = `BSD 3-Clause License\n\nCopyright (c) Carol Example\n\n${BSD_CONDITIONS}\n3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.\n${BSD_DISCLAIMER}`;
+const ZERO_BSD_TEXT = `Copyright (c) Dave Example\n\nPermission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted.\n\nTHE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER.\n`;
+const BLUE_OAK_TEXT = `# Blue Oak Model License\n\nVersion 1.0.0\n\n## Purpose\n\nThis license gives everyone as much permission to work with this software as possible, while protecting contributors from liability.\n\n## Acceptance\n\nIn order to receive this license, you must agree to its rules. The rules of this license are both obligations under that agreement and conditions to your license. You must not do anything with this software that triggers a rule that you cannot or will not follow.\n`;
+// the repository's own Apache-2.0 text stands in for any Apache-2.0 licence file
+const APACHE_TEXT = readFileSync(new URL('../LICENSE', import.meta.url), 'utf8');
+const GPL_TEXT = `                    GNU GENERAL PUBLIC LICENSE\n                       Version 3, 29 June 2007\n\n Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>\n Everyone is permitted to copy and distribute verbatim copies\n of this license document, but changing it is not allowed.\n\n                            Preamble\n\n  The GNU General Public License is a free, copyleft license for\nsoftware and other kinds of works. The licenses for most software and other practical works are designed to take away your freedom to share and change the works.\n`;
+const LGPL_TEXT = GPL_TEXT.replace(
+  'GNU GENERAL PUBLIC LICENSE',
+  'GNU LESSER GENERAL PUBLIC LICENSE',
+);
+/** The text that belongs to each allowed id. */
+const TEXT_OF = {
+  MIT: MIT_TEXT,
+  ISC: ISC_TEXT,
+  'Apache-2.0': APACHE_TEXT,
+  'BSD-2-Clause': BSD2_TEXT,
+  'BSD-3-Clause': BSD3_TEXT,
+  'BlueOak-1.0.0': BLUE_OAK_TEXT,
+  '0BSD': ZERO_BSD_TEXT,
+};
 
 const made = [];
 process.on('exit', () => {
@@ -50,7 +120,7 @@ function makeRepo(
     if (p.license !== undefined) manifest.license = p.license;
     if (p.licenses !== undefined) manifest.licenses = p.licenses;
     writeFileSync(join(pkgDir, 'package.json'), JSON.stringify(manifest));
-    const files = p.files ?? { LICENSE: MIT_TEXT };
+    const files = p.files ?? { LICENSE: TEXT_OF[p.license] ?? MIT_TEXT };
     for (const [f, text] of Object.entries(files)) writeFileSync(join(pkgDir, f), text);
     regions.push(
       `// ../../node_modules/.pnpm/${dirName}/node_modules/${p.name}/index.js\nconst x = 1;`,
@@ -95,7 +165,7 @@ test('emits every package of a fixture list with its version, licence and text',
       name: '@scope/pkg',
       version: '1.2.3',
       license: 'ISC',
-      files: { 'LICENSE.txt': 'ISC License\n\nCopyright (c) Bob\n' },
+      files: { 'LICENSE.txt': ISC_TEXT },
     },
     CHALK,
   ]);
@@ -109,7 +179,7 @@ test('emits every package of a fixture list with its version, licence and text',
   assert.match(text, /License: MIT/);
   assert.match(text, /License: ISC/);
   assert.match(text, /Copyright \(c\) Alice Example/);
-  assert.match(text, /Copyright \(c\) Bob/);
+  assert.match(text, /Copyright \(c\) Bob Example/);
   assert.match(text, /Integrity: sha512-ink8\.0\.0==/);
   assert.doesNotMatch(
     text,
@@ -189,7 +259,7 @@ test('an OR expression takes its allowed side and records which; AND needs every
 test('the legacy license object and licenses array forms are understood', () => {
   const root = makeRepo([
     { name: 'old1', version: '1.0.0', license: { type: 'MIT' } },
-    { name: 'old2', version: '1.0.0', licenses: [{ type: 'ISC' }] },
+    { name: 'old2', version: '1.0.0', licenses: [{ type: 'ISC' }], files: { LICENSE: ISC_TEXT } },
   ]);
   assert.equal(run(root).status, 0, run(root).stderr);
   const bad = makeRepo([
@@ -220,14 +290,13 @@ test('fails on a package with no licence text, unless an explicit override names
   assert.equal(okRun.status, 0, okRun.stderr);
   const text = read(ok, 'apps/cli/THIRD_PARTY_LICENSES.txt');
   assert.match(text, /yoga-layout@3\.2\.1/);
-  assert.match(text, /Copyright \(c\) Meta Platforms, Inc\. and affiliates\./);
+  assert.match(text, /Copyright \(c\) Facebook, Inc\. and its affiliates\./);
   const other = run(makeRepo([INK, { ...yoga, version: '3.3.0' }]));
   assert.equal(other.status, 1);
   assert.match(other.stderr, /yoga-layout@3\.3\.0/);
   // the shipped override is exact, carries the copyright line and the licence it was written for
   const o = LICENSE_OVERRIDES['yoga-layout@3.2.1'];
   assert.equal(o.license, 'MIT');
-  assert.match(o.text, /Copyright \(c\) Meta Platforms, Inc\. and affiliates\./);
   assert.match(o.text, /Permission is hereby granted/);
   assert.ok(o.source.length > 10);
 });
@@ -380,4 +449,162 @@ test('generate() is usable as a library and reports problems instead of exiting'
   assert.equal(r.ok, false);
   assert.ok(r.problems.some((p) => /bad-dep@1\.0\.0/.test(p)));
   assert.equal(dirname(join(root, 'x')), root);
+});
+
+// ---------------------------------------------------------------------------------------------- review round: I2, I3, M1
+
+test('the allow-list is exactly this set (adding a licence is a decision, made in this test too)', () => {
+  assert.deepEqual([...ALLOWED_LICENSES].sort(), [
+    '0BSD',
+    'Apache-2.0',
+    'BSD-2-Clause',
+    'BSD-3-Clause',
+    'BlueOak-1.0.0',
+    'ISC',
+    'MIT',
+  ]);
+  for (const copyleft of [
+    'GPL-2.0-only',
+    'GPL-3.0-or-later',
+    'LGPL-2.1-only',
+    'LGPL-3.0-only',
+    'AGPL-3.0-only',
+    'MPL-2.0',
+    'SSPL-1.0',
+    'EPL-2.0',
+    'CC-BY-SA-4.0',
+    'CC0-1.0',
+    'Unlicense',
+  ])
+    assert.equal(chooseLicense(copyleft).ok, false, copyleft);
+});
+
+test('OR: the side that comes first in the allow-list wins, whatever the order in the expression', () => {
+  // MIT is preferred over ISC, ISC over Apache-2.0, ...: the same package gets the same licence however it is written
+  assert.deepEqual(chooseLicense('MIT OR ISC'), { ok: true, chosen: 'MIT' });
+  assert.deepEqual(chooseLicense('ISC OR MIT'), { ok: true, chosen: 'MIT' });
+  assert.deepEqual(chooseLicense('Apache-2.0 OR ISC'), { ok: true, chosen: 'ISC' });
+  assert.deepEqual(chooseLicense('BSD-3-Clause OR Apache-2.0'), { ok: true, chosen: 'Apache-2.0' });
+  assert.deepEqual(chooseLicense('(GPL-3.0-only OR ISC)'), { ok: true, chosen: 'ISC' });
+  assert.deepEqual(chooseLicense('ISC OR GPL-3.0-only'), { ok: true, chosen: 'ISC' });
+  // nested: an AND side ranks as its worst member
+  assert.deepEqual(chooseLicense('(MIT AND ISC) OR Apache-2.0'), {
+    ok: true,
+    chosen: 'MIT AND ISC',
+  });
+  assert.deepEqual(chooseLicense('(MIT AND Apache-2.0) OR ISC'), { ok: true, chosen: 'ISC' });
+  assert.deepEqual(chooseLicense('(MIT AND GPL-3.0-only) OR ISC'), { ok: true, chosen: 'ISC' });
+  // none permitted, or a side that can only be had together with a forbidden one
+  assert.equal(chooseLicense('GPL-3.0-only OR LGPL-3.0-only').ok, false);
+  assert.equal(chooseLicense('GPL-3.0-only AND MIT').ok, false);
+  assert.equal(chooseLicense('(MIT OR ISC) AND GPL-3.0-only').ok, false);
+  // AND needs all
+  assert.deepEqual(chooseLicense('MIT AND ISC'), { ok: true, chosen: 'MIT AND ISC' });
+  assert.equal(chooseLicense('MIT AND CC0-1.0').ok, false);
+});
+
+function textRun(files, license = 'MIT', extra = {}) {
+  const root = makeRepo([INK, { name: 'texty', version: '1.0.0', license, files, ...extra }]);
+  return { root, r: run(root) };
+}
+
+test('licence text: every allowed id passes with its own text', () => {
+  for (const id of ALLOWED_LICENSES) {
+    const { r } = textRun({ LICENSE: TEXT_OF[id] }, id);
+    assert.equal(r.status, 0, `${id}: ${r.stderr}`);
+  }
+});
+
+test('licence text: a placeholder, an empty or a very short text is refused', () => {
+  for (const junk of [
+    'TODO',
+    'TODO: add the license\n',
+    '',
+    'MIT',
+    'See the website.',
+    'x'.repeat(100),
+  ]) {
+    const { r, root } = textRun({ LICENSE: junk });
+    assert.equal(r.status, 1, JSON.stringify(junk));
+    assert.match(
+      r.stderr,
+      /texty@1\.0\.0.*(too short|placeholder|does not look like|licen[cs]e text)/i,
+    );
+    assert.throws(() => read(root, 'apps/cli/THIRD_PARTY_LICENSES.txt'));
+  }
+});
+
+test('licence text: placeholder wording is refused even inside a long text', () => {
+  const { r } = textRun({ LICENSE: `${MIT_TEXT}\nTODO: fill in the real text\n` });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /texty@1\.0\.0.*(placeholder|TODO)/i);
+});
+
+test('licence text: GPL, LGPL, AGPL, MPL or SSPL text under an MIT label is refused', () => {
+  const mpl =
+    'Mozilla Public License Version 2.0\n==================================\n' + 'x '.repeat(300);
+  const agpl = GPL_TEXT.replace('GNU GENERAL PUBLIC LICENSE', 'GNU AFFERO GENERAL PUBLIC LICENSE');
+  const sspl = 'Server Side Public License\nVERSION 1, OCTOBER 16, 2018\n' + 'x '.repeat(300);
+  for (const bad of [GPL_TEXT, LGPL_TEXT, agpl, mpl, sspl]) {
+    const { r } = textRun({ LICENSE: bad });
+    assert.equal(r.status, 1, bad.slice(0, 40));
+    assert.match(r.stderr, /texty@1\.0\.0/);
+    assert.match(r.stderr, /does not look like MIT|copyleft|GPL|Public License/i);
+  }
+});
+
+test('licence text: a copyleft text next to a good one is still refused', () => {
+  const { r } = textRun({ LICENSE: MIT_TEXT, 'LICENSE-LGPL': LGPL_TEXT });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /texty@1\.0\.0.*(copyleft|GNU|Public License)/i);
+});
+
+test('licence text: the text must be the declared licence, not another allowed one', () => {
+  const wrong = [
+    ['MIT', ISC_TEXT],
+    ['ISC', MIT_TEXT],
+    ['BSD-3-Clause', BSD2_TEXT],
+    ['BSD-3-Clause', MIT_TEXT],
+    ['Apache-2.0', MIT_TEXT],
+    ['BlueOak-1.0.0', MIT_TEXT],
+  ];
+  for (const [license, text] of wrong) {
+    const { r } = textRun({ LICENSE: text }, license);
+    assert.equal(r.status, 1, `${license} with the wrong text`);
+    assert.match(r.stderr, new RegExp(`does not look like ${license.replace('.', '\\.')}`));
+  }
+});
+
+test('licence text: the chosen side of an OR expression is the one the text is checked against', () => {
+  assert.equal(textRun({ LICENSE: MIT_TEXT }, '(MIT OR GPL-3.0-only)').r.status, 0);
+  assert.equal(textRun({ LICENSE: ISC_TEXT }, '(ISC OR GPL-3.0-only)').r.status, 0);
+  // MIT is chosen from "MIT OR ISC": an ISC-only file does not support that
+  assert.equal(textRun({ LICENSE: ISC_TEXT }, 'MIT OR ISC').r.status, 1);
+  // AND: both texts must be there
+  assert.equal(textRun({ LICENSE: MIT_TEXT, 'LICENSE.isc': ISC_TEXT }, 'MIT AND ISC').r.status, 0);
+  assert.equal(textRun({ LICENSE: MIT_TEXT }, 'MIT AND ISC').r.status, 1);
+});
+
+test('licence text: curly quotes, CRLF and extra white space do not matter', () => {
+  const curly = MIT_TEXT.replaceAll('"', '\u201c').replaceAll('\n', '\r\n').replace('  ', ' ');
+  assert.equal(textRun({ LICENSE: curly }).r.status, 0);
+});
+
+test('the yoga override is the upstream LICENSE of v3.2.1, verbatim, and says where it came from', () => {
+  const o = LICENSE_OVERRIDES['yoga-layout@3.2.1'];
+  assert.match(
+    o.text,
+    /^MIT License\n\nCopyright \(c\) Facebook, Inc\. and its affiliates\.\n\nPermission is hereby granted/,
+  );
+  assert.doesNotMatch(o.text, /Meta Platforms/);
+  assert.match(o.source, /github\.com\/facebook\/yoga/);
+  assert.match(o.source, /v3\.2\.1/);
+  assert.match(o.source, /LICENSE/);
+  assert.match(
+    o.source,
+    /Meta Platforms/,
+    'the source headers of the package say Meta Platforms: stated, not mixed in',
+  );
+  // and it passes the same text check as any other licence
+  assert.equal(o.text.endsWith('SOFTWARE.\n'), true);
 });

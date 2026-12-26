@@ -26,18 +26,21 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  childProcessSites,
   dynamicCodeSites,
   externalImports,
+  isOwnModule,
   listedPackages,
   moduleRegions,
   thirdPartyPackages,
+  urlHosts,
 } from './cli-bundle-lib.mjs';
 
-const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+const defaultRepoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
  * The size budget of dist/frapto.mjs in bytes. Measured on 2026-12-26 with vite 8.4.4 (rolldown), unminified, with
@@ -80,13 +83,17 @@ const TOKEN_PATTERNS = [
 ];
 
 /** Environment variable names whose values must not be in the bundle. */
-const SECRET_NAME = /(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|PRIVATE_?KEY)/i;
+const SECRET_NAME =
+  /(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|PRIVATE_?KEY|(?:^|[_-])(?:PAT|PASS|AUTH|KEY)(?:$|[_-]))/i;
 
 /** Absolute paths of someone's machine (relative module paths in region comments are fine). */
 const PATH_PATTERNS = [
   /(?<![\w.])\/(?:home|Users)\/[A-Za-z0-9._-]+\//,
   /(?<![\w.])\/root(?:\/|(?=["'`\s]))/,
-  /\b[A-Za-z]:\\{1,2}Users\\{1,2}[A-Za-z0-9._ -]+\\/,
+  // build directories: temporary directories, CI workspaces and agents (`/usr/...` and `/etc/...` are not listed:
+  // they name tools of every machine, not this one)
+  /(?<![\w.:/])\/(?:tmp|var\/folders|private\/var|opt|builds?|workspaces?|github\/workspace|__w|runner|srv|mnt|actions-runner|buildkite|jenkins|circleci|drone)\/[A-Za-z0-9._-]+/,
+  /\b[A-Za-z]:\\{1,2}(?:Users|a|actions-runner|agent|builds?|workspace|work|projects|src|repos?|dev)\\{1,2}[A-Za-z0-9._ -]+\\/,
 ];
 
 /**
@@ -99,6 +106,50 @@ export const DYNAMIC_CODE_ALLOWED = [
     module: 'packages/agent-core/src/tools/grep.ts',
     count: 1,
     why: 'the grep tool runs the model-supplied regular expression in a worker thread started from a source string, so that a catastrophic pattern can be terminated',
+  },
+  {
+    id: 'create-require',
+    module: 'rolldown/runtime.js',
+    runtime: true,
+    optional: true, // a bundle without CommonJS packages has none
+    count: 1,
+    why: 'the bundler runtime builds its `__require` for the CommonJS modules in the bundle (literal specifiers only, checked above)',
+  },
+];
+
+/**
+ * Who may start processes. The CLI's shell tool (exec.ts) runs commands with execFile / spawn and kills a process tree
+ * with execFile; nothing else in the bundle may import child_process or use what was imported. In particular
+ * `execFileSync`: terminal-size (a dependency of Ink) runs `tput` / `resize` with it, with the whole environment
+ * (the relay token among it); the build replaces terminal-size by a stub (see vite.config.ts) and this check keeps it so.
+ */
+export const CHILD_PROCESS_ALLOWED = [
+  {
+    module: 'packages/agent-core/src/shell/exec.ts',
+    names: ['execFile', 'spawn'],
+    why: 'the shell tool starts the model-requested commands (with a scrubbed environment) and kills their process tree',
+  },
+];
+
+/**
+ * http(s) / ws(s) URLs with a literal host that may be in the bundle: documentation and example text in messages. The
+ * CLI connects to the relay the user configures, never to a fixed host, so any other literal host is a finding.
+ */
+export const URL_HOSTS_ALLOWED = [
+  {
+    host: '127.0.0.1',
+    module: /(?:^|\/)packages\/relay-client\/src\/discovery\.ts$/,
+    why: 'an example address in an error message',
+  },
+  {
+    host: 'github.com',
+    module: /\/node_modules\/ink\/build\/components\/(?:App|Static)\.js$/,
+    why: 'links in Ink error messages and documentation comments',
+  },
+  {
+    host: 'react.dev',
+    module: /\/node_modules\/react-reconciler\/cjs\/react-reconciler\.production\.js$/,
+    why: 'the minified-error URL React builds for a message; it is only printed',
   },
 ];
 
@@ -118,6 +169,14 @@ const DEV_ONLY_MODULES = [
   ],
   [/\.development\.[cm]?js$|jsx-dev-runtime/, 'a development build'],
 ];
+
+function userInfoName() {
+  try {
+    return userInfo().username;
+  } catch {
+    return ''; // no passwd entry for this uid
+  }
+}
 
 function readText(path) {
   try {
@@ -192,7 +251,7 @@ function checkDist(distDir) {
   return problems;
 }
 
-function checkContents(text, { appDir, env, forbidPaths }) {
+function checkContents(text, { appDir, env, forbidPaths, repoRoot, userNames }) {
   const problems = [];
   const regions = moduleRegions(text);
 
@@ -245,12 +304,29 @@ function checkContents(text, { appDir, env, forbidPaths }) {
     const m = re.exec(text);
     if (m) problems.push(`dist/frapto.mjs: absolute path of some machine: ${JSON.stringify(m[0])}`);
   }
+  for (const name of new Set(userNames)) {
+    if (name.length < 3) continue;
+    const m = new RegExp(`[/\\\\]${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[/\\\\]`).exec(text);
+    if (m) {
+      problems.push(
+        `dist/frapto.mjs: absolute path of some machine (the build user name ${JSON.stringify(name)}): ${JSON.stringify(
+          text
+            .slice(Math.max(0, m.index - 10), m.index + name.length + 12)
+            .split('\n')
+            .join(' '),
+        )}`,
+      );
+    }
+  }
 
   // Dynamic code: everything found must be covered by an allow-list entry, and every entry must be found.
   const left = DYNAMIC_CODE_ALLOWED.map((a) => ({ ...a, used: 0 }));
   for (const site of dynamicCodeSites(text, regions)) {
     const entry = left.find(
-      (a) => a.id === site.id && site.module.endsWith(a.module) && a.used < a.count,
+      (a) =>
+        a.id === site.id &&
+        (a.runtime ? site.module === `\\0${a.module}` : isOwnModule(site.module, a.module)) &&
+        a.used < a.count,
     );
     if (entry) {
       entry.used++;
@@ -261,9 +337,40 @@ function checkContents(text, { appDir, env, forbidPaths }) {
     );
   }
   for (const a of left) {
-    if (a.used < a.count) {
+    if (a.used < a.count && !a.optional) {
       problems.push(
         `dist/frapto.mjs: documented dynamic code ${a.id} in ${a.module} not found (${a.why})`,
+      );
+    }
+  }
+
+  // Processes: see CHILD_PROCESS_ALLOWED.
+  const allowedNames = new Set(CHILD_PROCESS_ALLOWED.flatMap((a) => a.names));
+  const allowedWhere = CHILD_PROCESS_ALLOWED.map(
+    (a) => `${a.names.join(', ')} in ${a.module}`,
+  ).join('; ');
+  for (const site of childProcessSites(text, regions)) {
+    const mayUse = CHILD_PROCESS_ALLOWED.some(
+      (a) => a.names.includes(site.name) && isOwnModule(site.module, a.module),
+    );
+    if (site.kind === 'import' && !allowedNames.has(site.name)) {
+      problems.push(
+        `dist/frapto.mjs line ${site.line}: child_process: ${site.name} is imported (allowed only: ${allowedWhere})`,
+      );
+    } else if (site.kind === 'use' && !mayUse) {
+      problems.push(
+        `dist/frapto.mjs line ${site.line}: child_process.${site.name} used in ${site.module} (allowed only: ${allowedWhere})`,
+      );
+    } else if (site.kind === 'other') {
+      problems.push(
+        `dist/frapto.mjs line ${site.line}: child_process loaded through ${site.name} in ${site.module} (only static imports of ${allowedWhere} are allowed)`,
+      );
+    }
+  }
+  for (const u of urlHosts(text, regions)) {
+    if (!URL_HOSTS_ALLOWED.some((a) => a.host === u.host && a.module.test(u.module))) {
+      problems.push(
+        `dist/frapto.mjs line ${u.line}: URL with the host ${u.host} in ${u.module} (not on the list of documented hosts)`,
       );
     }
   }
@@ -406,7 +513,8 @@ function checkPack(appDir) {
 /**
  * All problems of the artifact in `appDir` (apps/cli), as a list of lines; empty when it is good.
  * Options: `env` (the build environment, for the secret scan), `maxSize`, `run` (run the bundle), `pack` (npm pack),
- * `forbidPaths` (extra absolute paths that must not be in the bundle), `nodeBin`.
+ * `forbidPaths` (extra absolute paths that must not be in the bundle), `nodeBin`, `repoRoot` (this checkout) and
+ * `userNames` (the names of the build user: default the account and the home directory's name).
  */
 export function checkBundle({
   appDir,
@@ -416,6 +524,8 @@ export function checkBundle({
   pack = true,
   forbidPaths = [],
   nodeBin = process.execPath,
+  repoRoot = defaultRepoRoot,
+  userNames = [userInfoName(), basename(homedir())],
 }) {
   const problems = [];
   const bundlePath = join(appDir, 'dist', 'frapto.mjs');
@@ -442,7 +552,7 @@ export function checkBundle({
   if (st.size > maxSize) {
     problems.push(`dist/frapto.mjs: size ${st.size} bytes exceeds the budget of ${maxSize}`);
   }
-  problems.push(...checkContents(text, { appDir, env, forbidPaths }));
+  problems.push(...checkContents(text, { appDir, env, forbidPaths, repoRoot, userNames }));
   problems.push(...checkLicenses(text, readText(join(appDir, 'THIRD_PARTY_LICENSES.txt'))));
   if (run) problems.push(...runBundle(bundlePath, manifest.version, nodeBin));
   if (pack) problems.push(...checkPack(appDir));
@@ -450,7 +560,7 @@ export function checkBundle({
 }
 
 function main(argv) {
-  let appDir = join(repoRoot, 'apps', 'cli');
+  let appDir = join(defaultRepoRoot, 'apps', 'cli');
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];

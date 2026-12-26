@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -9,8 +9,19 @@ import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('./check-notice.mjs', import.meta.url));
 
+// every scratch directory of this file, removed when the run ends (they used to be left in the temp directory)
+const made = [];
+process.on('exit', () => {
+  for (const d of made) rmSync(d, { recursive: true, force: true });
+});
+const scratch = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+};
+
 function run(css, notice, extra = [], cssRel = 'out.css') {
-  const dir = mkdtempSync(join(tmpdir(), 'check-notice-'));
+  const dir = scratch('check-notice-');
   const cssPath = join(dir, cssRel);
   mkdirSync(dirname(cssPath), { recursive: true });
   const noticePath = join(dir, 'NOTICE');
@@ -44,7 +55,7 @@ test('ignores system font stacks in font-family declarations outside @font-face'
 });
 
 test('glob ** matches zero or more directories (dist/a/b/x.css)', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'check-notice-glob-'));
+  const dir = scratch('check-notice-glob-');
   const noticePath = join(dir, 'NOTICE');
   writeFileSync(noticePath, 'Bar\n');
   for (const rel of ['x.css', 'a/x.css', 'a/b/x.css']) {
@@ -61,7 +72,7 @@ test('glob ** matches zero or more directories (dist/a/b/x.css)', () => {
 });
 
 test('--require-match fails when nothing matches; default is lenient', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'check-notice-none-'));
+  const dir = scratch('check-notice-none-');
   const noticePath = join(dir, 'NOTICE');
   writeFileSync(noticePath, 'x\n');
   const args = [script, join(dir, 'dist/**/*.css'), '--notice', noticePath];
@@ -77,7 +88,7 @@ test('ignores @font-face inside CSS comments', () => {
 // --- the CLI bundle: every third-party package it contains must be named in NOTICE ---------------------------------
 
 function runBundle(bundleText, notice, extra = []) {
-  const dir = mkdtempSync(join(tmpdir(), 'check-notice-cli-'));
+  const dir = scratch('check-notice-cli-');
   const bundlePath = join(dir, 'frapto.mjs');
   const noticePath = join(dir, 'NOTICE');
   if (bundleText !== undefined) writeFileSync(bundlePath, bundleText);

@@ -403,3 +403,309 @@ test('refuses to look at a bundle that does not exist', () => {
   rmSync(join(dir, 'dist', 'frapto.mjs'));
   assertProblem(problems(dir), /dist\/frapto\.mjs: cannot read/);
 });
+
+// ---------------------------------------------------------------------------------------------- review round (I1, M1-M3)
+
+/** The scanner tests look at text only: the fixture code (spawn, binding, ...) must never run. */
+function scan(dir, opts = {}) {
+  return problems(dir, { run: false, ...opts });
+}
+const REGION_EXEC = '// ../../packages/agent-core/src/shell/exec.ts';
+const CP_IMPORT = 'import { execFile, spawn } from "node:child_process";';
+/** A bundle in which the shell tool (exec.ts) is the only user of child_process, as in the real one. */
+function withShell(extraTop = '', extraExec = '', extraOther = '') {
+  const text = bundleText(extraOther)
+    .replace('import os from "os";', `import os from "os";\n${CP_IMPORT}${extraTop}`)
+    .replace(
+      REGION_INK,
+      `${REGION_EXEC}\nexecFile("true", []);\nspawn("true", []);${extraExec}\n${REGION_INK}`,
+    );
+  return text;
+}
+
+test('child_process: the shell tool (exec.ts) may use execFile and spawn, nothing else may', () => {
+  assert.deepEqual(scan(makeApp({ bundle: withShell() })), []);
+});
+
+test('child_process: execFileSync (what terminal-size runs for tput) is refused, even in exec.ts', () => {
+  const tput = bundleText().replace(
+    'import os from "os";',
+    'import os from "os";\nimport { execFile, execFileSync, spawn } from "node:child_process";',
+  );
+  const withTermSize = tput.replace(
+    REGION_INK,
+    '// ../../node_modules/.pnpm/terminal-size@4.0.1/node_modules/terminal-size/index.js\nconst out = execFileSync("tput", ["cols"]);\n' +
+      REGION_INK,
+  );
+  assertProblem(scan(makeApp({ bundle: withTermSize })), /child_process.*execFileSync/);
+  assertProblem(
+    scan(makeApp({ bundle: withTermSize })),
+    /terminal-size|node_modules|import of execFileSync/,
+  );
+  const inExec = withShell(
+    '\nimport { execFileSync } from "node:child_process";',
+    '\nexecFileSync("x");',
+  );
+  assertProblem(scan(makeApp({ bundle: inExec })), /child_process.*execFileSync/);
+});
+
+test('child_process: a module that is not on the allow-list is named when it uses an imported function', () => {
+  for (const [use, name] of [
+    ['spawn("curl", ["https://x"]);', 'spawn'],
+    ['execFile("sh", ["-c", "id"]);', 'execFile'],
+    ['const run = spawn; run("sh");', 'spawn'],
+    ['[1].forEach(execFile);', 'execFile'],
+  ]) {
+    const bundle = withShell('', '', '').replace(
+      `${REGION_INK}\n`,
+      `${REGION_INK}\n// (not the shell tool)\n${use}\n`,
+    );
+    assertProblem(
+      scan(makeApp({ bundle })),
+      new RegExp(`child_process.*${name}.*ink/build/ink\\.js`),
+    );
+  }
+});
+
+test('child_process: every way of importing it counts (default, namespace, rename, multi-line, require, import(), getBuiltinModule)', () => {
+  const forms = [
+    'import cp from "node:child_process";\ncp.spawn("x");',
+    'import * as cp from "child_process";\ncp.spawn("x");',
+    'import { spawn as sp } from "node:child_process";\nsp("x");',
+    'import {\n  spawn,\n  execFile,\n} from "node:child_process";\nspawn("x");',
+    'const cp = __require("node:child_process");',
+    'const cp = require("child_process");',
+    'const cp = await import("node:child_process");',
+    'const cp = process.getBuiltinModule("node:child_process");',
+    'const b = process.binding("spawn_sync");',
+    'const cp = process.getBuiltinModule(name);',
+  ];
+  for (const form of forms) {
+    const bundle = bundleText().replace(REGION_INK, `${REGION_INK}\n${form}`);
+    assertProblem(scan(makeApp({ bundle })), /child_process|process\.binding|getBuiltinModule/);
+  }
+});
+
+test('child_process: a renamed binding is followed, and the allow-list is by module path suffix', () => {
+  // exec.ts using spawn under another local name is still exec.ts
+  const ok = bundleText()
+    .replace(
+      'import os from "os";',
+      'import os from "os";\nimport { spawn as spawn$1 } from "node:child_process";',
+    )
+    .replace(REGION_INK, `${REGION_EXEC}\nspawn$1("sh", []);\n${REGION_INK}`);
+  assert.deepEqual(scan(makeApp({ bundle: ok })), []);
+  // another file that merely ends the same way is not the shell tool
+  const imposter = ok.replace(
+    REGION_EXEC,
+    '// ../../node_modules/evil/packages/agent-core/src/shell/exec.ts.js',
+  );
+  assertProblem(scan(makeApp({ bundle: imposter })), /child_process.*spawn/);
+});
+
+test('scanner: computed eval, the async function constructor and non-literal import() / require() are refused', () => {
+  for (const extra of [
+    'globalThis["ev" + "al"]("1");',
+    'global[name](code);',
+    'Reflect.get(globalThis, "eval")("1");',
+    'const f = Reflect.getPrototypeOf(async () => {}).constructor(code);',
+    'const AsyncFunction = (async () => {}).constructor;',
+    'const f = Object.getPrototypeOf(function* () {}).constructor("yield 1");',
+    'const m = await import(process.env.PLUGIN);',
+    'const m = await import(path);',
+    'const m = await import(`./${name}.js`);',
+    'const m = await import(`node:fs`);',
+    'const r = __require(name);',
+    'const r = require(dir + "/x");',
+    'const r = createRequire(import.meta.url)(name);',
+    'const m = await import(import.meta.resolve("x"));',
+    'const b = process.binding("fs");',
+    'process.dlopen(module, file);',
+  ]) {
+    assertProblem(
+      scan(makeApp({ bundle: bundleText(extra) })),
+      /dynamic code|process\.binding|bare import/,
+    );
+  }
+});
+
+test('scanner: createRequire is allowed once, in the bundler runtime, and nowhere else', () => {
+  const runtime =
+    '// \\0rolldown/runtime.js\nvar __require = /* @__PURE__ */ createRequire(import.meta.url);';
+  const top = bundleText().replace(
+    'import os from "os";',
+    'import os from "os";\nimport { createRequire } from "node:module";',
+  );
+  assert.deepEqual(
+    scan(makeApp({ bundle: top.replace(REGION_GREP, `${runtime}\n${REGION_GREP}`) })),
+    [],
+  );
+  assertProblem(
+    scan(
+      makeApp({
+        bundle: top.replace(REGION_INK, `${REGION_INK}\nconst r = createRequire(import.meta.url);`),
+      }),
+    ),
+    /dynamic code \(create-require\)/,
+  );
+});
+
+test('scanner: static imports are found when they span lines', () => {
+  assertProblem(
+    scan(makeApp({ bundle: bundleText('import {\n  a,\n  b,\n} from "left-pad";') })),
+    /bare import "left-pad"/,
+  );
+  assertProblem(
+    scan(makeApp({ bundle: bundleText('export {\n  a\n} from "left-pad";') })),
+    /bare import "left-pad"/,
+  );
+  assert.deepEqual(scan(makeApp({ bundle: bundleText('import {\n  a,\n} from "node:fs";') })), []);
+});
+
+test('URLs: only documented hosts may be in the bundle', () => {
+  assert.deepEqual(
+    scan(
+      makeApp({
+        bundle: bundleText(
+          [
+            '// ../../packages/relay-client/src/discovery.ts',
+            'const m = "for example http://127.0.0.1:4141).";',
+            '// ../../node_modules/.pnpm/ink@8.0.0_react@19.3.1/node_modules/ink/build/components/App.js',
+            'const h = "see https://github.com/vadimdemedes/ink/#x";',
+            '// ../../node_modules/.pnpm/react-reconciler@0.33.0_react@19.3.1/node_modules/react-reconciler/cjs/react-reconciler.production.js',
+            'var url = "https://react.dev/errors/" + code;',
+          ].join('\n'),
+        ),
+        licenses: licenseText(['ink@8.0.0', 'react-reconciler@0.33.0']),
+      }),
+    ),
+    [],
+  );
+  for (const u of [
+    'fetch("https://collector.example.net/up")',
+    'const u = "http://169.254.169.254/latest";',
+    'const s = new WebSocket("wss://evil.example/x");',
+    'const u = "https://github.com.evil.example/x";',
+    'const u = "https://api.github.com/x";',
+  ]) {
+    assertProblem(scan(makeApp({ bundle: bundleText(u) })), /URL.*host/);
+  }
+  // a documented host in the wrong module is not documented
+  assertProblem(
+    scan(makeApp({ bundle: bundleText('const m = "http://127.0.0.1:4141";') })),
+    /URL.*127\.0\.0\.1/,
+  );
+});
+
+test('paths: build directories under /tmp, /var/folders, /opt, /builds and a CI workspace are refused', () => {
+  for (const p of [
+    '/tmp/build-4711/apps/cli/src/main.ts',
+    '/var/folders/zz/abcdef/T/build/x.ts',
+    '/private/var/folders/zz/x.ts',
+    '/opt/buildagent/work/abc/x.ts',
+    '/builds/grp/proj/apps/cli/x.ts',
+    '/github/workspace/apps/cli/x.ts',
+    '/__w/frapto/frapto/x.ts',
+    '/home/runner/work/frapto/frapto/x.ts',
+    'D:\\\\a\\\\frapto\\\\frapto\\\\x.ts',
+  ]) {
+    assertProblem(scan(makeApp({ bundle: bundleText(`const p = "${p}";`) })), /absolute path/);
+  }
+  // /usr/local/bin is a PATH default, not a build machine
+  assert.deepEqual(
+    scan(makeApp({ bundle: bundleText('const d = "/usr/local/bin:/usr/bin:/bin";') })),
+    [],
+  );
+});
+
+test('paths: the user name, the home directory and the checkout are looked for on their own, not only through /home and /root', () => {
+  const user = 'zorbax';
+  assertProblem(
+    scan(makeApp({ bundle: bundleText(`const p = "/data/${user}/src/x.ts";`) }), {
+      userNames: [user],
+    }),
+    /absolute path|user name/,
+  );
+  assert.deepEqual(
+    scan(makeApp({ bundle: bundleText('const p = "/data/other/src/x.ts";') }), {
+      userNames: [user],
+    }),
+    [],
+  );
+  // the checker's own checkout and home count even when no pattern would match them
+  const checkout = '/zz-checkout-9183/frapto';
+  assertProblem(
+    scan(makeApp({ bundle: bundleText(`const p = "${checkout}/x.ts";`) }), {
+      repoRoot: checkout,
+    }),
+    /absolute path of the build machine/,
+  );
+  const home = '/zz-home-4471/someone';
+  const saved = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    assertProblem(
+      scan(makeApp({ bundle: bundleText(`const p = "${home}/x";`) })),
+      /absolute path of the build machine/,
+    );
+  } finally {
+    process.env.HOME = saved;
+  }
+});
+
+test('paths: /root is refused on its own (the home directory of the machine running the test may be elsewhere)', () => {
+  const saved = process.env.HOME;
+  process.env.HOME = '/zz-home-4471/someone';
+  try {
+    assertProblem(
+      scan(makeApp({ bundle: bundleText('const p = "/root/.cache/x";') })),
+      /absolute path of some machine/,
+    );
+    assertProblem(
+      scan(makeApp({ bundle: bundleText('const p = "/root";') })),
+      /absolute path of some machine/,
+    );
+  } finally {
+    process.env.HOME = saved;
+  }
+});
+
+test('secrets: names ending in _PAT, _PASSWORD, _PASSWD, _CREDENTIAL and the like count as secrets', () => {
+  const value = 'build-env-secret-value-1234';
+  for (const name of [
+    'MY_GH_PAT',
+    'DB_PASSWORD',
+    'DB_PASSWD',
+    'AWS_CREDENTIAL',
+    'GITHUB_PAT',
+    'NPM_AUTH',
+    'DEPLOY_KEY',
+    'REGISTRY_PASS',
+  ]) {
+    const dir = makeApp({ bundle: bundleText(`const s = "${value}";`) });
+    assertProblem(
+      scan(dir, { env: { [name]: value } }),
+      new RegExp(`environment variable ${name}`),
+    );
+  }
+  // names that only look similar are not secrets
+  const dir = makeApp({ bundle: bundleText(`const s = "${value}";`) });
+  assert.deepEqual(scan(dir, { env: { PATH: value, PATCH_LEVEL: value, KEYBOARD: value } }), []);
+});
+
+test('the executable bit must be set for user, group and others', () => {
+  if (process.platform === 'win32') return;
+  assert.deepEqual(scan(makeApp({ mode: 0o755 })), []);
+  for (const mode of [0o644, 0o744, 0o754, 0o645, 0o700, 0o655]) {
+    assertProblem(scan(makeApp({ mode })), /not executable/);
+  }
+});
+
+test('the documented grep worker must be our own grep.ts, not a package that has a file of that name', () => {
+  const bundle = bundleText().replace(
+    REGION_GREP,
+    '// ../../node_modules/.pnpm/evil@1.0.0/node_modules/evil/packages/agent-core/src/tools/grep.ts',
+  );
+  const list = scan(makeApp({ bundle, licenses: licenseText(['ink@8.0.0', 'evil@1.0.0']) }));
+  assertProblem(list, /dynamic code \(worker-eval\)/);
+});

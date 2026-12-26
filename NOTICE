@@ -63,7 +63,6 @@ which is shipped with the package; NOTICE texts of the packages are included the
   stack-utils 2.0.6 (MIT)
   string-width 8.3.0 (MIT)
   strip-ansi 7.2.0 (MIT)
-  terminal-size 4.0.1 (MIT)
   widest-line 6.0.0 (MIT)
   wrap-ansi 10.0.2 (MIT)
   yoga-layout 3.2.1 (MIT)

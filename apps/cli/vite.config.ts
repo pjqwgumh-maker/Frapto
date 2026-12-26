@@ -99,6 +99,9 @@ export default defineConfig(({ command }) => ({
     alias: {
       // Never present in the bundle (see above); if it ever were, an empty module, not a connection to a debugger.
       'react-devtools-core': fileURLToPath(new URL('./src/shims/empty.ts', import.meta.url)),
+      // Ink's fallback for a stdout without a size. The real package runs `tput` / `resize` with the whole environment
+      // (the relay token among it); the stub reads process.stdout and nothing else. See src/shims/terminal-size.ts.
+      'terminal-size': fileURLToPath(new URL('./src/shims/terminal-size.ts', import.meta.url)),
     },
   },
   // React and Ink pick their development build (extra checks, slower) unless NODE_ENV is production; the bundle is

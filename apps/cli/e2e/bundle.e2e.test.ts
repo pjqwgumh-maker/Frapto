@@ -59,6 +59,7 @@ describe('Ink is loaded in the interactive mode', () => {
       expect(exit.code).toBe(0);
       // the positive control of the "-p loads no Ink" test: here yoga's wasm IS started
       expect(Number(readFileSync(out, 'utf8'))).toBeGreaterThan(0);
+      expect(Number(readFileSync(`${out}.react`, 'utf8'))).toBeGreaterThan(0); // and React's own init
       expect(p.raw()).not.toMatch(/devtools|ECONNREFUSED|8097/i);
     },
     60_000,

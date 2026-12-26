@@ -174,24 +174,45 @@ written, and the end-to-end suite (real relay, pseudo terminal) is Linux only.
   run there with an empty environment (`--version`, `--help`);
 - no development code: the `DEV` switch of Ink (React DevTools, a read of its own `package.json`) is removed at build
   time and the build fails if Ink changes shape; nothing of `testing.ts` or the test kit is in the file;
-- no source map, no absolute path of the build machine (`/home/...`, `/root`, `C:\Users\...`), no token-shaped string
-  or build-environment secret value;
-- no `eval` or `new Function` except the one documented place: the search tool runs a user's regular expression in a
-  worker thread whose source is a string (`eval: true`) so that a catastrophic expression can be abandoned;
+- no source map, no absolute path of the build machine (`/home/...`, `/Users/...`, `/root`, `/tmp/...`, `/var/folders`,
+  `/opt`, `/builds`, CI workspaces, `C:\Users\...`, the checkout, the home directory, the account's name), no
+  token-shaped string and no value of a build-environment variable whose name says secret (`TOKEN`, `SECRET`,
+  `PASSWORD`, `PASSWD`, `PAT`, `PASS`, `AUTH`, `KEY`, `API_KEY`, `CREDENTIAL`, `PRIVATE_KEY`);
+- no code built from strings except the one documented place: the search tool runs a user's regular expression in a
+  worker thread whose source is a string (`eval: true`) so that a catastrophic expression can be abandoned. The scan
+  covers `eval` (also `(0, eval)` and `globalThis[...]` / `Reflect.get(globalThis, ...)` lookups), `new Function`,
+  `.constructor(...)` calls and the `AsyncFunction` family, `vm`, `data:` imports, `import()` / `require()` with
+  anything but a string literal, `createRequire` (allowed once, in the bundler's own runtime), `process.binding` /
+  `dlopen` and `getBuiltinModule`. The scan is textual and over-inclusive on purpose: a hit is a review item;
+- no process can be started except by the shell tool (`packages/agent-core/src/shell/exec.ts`: `execFile`, `spawn`).
+  The bundle's `child_process` imports and every use of what they bind are attributed to their module and checked
+  against that list (`CHILD_PROCESS_ALLOWED` in `scripts/check-cli-bundle.mjs`). This replaced a real gap:
+  `terminal-size` (an Ink dependency) ran `tput` / `resize` with `execFileSync` and the whole environment, the relay
+  token among it. The build now aliases it to `apps/cli/src/shims/terminal-size.ts`, which reads `process.stdout` only
+  (Ink falls back to 80x24 without a size). The scan cannot see a process started by code it cannot read (a native
+  addon, a WebAssembly module): the bundle contains none, and `process.binding` / `dlopen` are findings;
+- no `http(s)` / `ws(s)` URL with a literal host except three documented ones (an example address in an error message,
+  links in Ink's and React's messages); the CLI connects only to the relay the user configures;
 - a size budget of 1.7 MB (the bundle is 1.49 MB, unminified on purpose so that it can be read and audited);
 - the package files above and nothing else.
 
 ### Licences
 
-Frapto is Apache-2.0. The bundle contains 38 third-party packages (all MIT, except ISC for `signal-exit` and
+Frapto is Apache-2.0. The bundle contains 37 third-party packages (all MIT, except ISC for `signal-exit` and
 BSD-3-Clause for `smol-toml`). `pnpm licenses:cli` writes, from the bundle itself and `pnpm-lock.yaml` (not from the
 manifest, which also lists dev-only packages): `apps/cli/THIRD_PARTY_LICENSES.txt` (name, version, licence, lockfile
 integrity, licence text and NOTICE texts of every bundled package), `apps/cli/NOTICE`, and a generated block in the
-repository `NOTICE`. It fails for a licence outside the allow-list (MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause,
-BlueOak-1.0.0, 0BSD; `A OR B` takes the first allowed side and records it; `AND` needs both), for an unknown or missing
-licence and for a package with no licence text. `yoga-layout@3.2.1` ships no licence file; its MIT text with the Meta
-copyright line comes from an explicit, version-pinned override in the script. `pnpm licenses:cli:check` and
-`pnpm check:cli-notice` fail when the committed files are stale or `NOTICE` lacks a bundled package; both run in CI.
+repository `NOTICE`. It fails for a licence outside the allow-list (exactly MIT, ISC, Apache-2.0, BSD-2-Clause,
+BSD-3-Clause, BlueOak-1.0.0, 0BSD; a test pins the set, so adding one is a decision made in that test too), for an
+unknown or missing licence and for a package with no licence text. `A OR B` takes the allowed side that comes first
+in that list (MIT before ISC before Apache-2.0 ...), whatever the order in the expression, so the same package is
+always used under the same licence; an `AND` side ranks as its last member and needs every member allowed; `WITH`
+fails. The text is checked as well: a licence file that is a placeholder (`TODO`), too short, names a licence this
+project does not accept (GPL, LGPL, AGPL, MPL, SSPL, EPL, ...) or does not carry the wording of the declared licence
+(a fingerprint per licence: MIT under an ISC label fails, a GPL text under an MIT label fails) stops the run.
+`yoga-layout@3.2.1` ships no licence file; its text is the `LICENSE` of the upstream tag `v3.2.1`, byte for byte (it
+names "Facebook, Inc. and its affiliates"; the package's source headers say "Meta Platforms, Inc. and affiliates"), kept
+as an explicit, version-pinned override in the script, which refuses another version. `pnpm check:cli-notice` fail when the committed files are stale or `NOTICE` lacks a bundled package; both run in CI.
 No SBOM is produced: nothing asks for one yet.
 
 ### Signing and provenance

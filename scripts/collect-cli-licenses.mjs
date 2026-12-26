@@ -11,8 +11,12 @@
 // the installed package.json. Anything unknown fails the run and nothing is written: a licence file with a gap is
 // worse than none.
 //
-// Policy: only the SPDX ids in ALLOWED_LICENSES. An OR expression takes its first allowed side and records it; AND
-// needs every side allowed; WITH (exceptions), unknown ids, "SEE LICENSE IN", UNLICENSED and a missing field fail.
+// Policy: only the SPDX ids in ALLOWED_LICENSES. An OR expression takes the allowed side that comes first in
+// ALLOWED_LICENSES (an AND side ranks as its last member), whatever the order in the expression, so the same package
+// is always used under the same licence; AND needs every side allowed; WITH (exceptions), unknown ids,
+// "SEE LICENSE IN", UNLICENSED and a missing field fail.
+// The licence text is checked too: a package.json that says MIT next to a TODO file, a GPL text or another licence's
+// text fails (see checkLicenseTexts), so the generated document cannot carry a text that is not the declared licence.
 import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,9 +35,21 @@ export const ALLOWED_LICENSES = [
   '0BSD',
 ];
 
-const MIT_TEMPLATE = (holder) => `MIT License
+/**
+ * Packages that ship no licence file. Keyed by the exact `name@version`: a new version is not covered and fails until
+ * someone has looked at it again. The override must name the licence the package.json declares.
+ */
+export const LICENSE_OVERRIDES = {
+  'yoga-layout@3.2.1': {
+    license: 'MIT',
+    // `text` is the LICENSE file of the tag v3.2.1 in the upstream repository, byte for byte. Its holder line reads
+    // "Facebook, Inc. and its affiliates." The source files of the package say "Meta Platforms, Inc. and affiliates."
+    // in their headers; that wording is NOT used here, because this is a copy of the licence file, not a paraphrase.
+    source:
+      'https://github.com/facebook/yoga/blob/v3.2.1/LICENSE (the npm package ships no licence file; its package.json declares MIT, author "Meta Open Source", and its source headers say "Meta Platforms, Inc. and affiliates")',
+    text: `MIT License
 
-Copyright (c) ${holder}
+Copyright (c) Facebook, Inc. and its affiliates.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -52,18 +68,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-`;
-
-/**
- * Packages that ship no licence file. Keyed by the exact `name@version`: a new version is not covered and fails until
- * someone has looked at it again. The override must name the licence the package.json declares.
- */
-export const LICENSE_OVERRIDES = {
-  'yoga-layout@3.2.1': {
-    license: 'MIT',
-    source:
-      'https://github.com/facebook/yoga (LICENSE at the repository root; the npm package ships no licence file, its package.json declares MIT, author "Meta Open Source")',
-    text: MIT_TEMPLATE('Meta Platforms, Inc. and affiliates.'),
+`,
   },
 };
 
@@ -99,7 +104,7 @@ export function chooseLicense(expr, allowed = ALLOWED_LICENSES) {
     }
     const id = canon.get(t.toLowerCase());
     return id
-      ? { ok: true, chosen: id }
+      ? { ok: true, chosen: id, rank: allowed.indexOf(id) }
       : { ok: false, reason: `"${t}" is not an allowed license` };
   }
   function and() {
@@ -109,7 +114,7 @@ export function chooseLicense(expr, allowed = ALLOWED_LICENSES) {
       const r = atom();
       v =
         v.ok && r.ok
-          ? { ok: true, chosen: `${v.chosen} AND ${r.chosen}` }
+          ? { ok: true, chosen: `${v.chosen} AND ${r.chosen}`, rank: Math.max(v.rank, r.rank) }
           : { ok: false, reason: v.ok ? r.reason : v.reason };
     }
     return v;
@@ -119,8 +124,10 @@ export function chooseLicense(expr, allowed = ALLOWED_LICENSES) {
     while (/^or$/i.test(tokens[pos] ?? '')) {
       pos++;
       const r = and();
-      if (!v.ok && r.ok)
-        v = r; // the first allowed side wins; a later side never replaces an allowed one
+      if (v.ok && r.ok) {
+        // both permitted: the one that comes first in ALLOWED_LICENSES, not the first one written
+        if (r.rank < v.rank) v = r;
+      } else if (r.ok) v = r;
       else if (!v.ok) v = { ok: false, reason: `${v.reason}; ${r.reason}` };
     }
     return v;
@@ -150,6 +157,116 @@ export function declaredLicense(manifest) {
     }
   }
   return undefined;
+}
+
+// --- licence texts ------------------------------------------------------------------------------------------------
+
+/** Lower case, straight quotes, one space: the way two copies of the same licence compare equal. */
+function normalizeText(text) {
+  return text
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+const MIN_LICENSE_TEXT = 300;
+const PLACEHOLDER =
+  /\b(?:todo|tbd|fixme|placeholder|lorem ipsum)\b|<(?:year|copyright holders?|name of author)>/i;
+/** Licence families this project does not accept, whatever the package.json says (a text that names one is refused). */
+const FORBIDDEN_TEXT = [
+  [/gnu (?:lesser |library |affero )?general public license/, 'GNU GPL family'],
+  [/mozilla public license/, 'Mozilla Public License'],
+  [/server side public license/, 'Server Side Public License'],
+  [/eclipse public license/, 'Eclipse Public License'],
+  [/european union public licen/, 'European Union Public Licence'],
+  [/common development and distribution license/, 'CDDL'],
+  [/creative commons (?:attribution|zero|legal code)|cc-by|cc0/, 'Creative Commons'],
+];
+const BSD_OPENING =
+  /redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met/;
+/** What a text of each allowed licence contains (all of them, in the normalised text). */
+const FINGERPRINTS = {
+  MIT: [
+    /permission is hereby granted, free of charge, to any person obtaining a copy/,
+    /to deal in the software without restriction/,
+    /the above copyright notice and this permission notice shall be included in all copies or substantial portions of the software/,
+    /the software is provided "as is", without warranty of any kind/,
+  ],
+  ISC: [
+    /permission to use, copy, modify, and\/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies/,
+    /the software is provided "as is"/,
+  ],
+  '0BSD': [
+    /permission to use, copy, modify, and\/or distribute this software for any purpose with or without fee is hereby granted\./,
+    /the software is provided "as is"/,
+  ],
+  'BSD-2-Clause': [
+    BSD_OPENING,
+    /redistributions of source code must retain the above copyright notice/,
+    /redistributions in binary form must reproduce the above copyright notice/,
+    /this software is provided by .{1,80} "as is"/,
+  ],
+  'BSD-3-Clause': [
+    BSD_OPENING,
+    /redistributions of source code must retain the above copyright notice/,
+    /redistributions in binary form must reproduce the above copyright notice/,
+    /neither the name of .{1,200} (?:may be used to endorse or promote products|nor the names)/,
+    /this software is provided by .{1,80} "as is"/,
+  ],
+  'Apache-2.0': [
+    /apache license,? version 2\.0/,
+    /terms and conditions for use, reproduction, and distribution/,
+    /without warranties or conditions of any kind/,
+  ],
+  'BlueOak-1.0.0': [
+    /blue oak model license/,
+    /version 1\.0\.0/,
+    /this license gives everyone as much permission/,
+  ],
+};
+const NOT_IN = { '0BSD': /provided that the above copyright notice/ };
+
+/**
+ * Problems with the licence texts of one package (an empty list when they are fine): every file is long enough, holds
+ * no placeholder and names no licence this project does not accept, and for each licence the package is used under
+ * (`chosen`, "MIT AND ISC" is both) some file has that licence's text.
+ */
+export function checkLicenseTexts(chosen, texts) {
+  const problems = [];
+  const norm = [];
+  for (const t of texts) {
+    const n = normalizeText(t.text);
+    norm.push({ file: t.file, n });
+    const ph = PLACEHOLDER.exec(t.text);
+    if (ph)
+      problems.push(`${t.file} is placeholder text (${JSON.stringify(ph[0])}), not a licence`);
+    for (const [re, label] of FORBIDDEN_TEXT) {
+      if (re.test(n))
+        problems.push(`${t.file} is ${label} licence text (copyleft or not accepted here)`);
+    }
+  }
+  if (problems.length > 0) return problems;
+  for (const id of chosen.split(/\s+AND\s+/)) {
+    const prints = FINGERPRINTS[id];
+    if (!prints) {
+      problems.push(`no text check is defined for ${id}`);
+      continue;
+    }
+    const hit = norm.some(
+      ({ n }) => prints.every((re) => re.test(n)) && !(NOT_IN[id] ?? /$^/).test(n),
+    );
+    if (!hit) {
+      const short = norm.every(({ n }) => n.length < MIN_LICENSE_TEXT);
+      problems.push(
+        short
+          ? `the licence text is too short (under ${MIN_LICENSE_TEXT} characters) and does not look like ${id}`
+          : `the licence text does not look like ${id} (files: ${norm.map((x) => x.file).join(', ')})`,
+      );
+    }
+  }
+  return problems;
 }
 
 // --- reading the packages -------------------------------------------------------------------------------------------
@@ -260,6 +377,11 @@ export function collectPackages({ bundleText, appDir, lockText, overrides = LICE
         continue;
       }
       texts.push({ file: 'LICENSE', text: o.text, source: o.source });
+    }
+    const bad = checkLicenseTexts(choice.chosen, texts);
+    if (bad.length > 0) {
+      for (const b of bad) problems.push(`${id}: ${b}`);
+      continue;
     }
     let clean = true;
     for (const t of [...texts, ...notices]) {

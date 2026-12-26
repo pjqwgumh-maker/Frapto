@@ -166,6 +166,21 @@ describe('dist/frapto.mjs as an artifact', () => {
       expect(text, word).not.toContain(word);
   });
 
+  it('cannot start tput or resize: terminal-size is replaced, and only the shell tool imports child_process', () => {
+    // terminal-size (an Ink dependency) runs `tput` / `resize` with execFileSync and the whole environment, which holds
+    // the relay token. The build swaps it for a stub that reads process.stdout only (src/shims/terminal-size.ts).
+    const text = readFileSync(bundle, 'utf8');
+    expect(text).not.toMatch(/\/terminal-size\/(?:index|node_modules)/);
+    expect(text).not.toMatch(/\bexecFileSync\b|\bspawnSync\b|\bexecSync\b|\bfork\b\s*\(/);
+    expect(text).not.toMatch(/["']tput["']/);
+    expect(text).not.toMatch(/\bexec\w*\(\s*["']resize["']/); // (stdout.on("resize") is Node's event, not the program)
+    expect(text).toMatch(/^\/\/ (?:\S*\/)?src\/shims\/terminal-size\.ts$/m);
+    const imports = [...text.matchAll(/^import\b[^;]*?from\s*["'](?:node:)?child_process["']/gm)];
+    expect(imports.map((m) => m[0].replace(/\s+/g, ' '))).toEqual([
+      'import { execFile, spawn } from "node:child_process"',
+    ]);
+  });
+
   it('keeps the source of the grep worker intact (it is a string, so no tool looks into it)', () => {
     const text = readFileSync(bundle, 'utf8');
     expect(text).toContain("require('node:worker_threads')");
@@ -261,6 +276,24 @@ describe('dist/frapto.mjs smoke', () => {
     });
     expect(r.status, r.stderr).toBe(0);
     expect(Number(readFileSync(out, 'utf8'))).toBeGreaterThanOrEqual(2);
+  });
+
+  it('the spy sees React being initialised (a Symbol.for("react.*") call), and nothing else', () => {
+    const base = join(scratch, 'spy-react');
+    mkdirSync(base, { recursive: true });
+    const out = join(base, 'calls');
+    const probe = join(base, 'probe.mjs');
+    writeFileSync(
+      probe,
+      'Symbol.for("react.transitional.element");\nSymbol.for("react.context");\nSymbol.for("other.thing");\n',
+    );
+    const r = spawnSync(process.execPath, ['--import', spy, probe], {
+      encoding: 'utf8',
+      env: { PATH: process.env['PATH'] ?? '', WASM_SPY_OUT: out },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(`${out}.react`, 'utf8')).toBe('2');
+    expect(readFileSync(out, 'utf8')).toBe('0');
   });
 });
 
@@ -371,9 +404,11 @@ describe('dist/frapto.mjs against a fake relay', () => {
       expect(r.code, r.err).toBe(0);
       expect(r.out).toBe('plain answer\n');
       expect(readFileSync(out, 'utf8')).toBe('0');
+      expect(readFileSync(`${out}.react`, 'utf8'), 'React was initialised for -p').toBe('0');
       const v = await run({ WASM_SPY_OUT: out }, ['--version'], s.work, ['--import', spy]).done;
       expect(v.code).toBe(0);
       expect(readFileSync(out, 'utf8')).toBe('0');
+      expect(readFileSync(`${out}.react`, 'utf8'), 'React was initialised for --version').toBe('0');
     } finally {
       await s.cleanup();
     }
