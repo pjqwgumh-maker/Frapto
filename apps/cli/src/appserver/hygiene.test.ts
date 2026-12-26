@@ -227,4 +227,15 @@ describe('guardStdout in a real process', () => {
     expect(r.status).not.toBe(0);
     expect(r.stdout).toBe('');
   });
+
+  it('pending() says whether standard output still holds bytes the reader has not taken', () => {
+    const { proc } = fakeProc();
+    const out = proc.stdout as FakeStream & { writableLength: number };
+    const g = guardStdout(proc, { console: fakeConsole().console as never });
+    out.writableLength = 0;
+    expect(g.pending()).toBe(false);
+    out.writableLength = 5;
+    expect(g.pending()).toBe(true);
+    g.restore();
+  });
 });

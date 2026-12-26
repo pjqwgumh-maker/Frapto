@@ -577,3 +577,86 @@ describe('the sink', () => {
     expect(s.text()).toBe('{}\n');
   });
 });
+
+describe('review fixes', () => {
+  it('a complete last line without a newline at EOF is processed', async () => {
+    const l = start();
+    l.stdin.feed(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: 1, clientInfo: { name: 't', version: '1' } },
+      }),
+    );
+    l.stdin.eof();
+    expect(await l.done).toBe(0);
+    expect(l.sink.frames().find((m) => m['id'] === 1)).toMatchObject({
+      result: { serverInfo: { name: 'frapto' } },
+    });
+  });
+
+  it('an error of standard input ends the server with exit 1 and one line on stderr', async () => {
+    const l = start();
+    await initialize(l);
+    l.stdin.emit('error', new Error('EIO'));
+    expect(await l.done).toBe(1);
+    expect(l.stderr.join('')).toMatch(/standard input failed/);
+  });
+
+  it('SIGTERM and then SIGHUP is not the second signal; the same signal twice is', async () => {
+    const never = new Promise<never>(() => {});
+    let composing = 0;
+    const l = start({ compose: () => (composing++, never) });
+    await initialize(l);
+    void l.call('session.start', { cwd: l.workspace });
+    await until(() => composing === 1, 'compose');
+    l.proc.emit('SIGTERM');
+    l.proc.emit('SIGHUP');
+    await settle(5);
+    expect(l.proc.exits).toEqual([]);
+    l.proc.emit('SIGTERM');
+    expect(l.proc.exits).toEqual([143]);
+    await l.done;
+  });
+
+  it('a method name that is not a plain word is logged as "unknown", never as sent', async () => {
+    const l = start({ env: { FRAPTO_DEBUG: '1' } });
+    await initialize(l);
+    l.line(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'My Secret Method!', params: {} }));
+    await settle(10);
+    const err = l.stderr.join('');
+    expect(err).not.toContain('My Secret');
+    l.stdin.eof();
+    await l.done;
+  });
+
+  it('a parent that exists but belongs to somebody else (EPERM) counts as alive', async () => {
+    const { defaultParentAlive } = await import('./lifecycle.ts');
+    const orig = process.kill;
+    try {
+      process.kill = ((): never => {
+        throw Object.assign(new Error('x'), { code: 'EPERM' });
+      }) as never;
+      expect(defaultParentAlive(1)).toBe(true);
+      process.kill = ((): never => {
+        throw Object.assign(new Error('x'), { code: 'ESRCH' });
+      }) as never;
+      expect(defaultParentAlive(1)).toBe(false);
+    } finally {
+      process.kill = orig;
+    }
+  });
+
+  it('a sink that never drains: the process still leaves by the flush deadline, and the process is told to leave', async () => {
+    const l = start({ scenario: () => scenario([answer('x')]) });
+    const id = await openSession(l);
+    l.sink.full = true;
+    await l.call('session.send', { sessionId: id, text: 'go' }).catch(() => undefined);
+    l.proc.emit('SIGTERM');
+    await settle(10);
+    l.clock.advance(3_000);
+    expect(await l.done).toBe(0);
+    expect(l.released).toBeGreaterThanOrEqual(1);
+  });
+});

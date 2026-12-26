@@ -69,6 +69,11 @@ export interface AppServerIo {
   parentAlive?(pid: number): boolean;
   /** Kills the shell command groups of the whole process. Default: killActiveShellGroups. */
   killShells?(): void;
+  /**
+   * Called when the server gave up on a client that does not read (its output is lost anyway): the process must leave
+   * now, because the writes waiting in standard output would keep it alive. Not called after a normal end.
+   */
+  abandon?(code: number): void;
 }
 
 export interface RunAppServerOptions {
@@ -116,7 +121,7 @@ const METHOD_WORD = /^[A-Za-z_][A-Za-z0-9_.]{0,63}$/;
 
 const oneLine = (s: string): string => s.replace(/\s*[\r\n]+\s*/g, ' ').trim();
 
-const defaultParentAlive = (pid: number): boolean => {
+export const defaultParentAlive = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
     return true;
@@ -156,7 +161,7 @@ export function runAppServer(o: RunAppServerOptions): Promise<number> {
   let flushWaiter: (() => void) | undefined;
   let deadlineTimer: unknown;
   let parentTimer: unknown;
-  let signals = 0;
+  let firstSignal: StopSignal | undefined;
   let flushWanted = true;
 
   // ------------------------------------------------------------------------------------------------ the writing side
@@ -322,10 +327,21 @@ export function runAppServer(o: RunAppServerOptions): Promise<number> {
     for (const ev of events) queue.push(ev);
     pump();
   };
-  const onEof = (): void => end('eof', EXIT.ok);
-  const onInError = (): void => {
-    say('frapto: standard input failed; stopping');
+  const onEof = (): void => {
+    if (!ending) {
+      // a complete last line without its newline is a request too
+      try {
+        for (const ev of splitter.end()) queue.push(ev);
+      } catch {
+        // nothing more to read
+      }
+      pump();
+    }
     end('eof', EXIT.ok);
+  };
+  const onInError = (): void => {
+    say('frapto: error: standard input failed');
+    end('fatal', EXIT.error);
   };
   io.stdin.on('data', onData);
   io.stdin.on('end', onEof);
@@ -336,11 +352,12 @@ export function runAppServer(o: RunAppServerOptions): Promise<number> {
   const handlers = new Map<StopSignal, () => void>();
   for (const sig of STOP_SIGNALS) {
     const fn = (): void => {
-      signals++;
-      if (signals === 1) {
+      if (firstSignal === undefined) {
+        firstSignal = sig;
         end('signal', EXIT.ok);
-      } else {
-        // the second: do not wait for the clean stop
+      } else if (sig === firstSignal) {
+        // the same signal again: do not wait for the clean stop (another one, SIGTERM then SIGHUP from a process
+        // manager, is the same request and changes nothing)
         try {
           killShells();
         } finally {
@@ -374,7 +391,7 @@ export function runAppServer(o: RunAppServerOptions): Promise<number> {
   }
 
   // ------------------------------------------------------------------------------------------------- the ending
-  function finish(code: number): void {
+  function finish(code: number, abandoned = false): void {
     if (finished) return;
     finished = true;
     if (deadlineTimer !== undefined) clock.clearTimeout(deadlineTimer);
@@ -386,6 +403,13 @@ export function runAppServer(o: RunAppServerOptions): Promise<number> {
     io.stdin.removeListener('error', onInError);
     for (const [sig, fn] of handlers) io.proc.removeListener(sig, fn);
     resolveDone(code);
+    if (abandoned) {
+      try {
+        io.abandon?.(code);
+      } catch {
+        // the process is leaving
+      }
+    }
   }
 
   /** The first reason decides the exit code; the stop itself runs once. */
@@ -409,7 +433,7 @@ export function runAppServer(o: RunAppServerOptions): Promise<number> {
       } finally {
         // something is still going on (a turn that does not end, a dispose that hangs): the process leaves
         io.proc.exit(exitCode);
-        finish(exitCode);
+        finish(exitCode, true);
       }
     }, SHUTDOWN_DEADLINE_MS);
     void stop(reason);
@@ -442,10 +466,12 @@ export function runAppServer(o: RunAppServerOptions): Promise<number> {
       flushWaiter = undefined;
     }
     if (finished) return;
+    // a client that did not take what was written is not waited for any longer
+    const abandoned = !flushed();
     peer.close(reason);
     writer.close();
     // (6)
-    finish(exitCode);
+    finish(exitCode, abandoned);
   }
 
   return done;

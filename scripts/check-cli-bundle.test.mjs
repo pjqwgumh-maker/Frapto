@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkBundle } from './check-cli-bundle.mjs';
+import { checkAppServerPath, checkBundle } from './check-cli-bundle.mjs';
 
 const script = fileURLToPath(new URL('./check-cli-bundle.mjs', import.meta.url));
 
@@ -708,4 +708,45 @@ test('the documented grep worker must be our own grep.ts, not a package that has
   );
   const list = scan(makeApp({ bundle, licenses: licenseText(['ink@8.0.0', 'evil@1.0.0']) }));
   assertProblem(list, /dynamic code \(worker-eval\)/);
+});
+
+// The app-server path must not reach the terminal UI: each way of getting there is a mutation that has to be caught.
+test('checkAppServerPath: the real sources pass, and every way of reaching ink or the tui is caught', () => {
+  const real = fileURLToPath(new URL('../apps/cli', import.meta.url));
+  assert.deepEqual(checkAppServerPath(real), []);
+  const mutants = {
+    'a named import of ink': ["import { render } from 'ink';\n", /ink/],
+    'a side-effect import of the tui': ["import '../tui/run.tsx';\n", /terminal UI/],
+    'a dynamic import of the tui': [
+      "export const f = () => import('../tui/run.tsx');\n",
+      /terminal UI/,
+    ],
+    'a template import with a variable': [
+      'export const f = (n: string) => import(`../${n}`);\n',
+      /cannot follow/,
+    ],
+    'editor.tsx (only editor.ts is allowed)': [
+      "export * from '../tui/editor.tsx';\n",
+      /terminal UI|cannot resolve/,
+    ],
+    'a bridge outside appserver/': ["export * from '../zzbridge.ts';\n", /reference ink/],
+  };
+  for (const [name, [line, re]] of Object.entries(mutants)) {
+    const dir = mkdtempSync(join(tmpdir(), 'frapto-as-path-'));
+    try {
+      mkdirSync(join(dir, 'src', 'appserver'), { recursive: true });
+      mkdirSync(join(dir, 'src', 'tui'), { recursive: true });
+      writeFileSync(join(dir, 'src', 'bin.ts'), "import { g } from './appserver/hygiene.ts';\n");
+      writeFileSync(join(dir, 'src', 'appserver', 'hygiene.ts'), 'export const g = 1;\n');
+      writeFileSync(join(dir, 'src', 'appserver', 'server.ts'), line);
+      writeFileSync(join(dir, 'src', 'tui', 'run.tsx'), "import 'ink';\n");
+      writeFileSync(join(dir, 'src', 'tui', 'editor.tsx'), 'export {};\n');
+      writeFileSync(join(dir, 'src', 'tui', 'editor.ts'), 'export {};\n');
+      writeFileSync(join(dir, 'src', 'zzbridge.ts'), "import { render } from 'ink';\n");
+      assert.deepEqual(checkAppServerPath(dir).length > 0, true, name);
+      assert.match(checkAppServerPath(dir).join('\n'), re, name);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });

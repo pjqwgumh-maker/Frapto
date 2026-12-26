@@ -552,7 +552,7 @@ anything else, `stop_detail`, `compactions`, `elisions` and `summarizer_usage`).
 | 3    | no usable relay (start it with `frapto-relay serve`), or the relay went away during the run                          |
 | 4    | stopped by a limit: tool calls, tokens, the turn's time, the model's output limit (`stop_reason` `length`), or a conversation that no longer fits the context window (`stop_detail` `context_full`) |
 | 5    | `app-server` only: the protocol broke down (too many consecutive protocol errors, handlers that never return, a write queue that overflowed, a notification that is not valid) |
-| 130  | interrupted (Ctrl-C); 143 for SIGTERM, 129 for SIGHUP                                                                |
+| 130  | interrupted (Ctrl-C); 143 for SIGTERM, 129 for SIGHUP (`-p`; `app-server` exits 0 on a stop)                                                             |
 
 ### Scripting notes
 
@@ -580,8 +580,26 @@ to combine it with `-p`, `--resume`, `--cwd`, a prompt or any other option.
   one redacted line on standard error and exits 1; it never writes to standard output. Ink and React are not loaded.
 - **Ending.** End of input (the client closed the pipe) and SIGINT, SIGTERM and SIGHUP all do the same: every running
   turn is aborted, every session is closed (its log and journal released), the shell commands that sessions started are
-  killed (frapto kills its own process groups only), and the process exits 0 within 5 s. A second signal exits at once
-  (128 plus the signal number). The `shutdown` request replies first and then exits 0; later requests get error -32013.
+  killed (frapto kills its own process groups only), and the process exits 0 within 5 s, **also when the client no longer
+  reads standard output** (after 3 s of waiting for it, what is still queued is dropped and the process leaves). A
+  complete last line without a newline at the end of the input is still handled. The same signal a second time exits at
+  once (128 plus the signal number); a different one (SIGTERM, then SIGHUP from a process manager) is the same request and
+  changes nothing. The handlers are installed after the program has loaded (about 100 ms after the start): a signal
+  before that kills the process by the signal, and one that arrives after the process has finished its stop does too. The `shutdown` request replies first and then exits 0; later requests get error -32013.
+- **Exit codes of a stop.** A stop by signal, EOF or `shutdown` exits **0** for `app-server` (the exit table of the
+  [scripting](#exit-codes) section, with 130/143/129 for a signal, is for `-p`); a client cannot tell a graceful stop from
+  a hard one by the code alone. A failure of standard input exits 1 with one line on standard error.
+- **SIGKILL of frapto itself** is not handled by anything: the shell commands it started keep running (they belong to
+  their own process groups) until they end by themselves, and the lock files of its sessions stay behind (recognised as
+  stale at the next start). The guarantee above is for EOF, `shutdown`, signals and `--parent-pid`; a client that must
+  also survive its own server being killed should start frapto in a process group of its own and kill that group.
+- **A truncated last frame.** When the server leaves with output still queued (a client that stopped reading, exit 5 on a
+  write overflow, a crash), the stream can end in the middle of a line. A reader must treat an unterminated last line as
+  lost (the protocol's line splitter reports it as truncated).
+- **A crash** (an uncaught exception) prints one redacted line on standard error, kills the shell groups and exits 1; the
+  sessions are not closed in an orderly way (no `session.closed`; their logs are resumable, the lock files are stale).
+- **Environment.** Start the server with a clean `NODE_OPTIONS` (no `--require` or `--import` preloads): code that runs
+  before frapto can write to standard output and cannot be stopped from there.
 - **`--parent-pid`.** The server checks every 2 s that this process still exists and stops like end of input when it
   does not, so a client that was killed leaves no server behind.
 - **Exit 5** means the connection was ended because of the protocol: more than 50 consecutive protocol errors, handlers

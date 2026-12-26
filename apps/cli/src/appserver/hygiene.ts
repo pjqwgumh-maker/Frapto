@@ -14,6 +14,8 @@
 import type { ByteSink } from '@frapto/app-server-protocol';
 
 export interface StreamLike {
+  writableLength?: number;
+  destroy?: () => unknown;
   write(chunk: unknown, a?: unknown, b?: unknown): boolean;
   once(event: string, fn: (...args: unknown[]) => void): unknown;
   on(event: string, fn: (...args: unknown[]) => void): unknown;
@@ -36,6 +38,8 @@ export interface StdoutGuard {
   onError(fn: (e: unknown) => void): void;
   /** Once the program knows its secrets (the relay token), what is said on stderr passes them. */
   setRedact(fn: (text: string) => string): void;
+  /** Does standard output still hold bytes the reader has not taken? (process.stdout cannot be destroyed.) */
+  pending(): boolean;
   /** Puts the stream, console and warnings back as they were (tests; the process normally exits instead). */
   restore(): void;
 }
@@ -178,6 +182,9 @@ export function guardStdout(
     },
     setRedact(fn) {
       redact = fn;
+    },
+    pending() {
+      return typeof stdout.writableLength === 'number' && stdout.writableLength > 0;
     },
     restore() {
       if (restored) return;

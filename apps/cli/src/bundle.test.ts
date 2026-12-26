@@ -641,30 +641,43 @@ describe('dist/frapto.mjs app-server', () => {
     expect(guardSrc).not.toMatch(/^import\s+(?!type\b)/m);
   });
 
-  it('-p startup is not slower than the budget after the dynamic import (best of 12)', () => {
-    const best = (args: string[]): number => {
-      let b = Infinity;
-      for (let i = 0; i < 12; i++) {
-        const t0 = performance.now();
-        node([bundle, ...args]);
-        b = Math.min(b, performance.now() - t0);
-      }
-      return b;
-    };
-    // before the change: about 105 ms on the machine this was measured on; the budget is the one of --version above
-    expect(best(['--version'])).toBeLessThan(300);
-  }, 60_000);
+  it('-p and --version do not evaluate the app-server modules (they are lazy: one call site, in the app-server branch)', () => {
+    const text = readFileSync(bundle, 'utf8');
+    for (const mod of [
+      'src/appserver/run.ts',
+      'src/appserver/server.ts',
+      'src/appserver/lifecycle.ts',
+    ]) {
+      const at = text.indexOf(`// ${mod}\n`);
+      expect(at, mod).toBeGreaterThan(0);
+      const rest = text.slice(at + 4);
+      const next = rest.search(/^\/\/ \S+\.(?:[cm]?[jt]sx?|json|wasm)$/m);
+      const after = next < 0 ? rest : rest.slice(0, next);
+      const init = /var (init_[\w$]+) = __esmMin\(/.exec(after)?.[1];
+      expect(init, `${mod} must be a lazily initialised module`).toBeDefined();
+      const calls = text.match(new RegExp(`\\b${init!.replace(/\$/g, '\\$')}\\(\\)`, 'g')) ?? [];
+      // run.ts is started from main.ts only; server.ts and lifecycle.ts from run.ts (and lifecycle from nowhere else)
+      expect(calls.length, `${mod}: ${init}() call sites`).toBeLessThanOrEqual(2);
+    }
+    const mainSrc = readFileSync(join(root, 'src', 'main.ts'), 'utf8');
+    expect(mainSrc).not.toMatch(/^import (?!type )[^\n]*appserver\/(?!hygiene)/m);
+    expect(mainSrc).toMatch(/await import\('\.\/appserver\/run\.ts'\)/);
+  });
 
   it('app-server does not load Ink or React; EOF ends it with exit 0 and nothing on stdout', async () => {
     const s = await setup();
     try {
       const out = join(s.base, 'wasm-calls');
       const r = server({ ...s.env, WASM_SPY_OUT: out }, s.work, [], ['--import', spy]);
+      s.relay.script([{ kind: 'text', text: 'hi there' }]);
       await r.call('initialize', { protocolVersion: 1, clientInfo: { name: 't', version: '1' } });
+      const started = await r.call('session.start', { cwd: s.work });
+      const sessionId = (started['result'] as { sessionId: string }).sessionId;
+      await r.call('session.send', { sessionId, text: 'go' });
+      await until(() => r.frames().some((m) => m['method'] === 'turn.completed'), 'a whole turn');
       r.child.stdin.end();
       expect((await r.done).code).toBe(0);
       expect(r.err()).toBe('');
-      expect(r.frames()).toHaveLength(1);
       expect(readFileSync(out, 'utf8')).toBe('0');
       expect(readFileSync(`${out}.react`, 'utf8'), 'React was initialised').toBe('0');
     } finally {
@@ -727,6 +740,28 @@ describe('dist/frapto.mjs app-server', () => {
       r.child.kill('SIGTERM');
       expect((await r.done).code).toBe(0);
       await until(() => !alive(pid), 'the shell command is gone');
+    } finally {
+      await s.cleanup();
+    }
+  }, 40_000);
+
+  it('a client that never reads cannot keep the server alive after SIGTERM (well before the 8 s of flush plus exit timer)', async () => {
+    const s = await setup();
+    try {
+      s.relay.script([{ kind: 'text', text: 'x'.repeat(3_000_000) }]);
+      const r = server(s.env, s.work);
+      await r.call('initialize', { protocolVersion: 1, clientInfo: { name: 't', version: '1' } });
+      const started = await r.call('session.start', { cwd: s.work });
+      const sessionId = (started['result'] as { sessionId: string }).sessionId;
+      r.child.stdout.pause();
+      await r.call('session.send', { sessionId, text: 'go' }).catch(() => undefined);
+      await until(() => s.relay.requests.length > 0, 'the model was asked');
+      await new Promise((res) => setTimeout(res, 1500));
+      const t0 = Date.now();
+      r.child.kill('SIGTERM');
+      expect((await r.done).code).toBe(0);
+      // before the fix: 3 s flush wait + 5 s exit timer; now it leaves when the flush wait is over
+      expect(Date.now() - t0).toBeLessThan(6_500);
     } finally {
       await s.cleanup();
     }

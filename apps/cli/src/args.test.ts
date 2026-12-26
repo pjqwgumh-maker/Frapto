@@ -352,4 +352,10 @@ describe('parseArgs: the app-server command', () => {
       }
     }
   });
+
+  it('only a first word app-server is the command: "-p app-server" is a prompt', () => {
+    const a = parse(['-p', 'app-server'], PIPE);
+    expect(a.mode).toBe('print');
+    expect(a.prompt).toBe('app-server');
+  });
 });

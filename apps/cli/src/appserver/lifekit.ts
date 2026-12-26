@@ -101,6 +101,8 @@ export interface Life {
   done: Promise<number>;
   code: () => number | undefined;
   killShells: number;
+  /** How often the process was told to let go of its output. */
+  released: number;
   parentAlive: Set<number>;
   stdoutErrors: ((e: unknown) => void)[];
   /** A request line as the client writes it; resolves with the reply frame. */
@@ -149,7 +151,7 @@ export function startLife(over: LifeOptions = {}): Life {
   const locks = new Set<string>();
   let serial = 0;
   let exitCode: number | undefined;
-  const life = { killShells: 0 } as { killShells: number };
+  const life = { killShells: 0, released: 0 } as { killShells: number; released: number };
 
   const buildFor = (req: ComposeRequest) => (): FakeRuntime => {
     const id = sid(++serial);
@@ -182,6 +184,7 @@ export function startLife(over: LifeOptions = {}): Life {
     clock,
     parentAlive: (pid) => parentAlive.has(pid),
     killShells: () => void life.killShells++,
+    abandon: () => void life.released++,
   };
   const args: CliArgs = {
     mode: 'app-server',
@@ -209,6 +212,9 @@ export function startLife(over: LifeOptions = {}): Life {
     built,
     workspace,
     live: () => built.filter((r) => r.disposeCount === 0),
+    get released() {
+      return life.released;
+    },
     get killShells() {
       return life.killShells;
     },

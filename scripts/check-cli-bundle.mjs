@@ -27,7 +27,7 @@ import {
   statSync,
 } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   childProcessSites,
@@ -518,27 +518,67 @@ function checkPack(appDir) {
  * `forbidPaths` (extra absolute paths that must not be in the bundle), `nodeBin`, `repoRoot` (this checkout) and
  * `userNames` (the names of the build user: default the account and the home directory's name).
  */
+/** Every module specifier a source file names: `from 'x'`, `import 'x'`, `import('x')`, a template without `${}`. */
+function specifiersOf(code) {
+  const found = [];
+  const unanalysable = [];
+  for (const m of code.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*(['"`])([^'"`\n]+)\1/g))
+    found.push(m[2]);
+  for (const m of code.matchAll(/\bimport\s*\(\s*([^'"`\s)][^)]*|`[^`]*\$\{[^`]*`)\)/g))
+    unanalysable.push(m[1]);
+  return { found, unanalysable };
+}
+
 /**
- * `frapto app-server` must not load the terminal UI: its modules never import ink, react or anything under tui/, and
- * bin.ts has one static import (the stdout guard, which must run before any other module is evaluated). Source-level
- * check; the bundle test measures the same thing by running it. Skipped for an app directory without sources.
+ * `frapto app-server` must not load the terminal UI. Starting from every non-test module of src/appserver, follow the
+ * relative imports (static, side-effect, dynamic, re-export; any file, in or out of appserver/) and refuse ink, react,
+ * and any module of src/tui except the two plain-text helpers. bin.ts has one static import (the stdout guard, which
+ * must run before any other module is evaluated). Source-level; the bundle test measures the same thing by running
+ * it. Skipped for an app directory without sources.
  */
 export function checkAppServerPath(appDir) {
   const problems = [];
   const src = join(appDir, 'src');
   const dir = join(src, 'appserver');
   if (!existsSync(dir)) return problems;
-  // tui/editor.ts and tui/width.ts are plain text helpers (no ink, no react) that the server shares with the TUI
-  const forbidden =
-    /from\s+['"](?:ink|react|ink-[^'"]*|[^'"]*\/tui\/(?!editor\.ts|width\.ts)[^'"]*|[^'"]*\/tui)['"]/;
-  for (const name of readdirSync(dir)) {
-    if (!name.endsWith('.ts') || /\.test\.ts$/.test(name) || name === 'lifekit.ts') continue;
-    const file = join(dir, name);
-    const code = readText(file) ?? '';
-    if (forbidden.test(code) || /import\(\s*['"][^'"]*tui/.test(code)) {
+  const allowedTui = new Set([join(src, 'tui', 'editor.ts'), join(src, 'tui', 'width.ts')]);
+  const rel = (f) => f.slice(appDir.length + 1);
+  const resolveRel = (from, spec) => {
+    const base = resolve(dirname(from), spec);
+    for (const c of [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, join(base, 'index.ts')]) {
+      if (existsSync(c) && statSync(c).isFile()) return c;
+    }
+    return undefined;
+  };
+  const queue = readdirSync(dir)
+    .filter((n) => /\.tsx?$/.test(n) && !/\.test\.tsx?$/.test(n) && n !== 'lifekit.ts')
+    .map((n) => join(dir, n));
+  const seen = new Set();
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const { found, unanalysable } = specifiersOf(readText(file) ?? '');
+    for (const u of unanalysable) {
       problems.push(
-        `src/appserver/${name}: the app-server path must not reference ink, react or the tui`,
+        `${rel(file)}: an import() the check cannot follow (${u.slice(0, 40)}); the app-server path must be analysable`,
       );
+    }
+    for (const spec of found) {
+      if (/^(?:ink|react)(?:[-/]|$)/.test(spec) || /^ink-/.test(spec)) {
+        problems.push(`${rel(file)}: the app-server path must not reference ${spec}`);
+      } else if (spec.startsWith('.')) {
+        const target = resolveRel(file, spec);
+        if (target === undefined) {
+          problems.push(`${rel(file)}: cannot resolve ${spec}`);
+        } else if (target.startsWith(join(src, 'tui') + sep) && !allowedTui.has(target)) {
+          problems.push(
+            `${rel(file)}: the app-server path must not reach ${rel(target)} (the terminal UI)`,
+          );
+        } else {
+          queue.push(target);
+        }
+      }
     }
   }
   const bin = readText(join(src, 'bin.ts'));
@@ -546,9 +586,11 @@ export function checkAppServerPath(appDir) {
     const statics = [...bin.matchAll(/^import\s+(?!type\b)[^;]*?from\s+['"]([^'"]+)['"]/gms)].map(
       (m) => m[1],
     );
-    if (statics.length !== 1 || statics[0] !== './appserver/hygiene.ts') {
+    const bare = [...bin.matchAll(/^import\s+['"]([^'"]+)['"]/gm)].map((m) => m[1]);
+    const all = [...statics, ...bare];
+    if (all.length !== 1 || all[0] !== './appserver/hygiene.ts') {
       problems.push(
-        `src/bin.ts: its only static import must be ./appserver/hygiene.ts (found ${JSON.stringify(statics)})`,
+        `src/bin.ts: its only static import must be ./appserver/hygiene.ts (found ${JSON.stringify(all)})`,
       );
     }
   }

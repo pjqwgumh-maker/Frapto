@@ -59,6 +59,10 @@ const code = await main(process.argv.slice(2), {
           sink: guard.frameSink,
           onStdoutError: guard.onError,
           setRedact: guard.setRedact,
+          // the client stopped reading: what is queued in standard output is lost anyway, and would keep the process
+          abandon: (c: number) => {
+            if (guard.pending()) process.exit(c);
+          },
         },
       }
     : {}),

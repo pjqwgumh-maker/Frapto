@@ -185,6 +185,9 @@ client                         server                         agent loop
 - End of the client's input (standard input closed), `shutdown`, SIGTERM and SIGHUP all end the server the same way: every turn is aborted, every pending approval is rejected, every shell command is killed
   with its process group, every session log is closed so that it can be resumed, and the process exits.
 - A write error on standard output (the client went away) ends the server in the same way, without printing anything.
+- Exit codes (implementation note, `frapto app-server`): a stop by EOF, `shutdown`, a signal or a closed output exits 0; a failure of standard input or an
+  uncaught exception exits 1; a broken connection (too many protocol errors, stuck handlers, an overflowing outbox) exits 5. After SIGKILL of the server
+  its shell commands are not stopped. When output is still queued as the server leaves, the last line may be cut: a reader treats an unterminated last line as lost.
 
 ## Errors
 
