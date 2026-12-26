@@ -399,6 +399,11 @@ export type AgentEvent =
       code: LoopErrorCode;
       /** True when the relay may already have received (and billed) the request. */
       outcomeUnknown?: boolean;
+      /**
+       * The HTTP status of a `relay_http` error (the relay refused the request). Absent for every other error.
+       * A consumer that must tell a 401 from a 429 uses this, never the wording of `message`.
+       */
+      httpStatus?: number;
     };
 
 /**

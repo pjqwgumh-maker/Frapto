@@ -269,7 +269,7 @@ function addUsage(a: Usage, b: Usage): Usage {
  * The sentence for a `turn_completed.detailCode`. `log_broken` and `checkpoint_failed` have none: they come with an
  * `error` event that already says it. A `Record` over the codes, so a new code is a compile error until it is placed.
  */
-const DETAIL_NOTICE: Record<DetailCode, MessageKey | undefined> = {
+const DETAIL_NOTICE: Readonly<Record<DetailCode, MessageKey | undefined>> = {
   output_limit: 'tui.detail.output_limit',
   content_filter: 'tui.detail.content_filter',
   tool_call_limit: 'tui.detail.tool_call_limit',
@@ -440,8 +440,13 @@ function step(s: UiState, a: AgentEvent | UiAction): UiState {
       if (a.stopReason === 'aborted')
         return notice(next, 'Stopped.', 'info', { key: 'tui.stopped' });
       // The code picks the sentence (the English `detail` stays as the fallback text). A stop that is an `error`
-      // already has its own sentence from the `error` event.
-      const coded = a.detailCode === undefined ? undefined : DETAIL_NOTICE[a.detailCode];
+      // already has its own sentence from the `error` event, so it gets no second notice, whatever the code: a turn
+      // that ends for `context_full` must not use the stop reason `error` unless it also emits an `error` event.
+      // (`hasOwn`: an event that was deserialised can carry any string, `constructor` is not a code)
+      const coded =
+        a.detailCode !== undefined && Object.hasOwn(DETAIL_NOTICE, a.detailCode)
+          ? DETAIL_NOTICE[a.detailCode]
+          : undefined;
       if (coded !== undefined && a.stopReason !== 'error')
         return notice(next, a.detail ?? '', 'warn', { key: coded });
       if (a.stopReason === 'max_tool_calls')

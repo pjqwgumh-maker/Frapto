@@ -365,6 +365,71 @@ describe('runTurn: error classification', () => {
     expect(r.events.some((e) => e.type === 'retrying')).toBe(false);
   });
 
+  it('an http error event carries the typed httpStatus, every other error does not', async () => {
+    for (const status of [401, 429, 504]) {
+      for (const make of [
+        () => new OtherCopyHttpError(status, 'x', 'm'),
+        () => new RelayHttpError(status, 'x', 'm'),
+      ]) {
+        const r = await runWith(backendThrowing(make()));
+        const e = r.events.find((x) => x.type === 'error');
+        expect(e, String(status)).toMatchObject({ code: 'relay_http', httpStatus: status });
+      }
+    }
+    for (const other of [
+      new OtherCopyNetworkError('down', 'ECONNREFUSED', false),
+      new OtherCopyInterrupted('idle', 'quiet'),
+      new TypeError('boom'),
+    ]) {
+      const r = await runWith(backendThrowing(other));
+      const e = r.events.find((x) => x.type === 'error');
+      expect(e).toBeDefined();
+      expect('httpStatus' in e!).toBe(false);
+    }
+    // a failure that is not an exception from the backend (a stream that ended without done) has none either
+    const r = await runWith({
+      stream: () =>
+        (async function* () {
+          yield { type: 'text', delta: 'x' } as ChatEvent;
+        })(),
+    });
+    expect(r.events.some((x) => x.type === 'error' && 'httpStatus' in x)).toBe(false);
+  });
+
+  it('only a dropped or an idle stream is retried, once; the other interruptions are not', async () => {
+    const retried: Record<string, number> = {};
+    for (const reason of [
+      'dropped',
+      'idle',
+      'first_byte',
+      'invalid_data',
+      'too_large',
+      'total_timeout',
+    ]) {
+      const b = backendThrowing(new OtherCopyInterrupted(reason, 'cut'));
+      await runWith(b);
+      retried[reason] = b.calls();
+    }
+    expect(retried).toEqual({
+      dropped: 2,
+      idle: 2,
+      first_byte: 1,
+      invalid_data: 1,
+      too_large: 1,
+      total_timeout: 1,
+    });
+  });
+
+  it('the sentence of a refusal names the status, the relay type and the relay text', async () => {
+    const r = await runWith(
+      backendThrowing(new OtherCopyHttpError(429, 'all_targets_failed', 'every target failed')),
+    );
+    const e = r.events.find((x) => x.type === 'error');
+    expect(e).toMatchObject({
+      message: 'The relay refused the request (HTTP 429, all_targets_failed): every target failed',
+    });
+  });
+
   it('an Error that only has a relay name but the wrong fields is an internal error, and says so', async () => {
     const odd = Object.assign(new Error('weird'), { name: 'RelayHttpError', status: 'abc' });
     const r = await runWith(backendThrowing(odd));

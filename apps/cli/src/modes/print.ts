@@ -103,11 +103,7 @@ export async function runPrint(
         if (e.code === 'relay_network') network = true;
         err(`frapto: error: ${e.message}`);
         // the token of the environment cannot be read again: say what a person can do about a refusal
-        if (
-          e.code === 'relay_http' &&
-          /\(HTTP 401\b/.test(e.message) &&
-          rt.connection.source === 'env'
-        )
+        if (e.code === 'relay_http' && e.httpStatus === 401 && rt.connection.source === 'env')
           err(`frapto: ${t('print.token_env_refused')}`);
         break;
       case 'turn_completed':

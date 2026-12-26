@@ -222,7 +222,7 @@ describe('print: an answer that is not whole', () => {
   it('finish_reason length: exit 4 (limit), the reason on stderr, json says so', async () => {
     h.relay.script([rawFinish('truncated ans', 'length')] as never);
     const r = await run('x', { format: 'json' });
-    expect(r.code).toBe(EXIT.limit);
+    expect(r.code).toBe(4); // the documented number, not the constant
     expect(r.stderr).toMatch(/cut off/);
     const doc = JSON.parse(r.stdout) as Record<string, unknown>;
     expect(doc['stop_reason']).toBe('length');
@@ -691,6 +691,53 @@ describe('print: JSON', () => {
     const file = await run('x', { fetch: refuse });
     expect(file.stderr).toMatch(/HTTP 401/);
     expect(file.stderr).not.toMatch(/FRAPTO_RELAY_TOKEN was refused/);
+  });
+
+  it('the token hint follows the typed httpStatus of the error event, not the wording of its message', async () => {
+    const refuse401: typeof fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      return url.includes('/v1/chat/completions')
+        ? Promise.resolve(
+            new Response(JSON.stringify({ error: { type: 'unauthorized', message: 'no' } }), {
+              status: 401,
+              headers: { 'content-type': 'application/json' },
+            }),
+          )
+        : fetch(input, init);
+    };
+    const envOpts = {
+      env: { FRAPTO_RELAY_URL: h.relay.baseUrl, FRAPTO_RELAY_TOKEN: h.relay.token },
+      fetch: refuse401,
+    };
+    // the sentence is reworded (as a translation would): the hint is still given
+    seam.rewrite = (e) =>
+      e.type === 'error'
+        ? { ...e, message: 'リレーがリクエストを拒否しました (ステータス 401)' }
+        : e;
+    const reworded = await run('x', envOpts);
+    expect(reworded.stderr).toMatch(/FRAPTO_RELAY_TOKEN was refused/);
+
+    // a sentence that merely looks like a 401 does not give the hint when the status is not 401
+    seam.rewrite = (e) => {
+      if (e.type !== 'error') return e;
+      return {
+        ...e,
+        httpStatus: 500,
+        message: 'The relay refused the request (HTTP 401, x): y',
+      };
+    };
+    const lookalike = await run('x', envOpts);
+    expect(lookalike.stderr).not.toMatch(/FRAPTO_RELAY_TOKEN was refused/);
+
+    // and an error without any status (a stream drop) never gives it, whatever its text says
+    seam.rewrite = (e) => {
+      if (e.type !== 'error') return e;
+      const rest: Record<string, unknown> = { ...e };
+      delete rest['httpStatus'];
+      return { ...rest, code: 'relay_http', message: '(HTTP 401, x)' } as AgentEvent;
+    };
+    const none = await run('x', envOpts);
+    expect(none.stderr).not.toMatch(/FRAPTO_RELAY_TOKEN was refused/);
   });
 
   it('the JSON result is the redacted, sanitized answer', async () => {

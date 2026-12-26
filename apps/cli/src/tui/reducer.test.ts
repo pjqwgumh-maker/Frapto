@@ -328,6 +328,35 @@ describe('reduce', () => {
     }
   });
 
+  it('a detailCode that is not one of ours (a deserialised event) falls back to the stop reason, never to a property of Object', () => {
+    for (const detailCode of ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'nope']) {
+      const bad = { detailCode, detail: 'plain words' } as never;
+      let s = run(start(), done({ stopReason: 'budget', ...(bad as object) }));
+      expect(s.items[s.items.length - 1], detailCode).toMatchObject({
+        kind: 'notice',
+        msg: { key: 'tui.stop.budget' },
+      });
+      s = run(start(), done({ stopReason: 'complete', ...(bad as object) }));
+      const last = s.items[s.items.length - 1] as { msg?: unknown; text: string };
+      expect(last.msg, detailCode).toBeUndefined();
+      expect(last.text).toBe('plain words');
+    }
+  });
+
+  it('context_full is shown on a complete or budget stop and, like every code, not on an error stop', () => {
+    // The rule: an `error` stop has already been explained by its `error` event, so no second notice is made for it
+    // whatever the code. A turn that ends because the context is full without an `error` event must therefore not
+    // use the stop reason `error` (Task 5 / 7 decide; the -p exit code for it is Task 7's).
+    for (const stopReason of ['complete', 'budget'] as const) {
+      const s = run(start(), done({ stopReason, detailCode: 'context_full', detail: 'x' }));
+      expect(s.items[s.items.length - 1]).toMatchObject({
+        msg: { key: 'tui.detail.context_full' },
+      });
+    }
+    const e = run(start(), done({ stopReason: 'error', detailCode: 'context_full', detail: 'x' }));
+    expect(e.items.filter((i) => i.kind === 'notice')).toEqual([]);
+  });
+
   it('a complete turn with a detail but no detailCode still shows the detail as a plain notice', () => {
     const s = run(start(), done({ detail: 'Something odd happened.' }));
     const last = s.items[s.items.length - 1]!;

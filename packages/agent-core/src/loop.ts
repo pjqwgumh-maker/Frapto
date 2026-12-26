@@ -493,6 +493,8 @@ type ModelResult =
       message: string;
       retryable: boolean;
       outcomeUnknown: boolean;
+      /** Set for a refusal by the relay (`relay_http`). */
+      httpStatus?: number;
     };
 
 const STREAM_CODES = {
@@ -557,6 +559,7 @@ function describeFailure(t: TurnCtx, err: unknown, partial: string): ModelResult
         ) + (unknown ? ' The relay may have received the request (outcome unknown).' : ''),
       retryable: false,
       outcomeUnknown: unknown,
+      httpStatus: failure.status,
     };
   }
   if (failure?.kind === 'network') {
@@ -984,6 +987,7 @@ async function drive(t: TurnCtx, userText: string): Promise<Outcome> {
         message: r.message,
         code: r.code,
         ...(r.outcomeUnknown ? { outcomeUnknown: true } : {}),
+        ...(r.httpStatus !== undefined ? { httpStatus: r.httpStatus } : {}),
       });
       return { stopReason: 'error' };
     }
