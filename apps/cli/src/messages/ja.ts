@@ -144,6 +144,8 @@ export const ja: Record<keyof typeof en, string> = {
   'undo.reason.needs_confirmation': '確認が必要です',
   'undo.reason.backup_unusable': '保存したコピーが使えません',
   'undo.reason.io_error': 'ファイルシステムが拒否しました',
+  'undo.history_kept':
+    'ファイルは元に戻りましたが、セッションファイルから会話を読み込み直せませんでした。モデルにはまだターン {turn} が見えている可能性があります。気になる場合は新しいセッションを始めてください。',
   'undo.shell_ran': 'このターンでシェルコマンドが実行されました。その結果は元に戻りません。',
   'undo.outside': 'プロジェクト外: {path}（{status}）',
   'undo.outside_left': 'そのまま残しました',

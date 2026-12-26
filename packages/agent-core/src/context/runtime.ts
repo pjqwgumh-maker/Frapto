@@ -26,6 +26,7 @@ import type {
   CompactionBook,
   CompactionFailCode,
   CompactionReason,
+  HistoryTrace,
   SessionRecord,
   Usage,
 } from '../types.js';
@@ -64,7 +65,7 @@ export function bookOf(state: AgentState): CompactionBook {
 }
 
 /** The trace of where messages came from, when it can be trusted: it must be exactly as long as the history. */
-function traceOf(state: AgentState): { seqs: number[]; turns: number[] } | undefined {
+function traceOf(state: AgentState): HistoryTrace | undefined {
   const t = state.trace;
   if (t === undefined) return undefined;
   if (t.seqs.length !== state.history.length || t.turns.length !== state.history.length)
@@ -247,6 +248,7 @@ async function summarise(
     for (let i = 0; i < r.cut; i++) if (!pinned.has(i)) covers = Math.max(covers, trace.seqs[i]!);
     rec.coversThroughSeq = covers;
     rec.keepSeqs = r.pinned.map((i) => trace.seqs[i]!);
+    rec.messageCount = trace.nextSeq - 1;
   }
   // the record first: when the log cannot take it, nothing has changed
   if (!h.tryRecord(rec)) {
@@ -258,7 +260,7 @@ async function summarise(
   state.history = r.history;
   if (trace !== undefined) {
     state.trace = {
-      nextSeq: state.trace!.nextSeq,
+      nextSeq: trace.nextSeq,
       seqs: [0, ...r.pinned.map((i) => trace.seqs[i]!), ...trace.seqs.slice(r.cut)],
       turns: [
         r.summary.coversThroughTurn,
@@ -331,9 +333,11 @@ function elide(
   };
   if (trace !== undefined) {
     const seqs: number[] = [];
+    // a result the loader made up (seq 0: the placeholder of an interrupted call) is made up again, never replayed
     for (let i = 0; i < history.length; i++)
-      if (r.history[i] !== history[i]) seqs.push(trace.seqs[i]!);
+      if (r.history[i] !== history[i] && trace.seqs[i]! > 0) seqs.push(trace.seqs[i]!);
     rec.elideSeqs = seqs;
+    rec.messageCount = trace.nextSeq - 1;
   }
   if (!h.tryRecord(rec)) {
     fail(h, o.reason, 'log_failed', 'stopped');

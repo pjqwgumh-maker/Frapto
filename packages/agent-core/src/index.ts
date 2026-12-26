@@ -102,6 +102,7 @@ export {
 export type { LoadedSession, SessionErrorCode } from './session/store.js';
 export { repairHistory, trimHistory, INTERRUPTED_TEXT } from './session/history.js';
 export * from './context/index.js';
+export { isTurnInProgress } from './turnstate.js';
 export { loadInstructions, instructionsTrustKey, MAX_INSTRUCTION_BYTES } from './instructions.js';
 export type {
   InstructionsResult,

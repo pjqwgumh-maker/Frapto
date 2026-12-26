@@ -45,9 +45,11 @@ import {
 import { open as openAsync, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sanitizeForTerminal } from '../terminal.js';
-import type { ChatMessage, SessionRecord, SessionSink } from '../types.js';
+import type { ChatMessage, HistoryTrace, SessionRecord, SessionSink } from '../types.js';
+import type { SummaryState } from '../context/message.js';
 import { SessionError, type SessionErrorCode } from './errors.js';
-import { repairHistory, trimHistory } from './history.js';
+import { ReplayLog } from './compaction.js';
+import { repairWithOrigin, trimPlan } from './history.js';
 import {
   MAX_LINE_BYTES,
   MAX_TURN,
@@ -623,6 +625,13 @@ export interface LoadedSession {
   turn: number;
   totalTokens: number;
   warnings: string[];
+  /**
+   * Where each message of `history` came from (see `HistoryTrace`): what a loop that goes on with this history
+   * needs to write compaction records that a later load can replay.
+   */
+  trace: HistoryTrace;
+  /** The summary `history` starts with, when the session was compacted. */
+  summary?: SummaryState;
 }
 
 /** Lines of `buf` as [start, end) offsets; the last one may lack its newline. */
@@ -643,9 +652,8 @@ function replay(
   redact: Redact | undefined,
 ): Omit<LoadedSession, 'warnings'> & { warnings: string[] } {
   const header = headerOf(buf, id, realRoot, true);
-  // messages in order; an undo marks the messages of its turn dead (by index, so replay stays linear)
-  const items: { message: ChatMessage; dead: boolean }[] = [];
-  const byTurn = new Map<number, number[]>();
+  // messages in order, with the compaction and undo records applied as they come (see ReplayLog)
+  const log = new ReplayLog();
   const notes = new Set<string>();
   let totalTokens = 0;
   let turn = 0;
@@ -654,6 +662,7 @@ function replay(
   let refused = 0;
   let extraHeaders = 0;
   let droppedCalls = 0;
+  let damagedCompactions = 0;
   let undos = 0;
   let sawHeader = false;
   // what the last line of the file was, if it was bad and had no newline (a write cut short)
@@ -675,6 +684,8 @@ function replay(
     } else if (p.kind === 'invalid') {
       if (p.why === 'refused role') {
         refused++;
+      } else if (p.why === 'malformed compaction' && !span.torn) {
+        damagedCompactions++;
       } else {
         unreadable++;
         if (span.torn) lastKind = 'unreadable';
@@ -685,17 +696,19 @@ function replay(
       if (r.turn > turn) turn = Math.min(r.turn, MAX_TURN);
       droppedCalls += p.droppedCalls ?? 0;
       if (r.type === 'message') {
-        const at = items.push({ message: r.message, dead: false }) - 1;
-        const list = byTurn.get(r.turn);
-        if (list === undefined) byTurn.set(r.turn, [at]);
-        else list.push(at);
+        log.addMessage(r.message, r.turn);
       } else if (r.type === 'undo') {
-        if (++undos <= MAX_UNDO_RECORDS) {
-          for (const i of byTurn.get(r.turn) ?? []) items[i]!.dead = true;
-          byTurn.delete(r.turn);
-        }
+        if (++undos <= MAX_UNDO_RECORDS) log.undo(r.turn);
       } else if (r.type === 'usage') {
         totalTokens = Math.min(1e12, totalTokens + r.promptTokens + r.completionTokens);
+      } else if (r.type === 'compaction') {
+        // what the summariser cost counts toward the budget only when the record fits the log it is in
+        if (log.compaction(r)) {
+          totalTokens = Math.min(
+            1e12,
+            totalTokens + r.usage.promptTokens + r.usage.completionTokens,
+          );
+        }
       }
       // approval and event records are history for people to read; they grant nothing and are not replayed
     }
@@ -726,6 +739,10 @@ function replay(
     warnings.push(
       `${plural(droppedCalls, 'tool call', 'tool calls')} with an unreadable id or name were ignored`,
     );
+  if (damagedCompactions > 0)
+    warnings.push(
+      `${plural(damagedCompactions, 'compaction record', 'compaction records')} of the session file were damaged and ignored`,
+    );
   if (extraHeaders > 0)
     warnings.push(
       `${plural(extraHeaders, 'extra header', 'extra headers')} in the session file were ignored`,
@@ -736,9 +753,28 @@ function replay(
     );
   warnings.push(...notes);
 
-  const repaired = repairHistory(items.filter((i) => !i.dead).map((i) => i.message));
+  warnings.push(...log.warnings());
+
+  const kept = log.result();
+  const repaired = repairWithOrigin(kept.history, kept.summary !== undefined);
   warnings.push(...repaired.warnings);
-  return { id, header, history: repaired.history, turn, totalTokens, warnings };
+  // what the repair made up (a marker, the result of an interrupted call) has no record: seq 0, the turn before it
+  const seqs: number[] = [];
+  const turns: number[] = [];
+  repaired.origin.forEach((from, i) => {
+    seqs.push(from >= 0 ? kept.seqs[from]! : 0);
+    turns.push(from >= 0 ? kept.turns[from]! : (turns[i - 1] ?? 0));
+  });
+  return {
+    id,
+    header,
+    history: repaired.history,
+    turn,
+    totalTokens,
+    warnings,
+    trace: { nextSeq: log.messageCount + 1, seqs, turns },
+    ...(kept.summary !== undefined ? { summary: kept.summary } : {}),
+  };
 }
 
 function boundWarnings(w: string[]): string[] {
@@ -828,14 +864,27 @@ export async function loadSession(o: {
   });
   const loaded = replay(data, id, pd.realRoot, o.redact);
   if (o.maxHistoryTokens !== undefined) {
-    const t = trimHistory(loaded.history, o.maxHistoryTokens, o.reservedTokens);
-    if (t.dropped > 0) {
-      loaded.history = t.history;
+    const plan = trimPlan(
+      loaded.history,
+      o.maxHistoryTokens,
+      o.reservedTokens,
+      loaded.summary !== undefined,
+    );
+    if (plan.dropped > 0) {
+      // the leading summary is never cut; the trace is cut in step with the history
+      const keep = <T>(a: readonly T[]): T[] =>
+        plan.summary ? [a[0]!, ...a.slice(plan.from)] : a.slice(plan.from);
+      loaded.history = keep(loaded.history);
+      loaded.trace = {
+        nextSeq: loaded.trace.nextSeq,
+        seqs: keep(loaded.trace.seqs),
+        turns: keep(loaded.trace.turns),
+      };
       loaded.warnings.push(
-        `the oldest ${t.dropped} messages were left out so that the conversation fits the model's context`,
+        `the oldest ${plan.dropped} messages were left out so that the conversation fits the model's context`,
       );
     }
-    if (t.overBudget) {
+    if (plan.overBudget) {
       loaded.warnings.push(
         'the latest turn alone is larger than the context that was allowed for it; the model may refuse the request',
       );

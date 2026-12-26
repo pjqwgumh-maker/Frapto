@@ -41,10 +41,32 @@ export interface Repaired {
   warnings: string[];
 }
 
+/** `repairHistory`, and for every message of the result the index of the input message it is, or -1 when it was made up. */
+export interface RepairedWithOrigin extends Repaired {
+  origin: number[];
+}
+
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 export function repairHistory(messages: readonly ChatMessage[]): Repaired {
+  const { history, warnings } = repairWithOrigin(messages);
+  return { history, warnings };
+}
+
+/**
+ * `summaryFirst` says whether the first message is a summary the caller knows to be one (a replay knows it from the
+ * `compaction` records); left out, a first message that has the exact form of a summary is taken for one.
+ */
+export function repairWithOrigin(
+  messages: readonly ChatMessage[],
+  summaryFirst?: boolean,
+): RepairedWithOrigin {
   const out: ChatMessage[] = [];
+  const origin: number[] = [];
+  const put = (m: ChatMessage, from: number): void => {
+    out.push(m);
+    origin.push(from);
+  };
   let open: ToolCall[] = [];
   const used = new Set<string>();
   let interrupted = 0;
@@ -54,22 +76,27 @@ export function repairHistory(messages: readonly ChatMessage[]): Repaired {
 
   const closeOpen = (): void => {
     for (const c of open) {
-      out.push(interruptedResult(c));
+      put(interruptedResult(c), -1);
       interrupted++;
     }
     open = [];
   };
 
-  for (const m of messages) {
+  for (const [at, m] of messages.entries()) {
     if (m.role === 'user') {
       closeOpen();
       const before = out[out.length - 1];
-      // a user message right after a summary (a compacted history) needs no marker: the summary is not a question
-      if (before?.role === 'user' && parseSummaryMessage(before) === undefined) {
-        out.push({ role: 'assistant', content: NO_REPLY_MARKER });
+      // a user message right after a summary (a compacted history) needs no marker: the summary is not a question.
+      // A summary is only ever the FIRST message, so a look-alike anywhere else (a user's own text) is a question.
+      const afterSummary =
+        out.length === 1 &&
+        before?.role === 'user' &&
+        (summaryFirst ?? parseSummaryMessage(before) !== undefined);
+      if (before?.role === 'user' && !afterSummary) {
+        put({ role: 'assistant', content: NO_REPLY_MARKER }, -1);
         markers++;
       }
-      out.push(m);
+      put(m, at);
     } else if (m.role === 'assistant') {
       closeOpen();
       if (out.length === 0) {
@@ -86,10 +113,10 @@ export function repairHistory(messages: readonly ChatMessage[]): Repaired {
         calls.push(c);
       }
       if (calls.length > 0) {
-        out.push({ role: 'assistant', content: m.content, toolCalls: calls });
+        put({ role: 'assistant', content: m.content, toolCalls: calls }, at);
         open = [...calls];
       } else {
-        out.push({ role: 'assistant', content: m.content ?? '' });
+        put({ role: 'assistant', content: m.content ?? '' }, at);
       }
     } else if (m.role === 'tool') {
       const i = open.findIndex((c) => c.id === m.toolCallId);
@@ -98,14 +125,14 @@ export function repairHistory(messages: readonly ChatMessage[]): Repaired {
         continue;
       }
       open.splice(i, 1);
-      out.push(m);
+      put(m, at);
     } else {
       orphans++; // a system message (or anything else) has no place in a stored history
     }
   }
   closeOpen();
   if (out[out.length - 1]?.role === 'user') {
-    out.push({ role: 'assistant', content: NO_REPLY_MARKER });
+    put({ role: 'assistant', content: NO_REPLY_MARKER }, -1);
     markers++;
   }
 
@@ -132,7 +159,7 @@ export function repairHistory(messages: readonly ChatMessage[]): Repaired {
       `${plural(markers, 'question', 'questions')} had no recorded reply; a "no reply" marker was added`,
     );
   }
-  return { history: out, warnings };
+  return { history: out, warnings, origin };
 }
 
 export function messageTokens(m: ChatMessage): number {
@@ -145,27 +172,41 @@ export function messageTokens(m: ChatMessage): number {
 }
 
 /**
- * The newest turns of `history` that fit in `maxTokens` minus `reservedTokens` (estimated: see `estimateTokens`;
- * the reserve is what the request carries besides the history: the system prompt and the tool specs). A turn
- * starts at a user message, so a tool call and its results are never separated, and the latest turn is kept even
- * when it is over the budget on its own (it cannot be cut without breaking it): `overBudget` says so, because
- * the request will then be too big. `dropped` is the number of messages cut. A budget that is not a number
- * keeps only the latest turn.
+ * Which part of `history` `trimHistory` keeps: everything from `from` on, and the leading summary when `summary` is
+ * set (it is index 0 and `from` is then at least 1). `dropped` is the number of messages cut, `overBudget` as in
+ * `trimHistory`.
  */
-export function trimHistory(
+export interface TrimPlan {
+  from: number;
+  summary: boolean;
+  dropped: number;
+  overBudget: boolean;
+}
+
+export function trimPlan(
   history: readonly ChatMessage[],
   maxTokens: number,
   reservedTokens = 0,
-): { history: ChatMessage[]; dropped: number; overBudget: boolean } {
+  summaryFirst?: boolean,
+): TrimPlan {
+  // a compacted history starts with a genuine summary: it is what the model knows of everything that came before,
+  // so it is never the part that is cut (a look-alike typed by the user is an ordinary message and is not pinned;
+  // a replay says so with `summaryFirst`, because it knows from the log, not from the text)
+  const summary =
+    history.length > 0 && (summaryFirst ?? parseSummaryMessage(history[0]!) !== undefined);
   const starts: number[] = [];
   history.forEach((m, i) => {
-    if (m.role === 'user') starts.push(i);
+    if (m.role === 'user' && !(summary && i === 0)) starts.push(i);
   });
-  if (starts.length === 0) return { history: [...history], dropped: 0, overBudget: false };
+  // what follows the summary may begin with the end of a turn the summary cut in two (an answer, a tool result):
+  // it counts as a turn of its own, which is the first thing a trim cuts
+  if (summary && history.length > 1 && starts[0] !== 1) starts.unshift(1);
+  if (starts.length === 0) return { from: 0, summary: false, dropped: 0, overBudget: false };
   const sizes = history.map(messageTokens);
   const raw = maxTokens - (reservedTokens > 0 ? reservedTokens : 0);
   const budget = Number.isNaN(raw) || Number.isNaN(reservedTokens) ? 0 : raw;
-  let total = 0;
+  // the summary and the latest turn are kept whatever the budget: `overBudget` then says the request will be too big
+  let total = summary ? sizes[0]! : 0;
   let from = starts[starts.length - 1]!;
   for (let i = history.length - 1; i >= from; i--) total += sizes[i]!;
   const overBudget = total > budget;
@@ -177,5 +218,30 @@ export function trimHistory(
     total += add;
     from = start;
   }
-  return { history: history.slice(from), dropped: from, overBudget };
+  return { from, summary, dropped: summary ? from - 1 : from, overBudget };
+}
+
+/**
+ * The newest turns of `history` that fit in `maxTokens` minus `reservedTokens` (estimated: see `estimateTokens`;
+ * the reserve is what the request carries besides the history: the system prompt and the tool specs). A turn
+ * starts at a user message, so a tool call and its results are never separated, and the latest turn is kept even
+ * when it is over the budget on its own (it cannot be cut without breaking it): `overBudget` says so, because
+ * the request will then be too big. `dropped` is the number of messages cut. A budget that is not a number
+ * keeps only the latest turn. A summary the history starts with (compaction) is never cut: what remains is the
+ * summary and the newest turns, and with a budget too small for both, the summary and the latest turn.
+ */
+export function trimHistory(
+  history: readonly ChatMessage[],
+  maxTokens: number,
+  reservedTokens = 0,
+): { history: ChatMessage[]; dropped: number; overBudget: boolean } {
+  const p = trimPlan(history, maxTokens, reservedTokens);
+  if (p.summary) {
+    return {
+      history: p.from > 1 ? [history[0]!, ...history.slice(p.from)] : [...history],
+      dropped: p.dropped,
+      overBudget: p.overBudget,
+    };
+  }
+  return { history: history.slice(p.from), dropped: p.dropped, overBudget: p.overBudget };
 }

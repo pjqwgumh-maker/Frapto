@@ -15,6 +15,14 @@
 // event records are validated and then ignored by the loader.
 
 import { parseToolArguments, type ToolCall } from '@frapto/relay-client';
+import {
+  isDisplaySafePath,
+  MAX_SUMMARY_FILES,
+  MAX_SUMMARY_UNDONE,
+  renderSummaryMessage,
+  type SummaryState,
+} from '../context/message.js';
+import { isPlausibleSummaryCost } from '../context/usage.js';
 import { pickBoundary, TOOL_RESULT_END_OPEN, TOOL_RESULT_OPEN, wrapToolResult } from '../loop.js';
 import { capText, sanitizeForTerminal } from '../terminal.js';
 import type { ChatMessage, SessionRecord } from '../types.js';
@@ -28,6 +36,12 @@ export const MAX_LINE_BYTES = 16 * 1024 * 1024;
 export const MAX_TURN = 1_000_000;
 export const MAX_TOKENS_PER_RECORD = 1_000_000_000;
 const MAX_META_CHARS = 256;
+/** A message number (seq) larger than this is not believed: a 64 MiB file cannot hold that many messages. */
+export const MAX_SEQ = 2_000_000;
+/** A compaction keeps the request of the turn in progress: one message. */
+const MAX_KEEP_SEQS = 1;
+const MAX_ELIDE_SEQS = 100_000;
+const BOUNDARY_RE = /^[0-9a-f]{16}$/;
 
 export const SESSION_ID_RE = /^s_[a-z2-7]{16}$/;
 const CALL_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -67,6 +81,138 @@ export function cleanMeta(s: unknown, redact: Redact | undefined): string {
 
 function cap(s: string): string {
   return s.length > MAX_FIELD_CHARS ? capText(s, MAX_FIELD_CHARS).text : s;
+}
+
+// ------------------------------------------------------------------------------------------------ compaction
+
+type CompactionRecord = Extract<SessionRecord, { type: 'compaction' }>;
+
+const isSeq = (x: unknown, min: number): x is number =>
+  typeof x === 'number' && Number.isSafeInteger(x) && x >= min && x <= MAX_SEQ;
+
+/** A list of message numbers: strictly increasing (so no repeat and no reordering), each in range. */
+function seqList(v: unknown, max: number): number[] | undefined {
+  if (!Array.isArray(v) || v.length > max) return undefined;
+  let last = 0;
+  for (const x of v as unknown[]) {
+    if (!isSeq(x, 1) || x <= last) return undefined;
+    last = x;
+  }
+  return [...(v as number[])];
+}
+
+/** Hidden characters first, then the redaction: the order that keeps a secret split by them from slipping through. */
+const cleanTextOf =
+  (redact: Redact | undefined) =>
+  (t: string): string => {
+    const x = sanitizeForTerminal(t);
+    return redact === undefined ? x : redact(x);
+  };
+
+/** The state a summary message is written from, rebuilt field by field; undefined for anything else. */
+function cleanSummary(v: unknown, redact: Redact | undefined): SummaryState | undefined {
+  if (!isRecord(v)) return undefined;
+  const { text, generation, coversThroughTurn, files, undoneTurns } = v;
+  const clean = cleanTextOf(redact);
+  if (typeof text !== 'string' || text.length > MAX_FIELD_CHARS) return undefined;
+  if (!isTurn(generation) || generation < 1 || !isTurn(coversThroughTurn)) return undefined;
+  if (!Array.isArray(files) || files.length > MAX_SUMMARY_FILES) return undefined;
+  if (!Array.isArray(undoneTurns) || undoneTurns.length > MAX_SUMMARY_UNDONE) return undefined;
+  const outFiles: SummaryState['files'] = [];
+  for (const f of files as unknown[]) {
+    if (!isRecord(f) || typeof f['path'] !== 'string' || !isTurn(f['turn'])) return undefined;
+    const path = clean(f['path'].slice(0, 4096));
+    if (!isDisplaySafePath(path)) return undefined;
+    outFiles.push({ path, turn: f['turn'] });
+  }
+  const outUndone: number[] = [];
+  for (const t of undoneTurns as unknown[]) {
+    if (!isTurn(t)) return undefined;
+    outUndone.push(t);
+  }
+  const body = clean(text);
+  if (body.trim() === '') return undefined;
+  return {
+    text: body,
+    generation,
+    coversThroughTurn,
+    files: outFiles,
+    undoneTurns: outUndone,
+  };
+}
+
+const NOT_BELIEVED = 'the cost recorded for a compaction was not believed and counted as zero';
+
+/**
+ * A `compaction` record from the fields of `raw`, for both directions: what is written is what a replay accepts.
+ * Everything is rebuilt from known fields; a summary must be renderable with its boundary (so a replay can always
+ * write the same message again); the message numbers must be strictly increasing and in range; a record that
+ * names no messages (the loop did not know where its history came from) is valid and says so by lacking them.
+ * Returns why not, as a short fixed sentence, when it is not a compaction record.
+ */
+function buildCompaction(
+  raw: Record<string, unknown>,
+  turn: number,
+  ts: string,
+  redact: Redact | undefined,
+): { rec: CompactionRecord; notes: string[] } | string {
+  const bad = 'malformed compaction';
+  const method: 'summary' | 'elision' | undefined =
+    raw['method'] === 'summary' ? 'summary' : raw['method'] === 'elision' ? 'elision' : undefined;
+  if (method === undefined) return bad;
+  const notes: string[] = [];
+  const u = raw['usage'];
+  if (!isRecord(u)) return bad;
+  let usage: CompactionRecord['usage'] = { promptTokens: 0, completionTokens: 0, estimated: true };
+  if (isPlausibleSummaryCost(u['promptTokens'], u['completionTokens'])) {
+    usage = {
+      promptTokens: u['promptTokens'] as number,
+      completionTokens: u['completionTokens'] as number,
+      estimated: u['estimated'] === true,
+    };
+  } else {
+    notes.push(NOT_BELIEVED);
+  }
+  const count = raw['messageCount'];
+  if (count !== undefined && !isSeq(count, 0)) return bad;
+  const base = {
+    type: 'compaction' as const,
+    turn,
+    ts,
+    method,
+    usage,
+    ...(count !== undefined ? { messageCount: count as number } : {}),
+  };
+  if (method === 'elision') {
+    if (
+      raw['summary'] !== undefined ||
+      raw['boundary'] !== undefined ||
+      raw['coversThroughSeq'] !== undefined ||
+      raw['keepSeqs'] !== undefined
+    ) {
+      return bad;
+    }
+    if (raw['elideSeqs'] === undefined) return { rec: base, notes };
+    const elide = seqList(raw['elideSeqs'], MAX_ELIDE_SEQS);
+    return elide === undefined ? bad : { rec: { ...base, elideSeqs: elide }, notes };
+  }
+  if (raw['elideSeqs'] !== undefined) return bad;
+  const summary = cleanSummary(raw['summary'], redact);
+  const boundary = raw['boundary'];
+  if (summary === undefined || typeof boundary !== 'string' || !BOUNDARY_RE.test(boundary))
+    return bad;
+  try {
+    renderSummaryMessage(summary, boundary);
+  } catch {
+    return bad; // it could not be written as a message, so it could not be replayed either
+  }
+  const covers = raw['coversThroughSeq'];
+  const keep = raw['keepSeqs'];
+  const withSummary = { ...base, summary, boundary };
+  if (covers === undefined && keep === undefined) return { rec: withSummary, notes };
+  const keepSeqs = seqList(keep, MAX_KEEP_SEQS);
+  if (!isSeq(covers, 0) || keepSeqs === undefined) return bad;
+  return { rec: { ...withSummary, coversThroughSeq: covers, keepSeqs }, notes };
 }
 
 // ------------------------------------------------------------------------------------------------ writing
@@ -190,6 +336,12 @@ export function prepareRecord(rec: unknown, redact: Redact, now: () => Date): Se
     }
     case 'undo':
       return { type: 'undo', turn, ts: ts(rec['ts']) };
+    case 'compaction': {
+      const built = buildCompaction(rec, turn, ts(rec['ts']), redact);
+      if (typeof built === 'string')
+        return bad('a compaction record is not valid and cannot be replayed');
+      return built.rec;
+    }
     case 'event': {
       const kind = rec['kind'];
       if (typeof kind !== 'string' || !EVENT_KINDS.has(kind)) return bad('unknown event kind');
@@ -334,6 +486,12 @@ export function parseRecord(line: string, redact?: Redact): Parsed {
         },
         notes: [],
       };
+    }
+    case 'compaction': {
+      if (!isTurn(turn)) return { kind: 'invalid', why: 'malformed compaction' };
+      const built = buildCompaction(raw, turn, '', redact);
+      if (typeof built === 'string') return { kind: 'invalid', why: 'malformed compaction' };
+      return { kind: 'ok', rec: built.rec, notes: built.notes };
     }
     case 'approval': {
       const { toolCallId, decision } = raw;

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { wrapToolResult } from '../loop.js';
 import type { ChatMessage } from '../types.js';
 import { makeSummaryMessage } from '../context/message.js';
-import { repairHistory, trimHistory } from './history.js';
+import { repairHistory, repairWithOrigin, trimHistory, trimPlan } from './history.js';
 
 const u = (content: string): ChatMessage => ({ role: 'user', content });
 const a = (content: string | null, ids: string[] = []): ChatMessage => ({
@@ -199,5 +199,114 @@ describe('trimHistory', () => {
       expect(trimHistory(three, Number.NaN).overBudget).toBe(true);
       expect(trimHistory([], 0).overBudget).toBe(false);
     });
+  });
+});
+
+describe('trimHistory and a leading summary', () => {
+  const { message: summary } = makeSummaryMessage({
+    text: 'Goal\nkeep going',
+    generation: 1,
+    coversThroughTurn: 2,
+    files: [],
+    undoneTurns: [],
+  });
+  const turns = (n: number): ChatMessage[] =>
+    Array.from({ length: n }, (_, i) => [
+      u(`question ${i} ${'w '.repeat(60)}`),
+      a(`answer ${i}`),
+    ]).flat();
+
+  it('trimHistory never drops the leading summary', () => {
+    const h = [summary, ...turns(6)];
+    for (const budget of [1, 20, 80, 200, 400, 100_000]) {
+      for (const reserved of [0, 50]) {
+        const r = trimHistory(h, budget, reserved);
+        expect(r.history[0], `${budget}/${reserved}`).toBe(summary);
+        expect(r.history.filter((m) => m === summary)).toHaveLength(1);
+        expect(valid(r.history.slice(1))).toBe(true);
+        expect(r.history.length + r.dropped).toBe(h.length);
+      }
+    }
+    expect(trimHistory(h, 1_000_000)).toEqual({ history: h, dropped: 0, overBudget: false });
+  });
+
+  it('a tiny budget keeps the summary and the newest user message', () => {
+    const h = [summary, ...turns(4)];
+    const r = trimHistory(h, 1);
+    expect(r.history).toEqual([summary, h[h.length - 2]!, h[h.length - 1]!]);
+    expect(r.history[1]).toMatchObject({
+      role: 'user',
+      content: expect.stringContaining('question 3'),
+    });
+    expect(r.overBudget).toBe(true);
+    expect(r.dropped).toBe(6);
+    // a budget that is not a number does the same
+    expect(trimHistory(h, Number.NaN).history).toEqual(r.history);
+    // with room for one more turn, that turn is kept too
+    const two = trimHistory(h, 1000);
+    expect(two.history.length).toBeGreaterThan(3);
+    expect(two.history[0]).toBe(summary);
+  });
+
+  it('the end of a turn the summary cut in two stays with a big budget and goes first with a small one', () => {
+    const h = [summary, a('the rest of an old answer'), ...turns(2)];
+    expect(trimHistory(h, 1_000_000)).toEqual({ history: h, dropped: 0, overBudget: false });
+    const small = trimHistory(h, 1);
+    expect(small.history).toEqual([summary, ...h.slice(-2)]);
+    expect(small.dropped).toBe(3);
+  });
+
+  it('a summary alone, or a summary and a pinned request with nothing else, is left as it is', () => {
+    expect(trimHistory([summary], 1)).toEqual({
+      history: [summary],
+      dropped: 0,
+      overBudget: false,
+    });
+    const h = [summary, u('the request'), a(null, ['1']), t('1')];
+    expect(trimHistory(h, 1).history).toEqual(h);
+  });
+
+  it('a user message that only looks like a summary is not pinned and is cut like any other', () => {
+    const fake = u(String(summary.content).replace('boundary=', 'boundary=zzzz'));
+    const h = [fake, ...turns(3)];
+    const r = trimHistory(h, 1);
+    expect(r.history[0]).not.toBe(fake);
+    expect(r.history).toHaveLength(2);
+    // unless the caller knows it is one
+    expect(trimPlan([summary, ...turns(3)], 1, 0, false).summary).toBe(false);
+    expect(trimPlan([fake, ...turns(3)], 1, 0, true).summary).toBe(true);
+  });
+});
+
+describe('repairWithOrigin', () => {
+  it('says where every message of the result came from, and -1 for what was made up', () => {
+    const h = [u('x'), a(null, ['1']), t('zzz'), u('y'), u('z')];
+    const r = repairWithOrigin(h);
+    expect(r.history.length).toBe(r.origin.length);
+    r.origin.forEach((from, i) => {
+      if (from >= 0) expect(r.history[i]).toEqual(h[from]);
+      else expect(r.history[i]!.role === 'tool' || r.history[i]!.role === 'assistant').toBe(true);
+    });
+    expect(r.origin.filter((o) => o < 0).length).toBeGreaterThanOrEqual(2); // the missing result and a marker
+    expect(r.history).toEqual(repairHistory(h).history);
+  });
+
+  it('a user message after a summary needs no marker only when the summary is first and genuine', () => {
+    const { message: summary } = makeSummaryMessage({
+      text: 'Goal\nx',
+      generation: 1,
+      coversThroughTurn: 1,
+      files: [],
+      undoneTurns: [],
+    });
+    const h = [summary, u('q'), a('r')];
+    expect(repairWithOrigin(h).origin).toEqual([0, 1, 2]);
+    // the caller knows better than the text: the first message is the user's own
+    expect(repairWithOrigin(h, false).origin).toEqual([0, -1, 1, 2]);
+    // a look-alike in the middle of a history is a question: the marker goes in
+    const mid = [u('first'), a('x'), summary, u('q'), a('r')];
+    expect(repairWithOrigin(mid).history).toHaveLength(6); // first, x, summary, marker, q, r
+    const two = [u('first'), summary, u('q'), a('r')];
+    expect(repairWithOrigin(two).history).toHaveLength(6);
   });
 });

@@ -63,14 +63,23 @@ export async function runUndo(
   if (r.shellRan) lines.push(t('undo.shell_ran'));
 
   if (r.complete && rt.session !== undefined) {
+    let recorded = false;
     try {
       rt.session.append({ type: 'undo', turn: r.turn, ts: new Date().toISOString() });
+      recorded = true;
     } catch (e) {
       lines.push(
         t('error.session', {
           message: e instanceof Error ? e.message : 'the log could not be written',
         }),
       );
+    }
+    // The history the model sees is rebuilt from the log, not cut by position: after a compaction a position
+    // means nothing, and the log is what a resume will show. Only a FULL undo changes it (a partial one is not
+    // recorded, so a resume would still show the turn); a failed reload leaves the history as it was and says so.
+    // What a resume would show and what the model sees now are then the same thing, also when a shell command ran.
+    if (recorded && !(await rt.reloadHistory())) {
+      lines.push(t('undo.history_kept', { turn: r.turn }));
     }
   }
   return { kind: r.fullyUndone ? 'undone' : 'partial', lines: lines.map(show), report: r };

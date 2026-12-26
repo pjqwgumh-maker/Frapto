@@ -290,7 +290,7 @@ describe('property: for every cut point the compacted history is valid', () => {
     });
     expect(cuts).toBeGreaterThan(5_000);
     expect(unsafe).toBeGreaterThan(2_000);
-  });
+  }, 120_000); // fixed work (generated histories), not a speed check: 5 s failed under load
 
   it('planCut always returns a safe cut that keeps what was asked for, on generated histories', () => {
     let planned = 0;
@@ -321,5 +321,5 @@ describe('property: for every cut point the compacted history is valid', () => {
       expect(shapeProblems(out, true)).toEqual([]);
     });
     expect(planned).toBeGreaterThan(500);
-  });
+  }, 120_000); // fixed work (generated histories), not a speed check: 5 s failed under load
 });

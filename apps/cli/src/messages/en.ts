@@ -139,6 +139,8 @@ export const en = {
   'undo.reason.needs_confirmation': 'it needs your confirmation',
   'undo.reason.backup_unusable': 'the saved copy is unusable',
   'undo.reason.io_error': 'the file system refused',
+  'undo.history_kept':
+    'The files are restored, but the conversation could not be reloaded from the session file. The model may still see turn {turn}; start a new session if that matters.',
   'undo.shell_ran': 'A shell command ran in this turn. What it did is NOT undone.',
   'undo.outside': 'outside the project: {path} ({status})',
   'undo.outside_left': 'left as it is',

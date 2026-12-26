@@ -171,5 +171,5 @@ describe('elideToolResults', () => {
       ).toBe(h.length);
     });
     expect(elided).toBeGreaterThan(500);
-  });
+  }, 120_000); // fixed work (generated histories), not a speed check: 5 s failed under load
 });

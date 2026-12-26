@@ -147,7 +147,7 @@ describe('shapeTranscript', () => {
       const again = shapeTranscript(history, { maxTokens, toolResultChars: 100 });
       expect(shapeTranscript(history, { maxTokens, toolResultChars: 100 })).toBe(again);
     });
-  });
+  }, 120_000); // fixed work (generated histories), not a speed check: 5 s failed under load
 
   it('is linear on hostile input', () => {
     const c = call('c1');

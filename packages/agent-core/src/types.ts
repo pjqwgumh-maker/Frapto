@@ -229,6 +229,12 @@ export type SessionRecord =
       coversThroughSeq?: number;
       keepSeqs?: number[];
       elideSeqs?: number[];
+      /**
+       * How many `message` records the log held when this record was written (the highest number a seq can have
+       * here). A replay that counts a different number is reading a log that lost, repeated or reordered lines, and
+       * does not trust the seqs above.
+       */
+      messageCount?: number;
       usage: { promptTokens: number; completionTokens: number; estimated: boolean };
     }
   | { type: 'undo'; turn: number; ts: string }

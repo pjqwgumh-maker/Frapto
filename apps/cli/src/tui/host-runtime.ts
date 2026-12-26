@@ -68,8 +68,6 @@ export interface HostOptions {
 
 export function createHost(o: HostOptions): TuiHost {
   let rt = o.rt;
-  /** Where each turn's messages start in `rt.state.history` (recorded when the turn starts). */
-  let turnStart = new Map<number, number>();
   let disposed = false;
 
   const host: TuiHost = {
@@ -90,7 +88,6 @@ export function createHost(o: HostOptions): TuiHost {
       const current = rt;
       try {
         await runTurn(current.deps, current.state, prompt, signal, (e) => {
-          if (e.type === 'turn_started') turnStart.set(e.turn, current.state.history.length);
           emit(e);
         });
       } catch {
@@ -106,13 +103,7 @@ export function createHost(o: HostOptions): TuiHost {
         },
         o.t,
       );
-      if (out.kind === 'undone' && out.report !== undefined) {
-        const from = turnStart.get(out.report.turn);
-        if (from !== undefined && from <= rt.state.history.length) {
-          rt.state.history.length = from;
-          for (const k of [...turnStart.keys()]) if (k >= out.report.turn) turnStart.delete(k);
-        }
-      }
+      // the history was rebuilt from the session file by `runUndo`: a position in it means nothing after a compaction
       return out;
     },
     setMode(mode) {
@@ -160,7 +151,6 @@ export function createHost(o: HostOptions): TuiHost {
       const id = rt.session?.id;
       // the session's lock is held by the running runtime: let it go before the same session is opened again
       rt.dispose();
-      turnStart = new Map();
       let next: Runtime;
       try {
         next = await o.recompose({ ...(id !== undefined ? { resume: id } : {}), approval, route });
@@ -194,7 +184,6 @@ export function createHost(o: HostOptions): TuiHost {
     });
     const old = rt;
     rt = next;
-    turnStart = new Map();
     old.dispose();
     return {
       ...(next.session !== undefined ? { sessionId: next.session.id } : {}),

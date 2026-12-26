@@ -820,7 +820,7 @@ describe('property: valid history after every outcome', () => {
     }
     expect(successes).toBeGreaterThan(40);
     expect(failures).toBeGreaterThan(100);
-  });
+  }, 120_000); // fixed work (generated histories), not a speed check: 5 s failed under load
 });
 
 describe('property: idempotent re-compaction is bounded', () => {
@@ -877,7 +877,7 @@ describe('property: idempotent re-compaction is bounded', () => {
       }
     }
     expect(rounds).toBeGreaterThan(120);
-  });
+  }, 120_000); // fixed work (generated histories), not a speed check: 5 s failed under load
 });
 
 describe('usage type', () => {

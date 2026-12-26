@@ -32,6 +32,23 @@ function stubFor(m: ChatMessage & { role: 'tool' }, name: string): string {
   );
 }
 
+/**
+ * The stub that replaces the body of the tool result `m` (`callName` is the name of the call it answers, when known),
+ * or undefined when there is nothing to gain: it is a stub already, or the stub would not be smaller. The one rule
+ * the elision of a live history and the replay of an `elideSeqs` record share, so both write the same bytes.
+ */
+export function elisionStub(
+  m: ChatMessage & { role: 'tool' },
+  callName: string | undefined,
+): ChatMessage | undefined {
+  if (ELIDED_RE.test(m.content)) return undefined;
+  const name = callName ?? parseToolResult(m.content)?.name ?? 'unknown';
+  const stub: ChatMessage = { role: 'tool', toolCallId: m.toolCallId, content: stubFor(m, name) };
+  const saved = estimateMessageTokens(m) - estimateMessageTokens(stub);
+  if (saved <= 0 || stub.content.length >= m.content.length) return undefined;
+  return stub;
+}
+
 export interface ElisionResult {
   history: ChatMessage[];
   /** Results replaced by a stub. */
@@ -66,17 +83,11 @@ export function elideToolResults(
     }
     for (let i = 0; i < protectedFrom && total > o.targetTokens; i++) {
       const m = out[i]!;
-      if (m.role !== 'tool' || ELIDED_RE.test(m.content)) continue;
-      const name = names.get(m.toolCallId) ?? parseToolResult(m.content)?.name ?? 'unknown';
-      const stub: ChatMessage = {
-        role: 'tool',
-        toolCallId: m.toolCallId,
-        content: stubFor(m, name),
-      };
-      const saved = estimateMessageTokens(m) - estimateMessageTokens(stub);
-      if (saved <= 0 || stub.content.length >= m.content.length) continue;
+      if (m.role !== 'tool') continue;
+      const stub = elisionStub(m, names.get(m.toolCallId));
+      if (stub === undefined) continue;
       out[i] = stub;
-      total -= saved;
+      total -= estimateMessageTokens(m) - estimateMessageTokens(stub);
       elided++;
     }
   }

@@ -12,3 +12,11 @@ export const busyStates = new WeakSet<AgentState>();
 
 /** States whose log failed, and the sink that failed: that sink is not used again for the session. */
 export const brokenLogs = new WeakMap<AgentState, SessionSink>();
+
+/**
+ * True while a turn or a manual compaction is running on `state`. Whoever replaces the history from the outside
+ * (a reload after `/undo`) must look first and leave it alone when this is true: the loop holds indexes into it.
+ */
+export function isTurnInProgress(state: AgentState): boolean {
+  return busyStates.has(state);
+}

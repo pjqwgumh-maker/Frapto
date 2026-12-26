@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 export { assembleCompacted, compactHistory } from './compact.js';
 export type { CompactFailure, CompactOptions, CompactOutcome, CompactResult } from './compact.js';
-export { elideToolResults } from './elide.js';
+export { elideToolResults, elisionStub } from './elide.js';
 export type { ElisionResult } from './elide.js';
 export { ContextMeter, estimateHistoryTokens, estimateMessageTokens } from './meter.js';
 export {
