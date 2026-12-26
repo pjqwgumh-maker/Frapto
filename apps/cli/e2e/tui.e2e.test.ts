@@ -9,7 +9,16 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { main, type Io } from '../src/main.ts';
 import { FakeStdin, FakeStdout, createTerminal } from '../src/tui/testing.tsx';
-import { call, chats, disposeAll, say, scanText, startStack, type Stack } from './helpers.ts';
+import {
+  call,
+  chats,
+  disposeAll,
+  PAST_APPROVAL_GUARD_MS,
+  say,
+  scanText,
+  startStack,
+  type Stack,
+} from './helpers.ts';
 
 afterEach(disposeAll);
 
@@ -76,7 +85,7 @@ describe('the TUI against the real relay', () => {
     await t.type('\r');
     await t.until((x) => x.includes('Approval needed'), 'the gate');
     expect(readFileSync(join(cwd, 'sum.js'), 'utf8')).toBe(BUGGY);
-    await sleep(700);
+    await sleep(PAST_APPROVAL_GUARD_MS);
     await t.type('y');
     await t.until((x) => x.includes('Fixed it.'), 'the answer');
     expect(readFileSync(join(cwd, 'sum.js'), 'utf8')).toBe('let total = 0;\n');
@@ -105,7 +114,7 @@ describe('the TUI against the real relay', () => {
     await t.type('fix the sum');
     await t.type('\r');
     await t.until((x) => x.includes('Approval needed'), 'the gate');
-    await sleep(700);
+    await sleep(PAST_APPROVAL_GUARD_MS);
     await t.type('n');
     await t.until((x) => x.includes('Understood, left it.'), 'the answer');
     expect(readFileSync(join(cwd, 'sum.js'), 'utf8')).toBe(BUGGY);

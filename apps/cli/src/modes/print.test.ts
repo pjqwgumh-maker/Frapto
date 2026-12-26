@@ -33,6 +33,7 @@ async function run(
     verbose?: boolean;
     signal?: AbortSignal;
     env?: Record<string, string>;
+    fetch?: typeof fetch;
   } = {},
 ): Promise<Run> {
   const rt = await compose({
@@ -42,6 +43,7 @@ async function run(
     version: '1.2.3',
     approver: createDenyAllApprover(),
     home: h.userHome,
+    ...(o.fetch !== undefined ? { fetch: o.fetch } : {}),
   });
   live.push(rt);
   let stdout = '';
@@ -415,6 +417,81 @@ describe('print: JSON', () => {
     expect(out.errors.length).toBeGreaterThan(0);
     expect(out.errors[0]).toMatchObject({ type: expect.any(String), message: expect.any(String) });
     expect(r.stdout).not.toContain(h.relay.token);
+  });
+
+  it('stderr passes the display too: a warning that held control sequences or the token is shown as text only (defence in depth)', async () => {
+    h.relay.script([{ kind: 'text', text: 'ok' }]);
+    const rt = await compose({
+      args: h.args({}),
+      env: h.env,
+      cwd: h.workspace,
+      version: '1.2.3',
+      approver: createDenyAllApprover(),
+      home: h.userHome,
+    });
+    live.push(rt);
+    rt.warnings.push(`odd \u001b]52;c;ZXZpbA==\u0007 \u001b[2J \u202e ${h.relay.token}`);
+    let stderr = '';
+    await runPrint(
+      rt,
+      'x',
+      {
+        stdout: { write: () => true },
+        stderr: { write: (s: string) => ((stderr += s), true) },
+        format: 'text',
+        verbose: false,
+      },
+      new AbortController().signal,
+    );
+    expect(stderr).toContain('odd');
+    expect(stderr).not.toMatch(/[\u001b\u0007\u202e]/);
+    expect(stderr).not.toContain(h.relay.token);
+  });
+
+  it('the JSON flags an error whose outcome is unknown (a stream cut off) and not one that is known (a refusal)', async () => {
+    h.relay.script([
+      { kind: 'partial_error', afterChunks: 1, message: 'upstream stream interrupted' },
+    ]);
+    const cut = await run('x', { format: 'json' });
+    const e = JSON.parse(cut.stdout).errors.at(-1);
+    expect(e).toMatchObject({ type: 'stream_incomplete', outcome_unknown: true });
+    expect(e.message).toMatch(/outcome unknown/);
+    expect(cut.stderr).toMatch(/outcome unknown/);
+
+    h.relay.script([relayError.badRequest('no')]);
+    const refused = await run('x', { format: 'json' });
+    const r = JSON.parse(refused.stdout).errors.at(-1);
+    expect(r.type).toBe('relay_http');
+    expect(r).not.toHaveProperty('outcome_unknown');
+  });
+
+  it('a 401 for a token from the environment says that it cannot be refreshed; for the token of relay.json it does not', async () => {
+    // the real relay never answers 401 to a chat call before the token is known to be wrong; a relay behind a
+    // rotated token does
+    const refuse: typeof fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      return url.includes('/v1/chat/completions')
+        ? Promise.resolve(
+            new Response(
+              JSON.stringify({
+                error: { type: 'unauthorized', message: 'missing or invalid token' },
+              }),
+              { status: 401, headers: { 'content-type': 'application/json' } },
+            ),
+          )
+        : fetch(input, init);
+    };
+    const env = await run('x', {
+      env: { FRAPTO_RELAY_URL: h.relay.baseUrl, FRAPTO_RELAY_TOKEN: h.relay.token },
+      fetch: refuse,
+    });
+    expect(env.code).toBe(EXIT.error);
+    expect(env.stderr).toMatch(/FRAPTO_RELAY_TOKEN was refused/);
+    expect(env.stderr).not.toContain(h.relay.token);
+
+    const file = await run('x', { fetch: refuse });
+    expect(file.stderr).toMatch(/HTTP 401/);
+    expect(file.stderr).not.toMatch(/FRAPTO_RELAY_TOKEN was refused/);
   });
 
   it('the JSON result is the redacted, sanitized answer', async () => {

@@ -12,6 +12,7 @@ import {
   findProcesses,
   isAlive,
   killMarker,
+  PAST_APPROVAL_GUARD_MS,
   say,
   sleepMarker,
   startStack,
@@ -69,7 +70,7 @@ describe('the TUI on a real terminal', () => {
     await p.until((x) => x.includes('Approval needed'), 'the gate');
     expect(p.screen()).toContain('sum.js');
     expect(readFileSync(join(cwd, 'sum.js'), 'utf8')).toBe(BUGGY); // nothing before the answer
-    await sleep(700); // past the type-ahead guard
+    await sleep(PAST_APPROVAL_GUARD_MS); // past the type-ahead guard
     await p.write('y');
     await p.until((x) => x.includes('Changed it.'), 'the answer');
     expect(readFileSync(join(cwd, 'sum.js'), 'utf8')).toBe('let total = 0;\n');
@@ -90,7 +91,7 @@ describe('the TUI on a real terminal', () => {
     const p = await start(s, cwd);
     await send(p, 'fix the sum');
     await p.until((x) => x.includes('Approval needed'), 'the gate');
-    await sleep(700);
+    await sleep(PAST_APPROVAL_GUARD_MS);
     await p.write('n');
     await p.until((x) => x.includes('Understood.'), 'the answer');
     expect(readFileSync(join(cwd, 'sum.js'), 'utf8')).toBe(BUGGY);
@@ -111,7 +112,7 @@ describe('the TUI on a real terminal', () => {
     await send(p, 'fix both');
     for (let i = 0; i < 2; i++) {
       await p.until((x) => x.includes('Approval needed'), `gate ${i + 1}`);
-      await sleep(700);
+      await sleep(PAST_APPROVAL_GUARD_MS);
       await p.write('y');
       await p.until((x) => !/Approval needed/.test(x), `gate ${i + 1} to close`);
     }

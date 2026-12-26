@@ -536,22 +536,28 @@ function describeFailure(t: TurnCtx, err: unknown, partial: string): ModelResult
     };
   }
   if (err instanceof RelayHttpError) {
+    // A 504 comes from something between the CLI and the relay that gave up waiting: the relay may have received the
+    // request and may still be working on it. Every other refusal is an answer, so the request is known not to have run.
+    const unknown = err.status === 504;
     return {
       ...base,
       code: 'relay_http',
-      message: shownText(
-        t,
-        `The relay refused the request (HTTP ${err.status}, ${err.type}): ${err.message}`,
-      ),
+      message:
+        shownText(
+          t,
+          `The relay refused the request (HTTP ${err.status}, ${err.type}): ${err.message}`,
+        ) + (unknown ? ' The relay may have received the request (outcome unknown).' : ''),
       retryable: false,
-      outcomeUnknown: false,
+      outcomeUnknown: unknown,
     };
   }
   if (err instanceof RelayNetworkError) {
     return {
       ...base,
       code: 'relay_network',
-      message: shownText(t, err.message),
+      message:
+        shownText(t, err.message) +
+        (err.outcomeUnknown ? ' The relay may have received the request (outcome unknown).' : ''),
       retryable: false,
       outcomeUnknown: err.outcomeUnknown,
     };
@@ -668,7 +674,9 @@ async function streamOnce(t: TurnCtx): Promise<ModelResult> {
       kind: 'failed',
       text: partialText,
       code: 'stream_incomplete',
-      message: shownText(t, `The answer was cut off by an error${why}`),
+      message:
+        shownText(t, `The answer was cut off by an error${why}`) +
+        ' The relay may have received the request (outcome unknown).',
       retryable: true,
       outcomeUnknown: true,
     };

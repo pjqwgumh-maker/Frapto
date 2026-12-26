@@ -88,11 +88,14 @@ describe('fallback and failures through the real relay', () => {
     const doc = JSON.parse(r.stdout) as {
       result: string;
       stop_reason: string;
-      errors: { type: string }[];
+      errors: { type: string; outcome_unknown?: boolean }[];
     };
     expect(doc).toMatchObject({ result: '', stop_reason: 'error' });
     expect(doc.errors.map((e) => e.type)).toEqual(['stream_incomplete']);
+    // the relay may have received the request: the person is told, in words and (for a script) in the document
+    expect(doc.errors[0]).toMatchObject({ type: 'stream_incomplete', outcome_unknown: true });
     expect(r.stderr).toMatch(/cut off/);
+    expect(r.stderr).toMatch(/\(outcome unknown\)/);
     expect(r.stdout).not.toContain('partial');
     expect(chats(s.up)).toHaveLength(2); // exactly one retry
   });
@@ -101,13 +104,18 @@ describe('fallback and failures through the real relay', () => {
     const s = await startStack();
     const proxy = await startCuttingProxy(s.relay.baseUrl, 900);
     s.up.script([say('a long answer that is cut by the network '.repeat(20), { chunks: 40 })]);
-    const r = await s.run(['-p', '--verbose', 'hi'], {
+    const r = await s.run(['-p', '--verbose', '--output-format', 'json', 'hi'], {
       cwd: s.workspace(),
       env: { FRAPTO_RELAY_URL: proxy.url, FRAPTO_RELAY_TOKEN: s.relay.token },
     });
     expect(proxy.cuts()).toBe(2);
     expect(r.code).toBe(1);
-    expect(r.stdout).toBe('');
+    const doc = JSON.parse(r.stdout) as {
+      result: string;
+      errors: { type: string; outcome_unknown?: boolean }[];
+    };
+    expect(doc.result).toBe('');
+    expect(doc.errors.at(-1)).toMatchObject({ type: 'stream_dropped', outcome_unknown: true });
     expect(r.stderr).toMatch(/\[retry\] stream_dropped/);
     expect(r.stderr).toMatch(/\(outcome unknown\)/);
     expect(r.stderr).not.toContain(s.relay.token);
@@ -126,6 +134,8 @@ describe('fallback and failures through the real relay', () => {
     expect(r.stdout).toBe('');
     expect(r.stderr).toMatch(/\[retry\] stream_dropped/);
     expect(r.stderr).toMatch(/Could not reach the relay \((ECONNREFUSED|ECONNRESET)\)/);
+    // a connection reset after the request went out is "outcome unknown"; one that was refused never sent anything
+    expect(/outcome unknown/.test(r.stderr)).toBe(/ECONNRESET/.test(r.stderr));
     expect(r.stderr).not.toContain(s.relay.token);
 
     // the relay comes back (new token, same port): the interrupted session continues and its history is valid

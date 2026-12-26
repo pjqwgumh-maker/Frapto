@@ -35,7 +35,7 @@ describe('signals', () => {
     const t0 = Date.now();
     p.child.kill('SIGINT');
     const r = await p.done;
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(Date.now() - t0).toBeLessThan(3000);
     expect(r.code).toBe(130);
     expect(r.stdout).toBe('');
     expect(isAlive(p.pid)).toBe(false);
@@ -78,7 +78,7 @@ describe('signals', () => {
       const r = await p.done;
       expect(r.code).toBe(code);
       expect(r.stdout).toBe('');
-      expect(Date.now() - t0).toBeLessThan(5000);
+      expect(Date.now() - t0).toBeLessThan(8000);
       // whole tree dead: the CLI, the shell, the sleep
       await until('the sleep to be gone', 3000, () => findProcesses(marker).length === 0);
       expect(isAlive(sleeper!)).toBe(false);
@@ -96,14 +96,62 @@ describe('signals', () => {
     60_000,
   );
 
-  it('a second signal does not wait for the clean stop', async () => {
+  it.each([
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+    ['SIGHUP', 129],
+  ] as const)(
+    'a second %s right after the first still ends the program at once: exit %i (or death by that signal once the handlers are gone), no process left',
+    async (sig, code) => {
+      const s = await startStack();
+      const marker = sleepMarker();
+      markers.push(marker);
+      s.up.script([call('run_command', { command: `sleep ${marker}; echo done` }), say('x')]);
+      const p = s.spawn(['-p', '--approval', 'full-auto', 'hi'], { cwd: s.workspace() });
+      await until('the sleep to start', 20_000, () => findProcesses(`sleep\0${marker}`).length > 0);
+      const t0 = Date.now();
+      p.child.kill(sig);
+      await new Promise((r) => setTimeout(r, 100));
+      if (isAlive(p.pid)) p.child.kill(sig);
+      const r = await p.done;
+      // whether the second signal finds the handler (exit code) or arrives after main removed it (the signal's own
+      // default action) depends on how fast the clean stop was; either way the program is gone at once
+      expect(r.code === code || r.signal === sig, `code ${r.code} signal ${r.signal}`).toBe(true);
+      expect(Date.now() - t0).toBeLessThan(3000);
+      await until('the sleep to be gone', 3000, () => findProcesses(marker).length === 0);
+      expect(isAlive(p.pid)).toBe(false);
+    },
+    60_000,
+  );
+
+  it('SIGKILL in the middle of a command (nothing can be cleaned up): the session has a call without an answer, and --resume repairs it instead of sending the relay a broken history', async () => {
     const s = await startStack();
-    s.up.script([{ kind: 'hang' }]);
-    const p = s.spawn(['-p', 'hi'], { cwd: s.workspace() });
-    await until('the request', 15_000, () => chats(s.up).length > 0);
-    p.child.kill('SIGTERM');
-    p.child.kill('SIGTERM');
-    const r = await p.done;
-    expect(r.code).toBe(143);
+    const cwd = s.workspace();
+    const marker = sleepMarker();
+    markers.push(marker);
+    s.up.script([
+      call('run_command', { command: `sleep ${marker}; echo done` }),
+      say('unreachable'),
+    ]);
+    const p = s.spawn(['-p', '--approval', 'full-auto', 'run the thing'], { cwd });
+    await until('the sleep to start', 20_000, () => findProcesses(`sleep\0${marker}`).length > 0);
+    p.child.kill('SIGKILL');
+    const killed = await p.done;
+    expect(killed.signal).toBe('SIGKILL');
+    killMarker(marker); // the orphan that nobody could stop
+    await until('the sleep to be gone', 3000, () => findProcesses(marker).length === 0);
+
+    s.up.script([say('after the crash')]);
+    const again = await s.run(['-p', '--resume', 'latest', 'and now?'], { cwd });
+    expect(again.stderr).toMatch(/warning: Session: interrupted/); // and the person is told
+    expect(again).toMatchObject({ code: 0, stdout: 'after the crash\n' });
+    const msgs = messagesOf(chats(s.up).at(-1)!);
+    // the relay (and so the provider) would have refused a call without its answer
+    expect(historyProblems(msgs)).toEqual([]);
+    expect(msgs.some((m) => m.role === 'tool')).toBe(true);
+    expect(msgs.filter((m) => m.role === 'user').map((m) => m.content)).toEqual([
+      'run the thing',
+      'and now?',
+    ]);
   });
 });

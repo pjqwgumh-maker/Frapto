@@ -114,3 +114,21 @@ project settings in effect. If the file changes, trust ends and `/trust` offers 
 `-p` cannot ask: it ignores project allow rules and instructions that are not already trusted and says so on stderr.
 Trust given in the interactive mode is what `-p` then relies on. There is no `frapto trust` command and no
 `--trust-project` flag in this version.
+
+## Scripting (`-p`)
+
+`frapto -p "question"` prints the answer and nothing else on standard output; warnings, errors and `--verbose` lines go
+to standard error. `--output-format json` prints one JSON document instead (`version`, `session_id`, `result`,
+`stop_reason`, `turns`, `tool_calls`, `denied_count`, `usage`, `relay`, `errors`).
+
+- **Errors in the JSON.** Each entry of `errors` has `type` and `message`. When the request may have reached the relay
+  and what it did is not known (the answer stream was cut off, went idle, or never started, a connection was lost after
+  the request was sent, or the relay side answered 504), the entry also has `"outcome_unknown": true`. Do not assume
+  that nothing happened: look at the project before you run the same task again. The text on standard error says
+  "(outcome unknown)" in the same cases. The field is only present when true.
+- **A closed standard output.** If the reader of the pipe goes away early (`frapto -p ... | head`), the CLI stops
+  writing, prints nothing about it and exits with the code of the task (0 when it finished), not with 141.
+- **A rotated relay token.** The CLI reads the relay's token from `relay.json` and reads it again once if the relay
+  answers 401 (the relay was restarted with a new token). A token given in `FRAPTO_RELAY_TOKEN` is fixed for the life of
+  the process: after the relay rotates it the request fails with exit code 1 and a line that says so; start `frapto`
+  again with the new token.

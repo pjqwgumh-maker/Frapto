@@ -599,3 +599,6 @@ export async function startTrap(): Promise<Trap> {
   cleanups.add(() => void stop());
   return { url: `http://127.0.0.1:${port}`, hits: () => hits, stop };
 }
+
+/** The TUI ignores keys for this long after an approval appears (App.tsx `approvalGuardMs`, 500) plus a margin for a loaded machine. */
+export const PAST_APPROVAL_GUARD_MS = 900;

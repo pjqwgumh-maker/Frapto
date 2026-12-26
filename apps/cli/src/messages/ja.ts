@@ -124,6 +124,9 @@ export const ja: Record<keyof typeof en, string> = {
   'print.denied':
     '-p は承認を求められないため、{count} 件の操作を拒否しました。許可するには --approval auto-edit か full-auto を使ってください。',
 
+  'print.token_env_refused':
+    'FRAPTO_RELAY_TOKEN が拒否されました。Relay が新しいトークンで再起動された場合は、新しいトークンで frapto を起動し直してください（環境変数のトークンは実行中に更新できません）。',
+
   // ---- /undo
   'undo.disabled':
     'このセッションには undo がありません（--no-session で起動したか、ジャーナルを開けませんでした）。',

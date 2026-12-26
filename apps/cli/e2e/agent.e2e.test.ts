@@ -180,7 +180,9 @@ describe('frapto -p against the real relay', () => {
     const t0 = Date.now();
     const r = await s.run(['-p', 'say a lot'], { cwd: s.workspace(), closeStdoutAfterBytes: 2000 });
     expect(Date.now() - t0).toBeLessThan(20_000);
+    // the task itself succeeded: the reader's leaving is not an error (documented in docs/cli.md), and not SIGPIPE (141)
     expect(r.signal).toBeNull();
+    expect(r.code).toBe(0);
     expect(r.stderr).not.toMatch(/at \S+ \(|node:internal|Unhandled|Uncaught/);
     expect(r.stderr).not.toContain(s.relay.token);
   });

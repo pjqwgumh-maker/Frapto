@@ -64,7 +64,29 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm e2e:cli
+      # The three real-binary suites run one after the other and each runs even if an earlier one failed, so that a
+      # run shows every failure at once; the job fails if any of them did. Their output is kept as an artifact.
+      - name: CLI end-to-end
+        shell: bash
+        run: |
+          mkdir -p e2e-logs
+          pnpm --filter frapto e2e 2>&1 | tee e2e-logs/cli.log
+      - name: relay-client against the real relay
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: pnpm --filter @frapto/relay-client test:real 2>&1 | tee e2e-logs/relay-client.log
+      - name: relay-testkit against the real relay
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: pnpm --filter @frapto/relay-testkit test:real 2>&1 | tee e2e-logs/relay-testkit.log
+      - name: Keep the logs of a failed run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-logs
+          path: e2e-logs/
+          if-no-files-found: ignore
+          retention-days: 7
 
   bundle:
     # Task 17 adds the bundle checks (no secrets, licenses, size). For now it only proves the bundle builds.

@@ -881,6 +881,99 @@ describe('runTurn: interrupted and partial streams', () => {
     expect(refused.ofType('error')[0]!.outcomeUnknown).toBeFalsy();
   });
 
+  it('every failure after which the request may have run says so, in words and in the flag; the rest do not', async () => {
+    const cut = [text('half'), doneEv({ finishReason: 'error', partial: true })];
+    const table: { name: string; step: Step; code: string; unknown: boolean }[] = [
+      {
+        name: 'dropped',
+        step: { events: [], thenThrow: new StreamInterrupted('dropped', 'x') },
+        code: 'stream_dropped',
+        unknown: true,
+      },
+      {
+        name: 'idle',
+        step: { events: [], thenThrow: new StreamInterrupted('idle', 'x') },
+        code: 'stream_idle',
+        unknown: true,
+      },
+      {
+        name: 'first_byte',
+        step: { events: [], thenThrow: new StreamInterrupted('first_byte', 'x') },
+        code: 'stream_first_byte',
+        unknown: true,
+      },
+      {
+        name: 'invalid_data',
+        step: { events: [], thenThrow: new StreamInterrupted('invalid_data', 'x') },
+        code: 'stream_invalid',
+        unknown: true,
+      },
+      { name: 'stream_incomplete', step: cut, code: 'stream_incomplete', unknown: true },
+      {
+        name: 'connection reset after the send',
+        step: {
+          events: [],
+          thenThrow: new RelayNetworkError(
+            'Could not reach the relay (ECONNRESET).',
+            'ECONNRESET',
+            true,
+          ),
+        },
+        code: 'relay_network',
+        unknown: true,
+      },
+      {
+        name: 'HTTP 504',
+        step: { events: [], thenThrow: new RelayHttpError(504, 'gateway_timeout', 'timed out') },
+        code: 'relay_http',
+        unknown: true,
+      },
+      {
+        name: 'connection refused (never sent)',
+        step: {
+          events: [],
+          thenThrow: new RelayNetworkError(
+            'Could not reach the relay (ECONNREFUSED).',
+            'ECONNREFUSED',
+            false,
+          ),
+        },
+        code: 'relay_network',
+        unknown: false,
+      },
+      {
+        name: 'HTTP 503 (no target answered)',
+        step: {
+          events: [],
+          thenThrow: new RelayHttpError(503, 'all_targets_failed', 'all targets failed'),
+        },
+        code: 'relay_http',
+        unknown: false,
+      },
+      {
+        name: 'HTTP 400',
+        step: { events: [], thenThrow: new RelayHttpError(400, 'bad_request', 'bad') },
+        code: 'relay_http',
+        unknown: false,
+      },
+      {
+        name: 'HTTP 401',
+        step: { events: [], thenThrow: new RelayHttpError(401, 'unauthorized', 'bad token') },
+        code: 'relay_http',
+        unknown: false,
+      },
+    ];
+    for (const row of table) {
+      // two copies: a retryable failure is tried once more, and it is the final error that is judged
+      const h = harness([row.step, row.step]);
+      await h.run();
+      const e = h.ofType('error').at(-1)!;
+      expect(e.code, row.name).toBe(row.code);
+      expect(e.outcomeUnknown === true, row.name).toBe(row.unknown);
+      expect(/outcome unknown/.test(e.message), `${row.name}: ${e.message}`).toBe(row.unknown);
+    }
+  });
+
   it('an unexpected exception from the backend still ends the turn cleanly (history valid, turn_completed emitted)', async () => {
     const h = harness([{ events: [], thenThrow: new TypeError(`bad thing ${SECRET}`) }]);
     await h.run();

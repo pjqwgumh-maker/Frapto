@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { call, chats, disposeAll, say, startStack, until } from './helpers.ts';
+import { call, chats, disposeAll, findProcesses, say, startStack, until } from './helpers.ts';
 
 afterEach(disposeAll);
 
@@ -97,18 +97,14 @@ describe('token rotation', () => {
   it('the token is rotated while a command runs: the next model call gets one 401, discovers again and the run finishes', async () => {
     const s = await startStack();
     const cwd = s.workspace();
+    const nap = `3.${Math.floor(Math.random() * 1e6)}`; // a sleep that can be told from every other
     s.up.script([
-      call('run_command', { command: 'sleep 3; echo slept' }),
+      call('run_command', { command: `sleep ${nap}; echo slept` }),
       say('finished after the rotation'),
     ]);
     const oldToken = s.relay.token;
     const p = s.spawn(['-p', '--approval', 'full-auto', '--verbose', 'go'], { cwd });
-    await until('the first model call', 15_000, () => chats(s.up).length > 0);
-    await until(
-      'the command to start',
-      10_000,
-      () => /\[tool\]|slept/.test(p.stderr()) || chats(s.up).length > 0,
-    );
+    await until('the command to start', 20_000, () => findProcesses(`sleep\0${nap}`).length > 0);
     await s.relay.rotateToken();
     expect(s.relay.token).not.toBe(oldToken);
     const r = await p.done;
@@ -118,6 +114,13 @@ describe('token rotation', () => {
     // the relay really rotated, and answered both model calls (status 200) with the token each of them carried
     expect(s.relay.stderr()).toContain('token reloaded');
     expect(s.relay.stderr().match(/INFO chat request_id=\S+ .* status=200/g)).toHaveLength(2);
+    // and the order is the point: call 1 answered, THEN the token rotated, THEN call 2 answered - with the old token
+    // invalid by then, so the second 200 can only have been earned by discovering the relay again
+    const log = s.relay.stderr();
+    const ok = [...log.matchAll(/INFO chat request_id=\S+ .* status=200/g)].map((m) => m.index!);
+    const reloaded = log.indexOf('token reloaded');
+    expect(ok[0]!).toBeLessThan(reloaded);
+    expect(reloaded).toBeLessThan(ok[1]!);
     for (const out of [r.stdout, r.stderr]) {
       expect(out).not.toContain(oldToken);
       expect(out).not.toContain(s.relay.token);
@@ -138,6 +141,7 @@ describe('token rotation', () => {
     expect(r.code).toBe(1);
     expect(r.stdout).toBe('');
     expect(r.stderr).toMatch(/HTTP 401/);
+    expect(r.stderr).toMatch(/FRAPTO_RELAY_TOKEN was refused/); // and it says what to do
     expect(chats(s.up)).toHaveLength(1);
     for (const out of [r.stdout, r.stderr]) {
       expect(out).not.toContain(oldToken);

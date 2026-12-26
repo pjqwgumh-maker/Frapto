@@ -53,7 +53,7 @@ export async function runPrint(
   let estimated = false;
   let relay: { route?: string; target?: string; fallback_reason?: string } = {};
   const tools = new Map<string, number>();
-  const errors: { type: string; message: string }[] = [];
+  const errors: { type: string; message: string; outcome_unknown?: boolean }[] = [];
   let network = false;
 
   const emit = (e: AgentEvent): void => {
@@ -92,9 +92,22 @@ export async function runPrint(
         break;
       }
       case 'error':
-        if (errors.length < MAX_ERRORS) errors.push({ type: e.code, message: e.message });
+        if (errors.length < MAX_ERRORS)
+          errors.push({
+            type: e.code,
+            message: e.message,
+            // what the request did is not known (a stream cut off, a 504, a connection lost after the send)
+            ...(e.outcomeUnknown === true ? { outcome_unknown: true } : {}),
+          });
         if (e.code === 'relay_network') network = true;
         err(`frapto: error: ${e.message}`);
+        // the token of the environment cannot be read again: say what a person can do about a refusal
+        if (
+          e.code === 'relay_http' &&
+          /\(HTTP 401\b/.test(e.message) &&
+          rt.connection.source === 'env'
+        )
+          err(`frapto: ${t('print.token_env_refused')}`);
         break;
       case 'turn_completed':
         stop = e.stopReason;
@@ -171,7 +184,11 @@ export async function runPrint(
       denied_count: denied,
       usage: { prompt_tokens: prompts, completion_tokens: completions, estimated },
       relay: Object.fromEntries(Object.entries(relay).map(([k, v]) => [k, show(String(v))])),
-      errors: errors.map((x) => ({ type: x.type, message: show(x.message) })),
+      errors: errors.map((x) => ({
+        type: x.type,
+        message: show(x.message),
+        ...(x.outcome_unknown === true ? { outcome_unknown: true } : {}),
+      })),
     };
     io.stdout.write(`${JSON.stringify(doc)}\n`);
   } else {

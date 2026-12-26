@@ -119,6 +119,9 @@ export const en = {
   'print.denied':
     '{count} action(s) were denied because -p cannot ask for approval; use --approval auto-edit or full-auto to allow more.',
 
+  'print.token_env_refused':
+    'FRAPTO_RELAY_TOKEN was refused. If the relay was restarted with a new token, start frapto again with the new one: a token from the environment cannot be refreshed while the program runs.',
+
   // ---- /undo
   'undo.disabled':
     'There is no undo in this session (it was started with --no-session, or the journal could not be opened).',
