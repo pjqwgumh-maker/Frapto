@@ -440,6 +440,12 @@ export type AgentEvent =
       /** A fixed sentence for people (English): never text of the summariser or of an error. */
       message: string;
       fallback: 'continued' | 'elided' | 'stopped';
+      /**
+       * What the summariser call cost, when a call was made and paid for although its result was not used (an invalid
+       * summary, a record the log could not take). Absent when no call reached the model. Like
+       * `compaction_completed.usage` it is already part of `turn_completed.usage`.
+       */
+      usage?: Usage;
     }
   | {
       type: 'turn_completed';

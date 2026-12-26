@@ -432,6 +432,45 @@ describe('compaction in the loop: failures', () => {
     },
   );
 
+  it('a failure after a paid call reports what the call cost; one that never reached the model reports none', async () => {
+    const usage = { promptTokens: 1000, completionTokens: 200 };
+    const bad = kit({
+      main: [answer('fine')],
+      sum: [
+        {
+          text: 'prose without any sections, only a long sentence that says nothing at all.',
+          usage,
+        },
+      ],
+      history: bigHistory(),
+    });
+    await bad.run(NEXT);
+    expect(failedEvents(bad)[0]).toMatchObject({
+      code: 'summary_invalid',
+      usage: { promptTokens: 1000, completionTokens: 200 },
+    });
+    // the same figures are in the turn's usage (the cost is not counted twice)
+    expect(bad.completed().usage.promptTokens).toBeGreaterThanOrEqual(1000);
+    const thrown = kit({
+      main: [answer('fine')],
+      sum: [{ throw: new Error('x') }],
+      history: bigHistory(),
+    });
+    await thrown.run(NEXT);
+    expect(failedEvents(thrown)[0]).not.toHaveProperty('usage');
+    // a record the log could not take: the call was paid for all the same
+    const lost = kit({
+      main: [answer('fine')],
+      sum: [{ text: GOOD_SUMMARY, usage }],
+      history: bigHistory(),
+      failOn: (r) => r.type === 'compaction',
+    });
+    await lost.run(NEXT);
+    expect(failedEvents(lost).find((e) => e.code === 'log_failed')).toMatchObject({
+      usage: { promptTokens: 1000, completionTokens: 200 },
+    });
+  });
+
   it('a failure below the hard ratio goes on with the turn: the model is called with the history as it was', async () => {
     const k = kit({
       main: [answer('fine')],

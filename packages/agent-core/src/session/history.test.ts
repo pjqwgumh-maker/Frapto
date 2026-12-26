@@ -115,6 +115,13 @@ describe('repairHistory and a compacted history', () => {
     expect(r.history[1]).toMatchObject({ role: 'assistant' });
     // a summary alone at the end is still a question without a reply
     expect(repairHistory([summary]).history).toHaveLength(2);
+    // ... but it is not reported as a question that lost its reply: the summary is no question, and the person who
+    // undid everything after it did nothing wrong
+    expect(repairHistory([summary]).warnings).toEqual([]);
+    expect(repairHistory([u('x')]).warnings.join()).toMatch(/no recorded reply/);
+    expect(repairHistory([summary, u('asked, no reply')]).warnings.join()).toMatch(
+      /no recorded reply/,
+    );
   });
 });
 

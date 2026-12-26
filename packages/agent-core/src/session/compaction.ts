@@ -144,7 +144,9 @@ export class ReplayLog {
         redact: (t) => t,
       }).ok
     ) {
-      return bad('its summary is not one the summariser could have produced');
+      return bad(
+        "its summary does not pass today's checks (it may be larger than the limit now set for summaries) or is not one the summariser could have produced",
+      );
     }
     if (rec.messageCount !== this.items.length) {
       return bad('it does not match the messages that come before it in the file');

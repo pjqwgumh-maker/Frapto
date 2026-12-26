@@ -963,7 +963,12 @@ describe('a compaction record is believed only when the loop could have written 
   it('a summary that is large because the user allowed it is believed (the limit is a setting)', async () => {
     const big = `${GOOD_SUMMARY}\n${words(4_000, 'filler')}`;
     const rec = crec({ messageCount: 5, summary: state({ text: big }) });
-    expect((await withRecord(rec)).summary).toBeUndefined();
+    const refused = await withRecord(rec);
+    expect(refused.summary).toBeUndefined();
+    // the reason is said in terms of the limit that is now set: a smaller limit than when it was written is the usual cause
+    expect(refused.warnings.join('\n')).toMatch(
+      /does not pass today's checks.*larger than the limit now set/,
+    );
     const id = await plainSession();
     smuggle(id, json(rec));
     expect((await load(id, { summaryMaxTokens: 10_000 })).summary?.text).toBe(big);
@@ -1079,6 +1084,8 @@ describe('a session with more than 200 undone turns under a summary', () => {
     expect(isSummaryMessage(got.history[0]!)).toBe(true);
     expect(got.history[1]).toEqual({ role: 'assistant', content: NO_REPLY_MARKER });
     expect(got.trace.seqs).toEqual([0, 0]);
+    // the person undid everything after the summary: that is not "a question that had no reply", so nothing is said
+    expect(got.warnings.join('\n')).not.toMatch(/no recorded reply/);
     await appendTo(id, msg(4, user('a request after the undo')), msg(4, assistant('its answer')));
     const next = await load(id);
     expect(texts(next.history).slice(1)).toEqual(['a request after the undo', 'its answer']);

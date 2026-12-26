@@ -153,8 +153,19 @@ function fail(
   reason: CompactionReason,
   code: CompactionFailCode,
   fallback: Fallback,
+  usage?: Usage,
 ): void {
-  h.emit({ type: 'compaction_failed', reason, code, message: MESSAGES[code], fallback });
+  h.emit({
+    type: 'compaction_failed',
+    reason,
+    code,
+    message: MESSAGES[code],
+    fallback,
+    ...(usage !== undefined &&
+    clampTokens(usage.promptTokens) + clampTokens(usage.completionTokens) > 0
+      ? { usage: { ...usage } }
+      : {}),
+  });
 }
 
 const nowIso = (deps: AgentDeps): string => (deps.now?.() ?? new Date()).toISOString();
@@ -184,8 +195,12 @@ async function summarise(
   h.emit({ type: 'compaction_started', reason: o.reason, beforeTokens: Math.round(o.estimate) });
   // a manual compaction never ends anything: after a failure the session is as it was
   const stopped: Fallback = o.reason === 'manual' ? 'continued' : 'stopped';
-  const failed = (code: CompactionFailCode, stop?: 'aborted' | 'log_broken'): Attempt => {
-    fail(h, o.reason, code, stop !== undefined ? stopped : o.fallbackFor(code));
+  const failed = (
+    code: CompactionFailCode,
+    stop?: 'aborted' | 'log_broken',
+    usage?: Usage,
+  ): Attempt => {
+    fail(h, o.reason, code, stop !== undefined ? stopped : o.fallbackFor(code), usage);
     return { ok: false, code, ...(stop !== undefined ? { stop } : {}) };
   };
 
@@ -220,14 +235,14 @@ async function summarise(
     if (u !== undefined) {
       h.spend(u, clampTokens(u.promptTokens) + clampTokens(u.completionTokens) > 0);
     }
-    if (out.code === 'aborted') return failed('aborted', 'aborted');
-    return failed(out.code);
+    if (out.code === 'aborted') return failed('aborted', 'aborted', u);
+    return failed(out.code, undefined, u);
   }
 
   const r = out.result;
   // the call is paid for even if the result is not used; its cost is in the compaction record, not a usage record
   h.spend(r.usage, false);
-  if (h.signal.aborted) return failed('aborted', 'aborted');
+  if (h.signal.aborted) return failed('aborted', 'aborted', r.usage);
 
   const rec: SessionRecord = {
     type: 'compaction',
@@ -252,7 +267,7 @@ async function summarise(
   }
   // the record first: when the log cannot take it, nothing has changed
   if (!h.tryRecord(rec)) {
-    fail(h, o.reason, 'log_failed', stopped);
+    fail(h, o.reason, 'log_failed', stopped, r.usage);
     h.announceLogBroken();
     return { ok: false, code: 'log_failed', stop: 'log_broken' };
   }

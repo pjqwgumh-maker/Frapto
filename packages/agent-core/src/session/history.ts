@@ -133,7 +133,11 @@ export function repairWithOrigin(
   closeOpen();
   if (out[out.length - 1]?.role === 'user') {
     put({ role: 'assistant', content: NO_REPLY_MARKER }, -1);
-    markers++;
+    // a history that is only a summary (everything after it was undone) is no question that lost its reply: the
+    // marker keeps the history valid, but there is nothing to tell the person
+    const onlySummary =
+      out.length === 2 && (summaryFirst ?? parseSummaryMessage(out[0]!) !== undefined);
+    if (!onlySummary) markers++;
   }
 
   const warnings: string[] = [];
