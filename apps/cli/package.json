@@ -33,6 +33,7 @@
   },
   "devDependencies": {
     "@frapto/agent-core": "workspace:*",
+    "@frapto/app-server-protocol": "workspace:*",
     "@frapto/relay-client": "workspace:*",
     "@frapto/relay-testkit": "workspace:*",
     "@types/node": "22.20.8",

@@ -399,6 +399,28 @@ describe('what a client may send is narrow', () => {
   });
 });
 
+describe('the transcript of session.resume', () => {
+  const base = METHOD_SAMPLES['session.resume']?.result as Record<string, unknown>;
+  const withItems = (transcript: unknown[]): unknown => ({ ...base, transcript });
+
+  test('a compacted session shows its summary as one item of kind summary', () => {
+    const ok = validate(
+      METHODS['session.resume'].result,
+      withItems([{ kind: 'summary', text: 'We built a login page.' }]),
+    );
+    expect(ok.ok).toBe(true);
+  });
+
+  test('a summary item has text and nothing else is needed; an unknown kind is still refused', () => {
+    expect(validate(METHODS['session.resume'].result, withItems([{ kind: 'summary' }])).ok).toBe(
+      false,
+    );
+    expect(
+      validate(METHODS['session.resume'].result, withItems([{ kind: 'system', text: 'x' }])).ok,
+    ).toBe(false);
+  });
+});
+
 describe('what the server tells is narrow: no secret has a place in the protocol', () => {
   const LLM_TOKEN_COUNTS = new Set([
     'afterTokens',

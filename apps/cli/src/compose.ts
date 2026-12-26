@@ -186,21 +186,23 @@ const isInside = (child: string, parent: string): boolean =>
 const isLoopbackHost = (host: string): boolean =>
   host === 'localhost' || host === '[::1]' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host);
 
-export async function compose(o: ComposeOptions): Promise<Runtime> {
-  const { args, env } = o;
+/**
+ * Where things are: nothing is read before these are known to be absolute, real places outside the project.
+ * A relative or "~" value would make the current directory (the project!) the user's configuration directory.
+ * Throws `ConfigError('bad_env_dir')`.
+ */
+export function resolveLocations(
+  env: Record<string, string | undefined>,
+  homeOverride?: string,
+): { home: string; extraHomes: string[]; dirs: Dirs } {
   const platform = process.platform;
-  let t = o.t ?? createTranslator(detectLanguage(env));
-  const warnings: string[] = [];
-
-  // 0. where things are: nothing is read before these are known to be absolute, real places outside the project.
-  // A relative or "~" value would make the current directory (the project!) the user's configuration directory.
   for (const name of platform === 'win32' ? WIN_DIR_VARS : DIR_VARS) {
     const v = env[name];
     if (v !== undefined && v !== '' && !isAbsolute(v))
       throw new ConfigError('bad_env_dir', { name });
   }
   let home: string;
-  if (o.home !== undefined) home = o.home;
+  if (homeOverride !== undefined) home = homeOverride;
   else if (platform === 'win32') home = homedir();
   else {
     const fromEnv = env['HOME'];
@@ -211,6 +213,17 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
   const pwHome = accountHome();
   const extraHomes = pwHome !== undefined && pwHome !== home ? [pwHome] : [];
   const dirs = resolveDirs(env, platform, home);
+  return { home, extraHomes, dirs };
+}
+
+export async function compose(o: ComposeOptions): Promise<Runtime> {
+  const { args, env } = o;
+  const platform = process.platform;
+  let t = o.t ?? createTranslator(detectLanguage(env));
+  const warnings: string[] = [];
+
+  // 0. where things are (see resolveLocations).
+  const { home, extraHomes, dirs } = resolveLocations(env, o.home);
 
   const root = resolve(o.cwd, args.cwd ?? '.');
   let realRoot: string;

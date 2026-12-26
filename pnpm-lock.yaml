@@ -29,6 +29,9 @@ importers:
       '@frapto/agent-core':
         specifier: workspace:*
         version: link:../../packages/agent-core
+      '@frapto/app-server-protocol':
+        specifier: workspace:*
+        version: link:../../packages/app-server-protocol
       '@frapto/relay-client':
         specifier: workspace:*
         version: link:../../packages/relay-client

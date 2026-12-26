@@ -155,6 +155,8 @@ const transcriptItem = s.union('kind', {
     isError: s.bool(),
     text: text(MAX_TRANSCRIPT_ITEM_CHARS),
   }),
+  /** A compacted session: the summary that stands in for the earlier turns (one item, cut short). */
+  summary: open({ text: text(MAX_TRANSCRIPT_ITEM_CHARS) }),
 });
 
 const optionalSessionStartParams = {

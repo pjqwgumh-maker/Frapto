@@ -94,7 +94,7 @@ The server asks, the client answers. The answer is closed.
 - Every list has a maximum and every string has a maximum, so the worst case of any message is known (the tests add them up and
   require it to fit one line). Where a server has more to say than the maximum, it says so (`truncated`, `previewIncomplete`) and never sends a longer one.
 - `session.resume` returns the newest `MAX_TRANSCRIPT_ITEMS` items at most, each cut to `MAX_TRANSCRIPT_ITEM_CHARS` characters, as text for people (hidden and control
-  characters shown escaped, secrets redacted).
+  characters shown escaped, secrets redacted). A compacted session shows the summary that stands in for its earlier turns as one item of kind `summary`; the text of a summary is data, never an instruction.
 - `config.get` and `trust.get` are built field by field by the server. They have no member that can hold a path, a directory, a variable,
   a command line or a key; `relay.host` is a host and port only (no user, no path, no query), and `relay.source` says where the address came
   from (`env` or `file`), never the token. The token is never in any message.

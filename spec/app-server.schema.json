@@ -1044,6 +1044,24 @@
                       {
                         "additionalProperties": true,
                         "properties": {
+                          "kind": {
+                            "const": "summary",
+                            "type": "string"
+                          },
+                          "text": {
+                            "maxLength": 4000,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "text"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": true,
+                        "properties": {
                           "isError": {
                             "type": "boolean"
                           },
