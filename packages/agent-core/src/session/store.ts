@@ -47,6 +47,8 @@ import { join } from 'node:path';
 import { sanitizeForTerminal } from '../terminal.js';
 import type { ChatMessage, HistoryTrace, SessionRecord, SessionSink } from '../types.js';
 import type { SummaryState } from '../context/message.js';
+import { defaultContextSettings } from '../context/settings.js';
+import { isSaneCount } from '../context/usage.js';
 import { SessionError, type SessionErrorCode } from './errors.js';
 import { ReplayLog } from './compaction.js';
 import { repairWithOrigin, trimPlan } from './history.js';
@@ -650,10 +652,11 @@ function replay(
   id: string,
   realRoot: string,
   redact: Redact | undefined,
+  summaryMaxTokens: number,
 ): Omit<LoadedSession, 'warnings'> & { warnings: string[] } {
   const header = headerOf(buf, id, realRoot, true);
   // messages in order, with the compaction and undo records applied as they come (see ReplayLog)
-  const log = new ReplayLog();
+  const log = new ReplayLog({ summaryMaxTokens });
   const notes = new Set<string>();
   let totalTokens = 0;
   let turn = 0;
@@ -663,6 +666,7 @@ function replay(
   let extraHeaders = 0;
   let droppedCalls = 0;
   let damagedCompactions = 0;
+  let usageNotBelieved = false;
   let undos = 0;
   let sawHeader = false;
   // what the last line of the file was, if it was bad and had no newline (a write cut short)
@@ -693,14 +697,21 @@ function replay(
     } else if (p.kind === 'ok') {
       for (const n of p.notes) notes.add(n);
       const r = p.rec;
-      if (r.turn > turn) turn = Math.min(r.turn, MAX_TURN);
+      // a compaction record cannot start a turn (it is written during one that has its request in the log), so its
+      // number is never taken as the session's: a forged one would otherwise move the counter
+      if (r.type !== 'compaction' && r.turn > turn) turn = Math.min(r.turn, MAX_TURN);
       droppedCalls += p.droppedCalls ?? 0;
       if (r.type === 'message') {
         log.addMessage(r.message, r.turn);
       } else if (r.type === 'undo') {
         if (++undos <= MAX_UNDO_RECORDS) log.undo(r.turn);
       } else if (r.type === 'usage') {
-        totalTokens = Math.min(1e12, totalTokens + r.promptTokens + r.completionTokens);
+        // the same bound the loop applies to what a provider reports: a count above it was not written by the loop
+        if (isSaneCount(r.promptTokens) && isSaneCount(r.completionTokens)) {
+          totalTokens = Math.min(1e12, totalTokens + r.promptTokens + r.completionTokens);
+        } else {
+          usageNotBelieved = true;
+        }
       } else if (r.type === 'compaction') {
         // what the summariser cost counts toward the budget only when the record fits the log it is in
         if (log.compaction(r)) {
@@ -742,6 +753,10 @@ function replay(
   if (damagedCompactions > 0)
     warnings.push(
       `${plural(damagedCompactions, 'compaction record', 'compaction records')} of the session file were damaged and ignored`,
+    );
+  if (usageNotBelieved)
+    warnings.push(
+      'a usage record with an impossible number of tokens was not believed and counted as zero',
     );
   if (extraHeaders > 0)
     warnings.push(
@@ -851,6 +866,16 @@ export async function loadSession(o: {
    */
   maxHistoryTokens?: number;
   reservedTokens?: number;
+  /**
+   * Leave out the messages numbered below this (see `HistoryTrace.seqs`), without a warning: for a caller that
+   * reloads a history it already showed the person, cut at this message. A leading summary is kept.
+   */
+  keepFromSeq?: number;
+  /**
+   * The most a summary may be, in tokens (`ContextSettings.summaryMaxTokens`, default the same). A compaction record
+   * whose summary a summariser with this setting could not have produced is ignored, with a warning.
+   */
+  summaryMaxTokens?: number;
 }): Promise<LoadedSession> {
   const want = checkId(o.id, true);
   const pd = await projectDir(o.dataDir, o.root, { create: false, tighten: false });
@@ -862,7 +887,29 @@ export async function loadSession(o: {
   const { data } = await readFileChecked(join(pd.dir, `${id}.jsonl`), MAX_SESSION_FILE_BYTES, {
     whole: true,
   });
-  const loaded = replay(data, id, pd.realRoot, o.redact);
+  const loaded = replay(
+    data,
+    id,
+    pd.realRoot,
+    o.redact,
+    o.summaryMaxTokens ?? defaultContextSettings().summaryMaxTokens,
+  );
+  if (o.keepFromSeq !== undefined) {
+    // the caller already holds a history that starts at this message (an earlier load cut it to fit): what the file
+    // has from before it stays out, without another word about it. A leading summary is never cut.
+    const first = loaded.summary !== undefined ? 1 : 0;
+    const at = loaded.trace.seqs.findIndex((n, i) => i >= first && n > 0 && n >= o.keepFromSeq!);
+    if (at > first) {
+      const keep = <T>(a: readonly T[]): T[] =>
+        first === 1 ? [a[0]!, ...a.slice(at)] : a.slice(at);
+      loaded.history = keep(loaded.history);
+      loaded.trace = {
+        nextSeq: loaded.trace.nextSeq,
+        seqs: keep(loaded.trace.seqs),
+        turns: keep(loaded.trace.turns),
+      };
+    }
+  }
   if (o.maxHistoryTokens !== undefined) {
     const plan = trimPlan(
       loaded.history,

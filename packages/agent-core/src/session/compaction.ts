@@ -10,6 +10,7 @@
  */
 import { elisionStub } from '../context/elide.js';
 import { MAX_SUMMARY_UNDONE, renderSummaryMessage, type SummaryState } from '../context/message.js';
+import { validateSummary } from '../context/summarizer.js';
 import type { ChatMessage, HistoryTrace, SessionRecord } from '../types.js';
 
 type CompactionRecord = Extract<SessionRecord, { type: 'compaction' }>;
@@ -35,6 +36,16 @@ export interface Replayed {
 }
 
 const MAX_KEPT = 1; // the request of the turn in progress
+/**
+ * The most compactions one session can have had: far more than anyone will make, far fewer than a number that would
+ * leave no room for the next one (the generation of a record is one more than the one before it).
+ */
+export const MAX_GENERATION = 10_000;
+
+export interface ReplayOptions {
+  /** `ContextSettings.summaryMaxTokens`: what a summary may weigh, as the loop that wrote it was held to. */
+  summaryMaxTokens: number;
+}
 
 export class ReplayLog {
   private readonly items: Item[] = [];
@@ -42,6 +53,8 @@ export class ReplayLog {
   private head: { state: SummaryState; boundary: string } | undefined;
   private maxTurn = 0;
   private readonly warned = new Set<string>();
+
+  constructor(private readonly options: ReplayOptions) {}
 
   /** Number of message records seen so far: the seq of the last one. */
   get messageCount(): number {
@@ -120,6 +133,19 @@ export class ReplayLog {
       this.warn(`a compaction record was ignored (${why})`);
       return false;
     };
+    // what the loop could not have written is not believed, whatever else it says (the writer and the live path
+    // hold a summary to the same rules: size, sections, no refusal)
+    if (rec.turn > this.maxTurn) return bad('it belongs to a turn that does not exist');
+    if (covers < 1) return bad('it covers no message');
+    if (summary.generation > MAX_GENERATION) return bad('its number is not believable');
+    if (
+      !validateSummary(summary.text, 'stop', {
+        maxTokens: this.options.summaryMaxTokens,
+        redact: (t) => t,
+      }).ok
+    ) {
+      return bad('its summary is not one the summariser could have produced');
+    }
     if (rec.messageCount !== this.items.length) {
       return bad('it does not match the messages that come before it in the file');
     }
@@ -130,8 +156,7 @@ export class ReplayLog {
     }
     if (
       (cur !== undefined && summary.coversThroughTurn < cur.coversThroughTurn) ||
-      summary.coversThroughTurn > rec.turn ||
-      summary.coversThroughTurn > this.maxTurn
+      summary.coversThroughTurn > rec.turn // (and so no more than the newest turn of the file: see above)
     ) {
       return bad('it covers turns that do not exist');
     }
@@ -166,6 +191,10 @@ export class ReplayLog {
 
   private elide(rec: CompactionRecord): boolean {
     const seqs = rec.elideSeqs ?? [];
+    if (rec.turn > this.maxTurn) {
+      this.warn('a compaction record was ignored (it belongs to a turn that does not exist)');
+      return false;
+    }
     if (rec.messageCount !== this.items.length) {
       this.warn(
         'a compaction record was ignored (it does not match the messages that come before it in the file)',

@@ -144,10 +144,14 @@ export interface UndoReport {
   /**
    * Everything the journal could undo inside the workspace is done: the turn is consumed and will not be offered
    * again. False when `conflicts` is not empty. It does NOT mean "everything the turn did is undone": see
-   * `fullyUndone`. (The session `undo` record is appended when this is true.)
+   * `fullyUndone`.
    */
   complete: boolean;
-  /** `complete`, and no shell ran, and no outside file was left changed: the only state a screen may call "undone". */
+  /**
+   * `complete`, and no shell ran, and no outside file was left changed: the only state a screen may call "undone",
+   * and the only one for which the session `undo` record is appended (a turn whose commands still have their effect
+   * stays in the conversation, so that the model keeps knowing what it did).
+   */
   fullyUndone: boolean;
   /** Entries that were already back in their original state (an undo that was repeated or interrupted). */
   unchanged: string[];

@@ -38,6 +38,7 @@ import {
   summaryBoundaryOf,
   type SummaryState,
 } from '../context/message.js';
+import { NO_REPLY_MARKER } from '../loop.js';
 import { createRedactor } from '../redact.js';
 import type { ChatMessage, SessionRecord } from '../types.js';
 import { projectHash } from './projectHash.js';
@@ -75,7 +76,13 @@ const open = (): Promise<SessionWriter> =>
   });
 const load = (
   id: string,
-  extra: { maxHistoryTokens?: number; reservedTokens?: number; redact?: typeof redact } = {},
+  extra: {
+    maxHistoryTokens?: number;
+    reservedTokens?: number;
+    redact?: typeof redact;
+    keepFromSeq?: number;
+    summaryMaxTokens?: number;
+  } = {},
 ): Promise<LoadedSession> => loadSession({ dataDir: data, root, id, redact, ...extra });
 const lines = (id: string): string[] =>
   readFileSync(fileOf(id), 'utf8')
@@ -166,7 +173,9 @@ async function live(o: {
 }
 
 /** Two long exchanges, then a third request that makes the loop summarise (the history is then message 4, 5, 6). */
-async function summarised(): Promise<{ k: Kit; w: SessionWriter }> {
+async function summarised(
+  sum?: Parameters<typeof kit>[0]['sum'],
+): Promise<{ k: Kit; w: SessionWriter }> {
   const s = await live({
     main: [
       answer('A1 ' + words(436, 'a1')),
@@ -174,6 +183,7 @@ async function summarised(): Promise<{ k: Kit; w: SessionWriter }> {
       answer('A3 done'),
       answer('A4 later'),
     ],
+    ...(sum !== undefined ? { sum } : {}),
   });
   await s.k.run('U1 ' + words(436, 'u1'));
   await s.k.run('U2 ' + words(436, 'u2'));
@@ -568,7 +578,7 @@ describe('a crash and a damaged file', () => {
     const w = await open();
     w.append(msg(1, user('a')));
     w.append(msg(1, assistant('b')));
-    w.append(crec({ turn: 2, messageCount: 2, coversThroughSeq: 2 }) as unknown as SessionRecord);
+    w.append(crec({ turn: 1, messageCount: 2, coversThroughSeq: 2 }) as unknown as SessionRecord);
     w.close();
     expect((await load(w.id)).summary).toBeDefined();
   });
@@ -625,7 +635,7 @@ describe('what a compaction costs after a resume', () => {
     for (const usage of [
       { promptTokens: 1e12, completionTokens: 1, estimated: false },
       { promptTokens: 2_100_001, completionTokens: 1, estimated: false },
-      { promptTokens: 1, completionTokens: 2_000_001, estimated: false },
+      { promptTokens: 1, completionTokens: 2_100_001, estimated: false },
       { promptTokens: -5000, completionTokens: 1, estimated: false },
       { promptTokens: 1.5, completionTokens: 1, estimated: false },
       { promptTokens: Number.MAX_SAFE_INTEGER, completionTokens: 1, estimated: false },
@@ -852,7 +862,7 @@ describe('an elision record that does not fit', () => {
   const elision = (over: Record<string, unknown> = {}): string =>
     json({
       type: 'compaction',
-      turn: 2,
+      turn: 1,
       ts: T,
       method: 'elision',
       elideSeqs: [3],
@@ -918,5 +928,223 @@ describe('a resumed compacted session that is too big for the budget', () => {
     expect(tiny.warnings.join('\n')).toMatch(/latest turn alone is larger/);
     // a budget that holds everything changes nothing
     expect((await load(w.id, { maxHistoryTokens: 1_000_000 })).history).toEqual(full.history);
+  });
+});
+
+// ------------------------------------------------------------------------------ a record the loop did not write
+
+describe('a compaction record is believed only when the loop could have written it', () => {
+  const ignored = (got: LoadedSession, why: string): void => {
+    expect(got.summary, why).toBeUndefined();
+    expect(got.history.some((m) => isSummaryMessage(m))).toBe(false);
+    expect(got.history, why).toHaveLength(6); // the five messages and the marker the repair adds
+    // never silent: the person is told, in the same place as every other problem of the file
+    expect(got.warnings.join('\n'), why).toMatch(/compaction record was ignored/);
+  };
+
+  it('a summary that is far larger than the summariser may produce is ignored, and said so', async () => {
+    const huge = `${GOOD_SUMMARY}\n${words(40_000, 'filler')}`; // well under the 2 MiB a field may hold
+    ignored(await withRecord(crec({ messageCount: 5, summary: state({ text: huge }) })), 'size');
+  });
+
+  it('a one-line text, a refusal and a text without sections are ignored, as they are live', async () => {
+    const prose =
+      'The model wrote a long paragraph of plain prose here that has no headings at all in it.';
+    for (const text of [
+      'ok',
+      'Goal: x',
+      "I'm sorry, but I can't summarise this conversation because it is too long for me to read.",
+      prose,
+    ]) {
+      ignored(await withRecord(crec({ messageCount: 5, summary: state({ text }) })), text);
+    }
+  });
+
+  it('a summary that is large because the user allowed it is believed (the limit is a setting)', async () => {
+    const big = `${GOOD_SUMMARY}\n${words(4_000, 'filler')}`;
+    const rec = crec({ messageCount: 5, summary: state({ text: big }) });
+    expect((await withRecord(rec)).summary).toBeUndefined();
+    const id = await plainSession();
+    smuggle(id, json(rec));
+    expect((await load(id, { summaryMaxTokens: 10_000 })).summary?.text).toBe(big);
+  });
+
+  it('a forged generation does not disable compaction: it is ignored and the next real record still applies', async () => {
+    // the generation of the next compaction is this one plus one, and a record cannot hold more than 1,000,000
+    const id = await plainSession();
+    smuggle(
+      id,
+      json(crec({ messageCount: 5, summary: state({ generation: 1_000_000 }) })),
+      json(crec({ messageCount: 5, summary: state({ generation: 1 }) })),
+    );
+    const got = await load(id);
+    expect(got.summary?.generation).toBe(1);
+    expect(got.warnings.join('\n')).toMatch(/compaction record was ignored/);
+    // a number that no record can hold is a damaged record, which is also said
+    const huge = await withRecord(
+      crec({ messageCount: 5, summary: state({ generation: 999_999_999 }) }),
+    );
+    expect(huge.summary).toBeUndefined();
+    expect(huge.warnings.join('\n')).toMatch(/compaction record.* damaged and ignored/);
+    // and the bound is a bound, not a guess: the largest believable number is accepted, one more is not
+    const top = await withRecord(crec({ messageCount: 5, summary: state({ generation: 10_000 }) }));
+    expect(top.summary?.generation).toBe(10_000);
+    ignored(
+      await withRecord(crec({ messageCount: 5, summary: state({ generation: 10_001 }) })),
+      'generation',
+    );
+  });
+
+  it('a summary that covers no message at all is ignored (it would add text and take nothing away)', async () => {
+    ignored(await withRecord(crec({ messageCount: 5, coversThroughSeq: 0 })), 'covers 0');
+  });
+
+  it('a record of a turn that does not exist is ignored and does not move the turn counter', async () => {
+    const plain = await load(await plainSession());
+    expect(plain.turn).toBe(3);
+    for (const turn of [4, 1_000_000]) {
+      const got = await withRecord(
+        crec({ messageCount: 5, turn, summary: state({ coversThroughTurn: 2 }) }),
+      );
+      ignored(got, `turn ${turn}`);
+      expect(got.turn, `turn ${turn}`).toBe(3);
+    }
+    // an elision record is held to the same rule
+    const el = await withRecord({
+      type: 'compaction',
+      turn: 1_000_000,
+      ts: T,
+      method: 'elision',
+      messageCount: 5,
+      usage: { promptTokens: 0, completionTokens: 0, estimated: true },
+    });
+    expect(el.turn).toBe(3);
+    expect(el.warnings.join('\n')).toMatch(/compaction record was ignored/);
+  });
+
+  it('keepSeqs that names a message an undo removed is ignored, with the reason', async () => {
+    const id = await plainSession();
+    smuggle(
+      id,
+      json(undoRec(2)),
+      json(crec({ messageCount: 5, coversThroughSeq: 5, keepSeqs: [3] })),
+    );
+    const got = await load(id);
+    expect(got.summary).toBeUndefined();
+    expect(got.warnings.join('\n')).toMatch(/keeps a message that is not there/);
+  });
+});
+
+describe('a session with more than 200 undone turns under a summary', () => {
+  /** `n` finished turns, a summary of all of them, and one undo record per turn (oldest first). */
+  async function manyUndone(n: number): Promise<{ id: string; got: LoadedSession }> {
+    const w = await open();
+    for (let t = 1; t <= n; t++) {
+      w.append(msg(t, user(`q${t}`)));
+      w.append(msg(t, assistant(`a${t}`)));
+    }
+    await w.flush();
+    const id = w.id;
+    w.close();
+    smuggle(
+      id,
+      json(
+        crec({
+          turn: n,
+          summary: state({ coversThroughTurn: n }),
+          coversThroughSeq: 2 * n,
+          messageCount: 2 * n,
+        }),
+      ),
+      ...Array.from({ length: n }, (_, i) => json(undoRec(i + 1))),
+    );
+    return { id, got: await load(id) };
+  }
+
+  it('the summary names the newest 200 and forgets the oldest', async () => {
+    const { got } = await manyUndone(205);
+    expect(got.summary?.undoneTurns).toHaveLength(200);
+    expect(got.summary?.undoneTurns[0]).toBe(6);
+    expect(got.summary?.undoneTurns.at(-1)).toBe(205);
+  });
+
+  it('a history that is only a summary is repaired with a "no reply" marker, which a later turn does not keep (documented, valid)', async () => {
+    // Everything after the summary is undone, so the history is just the summary. The repair makes it end on an
+    // assistant message (a history must not end on the summary alone), so a resume right now shows
+    // [summary, marker]. Once a new request is recorded, a resume shows [summary, request, ...]: the marker was never
+    // stored. A live session that went on from the first state holds [summary, marker, request], which is a valid
+    // history too and says the same thing to the model; this is the one known place where live and resumed differ.
+    const { id, got } = await manyUndone(3);
+    expect(got.history).toHaveLength(2);
+    expect(isSummaryMessage(got.history[0]!)).toBe(true);
+    expect(got.history[1]).toEqual({ role: 'assistant', content: NO_REPLY_MARKER });
+    expect(got.trace.seqs).toEqual([0, 0]);
+    await appendTo(id, msg(4, user('a request after the undo')), msg(4, assistant('its answer')));
+    const next = await load(id);
+    expect(texts(next.history).slice(1)).toEqual(['a request after the undo', 'its answer']);
+  });
+});
+
+describe('what a resume counts as spent', () => {
+  const usageRec = (promptTokens: number, completionTokens: number): string =>
+    json({ type: 'usage', turn: 3, ts: T, promptTokens, completionTokens, estimated: false });
+
+  it('two usage records of a billion tokens cannot use up the budget: they are counted as zero, and said so', async () => {
+    const id = await plainSession();
+    smuggle(id, usageRec(1e9, 1e9), usageRec(1e9, 5));
+    const got = await load(id);
+    expect(got.totalTokens).toBe(0);
+    expect(got.warnings.join('\n')).toMatch(/usage record.*not believed/);
+  });
+
+  it('a usage record up to the largest believable call is counted, one token more is not', async () => {
+    const id = await plainSession();
+    smuggle(id, usageRec(2_100_000, 2_100_000), usageRec(2_100_001, 7));
+    const got = await load(id);
+    expect(got.totalTokens).toBe(4_200_000);
+    expect(got.warnings.join('\n')).toMatch(/usage record.*not believed/);
+  });
+
+  it('what the loop counted live is what a resume counts, for a summariser call of any size', async () => {
+    for (const usage of [
+      { promptTokens: 5_000_000, completionTokens: 100 }, // not believed: counted nowhere
+      { promptTokens: 2_100_000, completionTokens: 2_100_000 }, // the largest believable call
+      { promptTokens: 1000, completionTokens: 200 },
+    ]) {
+      const { k, w } = await summarised([{ text: GOOD_SUMMARY, usage }]);
+      w.close();
+      const got = await load(w.id);
+      expect(got.totalTokens, JSON.stringify(usage)).toBe(k.state.totalTokens);
+    }
+  });
+});
+
+describe('a resume that leaves the oldest messages out on purpose (a /undo reload)', () => {
+  it('keepFromSeq leaves out the messages before it, quietly, and numbers go on from the file', async () => {
+    const id = await plainSession();
+    const got = await load(id, { keepFromSeq: 3 });
+    // (the file ends on a request with no reply: the repair adds its marker, which has no number)
+    expect(texts(got.history)).toEqual([
+      'second question',
+      'second answer',
+      'third question',
+      NO_REPLY_MARKER,
+    ]);
+    expect(got.trace.seqs).toEqual([3, 4, 5, 0]);
+    expect(got.trace.turns).toEqual([2, 2, 3, 3]);
+    expect(got.trace.nextSeq).toBe(6);
+    expect(got.warnings.join('\n')).not.toMatch(/left out/);
+    // from 1 (or from nothing) is everything
+    expect((await load(id, { keepFromSeq: 1 })).history).toHaveLength(6);
+  });
+
+  it('the summary stays, whatever the number', async () => {
+    const { w } = await summarised();
+    w.close();
+    const full = await load(w.id);
+    const got = await load(w.id, { keepFromSeq: 5 });
+    expect(got.history[0]).toEqual(full.history[0]);
+    expect(got.trace.seqs).toEqual([0, 5, 6]);
+    expect(got.summary).toEqual(full.summary);
   });
 });

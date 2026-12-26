@@ -3,7 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { wrapToolResult } from '../loop.js';
 import type { ChatMessage } from '../types.js';
 import { makeSummaryMessage } from '../context/message.js';
-import { repairHistory, repairWithOrigin, trimHistory, trimPlan } from './history.js';
+import {
+  messageTokens,
+  repairHistory,
+  repairWithOrigin,
+  trimHistory,
+  trimPlan,
+} from './history.js';
 
 const u = (content: string): ChatMessage => ({ role: 'user', content });
 const a = (content: string | null, ids: string[] = []): ChatMessage => ({
@@ -264,6 +270,19 @@ describe('trimHistory and a leading summary', () => {
     });
     const h = [summary, u('the request'), a(null, ['1']), t('1')];
     expect(trimHistory(h, 1).history).toEqual(h);
+  });
+
+  it("the summary's own size counts against the budget, to the token", () => {
+    const h = [summary, ...turns(2)];
+    const size = (from: number, to: number): number =>
+      h.slice(from, to).reduce((n, m) => n + messageTokens(m), 0);
+    const all = size(0, h.length); // the summary and both turns
+    expect(trimPlan(h, all, 0).from).toBe(1); // exactly enough for everything
+    expect(trimPlan(h, all - 1, 0)).toMatchObject({ from: 3, dropped: 2, overBudget: false });
+    // the summary and the newest turn only: a budget below that says the request will be too big
+    const least = size(0, 1) + size(3, 5);
+    expect(trimPlan(h, least, 0).overBudget).toBe(false);
+    expect(trimPlan(h, least - 1, 0).overBudget).toBe(true);
   });
 
   it('a user message that only looks like a summary is not pinned and is cut like any other', () => {

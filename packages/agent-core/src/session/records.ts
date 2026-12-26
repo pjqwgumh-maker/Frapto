@@ -22,7 +22,7 @@ import {
   renderSummaryMessage,
   type SummaryState,
 } from '../context/message.js';
-import { isPlausibleSummaryCost } from '../context/usage.js';
+import { isSaneCount } from '../context/usage.js';
 import { pickBoundary, TOOL_RESULT_END_OPEN, TOOL_RESULT_OPEN, wrapToolResult } from '../loop.js';
 import { capText, sanitizeForTerminal } from '../terminal.js';
 import type { ChatMessage, SessionRecord } from '../types.js';
@@ -164,7 +164,7 @@ function buildCompaction(
   const u = raw['usage'];
   if (!isRecord(u)) return bad;
   let usage: CompactionRecord['usage'] = { promptTokens: 0, completionTokens: 0, estimated: true };
-  if (isPlausibleSummaryCost(u['promptTokens'], u['completionTokens'])) {
+  if (isSaneCount(u['promptTokens']) && isSaneCount(u['completionTokens'])) {
     usage = {
       promptTokens: u['promptTokens'] as number,
       completionTokens: u['completionTokens'] as number,
