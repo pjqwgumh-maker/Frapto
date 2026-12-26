@@ -46,3 +46,10 @@ export const MAX_STRING_CHARS = MAX_LINE_BYTES_OUT;
 export const MAX_ARRAY_ITEMS = MAX_LINE_BYTES_OUT / 2;
 /** The most values (strings, numbers, arrays, objects ...) one `validate` call visits; a shared sub-tree counts every time. */
 export const MAX_VALUE_NODES = MAX_LINE_BYTES_OUT / 2;
+
+// ---- limits of the JSON-RPC peer (jsonrpc.ts, errors.ts) ----
+
+/** The longest method name, in characters; a longer one is not a method (and is never looked up). */
+export const MAX_METHOD_NAME_CHARS = 64;
+/** The most characters of JSON an error's `data` may take; more is cut down to its `code`. */
+export const MAX_ERROR_DATA_CHARS = 8192;
