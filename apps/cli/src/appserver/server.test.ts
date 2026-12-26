@@ -314,24 +314,28 @@ describe('session.start', () => {
     expect(rig.store.built[0]?.engine.getMode()).toBe('suggest');
   });
 
-  it('the approver given to compose says no to everything until Task 13', async () => {
+  it('the approver given to compose says no, and asks nobody, while the session is not yet in the table', async () => {
     rig = makeRig();
     await rig.init();
-    await rig.call('session.start', { cwd: rig.workspace });
-    const approver = rig.store.calls[0]!.approver;
-    const ac = new AbortController();
-    const req = {
-      id: 'a',
-      tool: 'run_command',
-      summary: { summary: 's', paths: [] },
-      reason: 'r',
-      canRemember: true,
-      hazards: 0,
-      nonAscii: 0,
+    let early: string | undefined;
+    rig.store.next = async (req) => {
+      early = await req.approver.request(
+        {
+          id: 'a',
+          tool: 'run_command',
+          summary: { summary: 's', paths: [] },
+          reason: 'r',
+          canRemember: true,
+          hazards: 0,
+          nonAscii: 0,
+        },
+        new AbortController().signal,
+      );
+      return fakeRuntime({ id: sid(1), root: req.cwd });
     };
-    await expect(approver.request(req, ac.signal)).resolves.toBe('reject');
-    ac.abort();
-    await expect(approver.request(req, ac.signal)).resolves.toBe('reject');
+    await rig.call('session.start', { cwd: rig.workspace });
+    expect(early).toBe('reject');
+    expect(rig.out.filter((m) => m['method'] === 'approval.request')).toEqual([]);
   });
 
   it('what is passed to compose is the validated request and nothing the client could add', async () => {
@@ -773,27 +777,6 @@ describe('the session table', () => {
     expect(r.ok).toBe(true);
     expect(rig.server.stats.sessions).toBe(0);
     expect(rig.store.built[0]?.disposeCount).toBe(1);
-  });
-
-  it('what Task 13 will do is refused as unsupported for now, on a session that exists', async () => {
-    rig = makeRig();
-    const id = await rig.open();
-    for (const [method, params] of [
-      ['session.send', { sessionId: id, text: 'hi' }],
-      ['session.undo', { sessionId: id }],
-      ['session.compact', { sessionId: id }],
-      ['session.setApproval', { sessionId: id, mode: 'suggest' }],
-      ['session.setRoute', { sessionId: id, route: 'a' }],
-    ] as const) {
-      const r = await rig.call(method, params);
-      expect(r.error, method).toMatchObject({
-        code: RPC_ERRORS.unsupported,
-        data: { code: 'not_implemented' },
-      });
-    }
-    expect((await rig.call('session.interrupt', { sessionId: id })).result).toEqual({
-      interrupted: false,
-    });
   });
 });
 

@@ -6,6 +6,7 @@ import { RPC_ERRORS, RpcError } from '@frapto/app-server-protocol';
 import type { ChatMessage } from '@frapto/relay-client';
 import { parseSummaryMessage, parseToolResult } from '@frapto/agent-core';
 import type { Runtime } from '../compose.ts';
+import type { ApprovalBridge } from './approvals.ts';
 
 export type SessionState = 'idle' | 'turn' | 'compacting' | 'undoing' | 'closing' | 'closed';
 export type Busy = 'turn' | 'compacting' | 'undoing';
@@ -16,6 +17,20 @@ export class SessionHandle {
   #state: SessionState = 'idle';
   #seq = 0;
   #disposed = false;
+  /** The approvals of this session (set when the session is entered in the table). */
+  bridge: ApprovalBridge | undefined;
+  /** Aborts the turn or the compaction in progress. */
+  abort: AbortController | undefined;
+  /** The turn in progress, until its `turn.completed` is queued and the state is idle again. */
+  running: Promise<void> | undefined;
+  /** The number of the turn in progress (or of the last one). */
+  turnNo = 0;
+  /** Ends the turn's notifications now (exactly one `turn.completed`), whatever the loop is doing. */
+  forceComplete: (() => void) | undefined;
+  /** No new work is accepted: the session is about to be closed (its log broke, or the loop failed). */
+  doomed = false;
+  /** The end of the session in progress (the same promise for everyone who asks). */
+  ending: Promise<void> | undefined;
 
   constructor(id: string, rt: Runtime) {
     this.id = id;
@@ -39,7 +54,8 @@ export class SessionHandle {
 
   /** Starts a turn, a compaction or an undo; only one of them at a time. */
   begin(kind: Busy): void {
-    if (this.closed) throw new RpcError(RPC_ERRORS.sessionClosed, { code: 'session_closed' });
+    if (this.closed || this.doomed)
+      throw new RpcError(RPC_ERRORS.sessionClosed, { code: 'session_closed' });
     if (this.#state !== 'idle')
       throw new RpcError(RPC_ERRORS.turnInProgress, { code: 'turn_in_progress' });
     this.#state = kind;

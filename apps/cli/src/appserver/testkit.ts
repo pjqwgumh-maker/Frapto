@@ -127,6 +127,11 @@ export interface FakeRuntimeOptions {
   onDispose?: () => void;
   /** `dispose` throws (after it has been counted). */
   disposeThrows?: boolean;
+  /** Replaces parts of the deps (a real loop with a scripted model, tools and gate). */
+  deps?: Partial<AgentDeps>;
+  checkpointer?: Runtime['checkpointer'];
+  reloadHistory?: Runtime['reloadHistory'];
+  sessionAppend?: (r: unknown) => void;
 }
 
 export function fakeRuntime(o: FakeRuntimeOptions): FakeRuntime {
@@ -147,9 +152,15 @@ export function fakeRuntime(o: FakeRuntimeOptions): FakeRuntime {
     ...(o.trace !== undefined ? { trace: o.trace } : {}),
   };
   const rt = {
-    deps: { model: o.route ?? 'frapto/auto' } as unknown as AgentDeps,
+    deps: { model: o.route ?? 'frapto/auto', ...o.deps } as unknown as AgentDeps,
     state,
-    session: { id: o.id, close: () => undefined } as unknown as SessionWriter,
+    session: {
+      id: o.id,
+      close: () => undefined,
+      append: (r: unknown) => o.sessionAppend?.(r),
+    } as unknown as SessionWriter,
+    checkpointer: o.checkpointer,
+    reloadHistory: o.reloadHistory ?? (() => Promise.resolve({ ok: true, warnings: [] })),
     engine,
     redact,
     display: createDisplay(redact),
@@ -190,6 +201,8 @@ export interface FakeStore {
   next: ((req: ComposeRequest, n: number) => Promise<Runtime>) | undefined;
   /** Warnings / history / mode that the default compose gives its runtime. */
   defaults: Partial<FakeRuntimeOptions>;
+  /** More options of the runtime, made per compose (it receives the approver the server gave). */
+  scenario: ((req: ComposeRequest) => Partial<FakeRuntimeOptions>) | undefined;
   /** Runtimes that were built and not yet disposed. */
   live(): FakeRuntime[];
 }
@@ -209,6 +222,12 @@ export interface Rig {
   /** Everything the peer wrote, in order. */
   out: Record<string, unknown>[];
   fatal: PeerFatalReason[];
+  /** What the server said on stderr. */
+  stderr: string[];
+  /** The outbox gave up on a client that stopped reading. */
+  overflow: string[];
+  /** Every approval answer that was audited. */
+  audits: Record<string, unknown>[];
   call(method: string, params?: unknown): Promise<Reply>;
   /** Sends a line as is (a hostile client). */
   line(text: string): void;
@@ -224,6 +243,8 @@ export interface RigOptions {
   version?: string;
   redact?: Redactor;
   noHandlerTimeout?: boolean;
+  /** More options of the server (the outbox, the exit seam, the audit, stderr). */
+  server?: Partial<AppServerOptions>;
 }
 
 export function makeRig(over: RigOptions = {}): Rig {
@@ -243,6 +264,7 @@ export function makeRig(over: RigOptions = {}): Rig {
     built: [],
     next: undefined,
     defaults: {},
+    scenario: undefined,
     live: () => store.built.filter((r) => r.disposeCount === 0),
   };
   let serial = 0;
@@ -271,6 +293,7 @@ export function makeRig(over: RigOptions = {}): Rig {
       ...(req.route !== undefined ? { route: req.route } : {}),
       redact,
       ...store.defaults,
+      ...(store.scenario?.(req) ?? {}),
       onDispose: () => store.locks.delete(id),
     });
     store.built.push(rt);
@@ -279,6 +302,9 @@ export function makeRig(over: RigOptions = {}): Rig {
 
   const out: Record<string, unknown>[] = [];
   const fatal: PeerFatalReason[] = [];
+  const stderr: string[] = [];
+  const overflow: string[] = [];
+  const audits: Record<string, unknown>[] = [];
   const waiters = new Map<number, (m: Record<string, unknown>) => void>();
   let nextId = 0;
   const ref: { server?: AppServer } = {};
@@ -318,6 +344,11 @@ export function makeRig(over: RigOptions = {}): Rig {
     redact,
     clock,
     ...(over.discover !== undefined ? { discover: over.discover } : {}),
+    stderr: (l) => void stderr.push(l),
+    onFatal: (r) => void overflow.push(r),
+    audit: (e) => void audits.push(e as unknown as Record<string, unknown>),
+    checkNotifications: true,
+    ...over.server,
   });
 
   ref.server = server;
@@ -353,6 +384,9 @@ export function makeRig(over: RigOptions = {}): Rig {
     home,
     out,
     fatal,
+    stderr,
+    overflow,
+    audits,
     call,
     line: (text) => peer.receive({ kind: 'line', text }),
     init,

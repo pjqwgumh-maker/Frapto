@@ -3,29 +3,39 @@
 // The core of the app-server: the handshake gate, the table of open sessions and the requests that do not run a turn.
 // Whoever is on the other end of the peer is NOT trusted: nothing a client sends reaches the file system, a
 // compose or a lock before it is validated, and no answer or error carries a path, a token or the text of an
-// exception. Turns, approvals, undo and compaction are Task 13; process wiring is Task 14.
+// exception. Turns, approvals, undo, compaction and the outbox are here too (Task 13); process wiring is Task 14.
 import {
   SESSION_ID_RE,
   SessionError,
   createDisplay,
   createRedactor,
+  isTurnInProgress,
   listSessions,
+  runCompaction,
+  runTurn,
   openTrustStore,
   type ApprovalMode,
+  type AgentEvent,
   type Approver,
   type Redactor,
   type TrustStore,
 } from '@frapto/agent-core';
 import {
   MAX_CWD_CHARS,
+  MAX_DELTA_CHUNK_BYTES,
   MAX_INFLIGHT_REQUESTS,
   MAX_LINE_BYTES_IN,
   MAX_LISTED_SESSIONS,
   MAX_PENDING_SERVER_REQUESTS,
+  MAX_QUEUE_BYTES,
   MAX_CONSECUTIVE_PROTOCOL_ERRORS,
   MAX_SEND_TEXT_BYTES,
   MAX_SESSIONS,
   MAX_SESSION_PREVIEW_CHARS,
+  MAX_UNDO_PATHS,
+  MAX_UNDO_PATH_CHARS,
+  NOTIFICATIONS,
+  isSendTextWithinLimit,
   MAX_WARNING_CHARS,
   MAX_WARNINGS,
   METHODS,
@@ -44,7 +54,10 @@ import { dirname, basename, isAbsolute, join, parse, resolve, sep } from 'node:p
 import { UsageError } from '../args.ts';
 import { resolveLocations, type Runtime } from '../compose.ts';
 import { ConfigError, configPath, contextSettings, loadCliConfig } from '../config.ts';
-import { rejectingApprover } from './events.ts';
+import { cleanInput } from '../tui/editor.ts';
+import { ApprovalBridge, makeApprovalIdGenerator, type ApprovalAudit } from './approvals.ts';
+import { agentEventToNotification } from './events.ts';
+import { Outbox } from './outbox.ts';
 import { SessionHandle, buildTranscript, cut } from './session.ts';
 import { TrustService, type TrustState } from './trust.ts';
 
@@ -70,6 +83,21 @@ export interface AppServerOptions {
   redact: Redactor;
   clock?: PeerClock;
   discover?: (o: { env: Record<string, string | undefined> }) => Promise<RelayConnection>;
+  /**
+   * The client stopped reading: the outbox is full and the connection must end (the process exits with code 5, Task
+   * 14). Every session has been ended (its turn aborted, its approvals rejected) when this is called, once.
+   */
+  onFatal?: (reason: 'outbox_overflow') => void;
+  /** Can the peer take one more notification now? Task 14: "the frame writer holds little". Default: always. */
+  writable?: () => boolean;
+  /** What may wait for a slow reader (bytes), and the most text one `message.delta` carries. */
+  outbox?: { maxQueueBytes?: number; maxDeltaBytes?: number };
+  /** One short line for the operator (stderr): fixed words, never a message, a path or text of a tool or a model. */
+  stderr?: (line: string) => void;
+  /** Every answer to an approval (and every reason there was none), for the audit log. */
+  audit?: (e: ApprovalAudit & { mode: string; tainted: boolean }) => void;
+  /** Development and tests: every notification is checked against the schema before it is sent. */
+  checkNotifications?: boolean;
 }
 
 /** The limits Task 14 gives the peer of the server. */
@@ -85,6 +113,8 @@ export const SERVER_HANDLER_TIMEOUT_MS = 60_000;
 const CLOSED_MEMORY = 256;
 /** How long shutdown waits for a compose that has not finished before it goes on without it. */
 const SHUTDOWN_GRACE_MS = 10_000;
+/** How long closing a session waits for its turn to end by itself after the abort. */
+const CLOSE_GRACE_MS = 10_000;
 const SAFE_KEY = /^[A-Za-z0-9_.[\]-]{1,64}$/;
 const SAFE_WORD = /^[a-z][a-z0-9_]{0,31}$/;
 const HOST = /^[A-Za-z0-9.:[\]-]{1,255}$/;
@@ -138,6 +168,8 @@ export class AppServer {
   readonly #closed = new Set<string>();
   readonly #composing = new Set<Promise<unknown>>();
   readonly #lifetime = new AbortController();
+  readonly #outbox: Outbox;
+  readonly #approvalId = makeApprovalIdGenerator();
   #starting = 0;
   #initialized = false;
   #down: Promise<void> | undefined;
@@ -155,6 +187,59 @@ export class AppServer {
     this.#display = createDisplay(o.redact);
     this.peer = o.peer;
     this.#clock = o.clock ?? realClock;
+    const peer = o.peer as Partial<RpcPeer>;
+    this.#outbox = new Outbox({
+      peer: {
+        notify: (method, params) => {
+          if (typeof peer.notify === 'function') peer.notify(method, params);
+        },
+      },
+      maxQueueBytes: o.outbox?.maxQueueBytes ?? MAX_QUEUE_BYTES,
+      maxDeltaBytes: o.outbox?.maxDeltaBytes ?? MAX_DELTA_CHUNK_BYTES,
+      onOverflow: () => this.#overflow(),
+      ...(o.writable !== undefined ? { writable: o.writable } : {}),
+      ...(o.checkNotifications === true
+        ? {
+            check: (method: string, params: Record<string, unknown>): string | undefined => {
+              const table = NOTIFICATIONS as unknown as Record<
+                string,
+                { params: Parameters<typeof validate>[0] }
+              >;
+              const def = Object.hasOwn(table, method) ? table[method] : undefined;
+              if (def === undefined) return 'unknown';
+              return validate(def.params, params).ok ? undefined : 'invalid';
+            },
+          }
+        : {}),
+    });
+  }
+
+  /** Hands the notifications that wait to the peer (call when the sink drains). */
+  flush(): void {
+    this.#outbox.flush();
+  }
+
+  get outboxStats(): Outbox['stats'] {
+    return this.#outbox.stats;
+  }
+
+  #say(line: string): void {
+    try {
+      this.#o.stderr?.(line);
+    } catch {
+      // the operator's pipe is not ours to repair
+    }
+  }
+
+  #overflow(): void {
+    this.#say('frapto: the client stopped reading; ending the connection');
+    void this.shutdown('overflow').then(() => {
+      try {
+        this.#o.onFatal?.('outbox_overflow');
+      } catch {
+        // nothing to do
+      }
+    });
   }
 
   get stats(): {
@@ -237,13 +322,20 @@ export class AppServer {
         );
         return { granted: true, appliesTo: 'new_sessions' };
       }
-      default: {
-        // session.send / interrupt / undo / compact / setApproval / setRoute: Task 13
-        const h = this.#lookup(p['sessionId'] as string);
-        if (method === 'session.interrupt') return { interrupted: false };
-        void h;
-        throw err(RPC_ERRORS.unsupported, { code: 'not_implemented' });
-      }
+      case 'session.send':
+        return this.#send(p['sessionId'] as string, p['text'] as string);
+      case 'session.interrupt':
+        return this.#interrupt(p['sessionId'] as string);
+      case 'session.undo':
+        return this.#undo(p['sessionId'] as string, p);
+      case 'session.compact':
+        return this.#compact(p['sessionId'] as string, p['focus'] as string | undefined);
+      case 'session.setApproval':
+        return this.#setApproval(p['sessionId'] as string, p);
+      case 'session.setRoute':
+        return this.#setRoute(p['sessionId'] as string, p['route'] as string);
+      default:
+        throw err(RPC_ERRORS.methodNotFound);
     }
   }
 
@@ -293,12 +385,318 @@ export class AppServer {
     }
   }
 
-  #close(id: string): unknown {
+  async #close(id: string): Promise<unknown> {
     const h = this.#lookup(id);
-    this.#handles.delete(id);
-    this.#remember(id);
-    h.close();
+    await this.#endSession(h, 'closed');
     return {};
+  }
+
+  /**
+   * Ends one session, whoever asks first (the same promise for everyone): the turn is aborted and its approvals
+   * rejected, the turn ends (its one `turn.completed` is sent), the runtime is disposed (which releases the lock),
+   * and the client is told. Nothing of the session is sent after `session.closed`.
+   */
+  #endSession(
+    h: SessionHandle,
+    reason: 'closed' | 'shutdown' | 'disconnected' | 'log_broken' | 'internal_error',
+  ): Promise<void> {
+    if (this.#handles.get(h.id) === h) this.#handles.delete(h.id);
+    this.#remember(h.id);
+    h.ending ??= (async () => {
+      h.doomed = true;
+      const why =
+        reason === 'shutdown'
+          ? 'shutdown'
+          : reason === 'disconnected'
+            ? 'disconnected'
+            : 'session_closed';
+      h.bridge?.rejectAll(why);
+      h.abort?.abort();
+      if (h.running !== undefined) {
+        let timer: unknown;
+        const grace = new Promise<void>((r) => {
+          timer = this.#clock.setTimeout(r, CLOSE_GRACE_MS);
+        });
+        await Promise.race([h.running, grace]);
+        this.#clock.clearTimeout(timer);
+        h.forceComplete?.();
+      }
+      h.close();
+      this.#outbox.push(h.id, 'session.closed', { reason });
+      this.#outbox.closeSession(h.id);
+    })();
+    return h.ending;
+  }
+
+  // ----------------------------------------------------------------------------------------------- turns etc.
+
+  /** The session, ready for new work: not closing, and nothing else going on. */
+  #idle(id: string): SessionHandle {
+    const h = this.#lookup(id);
+    if (h.closed || h.doomed) throw err(RPC_ERRORS.sessionClosed, { code: 'session_closed' });
+    if (h.state !== 'idle' || isTurnInProgress(h.rt.state))
+      throw err(RPC_ERRORS.turnInProgress, { code: 'turn_in_progress' });
+    return h;
+  }
+
+  #send(id: string, raw: string): unknown {
+    // the size first, in bytes, before anything is looked at (a huge text is not even scanned for controls)
+    if (!isSendTextWithinLimit(raw)) throw badParams('text_too_long');
+    if (raw.includes('\0')) throw badParams('bad_text');
+    const text = cleanInput(raw);
+    if (text.trim() === '') throw badParams('empty_text');
+    const h = this.#idle(id);
+    h.begin('turn');
+    const turn = h.rt.state.turn + 1;
+    h.turnNo = turn;
+    const ac = new AbortController();
+    h.abort = ac;
+    const running = this.#turnBody(h, text, ac);
+    h.running = running.then(() => undefined);
+    void running.then((doom) => {
+      if (doom !== undefined) void this.#endSession(h, doom);
+    });
+    return { turn };
+  }
+
+  /** Runs one turn and ends it: exactly one `turn.completed`, queued before the session is idle again. */
+  async #turnBody(
+    h: SessionHandle,
+    text: string,
+    ac: AbortController,
+  ): Promise<'log_broken' | 'internal_error' | undefined> {
+    const rt = h.rt;
+    let completed = false;
+    let doom: 'log_broken' | 'internal_error' | undefined;
+    const wire = (e: AgentEvent, full: boolean): void => {
+      try {
+        const n = agentEventToNotification(e, {
+          sessionId: h.id,
+          turn: h.turnNo,
+          ...(full
+            ? {
+                approvalIdFor: (call: string) => h.bridge?.approvalIdFor(call),
+                redact: this.#o.redact,
+                sanitise: (t: string) => rt.display.render(t),
+              }
+            : {}),
+        });
+        if (n !== null) this.#outbox.push(h.id, n.method, n.params);
+      } catch {
+        this.#say('frapto: an event could not be mapped');
+      }
+    };
+    const emit = (e: AgentEvent): void => {
+      if (completed) return;
+      if (e.type === 'turn_started') h.turnNo = e.turn;
+      wire(e, true);
+      if (e.type === 'turn_completed') {
+        completed = true;
+        if (e.detailCode === 'log_broken') doom = 'log_broken';
+      }
+    };
+    const finish = (stop: 'aborted' | 'error'): void => {
+      if (completed) return;
+      completed = true;
+      if (stop === 'error') wire({ type: 'error', message: '', code: 'internal' }, false);
+      wire(
+        {
+          type: 'turn_completed',
+          turn: h.turnNo,
+          stopReason: stop,
+          usage: { promptTokens: 0, completionTokens: 0 },
+          toolCalls: 0,
+          deniedCount: 0,
+        },
+        false,
+      );
+    };
+    h.forceComplete = () => finish('aborted');
+    try {
+      // the answer to `session.send` is written before the first notification of the turn
+      await new Promise<void>((r) => setImmediate(r));
+      const deps = {
+        ...rt.deps,
+        onConsumerError: (_e: unknown, ev: AgentEvent): void =>
+          this.#say(
+            `frapto: an event consumer failed on ${String(ev.type).replace(/[^a-z_]/g, '')}`,
+          ),
+      };
+      await runTurn(deps, rt.state, text, ac.signal, emit);
+    } catch {
+      doom = 'internal_error';
+    }
+    finish(doom === undefined && ac.signal.aborted ? 'aborted' : 'error');
+    if (doom !== undefined) h.doomed = true;
+    h.abort = undefined;
+    h.forceComplete = undefined;
+    h.end();
+    return doom;
+  }
+
+  #interrupt(id: string): unknown {
+    const h = this.#lookup(id);
+    const active = !h.closed && (h.state === 'turn' || h.state === 'compacting');
+    if (!active) return { interrupted: false };
+    h.abort?.abort();
+    h.bridge?.rejectAll('interrupt');
+    return { interrupted: true };
+  }
+
+  async #compact(id: string, focus: string | undefined): Promise<unknown> {
+    const h = this.#idle(id);
+    h.begin('compacting');
+    const ac = new AbortController();
+    h.abort = ac;
+    const rt = h.rt;
+    let before: number | undefined;
+    let after: number | undefined;
+    const emit = (e: AgentEvent): void => {
+      if (e.type === 'compaction_completed') {
+        before = e.beforeTokens;
+        after = e.afterTokens;
+      }
+      try {
+        const n = agentEventToNotification(e, {
+          sessionId: h.id,
+          turn: rt.state.turn,
+          redact: this.#o.redact,
+          sanitise: (t) => rt.display.render(t),
+        });
+        if (n !== null && n.method.startsWith('compaction.')) {
+          this.#outbox.push(h.id, n.method, n.params);
+        }
+      } catch {
+        this.#say('frapto: an event could not be mapped');
+      }
+    };
+    try {
+      const r = await runCompaction(rt.deps, rt.state, {
+        signal: ac.signal,
+        emit,
+        ...(focus !== undefined ? { focus: cleanInput(focus) } : {}),
+      });
+      if (r.status === 'busy') throw err(RPC_ERRORS.turnInProgress, { code: 'turn_in_progress' });
+      if (r.status === 'compacted') {
+        return {
+          status: 'compacted',
+          ...(before !== undefined ? { beforeTokens: Math.max(0, Math.floor(before)) } : {}),
+          ...(after !== undefined ? { afterTokens: Math.max(0, Math.floor(after)) } : {}),
+        };
+      }
+      return { status: r.code === 'nothing_to_compact' ? 'nothing' : 'failed' };
+    } finally {
+      h.abort = undefined;
+      h.end();
+    }
+  }
+
+  async #undo(id: string, p: Record<string, unknown>): Promise<unknown> {
+    const h = this.#idle(id);
+    h.begin('undoing');
+    const rt = h.rt;
+    const shown = (x: string): string =>
+      cut(this.#o.redact(rt.display.render(x)), MAX_UNDO_PATH_CHARS);
+    let truncated = false;
+    const list = (xs: string[]): string[] => {
+      if (xs.length > MAX_UNDO_PATHS) truncated = true;
+      return xs.slice(0, MAX_UNDO_PATHS).map((x) => {
+        if ([...x].length > MAX_UNDO_PATH_CHARS) truncated = true;
+        return shown(x);
+      });
+    };
+    const sayYes = new Set((p['confirmPaths'] as string[] | undefined) ?? []);
+    const sayYesOutside = new Set((p['restoreOutsidePaths'] as string[] | undefined) ?? []);
+    const needs = new Map<string, string[]>();
+    const base = {
+      restored: [] as string[],
+      removed: [] as string[],
+      conflicts: [] as unknown[],
+      outside: [] as unknown[],
+      needsConfirmation: [] as unknown[],
+      shellRan: false,
+      fullyUndone: false,
+      truncated: false,
+    };
+    try {
+      const r = await rt.checkpointer.undoLastTurn({
+        ...(p['force'] === true ? { force: true } : {}),
+        // only a path the client names, exactly as it was shown, is touched; anything else is reported
+        confirm: ({ path, flags }) => {
+          if (sayYes.has(shown(path))) return true;
+          needs.set(shown(path), [...flags]);
+          return false;
+        },
+        restoreOutside: ({ path }) => sayYesOutside.has(shown(path)),
+      });
+      if (r.status !== 'report') {
+        return {
+          ...base,
+          status: r.status,
+          ...(r.status === 'turn_in_progress' ? { turn: r.turn } : {}),
+        };
+      }
+      if (r.complete && rt.session !== undefined && r.fullyUndone) {
+        let recorded = false;
+        try {
+          rt.session.append({ type: 'undo', turn: r.turn, ts: new Date().toISOString() });
+          recorded = true;
+        } catch {
+          this.#say('frapto: the undo could not be recorded in the session log');
+        }
+        if (recorded) {
+          const re = await rt.reloadHistory();
+          if (!re.ok) this.#say('frapto: the history could not be reloaded after an undo');
+        }
+      }
+      const restored = list(r.restored);
+      const removed = list(r.removed);
+      if (
+        r.conflicts.length > MAX_UNDO_PATHS ||
+        r.outside.length > MAX_UNDO_PATHS ||
+        needs.size > MAX_UNDO_PATHS
+      ) {
+        truncated = true;
+      }
+      return {
+        status: 'report',
+        turn: r.turn,
+        restored,
+        removed,
+        conflicts: r.conflicts.slice(0, MAX_UNDO_PATHS).map((c) => ({
+          path: shown(c.path),
+          reason: c.reason,
+        })),
+        outside: r.outside.slice(0, MAX_UNDO_PATHS).map((o) => ({
+          path: shown(o.path),
+          status: o.status,
+          copyKept: o.copyKept === true,
+        })),
+        needsConfirmation: [...needs]
+          .slice(0, MAX_UNDO_PATHS)
+          .map(([path, flags]) => ({ path, flags: flags.slice(0, 6) })),
+        shellRan: r.shellRan,
+        fullyUndone: r.fullyUndone,
+        truncated,
+      };
+    } finally {
+      h.end();
+    }
+  }
+
+  #setApproval(id: string, p: Record<string, unknown>): unknown {
+    const h = this.#idle(id);
+    const mode = p['mode'] as ApprovalMode;
+    if (mode === 'full-auto' && p['confirmFullAuto'] !== true) throw badParams('confirm_full_auto');
+    h.rt.setApproval(mode);
+    return { mode: h.rt.engine.getMode() };
+  }
+
+  #setRoute(id: string, route: string): unknown {
+    const h = this.#idle(id);
+    if (!this.#isPlainRoute(route)) throw badParams('bad_route');
+    h.rt.setRoute(route);
+    return { route: this.#o.redact(String(h.rt.deps.model)) };
   }
 
   // --------------------------------------------------------------------------------------- real paths and trust
@@ -409,12 +807,19 @@ export class AppServer {
       if (s.aborted) onAbort();
       else s.addEventListener('abort', onAbort, { once: true });
     }
+    // the session has no id until compose is done: until the bridge is made every question is a "no"
+    const holder: Approver & { bridge?: ApprovalBridge } = {
+      request: (r, signal) =>
+        holder.bridge !== undefined
+          ? holder.bridge.request(r, signal)
+          : Promise.resolve('reject' as const),
+    };
     const req: ComposeRequest = {
       cwd: root,
       ...(p.approvalMode !== undefined ? { approvalMode: p.approvalMode } : {}),
       ...(p.route !== undefined ? { route: p.route } : {}),
       ...(resume !== undefined ? { resume } : {}),
-      approver: rejectingApprover,
+      approver: holder,
     };
     const composing = (async (): Promise<Runtime | undefined> => {
       let rt: Runtime;
@@ -440,7 +845,7 @@ export class AppServer {
     try {
       const rt = await Promise.race([composing, aborted]);
       if (rt === undefined) throw err(RPC_ERRORS.internal, { code: 'cancelled' });
-      return await this.#adopt(rt, p, resume !== undefined, root, () => abandoned, release);
+      return await this.#adopt(rt, p, resume !== undefined, root, () => abandoned, release, holder);
     } finally {
       for (const s of signals) s.removeEventListener('abort', onAbort);
       release();
@@ -470,6 +875,7 @@ export class AppServer {
     root: string,
     gone: () => boolean,
     release: () => void,
+    holder: { bridge?: ApprovalBridge },
   ): Promise<unknown> {
     const fail = (e: RpcError): never => {
       throw e;
@@ -525,7 +931,20 @@ export class AppServer {
       if (!checked.ok) return fail(err(RPC_ERRORS.internal, { code: 'invalid_result' }));
 
       // from here to the return nothing can throw and nothing waits
-      this.#handles.set(id, new SessionHandle(id, rt));
+      const handle = new SessionHandle(id, rt);
+      handle.bridge = new ApprovalBridge({
+        peer: this.#o.peer as Pick<RpcPeer, 'request'>,
+        outbox: this.#outbox,
+        sessionId: id,
+        timeoutMs: this.#o.limits.approvalTimeoutMs,
+        newApprovalId: this.#approvalId,
+        audit: (e) =>
+          this.#o.audit?.({ ...e, mode: rt.engine.getMode(), tainted: rt.state.tainted === true }),
+        currentTurn: () => handle.turnNo,
+        onDisconnected: () => handle.abort?.abort(),
+      });
+      holder.bridge = handle.bridge;
+      this.#handles.set(id, handle);
       this.#closed.delete(id);
       registered = true;
       release();
@@ -662,19 +1081,15 @@ export class AppServer {
 
   /** Ends every session once, whoever asks first; the same promise for every caller. */
   shutdown(reason: string): Promise<void> {
-    void reason; // who asked changes nothing: the end is the same
     this.#isDown = true;
-    this.#down ??= this.#shutdown();
+    const why = reason === 'eof' || reason === 'disconnected' ? 'disconnected' : 'shutdown';
+    this.#down ??= this.#shutdown(why);
     return this.#down;
   }
 
-  async #shutdown(): Promise<void> {
+  async #shutdown(why: 'shutdown' | 'disconnected'): Promise<void> {
     this.#lifetime.abort();
-    for (const [id, h] of [...this.#handles]) {
-      this.#handles.delete(id);
-      this.#remember(id);
-      h.close();
-    }
+    await Promise.all([...this.#handles.values()].map((h) => this.#endSession(h, why)));
     if (this.#composing.size > 0) {
       let timer: unknown;
       const grace = new Promise<void>((r) => {
@@ -684,9 +1099,6 @@ export class AppServer {
       this.#clock.clearTimeout(timer);
     }
     // a compose that finished while we waited is disposed by its own continuation; anything adopted since is closed
-    for (const [id, h] of [...this.#handles]) {
-      this.#handles.delete(id);
-      h.close();
-    }
+    await Promise.all([...this.#handles.values()].map((h) => this.#endSession(h, why)));
   }
 }
