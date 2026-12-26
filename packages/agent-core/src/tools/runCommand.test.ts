@@ -353,7 +353,13 @@ d('run_command results', () => {
       LC_MY_TOKEN: 'CANARY-lc-ee55',
       LC_API_KEY: 'CANARY-lc-ff66',
     };
-    const saved = Object.fromEntries(Object.keys(canary).map((k) => [k, process.env[k]]));
+    // hermetic: the caller's own locale decides whether the child gets a LANG of its own (a UTF-8 LC_ALL keeps
+    // LC_ALL and sets no LANG), so it is cleared here and put back below
+    const locale = ['LC_ALL', 'LC_CTYPE', 'LANG'];
+    const saved = Object.fromEntries(
+      [...Object.keys(canary), ...locale].map((k) => [k, process.env[k]]),
+    );
+    for (const k of locale) delete process.env[k];
     Object.assign(process.env, canary);
     try {
       const { result } = await run({ command: 'env; echo "[$MY_SECRET]"' });

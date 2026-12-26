@@ -217,7 +217,7 @@ This protects the **file tools**. It does not protect you from a command: see be
 | `grep`                                    | 200 matches, 20,000 files scanned, 10 s; a pattern that takes more than 2 s on one file is abandoned |
 | `glob`                                    | 1,000 results                                                                         |
 | one tool result sent to the model         | 30,000 characters (head and tail kept)                                                |
-| `run_command`                             | default timeout 120 s, at most 600 s; 1 MiB of output kept                            |
+| `run_command`                             | default timeout 120 s, at most 600 s; 1 MiB of output kept (the tool never returns more than 1.5 MB, whatever the limit says) |
 | the answer stream                         | the first byte within 300 s, then no silence longer than 90 s (not configurable); one retry |
 
 A limit that stops a run ends it with exit code 4. `grep` and `read_file` show the file's text escaped, so what the model
@@ -382,7 +382,7 @@ is not offered for it; `y` and `n` still work.
 | `/resume`                      |           | pick an earlier session of this project                                |
 | `/undo`                        |           | undo the last turn's file changes (shows a report; asks before restoring files outside the workspace) |
 | `/approval [mode]`             | `/mode`   | show or set the approval mode (`suggest`, `auto-edit`, `full-auto`); `full-auto` needs `/approval full-auto confirm` |
-| `/route <name>`                |           | switch the model route                                                 |
+| `/route [name]`                |           | show or switch the model route                                         |
 | `/trust`                       |           | review what this project asks you to trust (its permission rules, its instructions) and decide |
 | `/status`                      |           | session, route, approval mode, token estimate, undo state              |
 | `/exit`                        | `/quit`   | quit                                                                   |
@@ -463,7 +463,8 @@ to standard error. `--output-format json` prints one JSON document instead (`ver
 ### Scripting notes
 
 - In `-p` mode an action that needs approval is **denied**, and the model is told "The user rejected this action." Its
-  count is `denied_count` in the JSON. A script that needs the agent to run commands must pass `--approval
+  count is `denied_count` in the JSON (it counts every call the agent loop did not run: a refusal by the permission
+  rules, a rejected approval, a call with invalid arguments or an unknown tool name). A script that needs the agent to run commands must pass `--approval
   auto-edit` or `--approval full-auto` and accept what the [security model](#security-model-and-limits) says.
 - `-p` never takes `full-auto` from `cli.toml`; only the flag turns it on.
 - The prompt comes from the argument or, with no argument, from standard input (read to its end: a standard input that

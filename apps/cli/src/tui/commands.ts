@@ -39,7 +39,7 @@ export const COMMANDS: readonly CommandInfo[] = [
     usage: '/approval [mode]',
     help: 'tui.help.approval',
   },
-  { name: 'route', aliases: [], usage: '/route <name>', help: 'tui.help.route' },
+  { name: 'route', aliases: [], usage: '/route [name]', help: 'tui.help.route' },
   { name: 'trust', aliases: [], usage: '/trust', help: 'tui.help.trust' },
   { name: 'status', aliases: [], usage: '/status', help: 'tui.help.status' },
   { name: 'exit', aliases: ['quit'], usage: '/exit', help: 'tui.help.exit' },

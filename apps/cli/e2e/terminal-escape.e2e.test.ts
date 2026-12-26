@@ -117,6 +117,7 @@ describe('the TUI on a pty', () => {
   async function start(s: Stack, cwd: string): Promise<PtySession> {
     const p = await spawnPty([], { cwd, env: s.env() });
     await p.until((x) => x.includes('frapto'), 'the welcome');
+    await p.ready(); // raw mode comes after the first frame
     return p;
   }
 

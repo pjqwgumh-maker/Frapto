@@ -192,4 +192,78 @@ Fixed Minors are in the per-task reports; these are the ones deliberately left. 
   pty tests need `python3`.
 - Task 17: no SBOM, no signing; the bun binary lacks Bun/JSC notices; Node 20 untested; the "Ink is not loaded in `-p`"
   test uses a proxy measurement (React's `Symbol.for` count).
-- Task 18 (this task): none known beyond Section 5.
+- Task 18: none known beyond Section 5; the whole-branch review is Section 7.
+
+## 7. Whole-branch review
+
+Two independent reviews of the whole branch (security and correctness; reports in the SDD workspace, git-ignored) found
+no blocker. Every Important finding was fixed with a test that failed first; the rest is listed with its status.
+Status: **fixed**, **documented** (the limit is now stated in `docs/cli.md`), **open**.
+
+Security
+
+- I-1 a command could read the relay token or other protected files through a wildcard, a transformation (`tar | base64`,
+  `cp`, `xxd`) or the XDG run directory: **fixed**. The permission engine now resolves the paths a command names
+  (`permissions/shellPaths.ts`, walker in `destructive.ts`): wildcards are matched against the real directory, `cd` is
+  followed, unknown expansions count as "could be anything", and a command that may reach `relay.json`, the config, data
+  or run directory, `~/.ssh`, `.env` and the like asks in every approval mode, whatever the allow rules say.
+- I-2 `/proc/<pid>/environ`, `/dev/fd/N`, `/sys`: **fixed** (read tools and shell paths); the harmless devices (`/dev/null`,
+  `/dev/tty`, ...) stay allowed. The environment of the CLI itself stays readable by the same user through `/proc` from a
+  program the user approved: **documented** (prefer `relay.json` over `FRAPTO_RELAY_TOKEN`; `NODE_OPTIONS` report and core
+  dump).
+- I-3 a redirect target split by quotes (`> permis""sions.toml`) and the chain that rewrites the user's own
+  `permissions.toml`: **fixed** (the splitter keeps every redirect with its unquoted target; writes outside the working
+  directory, or to a file the CLI reads as configuration or scripts, ask in every mode; `docs/cli.md` says that a script
+  written and then run is not seen).
+- I-4 the docs overstated the prompt-injection protection: **fixed** (rewritten). The taint mechanism never engages today
+  because none of the seven built-in tools is `trust: 'external'`; the plumbing is for Phase 3b. Cheap write-target
+  checks were added (see I-3).
+- Fork-bomb shapes beyond `:(){ :|:& };:` (a function calling itself, an endless loop whose body is a background command,
+  `xargs -P 0`): **fixed** (denied or asked, 18 cases).
+- `setsid cmd &` outlives the CLI; `localhost` is resolved by the system resolver (so `/etc/hosts` decides): **documented**.
+- `relay.yml` has unpinned actions: **open** (Task 1 carry-over; the CLI workflow pins them).
+- A notice for an allow rule with `match = ["*"]` (M-5): **open**; the engine's always-ask checks still run before it.
+
+Correctness
+
+- C-1 the pty e2e flake: **fixed**. Race: Ink draws its first frame, then enables raw mode in a passive effect. The tests
+  treated the first frame as "ready" and typed at once; if the key arrived before raw mode, the line discipline echoed it
+  and the program never saw it (Ctrl-D case: no exit; the gate case: no answer). It showed up under load only.
+  Fix: `pty-driver.py` polls the terminal's flags and reports `raw` (ICANON cleared) on its event pipe, `spawnPty`
+  gives `p.ready()` (rejects after 15 s with a message saying raw mode never came), and the helpers that start the TUI
+  wait for it. Shown: a copy of the bundle with a 60 ms busy wait before `setRawMode(true)` made 12 tests fail before the
+  fix (keys lost: gate, undo, signals, Ctrl-D) and none after it; the three pty files then ran 20 times under four busy
+  loops (result in the Task 18 report, "Final review fix round").
+- C-2 timing tests failed under load: **fixed**. One helper (`packages/agent-core/src/testTiming.ts`: `bestOf` = warm-up
+  plus the fastest of five runs, bound `HOSTILE_INPUT_MS = 500`) replaces five local variants; before, 3 of 5 runs under
+  four busy loops failed; after, the whole agent-core suite passed 5 of 5. The bound still catches a quadratic (seconds).
+- C-3 `-p` printed partial text on a run that did not complete: it printed no result already (code), but nothing pinned
+  it: **fixed** (4 unit tests, two e2e assertions; the mutant `result = answer` fails them).
+- C-4 mutation gaps: **fixed** (`O_EXCL` collision test `session/store.excl.test.ts`; `limits.test.ts` pins
+  `GREP_MAX_FILES_SCANNED`, the 2,000,000 token budget, 50 tool calls per turn and the 600 s shell maximum).
+- C-5 a test depended on the machine's locale: **fixed** (clears `LC_ALL`, `LC_CTYPE`, `LANG`; passes under `C`,
+  `C.UTF-8`, `en_US.UTF-8`).
+- `deniedCount` had three definitions: **fixed**. `-p` now sums `turn_completed.deniedCount` (the loop's count of calls it
+  did not run: policy refusal, rejection, bad arguments, unknown tool); the TUI's `0` only fills the synthetic event for a
+  run that ended without a turn. `docs/cli.md` says what it counts.
+- Dead exports `ruleGlobMatch`, `SessionCreateOptions`, `SessionResumeOptions`: **fixed** (removed).
+- `/route` help said "show or set" while the usage line said `/route <name>`: **fixed** (`/route [name]` in both).
+- The limits table said 1 MiB of `run_command` output; the tool's own clamp is 1.5 MB: **fixed** (both are stated).
+- `progress.md` floors (85 / 10) were stale: **fixed** (128 / 12; 133 with bun).
+
+Known limits that stay (all **documented** here, not changed)
+
+- `cli.yml` has never run on GitHub. The first run may show macOS / Windows differences, timing tests on slow runners and
+  a locale; it has no path filters, so every push runs it.
+- The ESLint rule against hard-coded strings in the TUI is a floor: it misses `const label = 'x'; <Text>{label}</Text>`
+  and ternaries of literals.
+- The rule "only `agent-core/src/shell/exec.ts` may use `child_process`" is a vitest text check
+  (`packages/agent-core/src/no-shell-interpolation.test.ts`), not an ESLint rule; the eval harness and the e2e helpers
+  are outside it by design.
+- `loop.ts` imports the relay-client error classes as values (`instanceof`); a second copy of the package in a bundle
+  would break those checks (the bundle has one).
+- The exit code for `length` / `content_filter` is still classified from the English `detail` text (Task 14 item above).
+- The path analysis reads text: a script written first and run later, an interpreter given the path through its own
+  computation (`python -c "open(a+b)"`), or an expansion it cannot know make it ask (unknown) or, for a computed path,
+  go unseen. Phase 3b's sandbox is the real answer.
+

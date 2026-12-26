@@ -94,9 +94,10 @@ describe('exit codes', () => {
 
   it('4: the tool-call limit stops a model that never stops asking', async () => {
     const s = await startStack();
-    s.up.script([call('list_dir', {})]); // the last reply repeats: the model asks for ever
+    s.up.script([call('list_dir', {}, { text: 'STILL WORKING' })]); // the last reply repeats: the model asks for ever
     const r = await s.run(['-p', '--max-tool-calls', '3', 'loop'], { cwd: s.workspace() });
     expect(r.code).toBe(4);
+    expect(r.stdout).toBe('');
     expect(r.stderr).toMatch(/limit|tool calls/i);
     expect(chats(s.up).length).toBeLessThanOrEqual(5);
   });
@@ -121,9 +122,14 @@ describe('exit codes', () => {
   it('4: the session token budget (cli.toml [limits]) ends the run', async () => {
     const s = await startStack();
     writeCliToml(s, '[limits]\nmax_total_tokens = 1000\n');
-    s.up.script([call('list_dir', {}, { usage: { prompt: 900, completion: 300 } })]);
+    s.up.script([
+      call('list_dir', {}, { text: 'HALF A PLAN', usage: { prompt: 900, completion: 300 } }),
+    ]);
     const r = await s.run(['-p', 'loop'], { cwd: s.workspace() });
     expect(r.code).toBe(4);
     expect(chats(s.up).length).toBeLessThanOrEqual(2);
+    // a run that was stopped has no answer: what the model said on the way is not printed as one
+    expect(r.stdout).toBe('');
+    expect(r.stderr).not.toContain('HALF A PLAN');
   });
 });

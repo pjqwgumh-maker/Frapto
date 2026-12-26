@@ -259,6 +259,81 @@ describe('print: an answer that is not whole', () => {
   });
 });
 
+describe('print: a run that did not complete has no result (final review I3)', () => {
+  // the text the model streamed before the run was stopped is a half sentence of a plan, not the answer
+  const budgetRun = async (format: 'text' | 'json'): Promise<Run> => {
+    mkdirSync(join(h.fraptoHome, 'config'), { recursive: true });
+    writeFileSync(join(h.fraptoHome, 'config', 'cli.toml'), '[limits]\nmax_total_tokens = 100\n', {
+      mode: 0o600,
+    });
+    writeFileSync(join(h.workspace, 'a.txt'), 'a');
+    h.relay.script([
+      {
+        kind: 'tool_calls',
+        text: 'FIRST I WILL READ THE FILE',
+        calls: [{ name: 'read_file', args: { path: 'a.txt' } }],
+        usage: { prompt: 500, completion: 10 },
+      },
+      { kind: 'text', text: 'never reached' },
+    ]);
+    return run('x', { format });
+  };
+
+  it('budget in text mode: exit 4, nothing on stdout, the reason on stderr', async () => {
+    const r = await budgetRun('text');
+    expect(r.code).toBe(EXIT.limit);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toMatch(/budget/i);
+    expect(r.stderr).not.toContain('FIRST I WILL READ');
+  });
+
+  it('budget in json mode: result is empty, stop_reason says why', async () => {
+    const r = await budgetRun('json');
+    expect(r.code).toBe(EXIT.limit);
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['result']).toBe('');
+    expect(doc['stop_reason']).toBe('budget');
+    expect(r.stdout).not.toContain('FIRST I WILL READ');
+  });
+
+  it('too many tool calls: the same', async () => {
+    writeFileSync(join(h.workspace, 'a.txt'), 'a');
+    const turn = {
+      kind: 'tool_calls' as const,
+      text: 'STILL WORKING',
+      calls: [{ name: 'read_file', args: { path: 'a.txt' } }],
+    };
+    h.relay.script([turn, turn, { kind: 'text', text: 'never reached' }]);
+    const r = await run('x', { args: { maxToolCalls: 1 }, format: 'json' });
+    expect(r.code).toBe(EXIT.limit);
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['stop_reason']).toBe('max_tool_calls');
+    expect(doc['result']).toBe('');
+  });
+
+  it('stopped by the signal after an earlier message: exit 130 and no result', async () => {
+    const ac = new AbortController();
+    writeFileSync(join(h.workspace, 'a.txt'), 'a');
+    h.relay.script([
+      {
+        kind: 'tool_calls',
+        text: 'EARLIER MESSAGE',
+        calls: [{ name: 'read_file', args: { path: 'a.txt' } }],
+      },
+      { kind: 'text', text: 'second answer', stallAfterChunks: 2 },
+    ]);
+    const watcher = setInterval(() => {
+      if (chatRequests().length >= 2) ac.abort();
+    }, 10);
+    const r = await run('x', { signal: ac.signal, format: 'json' });
+    clearInterval(watcher);
+    expect(r.code).toBe(EXIT.interrupted);
+    const doc = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(doc['stop_reason']).toBe('aborted');
+    expect(doc['result']).toBe('');
+  });
+});
+
 describe('print: stderr', () => {
   it('prints compose warnings on stderr, never on stdout', async () => {
     h.relay.script([{ kind: 'text', text: 'ok' }]);

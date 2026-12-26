@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_TOOL_RESULT_CHARS, TOOL_RESULT_HEAD_CHARS, TOOL_RESULT_TAIL_CHARS } from './limits.js';
 import { capText, escapeForDisplay, sanitizeForTerminal } from './terminal.js';
+import { HOSTILE_INPUT_MS, bestOf } from './testTiming.js';
 
 const ESC = '\x1b';
 const BEL = '\x07';
@@ -17,18 +18,6 @@ function prng(seed: number): () => number {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-}
-
-/** Best of three after a warm-up: a scheduler hiccup must not fail the test. */
-function bestMs(fn: () => unknown): number {
-  fn();
-  let best = Infinity;
-  for (let i = 0; i < 3; i++) {
-    const t = performance.now();
-    fn();
-    best = Math.min(best, performance.now() - t);
-  }
-  return best;
 }
 
 /** After sanitising, only these may remain below U+00A0. */
@@ -334,7 +323,7 @@ describe('sanitizeForTerminal: long and pathological inputs run in linear time',
   };
   for (const [name, input] of Object.entries(inputs)) {
     it(`stays under 50 ms for ${name}`, () => {
-      expect(bestMs(() => sanitizeForTerminal(input))).toBeLessThan(50);
+      expect(bestOf(() => sanitizeForTerminal(input))).toBeLessThan(HOSTILE_INPUT_MS);
     });
   }
 });
@@ -487,7 +476,7 @@ describe('escapeForDisplay: strict mode', () => {
 
   it('stays under 50 ms for 100k characters of mixed content', () => {
     const s = `${ESC}[31m\u202e\\x\\\\a`.repeat(10_000);
-    expect(bestMs(() => escapeForDisplay(s))).toBeLessThan(50);
+    expect(bestOf(() => escapeForDisplay(s))).toBeLessThan(HOSTILE_INPUT_MS);
   });
 });
 
@@ -649,6 +638,6 @@ describe('capText', () => {
 
   it('is fast on a 5 MB input', () => {
     const big = 'x'.repeat(5_000_000);
-    expect(bestMs(() => capText(big, MAX_TOOL_RESULT_CHARS))).toBeLessThan(50);
+    expect(bestOf(() => capText(big, MAX_TOOL_RESULT_CHARS))).toBeLessThan(HOSTILE_INPUT_MS);
   });
 });

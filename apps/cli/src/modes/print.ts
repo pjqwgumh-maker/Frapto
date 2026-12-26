@@ -80,9 +80,9 @@ export async function runPrint(
         if (io.verbose) err(`[retry] ${e.reason}`);
         break;
       case 'approval_resolved':
-        if (e.decision === 'reject' || e.decision === 'denied') {
-          denied++;
-          if (io.verbose) err(`[approval] ${e.id} ${e.decision}`);
+        // (counted from `turn_completed`: the loop's number is the one source of truth for "denied")
+        if ((e.decision === 'reject' || e.decision === 'denied') && io.verbose) {
+          err(`[approval] ${e.id} ${e.decision}`);
         }
         break;
       case 'tool_completed': {
@@ -112,6 +112,8 @@ export async function runPrint(
       case 'turn_completed':
         stop = e.stopReason;
         detail = e.detail;
+        // the loop counts every call it did not run: a policy deny, a rejection, bad arguments, an unknown tool
+        denied += e.deniedCount;
         prompts += e.usage.promptTokens;
         completions += e.usage.completionTokens;
         if (e.usage.estimated === true) estimated = true;

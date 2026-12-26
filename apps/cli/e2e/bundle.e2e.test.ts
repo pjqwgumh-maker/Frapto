@@ -54,6 +54,7 @@ describe('Ink is loaded in the interactive mode', () => {
         }),
       });
       await p.until((x) => x.includes('frapto'), 'the welcome');
+      await p.ready(); // Ink enables raw mode after its first frame; before that Ctrl-D is only echoed
       await p.write('\x04');
       const exit = await p.exit;
       expect(exit.code).toBe(0);
@@ -195,6 +196,7 @@ describe.skipIf(!hasBun || process.platform === 'win32')(
       s.up.script([say('hello from the binary')]);
       const p = await spawnPty([], { cwd: s.workspace(), env: s.env(), program: [binary] });
       await p.until((x) => x.includes('frapto'), 'the welcome');
+      await p.ready();
       await p.write('hi');
       await p.write('\r');
       await p.until((x) => x.includes('hello from the binary'), 'the answer');

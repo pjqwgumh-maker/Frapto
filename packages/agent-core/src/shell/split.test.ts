@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import { HOSTILE_INPUT_MS, bestOf } from '../testTiming.js';
 import { normalizeCommand, parseCommand, splitCommand } from './split.js';
 
 const segs = (cmd: string): string[] => splitCommand(cmd).segments;
@@ -370,23 +371,18 @@ describe.skipIf(process.platform === 'win32')(
 );
 
 describe('work is bounded', () => {
-  const ms = (f: () => void): number => {
-    const t = process.hrtime.bigint();
-    f();
-    return Number(process.hrtime.bigint() - t) / 1e6;
-  };
-  it('16 KiB of "$(" , 30 000 words and 60 000 newlines stay under 100 ms each', () => {
-    expect(ms(() => parseCommand('$('.repeat(8000)))).toBeLessThan(100);
-    expect(ms(() => parseCommand('a '.repeat(30_000)))).toBeLessThan(100);
-    expect(ms(() => parseCommand('\n'.repeat(60_000) + 'x'))).toBeLessThan(100);
-    expect(ms(() => parseCommand('a\n'.repeat(30_000)))).toBeLessThan(150);
+  it('16 KiB of "$(" , 30 000 words and 60 000 newlines stay fast (the fastest of five runs)', () => {
+    expect(bestOf(() => parseCommand('$('.repeat(8000)))).toBeLessThan(HOSTILE_INPUT_MS);
+    expect(bestOf(() => parseCommand('a '.repeat(30_000)))).toBeLessThan(HOSTILE_INPUT_MS);
+    expect(bestOf(() => parseCommand('\n'.repeat(60_000) + 'x'))).toBeLessThan(HOSTILE_INPUT_MS);
+    expect(bestOf(() => parseCommand('a\n'.repeat(30_000)))).toBeLessThan(HOSTILE_INPUT_MS);
   });
   it('180 KB of words is refused up front', () => {
-    const t = ms(() => {
+    const t = bestOf(() => {
       const r = parseCommand('a '.repeat(90_000));
       expect(r.unsafe).toContain('malformed');
     });
-    expect(t).toBeLessThan(100);
+    expect(t).toBeLessThan(HOSTILE_INPUT_MS);
   });
 });
 

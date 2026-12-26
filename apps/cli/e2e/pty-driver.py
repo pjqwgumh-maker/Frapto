@@ -8,6 +8,9 @@
 # the driver's standard output, and file descriptor 3 carries events, one per line:
 #   pid <n>                      the program has started (n is its pid; signals are sent to it)
 #   exit <code> <signal>         the program has ended; code is its exit code, or -1 when a signal killed it
+#   raw                          the program has switched the terminal to raw mode (ICANON cleared); sent once. A program
+#                                that has not done this yet may still be starting: keys sent before it are echoed by the
+#                                line discipline and lost to the program, so tests wait for this line before typing.
 #   tty icanon=<0|1> echo=<0|1>  the terminal's input modes at that moment (raw mode leaves both at 0)
 # When the driver's standard input ends, the terminal is hung up (the program gets SIGHUP), as when a window closes.
 import fcntl
@@ -35,6 +38,22 @@ events.write("pid %d\n" % pid)
 stdin_open = True
 exited = False
 status = 0
+raw_seen = False
+
+
+def watch_raw():
+    # Ink draws its first frame BEFORE it enables raw mode (a passive effect), so the first frame says nothing about
+    # whether keys will reach the program: the terminal's own flags do.
+    global raw_seen
+    if raw_seen or exited:
+        return
+    try:
+        lflag = termios.tcgetattr(master)[3]
+    except Exception:  # noqa: BLE001
+        return
+    if not lflag & termios.ICANON:
+        raw_seen = True
+        events.write("raw\n")
 
 
 def reap():
@@ -49,9 +68,10 @@ def reap():
 
 while True:
     reap()
+    watch_raw()
     fds = [master] + ([0] if stdin_open else [])
     try:
-        ready, _, _ = select.select(fds, [], [], 0.05)
+        ready, _, _ = select.select(fds, [], [], 0.01)
     except InterruptedError:
         continue
     if master in ready:

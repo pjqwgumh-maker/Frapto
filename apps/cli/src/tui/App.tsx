@@ -332,6 +332,7 @@ export function App({
               stopReason: 'error',
               usage: { promptTokens: 0, completionTokens: 0 },
               toolCalls: 0,
+              // the run ended without a completed turn: nothing was counted (the loop's own count is the one used)
               deniedCount: 0,
             } as AgentEvent);
           }

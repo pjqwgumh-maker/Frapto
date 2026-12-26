@@ -18,6 +18,7 @@ import type {
 } from '../types.js';
 import { APPROVAL_MODES, PermissionEngine, type ApprovalMode, type AuditEntry } from './engine.js';
 import { emptyRules, parseRules, type RuleSet } from './rules.js';
+import { HOSTILE_INPUT_MS, bestOf } from '../testTiming.js';
 
 // a real directory: the engine takes the real path of its root
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'frapto-engine-')));
@@ -1265,11 +1266,6 @@ describe('the workspace root', () => {
 });
 
 describe('decide is fast on hostile input', () => {
-  const ms = (f: () => void): number => {
-    const t = process.hrtime.bigint();
-    f();
-    return Number(process.hrtime.bigint() - t) / 1e6;
-  };
   it.each([
     '$('.repeat(8000),
     'a '.repeat(30_000),
@@ -1279,6 +1275,6 @@ describe('decide is fast on hostile input', () => {
     '`'.repeat(60_000),
   ])('%s', (c) => {
     const e = engine('full-auto', { user: rules(allowCmd('ls*') + denyCmd('git commit*')) });
-    expect(ms(() => e.decide(cmd(c), clean))).toBeLessThan(150);
+    expect(bestOf(() => e.decide(cmd(c), clean))).toBeLessThan(HOSTILE_INPUT_MS);
   });
 });

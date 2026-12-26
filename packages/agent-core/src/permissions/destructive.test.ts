@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import { parseCommand } from '../shell/split.js';
+import { HOSTILE_INPUT_MS, bestOf } from '../testTiming.js';
 import { BUILTIN_DENY, RISKY, SENSITIVE_NAMES, assessCommand } from './destructive.js';
 
 const assess = (cmd: string) => assessCommand(parseCommand(cmd));
@@ -356,22 +357,6 @@ describe('substitutions are judged as commands of their own', () => {
   });
 });
 
-/**
- * How long `f` takes: the fastest of a few runs. These tests are about work that grows without bound (a regular
- * expression that backtracks, a loop that is quadratic), which is slow EVERY time; one slow run on a machine that is
- * busy with other test files (a descheduled process, a garbage collection) says nothing about the code, and used to
- * fail them now and then under load. The limits are unchanged.
- */
-const ms = (f: () => void, runs = 5): number => {
-  let best = Infinity;
-  for (let i = 0; i < runs; i++) {
-    const t = process.hrtime.bigint();
-    f();
-    best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6);
-  }
-  return best;
-};
-
 describe('wildcard words cannot make the check slow (no regular expression is built from them)', () => {
   it.each([
     'cat .' + '*'.repeat(25) + 'x',
@@ -381,7 +366,7 @@ describe('wildcard words cannot make the check slow (no regular expression is bu
     'cat ' + '[a'.repeat(60) + 'x',
     'cat ' + '{a,b}*'.repeat(8) + 'x',
   ])('%j finishes within 50 ms', (cmd) => {
-    expect(ms(() => assess(cmd))).toBeLessThan(50);
+    expect(bestOf(() => assess(cmd))).toBeLessThan(HOSTILE_INPUT_MS);
   });
 });
 
@@ -452,7 +437,7 @@ describe('lines the reader cannot read are still checked, word by word', () => {
   it('a very long unreadable line is unreadable, not slow', () => {
     const cmd = 'cat <<EOF\n' + 'word '.repeat(5000) + '\nEOF';
     let a!: ReturnType<typeof assess>;
-    expect(ms(() => (a = assess(cmd)))).toBeLessThan(200);
+    expect(bestOf(() => (a = assess(cmd)))).toBeLessThan(HOSTILE_INPUT_MS);
     expect(a.unreadable || !a.risky).toBe(true);
   });
 });
@@ -460,15 +445,17 @@ describe('lines the reader cannot read are still checked, word by word', () => {
 describe('work is bounded for every kind of hostile text', () => {
   it('"$(" x 8000 (16 KiB), nested and unmatched, is unreadable and fast', () => {
     let a!: ReturnType<typeof assess>;
-    expect(ms(() => (a = assess('$('.repeat(8000))))).toBeLessThan(100);
+    expect(bestOf(() => (a = assess('$('.repeat(8000))))).toBeLessThan(HOSTILE_INPUT_MS);
     expect(a.unreadable).toBe(true);
   });
   it('30 000 words and 60 000 characters of backticks and parentheses are fast', () => {
-    expect(ms(() => assess('a '.repeat(30_000)))).toBeLessThan(100);
-    expect(ms(() => assess('`'.repeat(60_000)))).toBeLessThan(100);
-    expect(ms(() => assess('$(a)'.repeat(15_000)))).toBeLessThan(100);
-    expect(ms(() => assess('sudo '.repeat(12_000) + 'ls'))).toBeLessThan(100);
-    expect(ms(() => assess(('bash -c "' + 'a'.repeat(100) + '"; ').repeat(500)))).toBeLessThan(100);
+    expect(bestOf(() => assess('a '.repeat(30_000)))).toBeLessThan(HOSTILE_INPUT_MS);
+    expect(bestOf(() => assess('`'.repeat(60_000)))).toBeLessThan(HOSTILE_INPUT_MS);
+    expect(bestOf(() => assess('$(a)'.repeat(15_000)))).toBeLessThan(HOSTILE_INPUT_MS);
+    expect(bestOf(() => assess('sudo '.repeat(12_000) + 'ls'))).toBeLessThan(HOSTILE_INPUT_MS);
+    expect(bestOf(() => assess(('bash -c "' + 'a'.repeat(100) + '"; ').repeat(500)))).toBeLessThan(
+      HOSTILE_INPUT_MS,
+    );
   });
   it('a command over 64 KiB is unreadable and risky', () => {
     const a = assess('a '.repeat(90_000));

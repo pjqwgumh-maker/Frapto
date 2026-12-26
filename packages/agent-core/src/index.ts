@@ -77,12 +77,7 @@ export type {
   ParsedWord,
   ParsedRedirect,
 } from './shell/split.js';
-export {
-  parseRules,
-  globMatch as ruleGlobMatch,
-  emptyRules,
-  MAX_RULES,
-} from './permissions/rules.js';
+export { parseRules, emptyRules, MAX_RULES } from './permissions/rules.js';
 export type { Rule, RuleSet } from './permissions/rules.js';
 export { BUILTIN_DENY, RISKY, SENSITIVE_NAMES } from './permissions/destructive.js';
 export { PermissionEngine, APPROVAL_MODES, isApprovalMode } from './permissions/engine.js';
@@ -98,12 +93,7 @@ export {
   listSessions,
   loadSession,
 } from './session/store.js';
-export type {
-  CreateOptions as SessionCreateOptions,
-  LoadedSession,
-  ResumeOptions as SessionResumeOptions,
-  SessionErrorCode,
-} from './session/store.js';
+export type { LoadedSession, SessionErrorCode } from './session/store.js';
 export { repairHistory, trimHistory, INTERRUPTED_TEXT } from './session/history.js';
 export { loadInstructions, instructionsTrustKey, MAX_INSTRUCTION_BYTES } from './instructions.js';
 export type {

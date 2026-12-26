@@ -33,6 +33,8 @@ const idle = (x: string): boolean => !/Ctrl-C stops/.test(x);
 async function start(s: Stack, cwd: string, args: string[] = []): Promise<PtySession> {
   const p = await spawnPty(args, { cwd, env: s.env() });
   await p.until((x) => x.includes('frapto'), 'the welcome');
+  // the first frame is drawn before raw mode is on; keys typed in between would be lost (final review C-1)
+  await p.ready();
   return p;
 }
 
