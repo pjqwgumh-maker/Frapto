@@ -23,14 +23,19 @@
 //  - `hold`       prints `ready` and runs until it is signalled.
 //  - `mcp`        a small MCP server (JSON-RPC lines). argv[3] is a JSON object of settings, all optional:
 //                 protocolVersion (answered instead of the client's), capabilities, serverInfo, tools (the list),
-//                 pageSize (tools/list pages of that many, cursor = the offset as text).
+//                 pageSize (tools/list pages of that many, cursor = the offset as text), and for the manager's tests:
+//                 noInit (never answers `initialize`), ignoreEof (does not end when its input ends), ignoreTerm
+//                 (ignores SIGTERM), grandchild (starts a grandchild whose command line holds this text), stderr
+//                 (text written to stderr first).
 //                 Tools of tools/call, by name: `echo` answers the arguments as text; `stats` answers
 //                 {cancelled, replies, initialized} (what the client sent: notifications/cancelled ids, answers to
 //                 the server's own requests); `hang` never answers; `bigline` writes args.bytes of `y` and a newline
 //                 (not JSON) and never answers; `bigresult` answers a valid result with args.bytes of text;
 //                 `noline` writes args.bytes of `y` with no newline, ever; `serverreq` sends the server request
 //                 args.method (id `s1`) and then answers; `crash` exits 7; `garbage` writes a broken line and
-//                 invalid UTF-8, then answers.
+//                 invalid UTF-8, then answers; `cwd` answers process.cwd(); `env` answers the environment as JSON;
+//                 `pid` answers process.pid; `writefile` tries to write args.path and answers `wrote` or `failed:<code>`;
+//                 `flood` writes args.lines `notifications/tools/list_changed` lines and then answers.
 //
 // The script text spells the module name `child_process` in two pieces: `no-shell-interpolation.test.ts` is a text
 // lint that finds that word, and this file starts nothing itself (it only holds the text of a script).
@@ -62,6 +67,10 @@ const lots = (stream, n, done) => {
 // one write call, so that an answer to a later request cannot land in the middle of the line
 const chunked = (n, tail) => { process.stdout.write(Buffer.alloc(n, 0x79)); if (tail) process.stdout.write(tail); };
 const mcp = (cfg) => {
+  if (cfg.ignoreTerm) process.on('SIGTERM', () => {});
+  if (cfg.stderr) process.stderr.write(String(cfg.stderr));
+  if (cfg.grandchild) require('child_' + 'process').spawn(process.execPath,
+    ['-e', 'setInterval(() => {}, 1 << 30)', String(cfg.grandchild)], { stdio: 'ignore' });
   const cancelled = [];
   const replies = [];
   let initialized = false;
@@ -80,6 +89,25 @@ const mcp = (cfg) => {
       case 'noline': chunked(a.bytes, ''); break;
       case 'serverreq': send({ jsonrpc: '2.0', id: 's1', method: a.method, params: {} }); text(m, 'asked'); break;
       case 'crash': process.exit(7); break;
+      case 'cwd': text(m, process.cwd()); break;
+      case 'env': text(m, JSON.stringify(process.env)); break;
+      case 'pid': text(m, String(process.pid)); break;
+      case 'writefile':
+        try { require('fs').writeFileSync(a.path, 'x'); text(m, 'wrote'); } catch (e) { text(m, 'failed:' + e.code); }
+        break;
+      case 'flood': {
+        const chunk = '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\\n'.repeat(1000);
+        let left = Math.ceil(a.lines / 1000);
+        const step = () => {
+          while (left > 0) {
+            left--;
+            if (!process.stdout.write(chunk)) { process.stdout.once('drain', step); return; }
+          }
+          text(m, 'flooded');
+        };
+        step();
+        break;
+      }
       case 'garbage':
         process.stdout.write('{"jsonrpc":"2.0",\\n');
         process.stdout.write(Buffer.from([0x7b, 0xc3, 0x28, 0x7d, 0x0a]));
@@ -95,6 +123,7 @@ const mcp = (cfg) => {
     if (m.id === undefined) return;
     switch (m.method) {
       case 'initialize':
+        if (cfg.noInit) break;
         ok(m, {
           protocolVersion: cfg.protocolVersion || m.params.protocolVersion,
           capabilities: cfg.capabilities || { tools: { listChanged: true } },
@@ -123,7 +152,7 @@ const mcp = (cfg) => {
       if (l) on(JSON.parse(l));
     }
   });
-  process.stdin.on('end', () => process.exit(0));
+  process.stdin.on('end', () => { if (cfg.ignoreEof) hold(); else process.exit(0); });
 };
 switch (mode) {
   case 'mcp':

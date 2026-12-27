@@ -32,6 +32,17 @@ describe('MCP named limits', () => {
     expect(L.MCP_MAX_UNSENT_REPLIES).toBe(64);
     expect(L.MCP_MAX_CURSOR_CHARS).toBe(4096);
     expect(L.MCP_MAX_SERVER_INFO_CHARS).toBe(64);
+    expect(L.MCP_FLOOD_WINDOW_MS).toBe(1000);
+    expect(L.MCP_FLOOD_MAX_LINES).toBe(2000);
+    expect(L.MCP_FLOOD_MAX_BYTES).toBe(67_108_864);
+    expect(L.MCP_FLOOD_MAX_OVERSIZE).toBe(8);
+    expect(L.MCP_FLOOD_MAX_LIST_CHANGED).toBe(100);
+    expect(L.MCP_LIST_CHANGED_DEBOUNCE_MS).toBe(250);
+    expect(L.MCP_STOP_GRACE_MS).toBe(1000);
+    expect(L.MCP_STOP_TERM_MS).toBe(1000);
+    expect(L.MCP_STARTUP_STOP_GRACE_MS).toBe(250);
+    expect(L.MCP_STARTUP_STOP_TERM_MS).toBe(250);
+    expect(L.MCP_START_EXTRA_MS).toBe(2000);
   });
   it('are consistent with each other', () => {
     expect(L.MAX_TOOLS_PER_SERVER).toBeLessThanOrEqual(L.MAX_TOOLS_TOTAL);
@@ -41,5 +52,12 @@ describe('MCP named limits', () => {
     expect(L.MCP_MAX_PENDING_REQUESTS).toBeGreaterThan(L.MAX_CONCURRENT_CALLS_PER_SERVER + 2);
     // a result of the usual cap, as JSON text, fits a line
     expect(L.MAX_RESULT_BYTES_DEFAULT).toBeLessThan(L.MCP_MAX_LINE_BYTES);
+    // the flood limits sit above what a healthy server does and one line cannot exceed the byte limit
+    expect(L.MCP_FLOOD_MAX_BYTES).toBeGreaterThanOrEqual(L.MCP_MAX_LINE_BYTES);
+    expect(L.MCP_FLOOD_MAX_LIST_CHANGED).toBeLessThan(L.MCP_FLOOD_MAX_LINES);
+    // a failed start is cleaned up in the 2 seconds the start may take beyond the startup timeout (plus 1 s kill wait)
+    expect(L.MCP_STARTUP_STOP_GRACE_MS + L.MCP_STARTUP_STOP_TERM_MS + 1000).toBeLessThanOrEqual(
+      L.MCP_START_EXTRA_MS,
+    );
   });
 });

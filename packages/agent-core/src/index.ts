@@ -183,3 +183,18 @@ export type {
 export type { SandboxKind, SandboxReason, SandboxStatus } from './types.js';
 export { runProbe } from './shell/exec.js';
 export type { ProbeResult } from './shell/exec.js';
+
+// MCP client (Phase 3b-2): the manager of the session's servers, and what a tool needs of it.
+export { McpManager } from './mcp/manager.js';
+export type {
+  McpFailure,
+  McpLaunched,
+  McpLauncher,
+  McpManagerOptions,
+  McpServerSpec,
+  McpServerStatus,
+  McpStartResult,
+} from './mcp/manager.js';
+export { McpError } from './mcp/peer.js';
+export { makeMcpTool } from './mcp/tool.js';
+export type { McpToolHost } from './mcp/tool.js';

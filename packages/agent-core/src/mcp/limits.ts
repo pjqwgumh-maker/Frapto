@@ -50,3 +50,25 @@ export const MCP_MAX_UNSENT_REPLIES = 64;
 export const MCP_MAX_CURSOR_CHARS = 4096;
 /** The server's own name and version, as kept, in characters. */
 export const MCP_MAX_SERVER_INFO_CHARS = 64;
+
+// What a server may send, per window of time (a hostile server floods; nothing here limits a healthy one).
+/** The window the flood limits count in. */
+export const MCP_FLOOD_WINDOW_MS = 1000;
+/** Lines of any kind from one server in one window; one more stops the server. */
+export const MCP_FLOOD_MAX_LINES = 2000;
+/** Characters of lines from one server in one window (a line is at most MCP_MAX_LINE_BYTES). */
+export const MCP_FLOOD_MAX_BYTES = 67_108_864;
+/** Lines too long to read from one server in one window. */
+export const MCP_FLOOD_MAX_OVERSIZE = 8;
+/** `notifications/tools/list_changed` from one server in one window. */
+export const MCP_FLOOD_MAX_LIST_CHANGED = 100;
+/** A burst of `list_changed` is announced to the display once per this many milliseconds. */
+export const MCP_LIST_CHANGED_DEBOUNCE_MS = 250;
+/** `stop()`: how long a server gets to end by itself after its input is closed, and then after SIGTERM. */
+export const MCP_STOP_GRACE_MS = 1000;
+export const MCP_STOP_TERM_MS = 1000;
+/** The same for a server whose start failed (the start answers within STARTUP_TIMEOUT + MCP_START_EXTRA_MS). */
+export const MCP_STARTUP_STOP_GRACE_MS = 250;
+export const MCP_STARTUP_STOP_TERM_MS = 250;
+/** `start()` answers within the longest startup timeout plus this (cleaning up the servers that failed). */
+export const MCP_START_EXTRA_MS = 2000;

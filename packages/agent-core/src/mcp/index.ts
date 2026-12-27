@@ -8,3 +8,4 @@ export * from './client.js';
 export * from './stdio.js';
 export * from './output.js';
 export * from './tool.js';
+export * from './manager.js';
