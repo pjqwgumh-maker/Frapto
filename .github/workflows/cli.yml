@@ -51,8 +51,8 @@ jobs:
     # drives the bundle against the relay with a fake upstream provider; the terminal tests use python3's pty
     # module (on the runner image). The app-server tests start the built bundle's `frapto app-server` and drive it with
     # @frapto/app-server-client over a real pipe (hostile bytes, disconnects, signals, a client that never reads); they
-    # read /proc to prove that no process is left, so they are Linux only. Linux only: the real relay and the pty are
-    # not run on the other systems. None of this has run on GitHub yet (a push is needed to see it).
+    # read /proc to prove that no process is left, so they are Linux only (on other systems they skip). The real relay and the
+    # pty are not run on the other systems either. None of this has run on GitHub yet (a push is needed to see it).
     # No network, no provider keys.
     runs-on: ubuntu-latest
     timeout-minutes: 20

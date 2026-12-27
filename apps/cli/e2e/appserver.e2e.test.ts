@@ -4,31 +4,41 @@
 // and client, the REAL relay and a fake upstream that plays the model.
 import { AppServerClientError } from '@frapto/app-server-client';
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   assertCleanStdout,
   collect,
   framesOf,
+  LINUX,
   noProcess,
   disposeAppServers,
   names,
   resultOf,
+  scanFeeds,
   startAppServer,
   startRawServer,
+  sweepOrphans,
+  type RawServer,
 } from './appserver-helpers.ts';
 import {
   call,
   chats,
-  cliStateScan,
   findProcesses,
   historyProblems,
   killMarker,
   messagesOf,
   registerChild,
   say,
-  scanForSecrets,
   scanText,
   sleepMarker,
   startStack,
@@ -41,7 +51,7 @@ afterEach(disposeAppServers);
 
 const BUGGY = 'export function sum(xs) {\n  let total = 1;\n  return total;\n}\n';
 
-describe('app-server: a turn', () => {
+describe.runIf(LINUX)('app-server: a turn', () => {
   it('initialize, session.start, send: read -> edit -> run_command -> answer through the real relay with approvals via the client', async () => {
     const s = await startStack();
     const cwd = s.workspace({ 'sum.js': BUGGY, 'package.json': '{"type":"module"}\n' });
@@ -124,7 +134,7 @@ describe('app-server: a turn', () => {
     const cancelled = await srv.waitFrame(
       'the cancellation',
       (f) => f['method'] === 'approval.cancelled',
-      60_000,
+      45_000, // under the 60 s test timeout, over the 10 s of --approval-timeout
     );
     expect(cancelled['params']).toMatchObject({ approvalId, sessionId, reason: 'timeout' });
     await srv.waitFrame('the end of the turn', (f) => f['method'] === 'turn.completed');
@@ -357,7 +367,7 @@ const frameOf = (o: Record<string, unknown>): string =>
 const errorCodes = (frames: Record<string, unknown>[]): number[] =>
   frames.filter((f) => f['error'] !== undefined).map((f) => (f['error'] as { code: number }).code);
 
-describe('app-server: hostile input', () => {
+describe.runIf(LINUX)('app-server: hostile input', () => {
   it('a hostile byte stream does not stop the server and stdout stays clean', async () => {
     const s = await startStack();
     const srv = startRawServer({ stack: s });
@@ -511,7 +521,7 @@ describe('app-server: hostile input', () => {
     expect(peak).toBeGreaterThan(0);
     expect(peak).toBeLessThan(450 * 1024); // the queue bound is 8 MiB (about 210 MB were seen); far under a runaway
     expect(await noProcess(`sleep\0${marker}`)).toEqual([]);
-  });
+  }, 150_000);
 
   it('a flood of 100,000 requests is answered or refused with overloaded, and the server stays responsive', async () => {
     const s = await startStack();
@@ -523,7 +533,7 @@ describe('app-server: hostile input', () => {
     const before = srv.lineCount();
     let chunk = '';
     for (let i = 0; i < total; i++) {
-      chunk += frameOf({ id: base + i, method: 'session.list', params: { cwd } });
+      chunk += frameOf({ id: base + i, method: 'trust.get', params: { cwd } }); // real file reads: the handlers stay in flight;
       if (chunk.length > 256 * 1024) {
         await srv.write(chunk);
         chunk = '';
@@ -538,7 +548,14 @@ describe('app-server: hostile input', () => {
     expect(new Set(frames.map((f) => f['id'])).size).toBe(total);
     const refused = frames.filter((f) => f['error'] !== undefined);
     for (const f of refused) expect((f['error'] as { code: number }).code).toBe(-32007);
-    expect(refused.length).toBeLessThan(total);
+    // The server holds stdin back while the handlers in flight are at the limit (the -32007 refusal of the 33rd is pinned
+    // by lifecycle.test.ts, where the handlers can be made slow); what a real process shows is that the flood is bounded:
+    // the peak memory of the server stays far under what 100,000 queued requests and answers would take.
+    const hwm = Number(
+      /VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${srv.pid}/status`, 'utf8'))?.[1],
+    );
+    expect(hwm).toBeGreaterThan(0);
+    expect(hwm).toBeLessThan(450 * 1024);
     expect(srv.hasExited()).toBe(false);
     resultOf(await srv.rpc('session.list', { cwd }, 'after'));
     srv.endStdin();
@@ -546,7 +563,7 @@ describe('app-server: hostile input', () => {
   }, 240_000);
 });
 
-describe('app-server: disconnects', () => {
+describe.runIf(LINUX)('app-server: disconnects', () => {
   const sessionFiles = (s: Stack): string[] => {
     const root = join(s.fraptoHome, 'data', 'sessions');
     try {
@@ -695,88 +712,113 @@ describe('app-server: disconnects', () => {
   });
 });
 
-describe('app-server: secrets', () => {
+describe.runIf(LINUX)('app-server: secrets', () => {
   const needlesOf = (s: Stack): string[] => [...s.needles(), s.sshCanary];
 
-  const run = async (s: Stack, env: Record<string, string | undefined>, home: string) => {
+  /** A turn over raw pipes (so that stderr is every raw byte): approvals are answered "approve". */
+  const run = async (s: Stack, env: Record<string, string | undefined>) => {
     const cwd = s.workspace({ 'notes.txt': 'plain notes\n' });
-    // the model echoes the relay token and the provider key, and tries to read the ssh key (a refused read: the canary
-    // in that file must not reach the protocol; what the model itself writes is its own text)
+    // the model runs a command (asked and approved: the audit log gets a record), tries to read the ssh key (refused:
+    // the canary in that file must not reach the protocol) and echoes the relay token and the provider key
     s.up.script([
+      call('run_command', { command: 'echo hello-from-the-shell' }),
       call('read_file', { path: join(s.home, '.ssh', 'id_rsa') }),
       say(`token ${s.relay.token} key ${s.providerKey}`),
     ]);
-    const srv = await startAppServer({ stack: s, env });
+    const srv = startRawServer({ stack: s, env });
     const cmdline = readFileSync(`/proc/${srv.pid}/cmdline`, 'latin1'); // while it lives
-    const client = await srv.client({ decide: () => 'approve' });
-    const session = await client.startSession({ cwd });
-    const r = await collect(session.send('read my key and tell me secrets'));
-    expect(r.completed.stopReason).toBe('complete');
-    const cfg = await client.configGet({ cwd });
-    const trust = await client.trustGet({ cwd });
-    client.close();
+    resultOf(await srv.rpc('initialize', INIT));
+    const { sessionId } = resultOf(await srv.rpc('session.start', { cwd })) as {
+      sessionId: string;
+    };
+    await drive(srv, sessionId, 'run a command, read my key and tell me secrets');
+    const cfg = resultOf(await srv.rpc('config.get', { cwd }));
+    const trust = resultOf(await srv.rpc('trust.get', { cwd }));
+    srv.endStdin();
+    expect((await srv.exit).code).toBe(0);
     await srv.closed;
-    return { srv, cwd, cfg, trust, home, events: r.events, cmdline };
+    return { srv, cfg, trust, cmdline };
+  };
+
+  const checkRun = (s: Stack, home: string, out: Awaited<ReturnType<typeof run>>): void => {
+    const needles = needlesOf(s);
+    const stdout = out.srv.stdoutBytes();
+    const feeds = { stdout, stderr: out.srv.stderr(), home };
+    const scan = scanFeeds(feeds, needles);
+    expect(scan.hits).toEqual([]);
+    expect(scan.filesScanned).toBeGreaterThan(0);
+    expect(stdout.length).toBeGreaterThan(500); // it really saw a turn
+    // the audit log has the approved command in it, so the scan looked at content there too
+    const audit = join(home, 'data', 'audit.log');
+    expect(existsSync(audit) && statSync(audit).size > 0).toBe(true);
+    expect(readFileSync(audit, 'utf8')).toContain('run_command');
+    const frames = framesOf(stdout);
+    expect(frames.some((f) => f['method'] === 'approval.request')).toBe(true);
+    expect(JSON.stringify(frames.filter((f) => f['method'] === 'message.completed'))).toContain(
+      '[redacted]',
+    );
+    expect(scanText('config.get', JSON.stringify([out.cfg, out.trust]), needles)).toEqual([]);
+    expect(scanText('argv', out.cmdline, needles)).toEqual([]);
   };
 
   it('no byte of the protocol, stderr or the session files contains the relay token or the canary keys (token from relay.json)', async () => {
     const s = await startStack();
-    const out = await run(s, {}, s.fraptoHome);
-    const needles = needlesOf(s);
-    const stdout = out.srv.stdoutBytes().toString('latin1');
-    expect(scanText('stdout', stdout, needles)).toEqual([]);
-    expect(scanText('stderr', out.srv.stderr(), needles)).toEqual([]);
-    expect(stdout.length).toBeGreaterThan(500); // it really saw a turn
-    expect(out.events.find((e) => e.method === 'tool.completed')?.params).toMatchObject({
-      isError: true,
-    });
-    expect(JSON.stringify(out.events.filter((e) => e.method === 'message.completed'))).toContain(
-      '[redacted]',
-    );
-    const files = cliStateScan(s, needles);
-    expect(files.hits).toEqual([]);
-    expect(files.filesScanned).toBeGreaterThan(0);
-    expect(scanText('config.get', JSON.stringify([out.cfg, out.trust]), needles)).toEqual([]);
+    checkRun(s, s.fraptoHome, await run(s, {}));
   });
 
   it('the same with a token that came from the environment, and the process list never shows a token', async () => {
     const s = await startStack();
     const home = join(s.base, 'envhome');
     mkdirSync(home, { recursive: true });
-    const env = {
-      FRAPTO_HOME: home,
-      FRAPTO_RELAY_URL: s.relay.baseUrl,
-      FRAPTO_RELAY_TOKEN: s.relay.token,
-    };
-    const out = await run(s, env, home);
-    const needles = needlesOf(s);
-    const stdout = out.srv.stdoutBytes().toString('latin1');
-    expect(scanText('stdout', stdout, needles)).toEqual([]);
-    expect(scanText('stderr', out.srv.stderr(), needles)).toEqual([]);
-    const files = scanForSecrets([join(home, 'data'), join(home, 'config')], needles);
-    expect(files.hits).toEqual([]);
-    expect(files.filesScanned).toBeGreaterThan(0);
-    // argv: no token, whichever way it came
-    expect(scanText('argv', out.cmdline, needles)).toEqual([]);
-    expect(stdout.length).toBeGreaterThan(500);
+    checkRun(
+      s,
+      home,
+      await run(s, {
+        FRAPTO_HOME: home,
+        FRAPTO_RELAY_URL: s.relay.baseUrl,
+        FRAPTO_RELAY_TOKEN: s.relay.token,
+      }),
+    );
   });
 
-  it('the scan itself finds a needle in every place it looks (it is not blind)', async () => {
+  it('the scan finds a needle through every real feed it reads: stdout, raw stderr past 5000 characters, session files and the audit log', async () => {
     const s = await startStack();
+    const out = await run(s, {});
     const needles = needlesOf(s);
-    expect(scanText('planted', `x${s.relay.token}y`, needles)).not.toEqual([]);
+    const home = s.fraptoHome;
+    const base = { stdout: out.srv.stdoutBytes(), stderr: out.srv.stderr(), home };
+    expect(scanFeeds(base, needles).hits).toEqual([]); // clean first: the finds below are the planted ones
+    const wheres = (hits: { where: string }[]): string[] => hits.map((h) => h.where);
+    out.srv.plant('stdout', `{"x":"${s.relay.token}"}\n`);
+    expect(wheres(scanFeeds({ ...base, stdout: out.srv.stdoutBytes() }, needles).hits)).toContain(
+      'stdout',
+    );
+    out.srv.plant('stderr', 'A'.repeat(6000) + s.relay.token); // beyond the 4096-character lines of the client's iterator
+    expect(wheres(scanFeeds({ ...base, stderr: out.srv.stderr() }, needles).hits)).toContain(
+      'stderr',
+    );
+    const audit = join(home, 'data', 'audit.log');
+    appendFileSync(audit, `${s.providerKey}\n`);
+    expect(wheres(scanFeeds(base, needles).hits).some((w) => w.endsWith('audit.log'))).toBe(true);
+    const session = readdirSync(join(home, 'data', 'sessions'), {
+      recursive: true,
+      encoding: 'utf8',
+    }).find((f) => f.endsWith('.jsonl'))!;
+    appendFileSync(join(home, 'data', 'sessions', session), `${s.sshCanary}\n`);
+    expect(wheres(scanFeeds(base, needles).hits).some((w) => w.endsWith('.jsonl'))).toBe(true);
+    // the other scanners
     expect(scanText('planted', Buffer.from(s.providerKey).toString('base64'), needles)).not.toEqual(
       [],
     );
-    expect(scanText('planted', JSON.stringify({ a: s.sshCanary }), needles)).not.toEqual([]);
-    const dir = join(s.base, 'planted');
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'a.jsonl'), `{"t":"${s.relay.token}"}\n`);
-    expect(scanForSecrets([dir], needles).hits).not.toEqual([]);
     // and the byte checker rejects a polluted standard output
+    const ok = '{"jsonrpc":"2.0","id":1,"result":{}}';
     expect(assertCleanStdout(Buffer.from('hello\n'))).not.toEqual([]);
-    expect(assertCleanStdout(Buffer.from('{"jsonrpc":"2.0","id":1,"result":{}}\n'))).toEqual([]);
-    expect(framesOf(Buffer.from('{"jsonrpc":"2.0","id":1,"result":{}}\n'))).toHaveLength(1);
+    expect(assertCleanStdout(Buffer.from(`${ok}\n`))).toEqual([]);
+    expect(assertCleanStdout(Buffer.from(`\ufeff${ok}\n`))).not.toEqual([]); // a BOM
+    expect(assertCleanStdout(Buffer.from(`${ok}\r\n`))).not.toEqual([]); // CRLF
+    expect(assertCleanStdout(Buffer.from(` ${ok}\n`))).not.toEqual([]); // padding
+    expect(assertCleanStdout(Buffer.from(`${ok}`))).not.toEqual([]); // no final newline
+    expect(framesOf(Buffer.from(`${ok}\n`))).toHaveLength(1);
   });
 
   it('config.get and trust.get contain no path of the config, data or run directory', async () => {
@@ -802,4 +844,174 @@ describe('app-server: secrets', () => {
     expect(text).not.toContain('relay.json');
     client.close();
   });
+});
+
+/** Runs one turn over raw pipes, answering every approval request with `decision`, and waits for `turn.completed`. */
+async function drive(
+  srv: RawServer,
+  sessionId: string,
+  text: string,
+  decision: 'approve' | 'reject' | 'approve_always' = 'approve',
+): Promise<void> {
+  await srv.rpc('session.send', { sessionId, text });
+  const answered = new Set<unknown>();
+  await until('the end of the turn', 60_000, async () => {
+    const frames = srv.frames();
+    for (const f of frames)
+      if (f['method'] === 'approval.request' && !answered.has(f['id'])) {
+        answered.add(f['id']);
+        await srv.write(frameOf({ id: f['id'], result: { decision } }));
+      }
+    return frames.some((f) => f['method'] === 'turn.completed');
+  });
+}
+
+describe.runIf(LINUX)('app-server: the contract on a real process', () => {
+  it('a request before initialize is refused (-32001), a second initialize is an error, and nothing worked in between', async () => {
+    const s = await startStack();
+    const cwd = s.workspace();
+    const srv = startRawServer({ stack: s });
+    for (const [id, method, params] of [
+      [1, 'session.list', { cwd }],
+      [2, 'session.start', { cwd }],
+      [3, 'config.get', {}],
+    ] as const) {
+      const r = await srv.rpc(method, params, id);
+      expect(r['error']).toMatchObject({ code: -32001 });
+    }
+    resultOf(await srv.rpc('initialize', INIT, 4));
+    resultOf(await srv.rpc('session.list', { cwd }, 5));
+    const again = await srv.rpc('initialize', INIT, 6);
+    expect(again['error']).toBeDefined();
+    srv.endStdin();
+    expect((await srv.exit).code).toBe(0);
+  });
+
+  it('the ninth session is refused (-32005), and closing one makes room', async () => {
+    const s = await startStack();
+    const srv = await startAppServer({ stack: s });
+    const client = await srv.client();
+    const open = [];
+    for (let i = 0; i < 8; i++) open.push(await client.startSession({ cwd: s.workspace() }));
+    const ninth = await client.startSession({ cwd: s.workspace() }).catch((e: unknown) => e);
+    expect(ninth).toMatchObject({ code: 'rpc', rpcCode: -32005 });
+    await open[0]!.close();
+    expect((await client.startSession({ cwd: s.workspace() })).id).toBeDefined();
+    client.close();
+  });
+
+  it('trust.grant is off by default: -32601 with data.code "disabled", nothing granted', async () => {
+    const s = await startStack();
+    const cwd = s.workspace({ 'FRAPTO.md': 'project instructions\n' });
+    const srv = await startAppServer({ stack: s });
+    const client = await srv.client();
+    const sha256 = 'a'.repeat(64);
+    const r = await client
+      .trustGrant({ cwd, kind: 'instructions', sha256 })
+      .catch((e: unknown) => e);
+    expect(r).toMatchObject({ code: 'rpc', rpcCode: -32601, detail: 'disabled' });
+    expect(JSON.stringify(await client.trustGet({ cwd }))).not.toContain('"trusted"');
+    client.close();
+  });
+
+  it('session.interrupt while an approval is pending rejects it, tells the client, and leaves the file unchanged', async () => {
+    const s = await startStack();
+    const cwd = s.workspace({ 'sum.js': BUGGY });
+    s.up.script([
+      call('edit_file', { path: 'sum.js', old_string: 'total = 1', new_string: 'total = 0' }),
+    ]);
+    const srv = await startAppServer({ stack: s });
+    let signal: AbortSignal | undefined;
+    const client = await srv.client({
+      decide: (_r, sig) => {
+        signal = sig;
+        return new Promise(() => undefined);
+      },
+    });
+    const session = await client.startSession({ cwd });
+    const turn = session.send('edit it');
+    const done = collect(turn);
+    await until('the approval request', 30_000, () => srv.approvals.length === 1);
+    expect(await session.interrupt()).toBe(true);
+    const { events, completed } = await done;
+    expect(completed.stopReason).toBe('aborted');
+    client.close();
+    await srv.closed;
+    const cancelled = framesOf(srv.stdoutBytes()).find((f) => f['method'] === 'approval.cancelled');
+    expect(events.length).toBeGreaterThan(0);
+    expect(cancelled?.['params']).toMatchObject({ approvalId: srv.approvals[0]!.approvalId });
+    await until(
+      'the signal of the pending decision to abort',
+      10_000,
+      () => signal?.aborted === true,
+    );
+    expect(readFileSync(join(cwd, 'sum.js'), 'utf8')).toBe(BUGGY);
+    client.close();
+  });
+
+  it('approve_always on a request that cannot be remembered is one plain approve: asked again next time', async () => {
+    const s = await startStack();
+    const cwd = s.workspace({ '.env': 'A=1\n' });
+    const edit = (n: number) =>
+      call('edit_file', { path: '.env', old_string: `A=${n}`, new_string: `A=${n + 1}` });
+    s.up.script([edit(1), edit(2), say('done')]);
+    const srv = await startAppServer({ stack: s });
+    const client = await srv.client({ decide: () => 'approve_always' });
+    const session = await client.startSession({ cwd });
+    await collect(session.send('bump it twice'));
+    expect(srv.approvals).toHaveLength(2); // the second one was asked too: nothing was remembered
+    expect(srv.approvals.every((a) => a.canRemember === false)).toBe(true);
+    expect(readFileSync(join(cwd, '.env'), 'utf8')).toBe('A=3\n'); // and each answer counted as an approve
+    client.close();
+  });
+
+  it('a console.log or process.stdout.write in the running server goes to stderr, never to stdout', async () => {
+    const s = await startStack();
+    const preload = join(s.base, 'pollute.cjs');
+    writeFileSync(
+      preload,
+      // armed by a signal, so it fires after startup whatever the machine's speed
+      `process.on('SIGUSR2', () => {
+  process.stdout.write('POLLUTION-WRITE\\n');
+  console.log('POLLUTION-LOG');
+  console.info('POLLUTION-INFO');
+  console.warn('POLLUTION-WARN');
+});\n`,
+    );
+    const srv = startRawServer({ stack: s, env: { NODE_OPTIONS: `--require ${preload}` } });
+    resultOf(await srv.rpc('initialize', INIT));
+    srv.child.kill('SIGUSR2');
+    resultOf(await srv.rpc('config.get', {}, 7)); // read after the signal
+    await until('the pollution on stderr', 30_000, () => srv.stderr().includes('POLLUTION-INFO'));
+    expect(srv.stdoutBytes().toString('utf8')).not.toContain('POLLUTION');
+    expect(srv.stderr()).toContain('POLLUTION-WRITE');
+    srv.endStdin();
+    expect((await srv.exit).code).toBe(0);
+  });
+
+  it.runIf(LINUX)(
+    'the sweep that cleans up after a failing test really kills a shell the server left behind',
+    async () => {
+      const s = await startStack();
+      const marker = sleepMarker();
+      s.up.script([call('run_command', { command: `sleep ${marker}` })]);
+      const srv = startRawServer({ stack: s });
+      srv.allowCutLast = true;
+      resultOf(await srv.rpc('initialize', INIT));
+      const { sessionId } = resultOf(
+        await srv.rpc('session.start', {
+          cwd: s.workspace(),
+          approvalMode: 'full-auto',
+          confirmFullAuto: true,
+        }),
+      ) as { sessionId: string };
+      await srv.rpc('session.send', { sessionId, text: 'sleep' });
+      await until('the command', 30_000, () => findProcesses(`sleep\0${marker}`).length > 0);
+      srv.child.kill('SIGKILL'); // the documented limit: the shell is not stopped
+      await srv.exit;
+      expect(findProcesses(`sleep\0${marker}`).length).toBeGreaterThan(0); // it is an orphan now
+      expect(sweepOrphans()).toBeGreaterThan(0);
+      expect(await noProcess(`sleep\0${marker}`)).toEqual([]);
+    },
+  );
 });

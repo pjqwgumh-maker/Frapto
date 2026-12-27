@@ -6,13 +6,13 @@ import type { Reporter, TestModule, Vitest } from 'vitest/node';
  * setup that swallows the suite would otherwise pass in CI with zero tests. Applies to a FULL run only (a run
  * filtered by file or by test name, as when developing, is not judged), and counts passed + failed tests.
  *
- * What a full run on Linux counts (Task 18, compaction.e2e.test.ts, and Task 16's appserver.e2e.test.ts and compaction tests): 174 tests
- * in 14 files with `bun` installed, 169 without it (the five tests of the single-file binary skip). eval/eval.test.ts, the evaluation harness's tests, is one of the 14 files:
+ * What a full run on Linux counts (Task 18, compaction.e2e.test.ts, and Task 16's appserver.e2e.test.ts and compaction tests): 183 tests
+ * in 14 files with `bun` installed, 178 without it (the five tests of the single-file binary skip). eval/eval.test.ts, the evaluation harness's tests, is one of the 14 files:
  * e2e/vitest.config.ts adds it to the include. The floor is the count without bun, so that CI, which has no bun, is not
- * red for that, and it is raised with every test file that is added. Tests that skip for any other reason (a missing
+ * red for that, and it is raised with every test that is added: run `pnpm e2e:cli` with and without `bun` on the PATH, read "Tests N passed" of the cli e2e run, and set the floor to the count without bun. Tests that skip for any other reason (a missing
  * python3 for the pty tests) also lower the count and fail the run here on purpose rather than pass quietly.
  */
-export const MIN_E2E_TESTS = 169;
+export const MIN_E2E_TESTS = 178;
 export const MIN_E2E_FILES = 14;
 
 export class MinTestsReporter implements Reporter {

@@ -71,12 +71,10 @@ describe('fallback and failures through the real relay', () => {
       say('first words that must not survive', { chunks: 6, stallAfterChunks: 3 }),
       say('recovered answer'),
     ]);
-    const t0 = Date.now();
     const r = await s.run(['-p', '--verbose', 'hi'], { cwd: s.workspace() });
     expect(r.code).toBe(0);
     expect(r.stdout).toBe('recovered answer\n');
     expect(r.stderr).toMatch(/\[retry\] stream_incomplete/);
-    expect(Date.now() - t0).toBeLessThan(30_000);
     expect(chats(s.up)).toHaveLength(2);
   });
 

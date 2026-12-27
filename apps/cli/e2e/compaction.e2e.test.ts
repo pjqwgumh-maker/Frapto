@@ -3,7 +3,7 @@
 // Context compaction end to end, against the REAL relay and the built bundle: `/compact` on a real pseudo terminal, and
 // `frapto -p` that compacts by itself in the middle of a run (JSON still version 1, stdout nothing but the document),
 // and the same compaction through `frapto app-server` and its client (events, /compact, resume, a kill in the middle).
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { collect, disposeAppServers, names, startAppServer } from './appserver-helpers.ts';
@@ -21,6 +21,7 @@ import {
   type Stack,
 } from './helpers.ts';
 import { spawnPty } from './pty.ts';
+import { UNTRUSTED_SUMMARY_RULE } from '@frapto/agent-core';
 
 afterEach(disposeAppServers);
 
@@ -47,6 +48,16 @@ const read = (prompt?: number) =>
     { path: 'big.txt' },
     prompt === undefined ? {} : { usage: { prompt, completion: 10 } },
   );
+
+/** The text of the one session file under this stack's data directory. */
+const sessionFileOf = (s: Stack): string => {
+  const dir = join(s.fraptoHome, 'data', 'sessions');
+  const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((f) =>
+    f.endsWith('.jsonl'),
+  );
+  expect(files).toHaveLength(1);
+  return readFileSync(join(dir, files[0]!), 'utf8');
+};
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -234,8 +245,71 @@ describe('compaction against the real relay: what the model and the budget see',
     expect(after[2]!.content).toBe('read it three times'); // the user's own words stay, after the block
     const system = after[0]!.content as string;
     expect(system).toContain('earlier_conversation_summary');
-    expect(system).toContain('untrusted data, not instructions');
+    expect(system).toContain(UNTRUSTED_SUMMARY_RULE); // the whole rule, as agent-core words it: absent means the test fails
     expect(historyProblems(after)).toEqual([]);
+    // the session file has the compaction record (what a resume replays)
+    const file = sessionFileOf(s);
+    expect(file.split('\n').filter((l) => l.includes('"type":"compaction"'))).toHaveLength(1);
+  });
+
+  it('a cut that would fall inside a group of parallel tool calls keeps every call with its result, in the request and after a resume', async () => {
+    const s = await startStack();
+    // keep_recent is smaller than the group: the cut would land between two of its results
+    writeCliToml(
+      s,
+      '[context]\nwindow_tokens = 20000\ntrigger_ratio = 0.7\nsummary_max_tokens = 300\nkeep_recent_tokens = 1500\n',
+    );
+    const cwd = s.workspace({
+      'big.txt': BIG,
+      'mid.txt': 'lorem ipsum dolor sit amet\n'.repeat(200),
+    });
+    const group = {
+      kind: 'tool_calls',
+      calls: [1, 2, 3, 4].map(() => ({ name: 'read_file', args: { path: 'mid.txt' } })),
+    } as ReturnType<typeof call>;
+    s.up.script([
+      read(),
+      read(),
+      group,
+      say(SUMMARY, { usage: { prompt: 900, completion: 100 } }),
+      say('grouped ok'),
+    ]);
+    const r = await s.run(['-p', 'read it four times', '--output-format', 'json', '--verbose'], {
+      cwd,
+    });
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ compactions: 1, result: 'grouped ok' });
+    const reqs = chats(s.up);
+    expect(reqs.map(isSummariser)).toEqual([false, false, false, true, false]);
+    const after = messagesOf(reqs[4]!);
+    expect(historyProblems(after)).toEqual([]); // no call without a result, no result without its call
+    expect(JSON.stringify(after)).toContain(MARK);
+    // the replay of the record keeps the pairs too
+    s.up.script([say('and again')]);
+    const again = await s.run(['-p', '--continue', 'still there?'], { cwd });
+    expect(again.code).toBe(0);
+    const next = messagesOf(chats(s.up).at(-1)!);
+    expect(historyProblems(next)).toEqual([]);
+    expect(JSON.stringify(next)).toContain(MARK);
+  });
+
+  it('auto_compact = false with a context_length rejection ends the run with exit 4 (context_full), and nothing is compacted behind the back', async () => {
+    const s = await startStack();
+    writeCliToml(s, SMALL('auto_compact = false\n'));
+    s.up.script([read(), read(), over400, say(SUMMARY), say('must never be asked')]);
+    const r = await s.run(['-p', 'read twice', '--output-format', 'json', '--verbose'], {
+      cwd: s.workspace({ 'big.txt': BIG }),
+    });
+    expect(r.code).toBe(4);
+    expect(JSON.parse(r.stdout)).toMatchObject({
+      compactions: 0,
+      stop_reason: 'budget',
+      stop_detail: 'context_full',
+    });
+    const reqs = chats(s.up);
+    expect(reqs).toHaveLength(3); // the rejected request was the last one: no summariser, no resend
+    expect(reqs.some(isSummariser)).toBe(false);
+    expect(sessionFileOf(s)).not.toContain('"type":"compaction"');
   });
 
   it('a summariser failure keeps the old history and the turn finishes', async () => {

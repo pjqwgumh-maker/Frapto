@@ -17,16 +17,23 @@ import {
 } from '@frapto/app-server-client';
 import { spawnAppServer, type AppServerProcess } from '@frapto/app-server-client/node';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   bundlePath,
   disposeAll,
   findProcesses,
   registerChild,
   registerCleanup,
+  scanForSecrets,
+  scanText,
   until,
+  type Hit,
   type Stack,
 } from './helpers.ts';
+
+/** These tests read /proc to prove that no process is left: they run on Linux only (CI runs them on ubuntu-latest). */
+export const LINUX = process.platform === 'linux';
 
 export interface StartOptions {
   stack: Stack;
@@ -73,11 +80,12 @@ export type Decide = (
   signal: AbortSignal,
 ) => Promise<ApprovalDecision> | ApprovalDecision;
 
-const decoder = new TextDecoder('utf-8', { fatal: true });
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }); // a BOM is kept (and fails below)
 
 /** The processes of this test process that are `frapto app-server` (children of the vitest worker). */
 export function appServerChildren(): number[] {
   const out: number[] = [];
+  if (!LINUX) return out;
   for (const name of readdirSync('/proc')) {
     if (!/^\d+$/.test(name)) continue;
     try {
@@ -96,6 +104,11 @@ export function appServerChildren(): number[] {
 const claimed = new Set<number>();
 const runs = new Set<{ stdoutBytes(): Buffer; allowCutLast: boolean }>();
 const killers = new Set<() => void>();
+/** Server pids that were started and have not closed yet, and the temp trees of the stacks they ran in. */
+const livePids = new Set<number>();
+/** Servers whose buffers a self-test polluted on purpose: their stdout is not checked at the end. */
+const planted = new Set<object>();
+const bases = new Set<string>();
 
 export async function startAppServer(o: StartOptions): Promise<AppServerRun> {
   const env: Record<string, string> = { PATH: process.env['PATH'] ?? '' };
@@ -110,6 +123,8 @@ export async function startAppServer(o: StartOptions): Promise<AppServerRun> {
     appServerChildren().find((p) => !claimed.has(p)),
   );
   claimed.add(pid);
+  livePids.add(pid);
+  bases.add(o.stack.base);
 
   const out: Buffer[] = [];
   let err = '';
@@ -126,6 +141,7 @@ export async function startAppServer(o: StartOptions): Promise<AppServerRun> {
     else early.push(c.slice());
   });
   raw.onClose((i) => {
+    livePids.delete(pid);
     closeInfo = i;
     resolveClosed(i);
     onClose?.(i);
@@ -203,6 +219,8 @@ export interface RawServer {
   /** Resolves when the process is gone (its code, or the signal that ended it). */
   exit: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
   hasExited(): boolean;
+  /** TEST HOOK for the scan's self-test: puts bytes into the very buffer the scans read (stdout or stderr). */
+  plant(stream: 'stdout' | 'stderr', bytes: string): void;
   /** Writes, waiting for the pipe to drain (a reader that does not read stalls this). */
   write(data: Uint8Array | string): Promise<void>;
   endStdin(): void;
@@ -233,7 +251,12 @@ export function startRawServer(o: StartOptions): RawServer {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   registerChild(child);
-  if (child.pid !== undefined) claimed.add(child.pid);
+  bases.add(o.stack.base);
+  if (child.pid !== undefined) {
+    claimed.add(child.pid);
+    livePids.add(child.pid);
+    child.once('exit', () => livePids.delete(child.pid as number));
+  }
   const out: Buffer[] = [];
   const err: Buffer[] = [];
   let exited = false;
@@ -272,7 +295,11 @@ export function startRawServer(o: StartOptions): RawServer {
     pid: child.pid ?? 0,
     child,
     stdoutBytes: () => Buffer.concat(out),
-    stderr: () => Buffer.concat(err).toString('utf8'),
+    stderr: () => Buffer.concat(err).toString('latin1'), // every raw byte, no cut, no sanitising
+    plant: (stream, bytes) => {
+      planted.add(raw);
+      (stream === 'stdout' ? out : err).push(Buffer.from(bytes, 'latin1'));
+    },
     allowCutLast: false,
     lineCount: () => lines,
     closed,
@@ -330,6 +357,11 @@ export function assertCleanStdout(bytes: Buffer, o: { allowCutLast?: boolean } =
   if (last !== '' && o.allowCutLast !== true)
     problems.push('standard output ends without a newline');
   lines.forEach((l, i) => {
+    // exact NDJSON: LF only, nothing around the object (a BOM, a CR or padding is a failure)
+    if (l.includes('\r') || l !== l.trim() || l.startsWith('\ufeff')) {
+      problems.push(`line ${i + 1} is not exact NDJSON (BOM, CR or padding)`);
+      return;
+    }
     let v: unknown;
     try {
       v = JSON.parse(l);
@@ -377,26 +409,114 @@ export async function noProcess(marker: string, ms = 10_000): Promise<number[]> 
   return findProcesses(marker);
 }
 
-/** The shared `afterEach`: stops everything, then fails when a server (or a shell it ran) is still there. */
-export async function disposeAppServers(): Promise<void> {
-  for (const k of [...killers]) k();
-  killers.clear();
-  await disposeAll();
-  let left: number[] = [];
+/** The processes whose working directory is inside a temp tree of this run (what a shell of a session leaves behind). */
+export function orphansIn(dirs: Iterable<string>): number[] {
+  const out: number[] = [];
+  if (!LINUX) return out;
+  const roots = [...dirs];
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+    try {
+      const stat = readFileSync(`/proc/${name}/stat`, 'utf8');
+      if (stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z') continue;
+      const cwd = readlinkSync(`/proc/${name}/cwd`);
+      if (roots.some((r) => cwd === r || cwd.startsWith(r + '/'))) out.push(Number(name));
+    } catch {
+      /* gone, or not ours */
+    }
+  }
+  return out;
+}
+
+/** Kills what is left of the shells the servers of this test started (and reports how many it had to). */
+export function sweepOrphans(): number {
+  const left = orphansIn(bases);
+  for (const pid of left) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      /* gone */
+    }
+  }
+  return left.length;
+}
+
+const gone = (pid: number): boolean => {
   try {
-    left = await until('every app-server to be gone', 10_000, () =>
-      appServerChildren().length === 0 ? [] : undefined,
-    );
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
   } catch {
-    left = appServerChildren();
+    return true;
   }
+};
+
+/**
+ * The shared `afterEach`. A server is first asked to leave (SIGTERM: it ends its sessions and kills its shell groups),
+ * and only a server that does not is killed; then every process still working inside the test's temp tree (a shell
+ * that outlived a SIGKILLed or failed test) is swept. It then fails when a server was left, or when any stdout was not
+ * clean. Failing tests are cleaned up the same way.
+ */
+export async function disposeAppServers(): Promise<void> {
+  let left: number[] = [];
   const dirty: string[] = [];
-  for (const r of runs) {
-    const problems = assertCleanStdout(r.stdoutBytes(), { allowCutLast: r.allowCutLast });
-    if (problems.length > 0) dirty.push(...problems.slice(0, 3));
+  try {
+    for (const pid of livePids) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        /* gone */
+      }
+    }
+    try {
+      await until('the servers to leave', 10_000, () => [...livePids].every(gone));
+    } catch {
+      /* the killers below deal with it */
+    }
+    for (const k of [...killers]) k();
+    killers.clear();
+    sweepOrphans();
+    await disposeAll();
+    try {
+      left = await until('every app-server to be gone', 10_000, () =>
+        appServerChildren().length === 0 ? [] : undefined,
+      );
+    } catch {
+      left = appServerChildren();
+    }
+    for (const r of runs) {
+      if (planted.has(r)) continue;
+      const problems = assertCleanStdout(r.stdoutBytes(), { allowCutLast: r.allowCutLast });
+      if (problems.length > 0) dirty.push(...problems.slice(0, 3));
+    }
+  } finally {
+    runs.clear();
+    planted.clear();
+    claimed.clear();
+    livePids.clear();
+    bases.clear();
   }
-  runs.clear();
-  claimed.clear();
   if (dirty.length > 0) throw new Error(`standard output was not clean: ${dirty.join('; ')}`);
   if (left.length > 0) throw new Error(`app-server processes were left behind: ${left.join(',')}`);
+}
+
+export interface Feeds {
+  stdout: Buffer;
+  /** Raw bytes, not the sanitised and bounded iterator of the client transport. */
+  stderr: string;
+  /** The directories the CLI writes under (sessions, audit log, trust store, config). */
+  home: string;
+}
+
+/** Looks for the needles in every place a secret could leave the process: stdout, raw stderr, and the files. */
+export function scanFeeds(f: Feeds, needles: string[]): { hits: Hit[]; filesScanned: number } {
+  const hits = [
+    ...scanText('stdout', f.stdout.toString('latin1'), needles),
+    ...scanText('stderr', f.stderr, needles),
+  ];
+  const files = scanForSecrets(
+    [join(f.home, 'data'), join(f.home, 'config')],
+    needles,
+    (p) => /relay\.db/.test(p) || p === join(f.home, 'config', 'config.toml'),
+  );
+  return { hits: [...hits, ...files.hits], filesScanned: files.filesScanned };
 }
