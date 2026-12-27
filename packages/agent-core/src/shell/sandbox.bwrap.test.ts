@@ -372,7 +372,6 @@ d('sandbox with the real bubblewrap (or an honest refusal)', () => {
   it('the self-test is decisive per hardening: without the flag, the check it belongs to fails', async () => {
     if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
     const without = (drop: (a: string[]) => string[]) => ({
-      tmpDir: undefined,
       wrap: (p: SandboxProfile, i: { file: string; argv: readonly string[]; cwd: string }) => {
         const w = bwrapArgv(p, i, existsSync);
         return { file: w.file, argv: drop(w.argv) };

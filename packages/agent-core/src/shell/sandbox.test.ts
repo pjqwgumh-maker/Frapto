@@ -424,11 +424,6 @@ describe('selfTestChecks', () => {
     expect(c.ok).toBe(false);
   });
 
-  const passthrough = (_p: SandboxProfile, i: { file: string; argv: readonly string[] }) => ({
-    file: i.file,
-    argv: [...i.argv],
-  });
-
   it('a wrapper that runs the script, ignores its failure and exits 0 is still caught by the host-side check', async () => {
     const b = base();
     const c = await selfTestChecks('bubblewrap', {
