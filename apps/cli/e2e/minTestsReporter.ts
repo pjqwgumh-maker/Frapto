@@ -6,6 +6,11 @@ import type { Reporter, TestModule, Vitest } from 'vitest/node';
  * setup that swallows the suite would otherwise pass in CI with zero tests. Applies to a FULL run only (a run
  * filtered by file or by test name, as when developing, is not judged), and counts passed + failed tests.
  *
+ * Task 16b (sandbox.e2e.test.ts, 16 tests; media.e2e.test.ts, 27): MEASURED with `bun` taken off the PATH (/root/.bun/bin and
+ * /usr/local/bin removed from it): 247 passed, 7 skipped (the seven tests of the single-file binary in bundle.e2e.test.ts) in 18 files;
+ * with bun a full run counts 254. The floor is 247, the no-bun count, so CI (no bun) is exactly at it. The older figures below
+ * ("five tests" skipped, 206) were not measured without bun and are superseded by this one.
+ *
  * Task 16a (mcp.e2e.test.ts, 22 tests; mcp-exit.e2e.test.ts, 5, and Phase 3b-2's others): a full run now counts 211 tests in 16
  * files with `bun` installed, 206 without it (the five tests of the single-file binary skip); the floor below is the count without
  * bun (the 206 is the documented 211 - 5: bun is on this host's PATH twice, so it could not be taken off to count).
@@ -15,8 +20,8 @@ import type { Reporter, TestModule, Vitest } from 'vitest/node';
  * red for that, and it is raised with every test that is added: run `pnpm e2e:cli` with and without `bun` on the PATH, read "Tests N passed" of the cli e2e run, and set the floor to the count without bun. Tests that skip for any other reason (a missing
  * python3 for the pty tests) also lower the count and fail the run here on purpose rather than pass quietly.
  */
-export const MIN_E2E_TESTS = 206;
-export const MIN_E2E_FILES = 16;
+export const MIN_E2E_TESTS = 247;
+export const MIN_E2E_FILES = 18;
 
 export class MinTestsReporter implements Reporter {
   private vitest: Vitest | undefined;

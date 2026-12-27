@@ -12,6 +12,9 @@
 //                  bigline    writes `bytes` of text and a newline (not JSON), never answers
 //                  noline     writes `bytes` of text and no newline, ever, never answers
 //                  env        answers the whole environment of this process as JSON
+//                  fs         does what the call's arguments say and answers `{ ok, error?, value? }` as JSON, never throwing:
+//                             { op: 'read' | 'write' | 'list' | 'cwd' | 'unix' | 'tcp', path, data, port } (a sandbox probe:
+//                             what can this server reach? 'unix' connects to the socket `path`, 'tcp' to 127.0.0.1:`port`)
 //   toolsByRun   a list of tool lists: the n-th START of this server (see runFile) lists the n-th (the last for later ones)
 //   runFile      a path: the file counts the starts (this is start `n`), so that a test can see the retries
 //   callLog      a path: every tools/call appends `<run>:<tool>` before it is handled
@@ -21,7 +24,8 @@
 //   grandchild   starts a grandchild (same process group) that holds this text in its command line
 //   ignoreEof    keeps running when its input ends; ignoreTerm: SIGTERM is ignored too (only SIGKILL ends it)
 import { spawn } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 
 const cfg = JSON.parse(process.argv[2] ?? '{}');
 let run = 0;
@@ -56,6 +60,38 @@ const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const answer = (m, text) =>
   send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text }] } });
 
+function probe(m, a) {
+  const done = (o) => answer(m, JSON.stringify(o));
+  const fail = (e) => done({ ok: false, error: String(e?.code ?? e?.message ?? e) });
+  try {
+    switch (a.op) {
+      case 'read':
+        return done({ ok: true, value: readFileSync(a.path, 'utf8') });
+      case 'write':
+        writeFileSync(a.path, String(a.data ?? ''));
+        return done({ ok: true });
+      case 'list':
+        return done({ ok: true, value: readdirSync(a.path) });
+      case 'cwd':
+        return done({ ok: true, value: process.cwd() });
+      case 'unix':
+      case 'tcp': {
+        const c = a.op === 'unix' ? connect(a.path) : connect(a.port, '127.0.0.1');
+        c.once('connect', () => {
+          c.destroy();
+          done({ ok: true });
+        });
+        c.once('error', fail);
+        return undefined;
+      }
+      default:
+        return fail('bad op');
+    }
+  } catch (e) {
+    return fail(e);
+  }
+}
+
 function call(m) {
   const name = m.params?.name;
   if (cfg.callLog) appendFileSync(cfg.callLog, `${run}:${name}\n`);
@@ -79,6 +115,9 @@ function call(m) {
       break;
     case 'env':
       answer(m, JSON.stringify(process.env));
+      break;
+    case 'fs':
+      probe(m, m.params?.arguments ?? {});
       break;
     default:
       answer(

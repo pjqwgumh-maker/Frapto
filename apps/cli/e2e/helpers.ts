@@ -15,13 +15,14 @@ import {
   type RunningRelay,
   type ScriptedReply,
 } from '@frapto/relay-testkit';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { createServer as createHttpServer } from 'node:http';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { createServer, connect, type Server, type Socket } from 'node:net';
 import {
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -68,6 +69,8 @@ export interface RunOptions {
   delayReadMs?: number;
   /** Close the read end of standard output after this many bytes (a consumer that leaves early). */
   closeStdoutAfterBytes?: number;
+  /** The program and its leading arguments (default: node and the built bundle), e.g. `withoutBwrap()`. */
+  program?: string[];
 }
 
 /** Everything spawned by this module; the tests' cleanup kills what is left. */
@@ -104,7 +107,8 @@ export function spawnFrapto(args: string[], o: RunOptions): FraptoProc {
     if (v === undefined) delete env[k];
     else env[k] = v;
   }
-  const child = spawn(process.execPath, [bundlePath(), ...args], {
+  const [program, ...lead] = o.program ?? [process.execPath, bundlePath()];
+  const child = spawn(program as string, [...lead, ...args], {
     cwd: o.cwd,
     env,
     stdio: [o.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
@@ -659,3 +663,226 @@ export async function startTrap(): Promise<Trap> {
 
 /** The TUI ignores keys for this long after an approval appears (App.tsx `approvalGuardMs`, 500) plus a margin for a loaded machine. */
 export const PAST_APPROVAL_GUARD_MS = 900;
+
+// ---------------------------------------------------------------------------------------------- the sandbox tool
+
+/** The directories the CLI searches for bwrap (never PATH): the same list as SANDBOX_TOOL_DIRS in shell/sandbox.ts. */
+const BWRAP_DIRS = [
+  '/usr/bin',
+  '/bin',
+  '/usr/local/bin',
+  '/opt/homebrew/bin',
+  '/usr/sbin',
+  '/sbin',
+];
+
+/**
+ * Can this host run bubblewrap with what the CLI needs (user, pid, net and mount namespaces, a private /proc)? Decided
+ * once, here, independently of the CLI: the tests then expect the CLI to AGREE (it said "active" exactly when this is
+ * true), and a host that cannot is not skipped: every test has the expectation for that case (an honest "none").
+ */
+export const BWRAP_USABLE: boolean =
+  process.platform === 'linux' &&
+  (() => {
+    try {
+      const r = spawnSync(
+        '/usr/bin/bwrap',
+        [
+          '--unshare-all',
+          '--die-with-parent',
+          '--ro-bind',
+          '/',
+          '/',
+          '--proc',
+          '/proc',
+          '/bin/true',
+        ],
+        { stdio: 'ignore', timeout: 20_000 },
+      );
+      return r.status === 0;
+    } catch {
+      return false;
+    }
+  })();
+
+/**
+ * The program (and leading arguments) that starts the CLI on a host WITHOUT bubblewrap: the file the CLI would find is
+ * covered by /dev/null (not a regular file: "tool_missing"). A host that really has none runs the CLI as it is.
+ * The CLI itself is not confined (the whole file system is bound, writable): only what it can find changes.
+ */
+export function withoutBwrap(): string[] {
+  const plain = [process.execPath, bundlePath()];
+  if (process.platform !== 'linux' || !BWRAP_USABLE) return plain;
+  const cover: string[] = [];
+  const seen = new Set<string>();
+  for (const dir of BWRAP_DIRS) {
+    try {
+      const file = join(realpathSync(dir), 'bwrap'); // /bin is /usr/bin on many hosts: cover the real file once
+      if (seen.has(file) || !lstatSync(file).isFile()) continue;
+      seen.add(file);
+      cover.push('--ro-bind', '/dev/null', file);
+    } catch {
+      /* not there */
+    }
+  }
+  return ['/usr/bin/bwrap', '--bind', '/', '/', '--dev-bind', '/dev', '/dev', ...cover, ...plain];
+}
+
+/** A directory outside every temp tree the sandbox hides (/tmp is private inside it): for "a write outside the workspace". */
+export function makeOutsideDir(): string {
+  const dir = mkdtempSync(join('/var/tmp', 'frapto-e2e-out-'));
+  registerCleanup(() => rmSync(dir, { recursive: true, force: true }));
+  return realpathSync(dir);
+}
+
+// ---------------------------------------------------------------------------------------------- a media relay
+
+export interface MediaCall {
+  method: string;
+  path: string;
+  /** `authorization` as received (compared with the token by the proxy, never shown in a message). */
+  authorized: boolean;
+  headers: Record<string, string | string[] | undefined>;
+  /** The parsed JSON body, or the raw text when it is not JSON; undefined for a request without a body. */
+  body: unknown;
+}
+
+/** What the fake media API answers. `endless` sends bytes until the client hangs up. */
+export interface MediaReply {
+  status?: number;
+  json?: unknown;
+  raw?: Buffer | string;
+  type?: string;
+  endless?: boolean;
+  /** Extra headers (e.g. a lying content-length). */
+  headers?: Record<string, string>;
+}
+
+export interface MediaProxy {
+  /** "http://127.0.0.1:<port>": what FRAPTO_RELAY_URL points at. */
+  url: string;
+  /** Every request to a media endpoint, in order. */
+  calls: MediaCall[];
+  /** How many requests went on to the real relay (chat, health): the media API is never forwarded. */
+  forwarded(): number;
+  /** Endless answers whose client has hung up (the CLI cut the download). */
+  hangups(): number;
+  stop(): Promise<void>;
+}
+
+/** A PNG that the tools' sniffing accepts (the signature and some bytes: nothing here is decoded). */
+export const PNG_BYTES = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.from('E2E-FAKE-IMAGE-PIXELS'),
+]);
+/** An MP4 the sniffing accepts (`ftyp` + a known brand). */
+export const MP4_BYTES = Buffer.concat([
+  Buffer.from([0, 0, 0, 0x18]),
+  Buffer.from('ftypisom'),
+  Buffer.from([0, 0, 2, 0]),
+  Buffer.from('E2E-FAKE-VIDEO-FRAMES'),
+]);
+
+const MEDIA_PATH = /^\/(v1\/images\/|frapto\/v1\/(videos|jobs\/|files\/))/;
+
+/**
+ * The relay's media API (relay/internal/server/{images,videos,jobs,files}.go) on loopback, in front of the REAL relay:
+ * the media endpoints are answered by `answer` (the paths and shapes the Go relay uses, which relay-testkit has none
+ * of), everything else (the chat the model is reached by, the health check) passes through to the real relay, so the
+ * CLI needs only FRAPTO_RELAY_URL to point here. The real token is required on every media request (a request without
+ * it gets the relay's 401), and nothing here ever connects to a host other than the real relay on loopback.
+ */
+export async function startMediaProxy(
+  relayUrl: string,
+  token: string,
+  answer: (c: MediaCall, n: number) => MediaReply,
+): Promise<MediaProxy> {
+  const target = new URL(relayUrl);
+  const calls: MediaCall[] = [];
+  let forwarded = 0;
+  let hangups = 0;
+  const server = createHttpServer((req, res) => {
+    const path = req.url ?? '/';
+    if (!MEDIA_PATH.test(path)) {
+      forwarded++;
+      const up = httpRequest(
+        {
+          host: target.hostname,
+          port: Number(target.port),
+          method: req.method,
+          path,
+          headers: { ...req.headers, host: target.host }, // the relay only answers its own Host
+        },
+        (ur) => {
+          res.writeHead(ur.statusCode ?? 502, ur.headers);
+          ur.pipe(res);
+        },
+      );
+      up.on('error', () => res.destroy());
+      res.on('close', () => up.destroy());
+      req.pipe(up);
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on('data', (b: Buffer) => chunks.push(b));
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8');
+      let body: unknown = text === '' ? undefined : text;
+      try {
+        if (text !== '') body = JSON.parse(text);
+      } catch {
+        /* raw */
+      }
+      const call: MediaCall = {
+        method: req.method ?? '',
+        path,
+        authorized: req.headers['authorization'] === `Bearer ${token}`,
+        headers: req.headers,
+        body,
+      };
+      calls.push(call);
+      if (!call.authorized) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { type: 'invalid_token', message: 'bad token' } }));
+        return;
+      }
+      const r = answer(call, calls.length - 1);
+      const headers: Record<string, string> = {
+        'content-type':
+          r.type ?? (r.json !== undefined ? 'application/json' : 'application/octet-stream'),
+        ...(r.headers ?? {}),
+      };
+      res.writeHead(r.status ?? 200, headers);
+      if (r.endless) {
+        const block = Buffer.alloc(64 * 1024, 0x41);
+        res.on('close', () => hangups++);
+        const pump = (): void => {
+          while (!res.destroyed && res.write(block)) {
+            /* until the buffer is full */
+          }
+          if (!res.destroyed) res.once('drain', pump);
+        };
+        res.write(PNG_BYTES);
+        pump();
+        return;
+      }
+      res.end(r.json !== undefined ? JSON.stringify(r.json) : (r.raw ?? ''));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  let stopped: Promise<void> | undefined;
+  const stop = (): Promise<void> =>
+    (stopped ??= new Promise<void>((resolve) => {
+      server.closeAllConnections();
+      server.close(() => resolve());
+    }));
+  cleanups.add(() => void stop());
+  return {
+    url: `http://127.0.0.1:${port}`,
+    calls,
+    forwarded: () => forwarded,
+    hangups: () => hangups,
+    stop,
+  };
+}
