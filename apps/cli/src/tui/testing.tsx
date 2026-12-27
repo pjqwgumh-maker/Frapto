@@ -396,6 +396,8 @@ export interface FakeHost extends TuiHost {
   compactions: FakeCompaction[];
   /** What `status().context` says. */
   context: HostStatus['context'];
+  /** What `status().sandbox` says. */
+  sandbox: HostStatus['sandbox'];
   handler: ApprovalHandler | undefined;
   calls: string[];
   disposed: number;
@@ -434,6 +436,7 @@ export function createFakeHost(
       generation: 0,
       autoCompact: true,
     },
+    sandbox: { status: { state: 'off' }, mode: 'off' },
     handler: undefined,
     calls: [],
     disposed: 0,
@@ -482,6 +485,7 @@ export function createFakeHost(
       userRules: 0,
       tainted: false,
       context: host.context,
+      sandbox: host.sandbox,
     }),
     trustOffers: () => host.offers.slice(),
     trust: () => {

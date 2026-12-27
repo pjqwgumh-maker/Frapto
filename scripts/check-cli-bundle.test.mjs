@@ -618,6 +618,21 @@ test('paths: build directories under /tmp, /var/folders, /opt, /builds and a CI 
   );
 });
 
+test('paths: the Homebrew bin directory (where the sandbox tool is looked for) is not a build machine, other /opt paths still are', () => {
+  assert.deepEqual(
+    scan(makeApp({ bundle: bundleText('const d = ["/usr/bin", "/opt/homebrew/bin"];') })),
+    [],
+  );
+  assertProblem(
+    scan(makeApp({ bundle: bundleText('const p = "/opt/homebrew/Cellar/x/build/y.ts";') })),
+    /absolute path/,
+  );
+  assertProblem(
+    scan(makeApp({ bundle: bundleText('const p = "/opt/homebrew-ci/x.ts";') })),
+    /absolute path/,
+  );
+});
+
 test('paths: the user name, the home directory and the checkout are looked for on their own, not only through /home and /root', () => {
   const user = 'zorbax';
   assertProblem(

@@ -230,6 +230,12 @@ describe('the host over a real runtime: /compact and /status', () => {
     expect(c2.estimatedTokens).toBeLessThan(c1.estimatedTokens);
   });
 
+  it('status().sandbox is the sandbox the session was composed with', async () => {
+    const { host, rt } = await open();
+    expect(host.status().sandbox).toEqual({ status: { state: 'off' }, mode: 'off' });
+    expect(host.status().sandbox).toEqual(rt.sandbox);
+  });
+
   it('status().context says the window is the default when cli.toml does not set it', async () => {
     writeFileSync(join(h.fraptoHome, 'config', 'cli.toml'), '', { mode: 0o600 });
     const { host } = await open();

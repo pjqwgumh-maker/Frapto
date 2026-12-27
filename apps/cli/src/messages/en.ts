@@ -93,6 +93,15 @@ export const en = {
     'cli.toml [context] summarizer_route "{route}" is not in the relay\'s model list (aliases are not listed, so it may still work). If it does not, a compaction fails and the conversation goes on without one.',
   'warn.home_root':
     'The working directory is your home directory or contains it. Files there can include secrets and dotfiles; start frapto in a project directory.',
+  'warn.sandbox_none':
+    'The shell sandbox ([sandbox] mode = "auto") is not available here (reason: {reason}): shell commands run WITHOUT a sandbox, and every result says so.',
+  'warn.sandbox_required_none':
+    'The shell sandbox is required ([sandbox] mode = "required") but is not available (reason: {reason}): run_command will refuse to run anything.',
+  'tui.status.sandbox_off': 'Shell sandbox: off',
+  'tui.status.sandbox_on': 'Shell sandbox: {kind}, network {network}',
+  'tui.status.sandbox_none': 'Shell sandbox: none (reason: {reason}), commands run without one',
+  'tui.status.sandbox_refuse':
+    'Shell sandbox: required but none (reason: {reason}), commands are refused',
   'warn.project_allow_ignored':
     '{count} allow rule(s) in .frapto/permissions.toml are ignored: this project is not trusted yet (trust cannot be given with -p).',
   'warn.project_allow_ignored_ask':

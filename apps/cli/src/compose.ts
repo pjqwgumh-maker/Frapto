@@ -20,6 +20,7 @@ import {
   buildSystemPrompt,
   createDisplay,
   createRedactor,
+  detectSandboxPinned,
   editFileTool,
   estimateTokens,
   forgetContextObservation,
@@ -35,8 +36,11 @@ import {
   loadUserRules,
   markFromEnv,
   openTrustStore,
+  planSandbox,
   readFileTool,
   runCommandTool,
+  selfTest,
+  findSandboxTool,
   writeFileTool,
   MAX_TOOL_CALLS_PER_TURN,
   type AgentDeps,
@@ -48,6 +52,8 @@ import {
   type Display,
   type ProjectInstructionsOffer,
   type Redactor,
+  type SandboxStatus,
+  type ToolContext,
   type TrustStore,
 } from '@frapto/agent-core';
 import {
@@ -58,6 +64,7 @@ import {
   type Dirs,
   type RelayConnection,
 } from '@frapto/relay-client';
+import { existsSync, readdirSync } from 'node:fs';
 import { lstat, realpath, stat } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, basename, resolve, sep } from 'node:path';
@@ -107,6 +114,11 @@ export interface ComposeOptions {
     instructions?: (offer: ProjectInstructionsOffer & { key: string }) => Promise<boolean>;
   };
   t?: Translator;
+  /**
+   * Test seam: how the shell sandbox is detected. Production passes nothing: the real tool is looked for in the fixed
+   * system directories and tried once with the self-test. Called at most once per compose, never when the mode is off.
+   */
+  sandbox?: { detect(): Promise<{ status: SandboxStatus; bin: string | undefined }> };
   /** Told the user's settings as soon as they are read (so that an error later on is shown in their language). */
   onConfig?: (config: CliConfig) => void;
 }
@@ -129,6 +141,11 @@ export interface Runtime {
   /** Where trust is recorded (for a person who decides later, in the interactive mode). */
   trustStore: TrustStore;
   userRuleCount: number;
+  /**
+   * The shell sandbox of this session, decided once at start: `mode` is cli.toml's, `status` what can honestly be said
+   * (`off`, `active` after the self-test, or `unavailable` with the reason). It does not change while the session runs.
+   */
+  sandbox: { status: SandboxStatus; mode: 'off' | 'auto' | 'required' };
   reservedTokens: number;
   /**
    * Changes the approval mode of the running session: the engine decides by it from the next request on, and the
@@ -331,6 +348,49 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
   if (await exists(join(workspace.root, '.frapto', 'cli.toml')))
     warnings.push(t('warn.project_cli_toml'));
 
+  // 3b. the shell sandbox: detected ONCE (not at all when it is off), planned for this workspace, then fixed for the session
+  const sandboxMode = config.sandbox.mode;
+  const sandboxCtx: NonNullable<ToolContext['sandbox']> = {
+    status: { state: 'off' },
+    mode: sandboxMode,
+  };
+  if (sandboxMode !== 'off') {
+    const detected = await (
+      o.sandbox?.detect ??
+      (() =>
+        detectSandboxPinned({
+          platform,
+          which: (name) => findSandboxTool(name),
+          selfTest: (kind, bin) => selfTest(kind, { bin }),
+        }))
+    )();
+    // real paths: a symlink to the home directory or to a Frapto directory must not look harmless
+    const real = async (ps: readonly string[]): Promise<string[]> =>
+      Promise.all(ps.map((p) => realish(p)));
+    const root = workspace.root;
+    const plan = planSandbox({
+      mode: sandboxMode,
+      detected,
+      config: config.sandbox,
+      root,
+      home: (await real([home]))[0] as string,
+      extraHomes: await real(extraHomes),
+      protectedRoots: await real([dirs.config, dirs.data, dirs.run]),
+      extraProtect: workspace.protectedLocations().filter((p) => isInside(p, root) && p !== root),
+      exists: existsSync,
+      list: (dir) => readdirSync(dir),
+    });
+    sandboxCtx.status = plan.status;
+    if (plan.use === 'sandbox') sandboxCtx.resolved = plan.sandbox;
+    if (plan.status.state === 'unavailable') {
+      warnings.push(
+        t(plan.use === 'refuse' ? 'warn.sandbox_required_none' : 'warn.sandbox_none', {
+          reason: plan.status.reason,
+        }),
+      );
+    }
+  }
+
   // 4. permissions: the user's rules (loaded above) and the project's (allow rules only once trusted)
   let session: SessionWriter | undefined;
   const store = openTrustStore(dirs.data);
@@ -509,6 +569,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     project: { trusted: project.trusted, ignoredAllowCount: project.ignoredAllowCount },
     trustStore: store,
     userRuleCount: user.rules.deny.length + user.rules.allow.length,
+    sandbox: { status: sandboxCtx.status, mode: sandboxMode },
     reservedTokens,
     setApproval: () => undefined,
     setRoute: () => undefined,
@@ -585,6 +646,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
       limits,
       env: { passthrough: [...config.shell.envPassthrough] },
       shellOwner,
+      sandbox: sandboxCtx,
       // set by whoever started this process (`spawnAppServer`), only when it passes the check
       ...(childMark !== undefined ? { childMark } : {}),
     },

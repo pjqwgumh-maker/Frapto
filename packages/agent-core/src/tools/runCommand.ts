@@ -33,6 +33,7 @@ import { ShellSpawnError, execShell } from '../shell/exec.js';
 import {
   ToolArgError,
   type ActionSummary,
+  type SandboxStatus,
   type Tool,
   type ToolContext,
   type ToolOutput,
@@ -70,6 +71,43 @@ function effectiveTimeout(args: RunCommandArgs, ctx: ToolContext): number {
 
 function seconds(ms: number): string {
   return `${Number((ms / 1000).toFixed(2))}s`;
+}
+
+/**
+ * What the sandbox will do with THIS call, from the session's context alone: through it (`resolved` is there), refuse
+ * (`required` and none), or run as before. English only: the model reads these lines too; the TUI shows them as is.
+ */
+function sandboxUse(ctx: ToolContext): 'sandbox' | 'refuse' | 'plain' {
+  const sb = ctx.sandbox;
+  if (sb === undefined || sb.mode === 'off') return 'plain';
+  if (sb.resolved !== undefined) return 'sandbox';
+  return sb.mode === 'required' ? 'refuse' : 'plain';
+}
+
+function reasonOf(status: SandboxStatus): string {
+  // an `active` status with nothing to run through is not a sandbox: say it plainly instead of repeating the claim
+  return status.state === 'unavailable' ? status.reason : 'not_in_use';
+}
+
+/** The last line of the approval text: `sandbox: bubblewrap, network off` / `sandbox: none (tool_missing)` / `sandbox: off`. */
+export function sandboxLine(ctx: ToolContext): string | undefined {
+  const sb = ctx.sandbox;
+  if (sb === undefined) return undefined;
+  if (sb.mode === 'off') return 'sandbox: off';
+  const use = sandboxUse(ctx);
+  if (use === 'sandbox' && sb.status.state === 'active') {
+    const net = sb.status.network ? 'network off' : 'network not blocked';
+    const kind = sb.status.kind === 'bubblewrap' ? 'bubblewrap' : 'seatbelt';
+    return `sandbox: ${kind}, ${net}`;
+  }
+  const none = `sandbox: none (${reasonOf(sb.status)})`;
+  return use === 'refuse' ? `${none}; required, so the command will not run` : none;
+}
+
+function refusedText(ctx: ToolContext): string {
+  const status = ctx.sandbox?.status;
+  const why = status === undefined ? 'unknown' : reasonOf(status);
+  return `the command was not run: a sandbox is required but is not available (reason: ${why})`;
 }
 
 function statusLine(
@@ -162,14 +200,20 @@ export const runCommandTool: Tool<RunCommandArgs> = {
   async describe(args: RunCommandArgs, ctx: ToolContext): Promise<ActionSummary> {
     const cwd = await describedPath(ctx, ctx.cwd);
     const incomplete = escapeForDisplay(args.command).text.length > COMMAND_PREVIEW_SAFE_CHARS;
+    const sbLine = sandboxLine(ctx);
     return {
-      summary: `Run a shell command in ${cwd} (timeout ${seconds(effectiveTimeout(args, ctx))})`,
+      summary:
+        `Run a shell command in ${cwd} (timeout ${seconds(effectiveTimeout(args, ctx))})` +
+        (sbLine !== undefined ? `\n${sbLine}` : ''),
       paths: [cwd],
       command: args.command,
       ...(incomplete ? { previewIncomplete: true } : {}),
     };
   },
   async run(args: RunCommandArgs, ctx: ToolContext): Promise<ToolOutput> {
+    // Before anything is prepared: with a required sandbox that is not there, no process is made and nothing is noted.
+    const use = sandboxUse(ctx);
+    if (use === 'refuse') return { content: refusedText(ctx), isError: true };
     // The working directory must still be the workspace: checked when the command runs, not only when it was described.
     let cwd: string;
     try {
@@ -217,11 +261,16 @@ export const runCommandTool: Tool<RunCommandArgs> = {
         env,
         maxCaptureBytes: Math.min(ctx.limits.shellMaxCaptureBytes, MAX_RESULT_BYTES),
         ...(ctx.shellOwner !== undefined ? { owner: ctx.shellOwner } : {}),
+        ...(use === 'sandbox' && ctx.sandbox?.resolved !== undefined
+          ? { sandbox: ctx.sandbox.resolved }
+          : {}),
         ...(ctx.childMark !== undefined ? { childMark: ctx.childMark } : {}),
       });
     } catch (e) {
       if (e instanceof ShellSpawnError) {
-        return { content: `the command was not run: ${e.message}`, isError: true };
+        // with a sandbox the command is NOT run plain instead: the person is told it did not run at all
+        const tail = use === 'sandbox' ? ' (it was not run without the sandbox either)' : '';
+        return { content: `the command was not run: ${e.message}${tail}`, isError: true };
       }
       return { content: 'the command was not run: it could not be started', isError: true };
     }
@@ -257,6 +306,19 @@ export const runCommandTool: Tool<RunCommandArgs> = {
     if (r.pipesAbandoned) {
       parts.push(
         "(a process that left the command's process group and session kept the output open; anything it wrote later was not captured, and it may still be running)",
+      );
+    }
+    // What really happened to THIS call (`r.sandboxed`), never what the session hoped for.
+    const sb = ctx.sandbox;
+    if (r.sandboxed && sb?.resolved !== undefined) {
+      const cut = sb.status.state === 'active' && sb.status.network;
+      parts.push(
+        `(ran inside the ${sb.resolved.kind === 'bubblewrap' ? 'bubblewrap' : 'seatbelt'} sandbox: writes outside the workspace and to protected paths are refused, ` +
+          `${cut ? 'the network is cut' : 'the network is not blocked'})`,
+      );
+    } else if (sb !== undefined && sb.mode !== 'off') {
+      parts.push(
+        `(ran WITHOUT a sandbox (${reasonOf(sb.status)}): nothing limited what it could touch)`,
       );
     }
     const ok = !r.aborted && !r.timedOut && r.signal === null && r.exitCode === 0;

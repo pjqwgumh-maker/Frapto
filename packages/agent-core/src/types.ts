@@ -84,6 +84,7 @@ import type { ContextSettings } from './context/settings.js';
 import type { SummaryState } from './context/message.js';
 import type { Limits } from './limits.js';
 import type { Redactor } from './redact.js';
+import type { ResolvedSandbox } from './shell/sandbox.js';
 import type { ToolRegistry } from './tools/registry.js';
 
 export type { ChatBackend, ChatMessage, RelayMeta, ToolCall, ToolSpec, Usage };
@@ -286,6 +287,18 @@ export interface ToolContext {
   shellOwner?: object;
   /** The mark of this host (`shell/marker.ts`): put in the environment of every shell command. Not a secret. */
   childMark?: string;
+  /**
+   * The shell sandbox of this session (`[sandbox]` of cli.toml), decided ONCE at start-up by the composition root.
+   * `status` is what is said about it (to the person approving and to the model); `resolved` is what a command is
+   * run through: set only when the plan is to sandbox. `mode` `required` with no `resolved`: no command runs.
+   * `auto` / `off` with no `resolved`: the command runs as before and says so. Not set: as `off`, silently.
+   * The permission engine never reads it.
+   */
+  sandbox?: {
+    status: SandboxStatus;
+    mode: 'off' | 'auto' | 'required';
+    resolved?: ResolvedSandbox;
+  };
 }
 
 /** `Tool.parse` throws this for arguments it refuses. The message must be short and safe to show the model. */

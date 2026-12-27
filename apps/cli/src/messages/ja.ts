@@ -90,6 +90,16 @@ export const ja: Record<keyof typeof en, string> = {
     'cli.toml の [context] summarizer_route "{route}" はリレーのモデル一覧にありません（別名は一覧に出ないため、使えることもあります）。使えない場合、圧縮は失敗し、圧縮なしで会話を続けます。',
   'warn.home_root':
     '作業ディレクトリがホームディレクトリか、それを含んでいます。秘密を含むファイルがあるかもしれません。プロジェクトのディレクトリで frapto を起動してください。',
+  'warn.sandbox_none':
+    'シェルのサンドボックス（[sandbox] mode = "auto"）はここでは使えません（理由: {reason}）。シェルコマンドはサンドボックスなしで実行され、結果にもそう表示されます。',
+  'warn.sandbox_required_none':
+    'シェルのサンドボックスが必須（[sandbox] mode = "required"）ですが、使えません（理由: {reason}）。run_command は何も実行しません。',
+  'tui.status.sandbox_off': 'シェルのサンドボックス: オフ',
+  'tui.status.sandbox_on': 'シェルのサンドボックス: {kind}、ネットワーク {network}',
+  'tui.status.sandbox_none':
+    'シェルのサンドボックス: なし（理由: {reason}）。コマンドはサンドボックスなしで実行されます',
+  'tui.status.sandbox_refuse':
+    'シェルのサンドボックス: 必須ですが使えません（理由: {reason}）。コマンドは実行されません',
   'warn.project_allow_ignored':
     '.frapto/permissions.toml の許可ルール {count} 件を無視します。このプロジェクトはまだ信頼されていません（-p では信頼を記録できません）。',
   'warn.project_allow_ignored_ask':

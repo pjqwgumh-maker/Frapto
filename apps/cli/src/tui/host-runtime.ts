@@ -157,6 +157,7 @@ export function createHost(o: HostOptions): TuiHost {
         project: rt.project,
         userRules: rt.userRuleCount,
         tainted: rt.state.tainted,
+        sandbox: rt.sandbox,
         context: {
           estimatedTokens: Math.round(
             meterOf(rt.state).estimateNext(rt.state.history, rt.reservedTokens),

@@ -10,8 +10,10 @@
 // holds the relay token and the CLI's own wiring, and no command has a reason to see it.
 //
 // What the shell can still do is stated plainly: it runs with the user's rights and `HOME`, so it can read
-// `relay.json`, `~/.ssh` and the like. The permission engine asks before such a command runs; a sandbox
-// (Phase 3b) is what would actually stop it.
+// `relay.json`, `~/.ssh` and the like. The permission engine asks before such a command runs; the
+// sandbox (`[sandbox] mode` of cli.toml, shell/sandbox.ts) is what stops it, when it is on and available: it hides
+// `~/.ssh` and the like and makes everything outside the workspace read-only. With the sandbox off (the default)
+// nothing here limits what the command can reach.
 //
 // Also set here, so a program does not wait for a person or fill the model's context with decoration:
 // `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0`, `PAGER=cat` and a UTF-8 locale when the inherited one is not.

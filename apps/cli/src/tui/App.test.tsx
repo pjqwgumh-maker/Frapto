@@ -8,6 +8,7 @@ vi.hoisted(() => {
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentEvent, ApprovalDecision } from '@frapto/agent-core';
 import { App } from './App.tsx';
+import type { HostStatus } from './host.ts';
 import { detectTheme, type Theme } from './theme.ts';
 import { cellWidth } from './width.ts';
 import {
@@ -1177,6 +1178,32 @@ describe('/compact', () => {
     expect(s).toMatch(/Summaries in this session: 2/);
     expect(s).not.toMatch(/trimmed/i); // nothing was trimmed, so no line about it
     expect(s).not.toMatch(/built-in default/);
+  });
+
+  it('/status says what the shell sandbox is, in words (never by colour alone)', async () => {
+    const say = async (sandbox: HostStatus['sandbox']): Promise<string> => {
+      const host = createFakeHost();
+      host.sandbox = sandbox;
+      const r = mount(host);
+      await r.press('/status');
+      await r.press(ENTER);
+      return r.screen();
+    };
+    expect(await say({ status: { state: 'off' }, mode: 'off' })).toMatch(/Shell sandbox: off/);
+    expect(
+      await say({
+        status: { state: 'active', kind: 'bubblewrap', network: true, unixSockets: false },
+        mode: 'auto',
+      }),
+    ).toMatch(/Shell sandbox: bubblewrap, network off/);
+    expect(
+      await say({ status: { state: 'unavailable', reason: 'tool_missing' }, mode: 'auto' }),
+    ).toMatch(/Shell sandbox: none \(reason: tool_missing\), commands\s+run\s+without\s+one/);
+    expect(
+      await say({ status: { state: 'unavailable', reason: 'self_test_failed' }, mode: 'required' }),
+    ).toMatch(
+      /Shell sandbox: required but none \(reason: self_test_failed\), commands\s+are\s+refused/,
+    );
   });
 
   it('/status counts trimmed tool results apart from summaries', async () => {

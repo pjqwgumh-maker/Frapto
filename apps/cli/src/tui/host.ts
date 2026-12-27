@@ -9,6 +9,7 @@ import type {
   Approver,
   Display,
   ManualResult,
+  SandboxStatus,
 } from '@frapto/agent-core';
 import type { Translator } from '../messages/index.ts';
 import type { UndoOutcome } from '../undo.ts';
@@ -35,6 +36,8 @@ export interface HostStatus {
   project: { trusted: boolean; ignoredAllowCount: number };
   userRules: number;
   tainted: boolean;
+  /** The shell sandbox the session was composed with (decided once at start). */
+  sandbox: { status: SandboxStatus; mode: 'off' | 'auto' | 'required' };
   /** What /status says about the context: a rough size, the window it is held to, and what compaction has done. */
   context: {
     /** What the next request would weigh (the loop's own estimate), in tokens. */

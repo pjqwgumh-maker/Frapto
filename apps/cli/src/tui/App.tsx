@@ -442,6 +442,21 @@ export function App({
           if (stateRef.current.elisions > 0)
             lines.push(t('tui.status.elisions', { count: stateRef.current.elisions }));
           if (!c.autoCompact) lines.push(t('tui.status.auto_off'));
+          const sb = s.sandbox;
+          if (sb.mode === 'off') lines.push(t('tui.status.sandbox_off'));
+          else if (sb.status.state === 'active')
+            lines.push(
+              t('tui.status.sandbox_on', {
+                kind: sb.status.kind,
+                network: sb.status.network ? 'off' : 'not blocked',
+              }),
+            );
+          else
+            lines.push(
+              t(sb.mode === 'required' ? 'tui.status.sandbox_refuse' : 'tui.status.sandbox_none', {
+                reason: sb.status.state === 'unavailable' ? sb.status.reason : 'unknown',
+              }),
+            );
           if (s.tainted) lines.push(t('tui.status.tainted'));
           say(lines.join('\n'));
           return;
