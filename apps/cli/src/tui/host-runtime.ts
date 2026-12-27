@@ -82,6 +82,50 @@ export function createHost(o: HostOptions): TuiHost {
   let rt = o.rt;
   let disposed = false;
 
+  // ---- what the screen is told about the MCP servers (state changes, and warnings that come after the start)
+  const subs = new Set<(e: { warning?: string }) => void>();
+  const tell = (e: { warning?: string }): void => {
+    for (const cb of [...subs]) {
+      try {
+        cb(e);
+      } catch {
+        // a listener that fails must not stop the others, nor the runtime
+      }
+    }
+  };
+  let unwatch: () => void = () => undefined;
+  /** Follows `r` (and lets go of the runtime before it). Returns the warnings it already had, which are shown by the caller. */
+  function watch(r: Runtime): string[] {
+    unwatch();
+    let live = true;
+    const shown = r.warnings.slice();
+    let seen = shown.length;
+    // compose appends a late line to `warnings` before it tells its listeners: what is new there is what is said
+    const late = (): void => {
+      while (live && seen < r.warnings.length) {
+        tell({ warning: r.display.render(String(r.warnings[seen++])) });
+      }
+    };
+    const offs = [
+      r.mcp?.onStatus(() => {
+        if (live) tell({});
+      }),
+      r.onMcpWarning(late),
+    ];
+    void r.mcpReady.then(
+      () => {
+        late();
+        if (live) tell({});
+      },
+      () => undefined,
+    );
+    unwatch = () => {
+      live = false;
+      for (const off of offs) off?.();
+    };
+    return shown;
+  }
+
   const host: TuiHost = {
     version: o.version,
     cwd: o.cwd,
@@ -92,7 +136,7 @@ export function createHost(o: HostOptions): TuiHost {
     initial: {
       mode: rt.engine.getMode(),
       route: rt.deps.model,
-      warnings: rt.warnings,
+      warnings: rt.warnings.slice(),
       ...(rt.session !== undefined ? { sessionId: rt.session.id } : {}),
       ...(o.resumed !== undefined ? { resumed: o.resumed } : {}),
     },
@@ -167,6 +211,7 @@ export function createHost(o: HostOptions): TuiHost {
         userRules: rt.userRuleCount,
         tainted: rt.state.tainted,
         sandbox: rt.sandbox,
+        mcp: rt.mcp?.status() ?? [],
         context: {
           estimatedTokens: Math.round(
             meterOf(rt.state).estimateNext(rt.state.history, rt.reservedTokens),
@@ -200,10 +245,17 @@ export function createHost(o: HostOptions): TuiHost {
         next = await o.recompose({ approval, route });
       }
       rt = next;
+      const shown = watch(next);
       return {
         ...(next.session !== undefined ? { sessionId: next.session.id } : {}),
-        warnings: next.warnings.slice(),
+        warnings: shown,
         granted: list.length,
+      };
+    },
+    onMcp(cb) {
+      subs.add(cb);
+      return () => {
+        subs.delete(cb);
       };
     },
     attachApprover(h) {
@@ -212,6 +264,8 @@ export function createHost(o: HostOptions): TuiHost {
     dispose() {
       if (disposed) return;
       disposed = true;
+      unwatch();
+      subs.clear();
       o.bridge.attach(undefined);
       rt.dispose();
     },
@@ -237,6 +291,7 @@ export function createHost(o: HostOptions): TuiHost {
     }
     const old = rt;
     rt = next;
+    const shown = watch(next);
     try {
       old.dispose();
       await old.mcp?.stop().catch(() => undefined);
@@ -245,9 +300,10 @@ export function createHost(o: HostOptions): TuiHost {
     }
     return {
       ...(next.session !== undefined ? { sessionId: next.session.id } : {}),
-      warnings: next.warnings.slice(),
+      warnings: shown,
     };
   }
 
+  watch(rt);
   return host;
 }

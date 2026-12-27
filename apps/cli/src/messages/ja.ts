@@ -135,6 +135,42 @@ export const ja: Record<keyof typeof en, string> = {
     'シェルのサンドボックス: {kind}、ネットワーク遮断。ただし /run と /tmp の外にあるホストの UNIX ソケットには接続できる場合があります',
   'tui.status.sandbox_none':
     'シェルのサンドボックス: なし（理由: {reason}）。コマンドはサンドボックスなしで実行されます',
+  'tui.help.mcp': 'MCP サーバーの状態、ツール、サンドボックスを表示する',
+  'tui.help.sandbox': 'シェルコマンドがサンドボックスで動くかどうかと、その理由を表示する',
+  'tui.status.mcp': 'MCP サーバー: {count} 件（準備完了 {ready}、未完了 {other}）。/mcp を参照',
+  'tui.status.mcp_blocked': 'ブロック中の MCP ツール: {count} 件。/mcp を参照',
+  'tui.status.mcp_short': 'MCP 準備完了 {ready}/{count}',
+  'tui.status.mcp_short_bad': 'MCP 準備完了 {ready}/{count}、要確認 {bad}',
+  'tui.mcp.none': 'MCP サーバーは設定されていません。',
+  'tui.mcp.title': 'MCP サーバー: {count} 件',
+  'tui.mcp.server': '  {name}: {state}、ツール: {tools}',
+  'tui.mcp.state.starting': '起動中',
+  'tui.mcp.state.ready': '準備完了',
+  'tui.mcp.state.idle': '待機中',
+  'tui.mcp.state.reconnecting': '再接続中',
+  'tui.mcp.state.failed': '失敗',
+  'tui.mcp.state.disabled': '無効',
+  'tui.mcp.state.unknown': '不明',
+  'tui.mcp.dropped': '    追加されなかったツール: {count}',
+  'tui.mcp.blocked': '    ブロック中: {count}（承認後に定義が変わりました）',
+  'tui.mcp.failure': '    失敗の理由: {code}',
+  'tui.mcp.detail': '    サンドボックス: {sandbox}、作業ディレクトリ: {cwd}',
+  'tui.mcp.sandbox.active': '有効',
+  'tui.mcp.sandbox.none': 'なし',
+  'tui.mcp.sandbox.off': 'オフ',
+  'tui.mcp.cwd.private': '専用',
+  'tui.mcp.cwd.project': 'プロジェクト',
+  'tui.mcp.unsandboxed':
+    '    サンドボックスなし: このサーバーはあなたのユーザー権限とネットワークをそのまま使います',
+  'tui.sandbox.note_off': 'シェルコマンドはあなたのユーザー権限のまま実行されます。',
+  'tui.sandbox.note_active':
+    'サンドボックスはシェルコマンドが触れる範囲を狭めますが、コマンドが安全になるわけではありません。',
+  'tui.sandbox.note_none':
+    'シェルコマンドが触れる範囲を制限するものはありません。慎重に承認してください。',
+  'tui.sandbox.note_refuse':
+    'サンドボックスが使えるようになるまで、シェルコマンドは実行されません。',
+  'tui.sandbox.mcp': 'MCP サーバーのサンドボックスは別です。/mcp を参照してください。',
+  'tui.approval.external': '外部ツール（信頼できません）: MCP サーバー由来で、毎回確認します',
   'tui.status.sandbox_refuse':
     'シェルのサンドボックス: 必須ですが使えません（理由: {reason}）。コマンドは実行されません',
   'warn.project_allow_ignored':

@@ -43,6 +43,8 @@ export const COMMANDS: readonly CommandInfo[] = [
   { name: 'route', aliases: [], usage: '/route [name]', help: 'tui.help.route' },
   { name: 'trust', aliases: [], usage: '/trust', help: 'tui.help.trust' },
   { name: 'status', aliases: [], usage: '/status', help: 'tui.help.status' },
+  { name: 'mcp', aliases: [], usage: '/mcp', help: 'tui.help.mcp' },
+  { name: 'sandbox', aliases: [], usage: '/sandbox', help: 'tui.help.sandbox' },
   { name: 'exit', aliases: ['quit'], usage: '/exit', help: 'tui.help.exit' },
 ];
 
@@ -56,6 +58,8 @@ export type Plan =
   | { do: 'resume' }
   | { do: 'trust' }
   | { do: 'status' }
+  | { do: 'mcp' }
+  | { do: 'sandbox' }
   | { do: 'approval'; mode: ApprovalMode }
   | { do: 'route'; route: string }
   | { do: 'notice'; key: MessageKey; params?: Params; tone?: 'info' | 'warn' | 'error' };
@@ -91,6 +95,10 @@ export function planCommand(p: ParsedSlash, ctx: PlanContext): Plan {
       return { do: 'exit' };
     case 'status':
       return { do: 'status' };
+    case 'mcp':
+      return { do: 'mcp' };
+    case 'sandbox':
+      return { do: 'sandbox' };
     case 'new':
       return ctx.busy ? busy : { do: 'new' };
     case 'resume':

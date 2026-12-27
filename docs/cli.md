@@ -474,10 +474,14 @@ is not offered for it; `y` and `n` still work.
 | `/approval [mode]`             | `/mode`   | show or set the approval mode (`suggest`, `auto-edit`, `full-auto`); `full-auto` needs `/approval full-auto confirm` |
 | `/route [name]`                |           | show or switch the model route                                         |
 | `/trust`                       |           | review what this project asks you to trust (its permission rules, its instructions) and decide |
-| `/status`                      |           | session, route, approval mode, context size against the window, compactions, undo state |
+| `/status`                      |           | session, route, approval mode, context size against the window, compactions, undo state, the shell sandbox and one line for the MCP servers |
+| `/mcp`                         |           | each MCP server: state (starting, ready, idle, reconnecting, failed, disabled), tools, tools not added or blocked, its sandbox state and working directory; never its command line. A server that is not sandboxed says so |
+| `/sandbox`                     |           | whether shell commands run in a sandbox and why (not), without claiming more than the start-up self-test found |
 | `/exit`                        | `/quit`   | quit                                                                   |
 
-Commands that change the session are refused while a turn is running.
+Commands that change the session are refused while a turn is running (`/mcp` and `/sandbox` only show).
+
+The approval of an MCP tool (its name starts with `mcp__`) is marked `external tool (untrusted)` and has no always-allow key: it is asked every time.
 
 ### Appearance and accessibility
 

@@ -506,6 +506,90 @@ describe('what the server sends is checked before it is handed on', () => {
   });
 });
 
+describe('the sandbox and MCP state of a session', () => {
+  const files = {
+    name: 'files',
+    state: 'ready',
+    tools: 3,
+    dropped: 0,
+    blocked: 0,
+    sandbox: 'active',
+    cwd: 'private',
+  };
+  const sandbox = {
+    state: 'active',
+    mode: 'auto',
+    kind: 'bubblewrap',
+    network: true,
+    unixSockets: false,
+  };
+
+  it('the answer of session.start carries them; a server that does not know them works as before', async () => {
+    const r = await rig({
+      script: (s) =>
+        s.on('session.start', () =>
+          startResult(SID_A, { sandbox, mcp: [{ ...files, state: 'starting', tools: 0 }] }),
+        ),
+    });
+    const session = await r.client.startSession({ cwd: '/work' });
+    expect(session.info.sandbox).toEqual(sandbox);
+    expect(session.info.mcp).toEqual([{ ...files, state: 'starting', tools: 0 }]);
+    expect(session.mcp).toEqual([{ ...files, state: 'starting', tools: 0 }]);
+
+    const old = await rig({ script: (s) => s.on('session.start', () => startResult(SID_B)) });
+    const oldSession = await old.client.startSession({ cwd: '/work' });
+    expect(oldSession.info.sandbox).toBeUndefined();
+    expect(oldSession.info.mcp).toBeUndefined();
+    expect(oldSession.mcp).toBeUndefined();
+    expect(old.reported).toEqual([]);
+  });
+
+  it('mcp.status outside a turn updates session.mcp and tells the listeners; it is not an unexpected notification', async () => {
+    const r = await rig({
+      script: (s) =>
+        s.on('session.start', () =>
+          startResult(SID_A, { mcp: [{ ...files, state: 'starting', tools: 0 }] }),
+        ),
+    });
+    const session = await r.client.startSession({ cwd: '/work' });
+    const seen: string[] = [];
+    session.on(
+      'mcp',
+      (m) => void seen.push(m.servers.map((x) => `${x.name}:${x.state}`).join(',')),
+    );
+    r.server.note(SID_A, 'mcp.status', { servers: [files] });
+    r.server.note(SID_A, 'mcp.status', { servers: [{ ...files, state: 'reconnecting' }] });
+    await settle();
+    expect(seen).toEqual(['files:ready', 'files:reconnecting']);
+    expect(session.mcp).toEqual([{ ...files, state: 'reconnecting' }]);
+    expect(r.reported).toEqual([]);
+  });
+
+  it('a status of the wrong shape is dropped and counted; the last good list stays', async () => {
+    const r = await rig({
+      script: (s) => s.on('session.start', () => startResult(SID_A, { mcp: [files] })),
+    });
+    const session = await r.client.startSession({ cwd: '/work' });
+    r.server.note(SID_A, 'mcp.status', { servers: [{ ...files, state: 'teleporting' }] });
+    await settle();
+    expect(session.mcp).toEqual([files]);
+    expect(r.reported.map((e) => e.code)).toEqual(['invalid_notification']);
+  });
+
+  it('a status in the middle of a turn does not become an event of the turn', async () => {
+    const r = await rig({ script: (s) => turnScript(s) });
+    const session = await r.client.startSession({ cwd: '/work' });
+    const turn = session.send('go');
+    await until(() => r.server.requests('session.send').length === 1);
+    r.server.note(SID_A, 'turn.started', { turn: 1 });
+    r.server.note(SID_A, 'mcp.status', { servers: [files] });
+    r.server.note(SID_A, 'turn.completed', completedParams(1));
+    const seen = await collect(turn.events);
+    expect(seen.map((e) => e.method)).toEqual(['turn.started', 'turn.completed']);
+    expect(session.mcp).toEqual([files]);
+  });
+});
+
 describe('approvals', () => {
   it('the handler gets the validated request and a signal; its decision is the answer', async () => {
     for (const decision of ['approve', 'reject', 'approve_always'] as const) {

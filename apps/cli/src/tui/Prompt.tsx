@@ -42,6 +42,7 @@ export function StatusLine({
   width,
   hint,
   elapsed,
+  mcp,
 }: {
   state: UiState;
   theme: Theme;
@@ -49,6 +50,8 @@ export function StatusLine({
   width: number;
   hint: 'busy' | 'compacting' | 'idle' | 'quit';
   elapsed: number | undefined;
+  /** The MCP part ("MCP 1/2 ready"), when servers are configured. */
+  mcp?: string | undefined;
 }): ReactElement {
   const total = state.usage.promptTokens + state.usage.completionTokens;
   const parts: string[] = [];
@@ -61,6 +64,7 @@ export function StatusLine({
   }
   if (state.queue.length > 0) parts.push(t('tui.status.queue', { count: state.queue.length }));
   if (elapsed !== undefined) parts.push(t('tui.status.elapsed', { seconds: elapsed }));
+  if (mcp !== undefined) parts.push(scrubLine(mcp));
   parts.push(
     hint === 'quit'
       ? t('tui.status.ctrl_c_again')

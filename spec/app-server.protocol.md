@@ -62,7 +62,7 @@ Params are closed: a key that is not in the schema is -32602. Results are open.
 | --- | --- | --- |
 | `initialize` | `protocolVersion`, `clientInfo { name, version }` | `protocolVersion`, `serverInfo`, `capabilities`, `limits` |
 | `shutdown` | none | `{}` |
-| `session.start` | `cwd`, `approvalMode?`, `confirmFullAuto?`, `route?` | `sessionId`, `cwd` (real path), `approvalMode`, `route`, `warnings`, `trust` |
+| `session.start` | `cwd`, `approvalMode?`, `confirmFullAuto?`, `route?` | `sessionId`, `cwd` (real path), `approvalMode`, `route`, `warnings`, `trust`, `sandbox?`, `mcp?` |
 | `session.resume` | `cwd`, `sessionId` (an id or `latest`), `approvalMode?`, `confirmFullAuto?`, `route?` | as `session.start`, and `transcript` |
 | `session.list` | `cwd` | `sessions [{ id, createdAt, preview }]` |
 | `session.send` | `sessionId`, `text` | `turn` (returned when the turn has started) |
@@ -83,6 +83,21 @@ The server asks, the client answers. The answer is closed.
 | Method | Params | Result |
 | --- | --- | --- |
 | `approval.request` | `sessionId`, `approvalId`, `toolCallId`, `turn`, `tool`, `summary`, `reason`, `canRemember`, `hazards`, `nonAscii`, `timeoutMs` | `decision` (`approve`, `reject` or `approve_always`) |
+
+### Sandbox and MCP state (optional, added in v1)
+
+`session.start` and `session.resume` may carry two optional members; a server that does not know them leaves them out and a client that does not know them ignores them.
+
+- `sandbox` says what the shell sandbox of the session IS, as its own self-test found it on this machine, never what the configuration asked for. `state` is `active` only
+  after the self-test passed; `unavailable` carries a `reason` (a code word: `unsupported_os`, `tool_missing`, `self_test_failed`, `profile_refused`; a client shows an unknown one as it is); `off` is the
+  person's choice. `mode` is what `cli.toml` asked (`off`, `auto`, `required`: `required` with `unavailable` means shell commands are refused). `network: true` says the self-test saw the network cut.
+  When `active`, `unixSockets` is `false`: unix sockets at paths outside the hidden directories may stay reachable even with the network cut, so a client must not say "network isolated" without that caveat.
+- `mcp` lists the configured MCP servers by `name` and `state` (`starting`, `ready`, `idle` (the process ended and nothing happens until a call needs it), `reconnecting`, `failed`, `disabled`), the number of `tools` the model can use, `dropped`
+  (definitions refused when the server was listed) and `blocked` (tools that cannot be called since a reconnect found their definition changed or gone) when not zero, `failure` (a code word) for a failed server, `sandbox` (`active`: the server runs in the
+  sandbox; `none`: a sandbox was wanted and was not available, so it runs with the person's full rights and network; `off`: the person turned it off) and `cwd` (`private`: its own directory, or `project`).
+  Nothing that launches a server (command, arguments, environment, directories) is a member, and no text that a server supplied is.
+  The servers start in the background, so `mcp` in the answer is usually `starting`; the changes arrive as `mcp.status` notifications (the whole list each time, at most `MAX_MCP_SERVERS` servers).
+- An MCP tool's `approval.request` has `canRemember: false` (an external tool is always asked) and a `tool` name that starts with `mcp__`; a client shows such a request as coming from an external, untrusted tool.
 
 ### What the shapes guarantee
 
@@ -121,7 +136,8 @@ the client does not know) is not an error: the client ignores it, and keeps the 
 | `compaction.failed` | it was not; `fallback` says what the turn does next | `code`, `fallback`, `message`, `reason`, `turn`, `usage?` |
 | `turn.error` | the turn failed | `code`, `message`, `turn`, `httpStatus?`, `outcomeUnknown?` |
 | `turn.completed` | always the last notification of a turn, exactly once | `deniedCount`, `stopReason`, `toolCalls`, `turn`, `usage`, `compactions?`, `detailCode?` |
-| `session.warning` | something a person should know about the session | `text` |
+| `mcp.status` | an MCP server of the session changed state (they start in the background, and may reconnect); the whole list | `servers` |
+| `session.warning` | something a person should know about the session (also: an MCP server that failed to start, or a tool a reconnect blocked, after `session.start` answered) | `text` |
 | `session.closed` | the session is gone (closed, shutdown, disconnect, a broken log) | `reason` |
 
 `deniedCount` counts every call the agent loop did not run: a refusal by the permission rules, a rejected approval, a call with invalid arguments or an unknown tool name.
@@ -264,6 +280,7 @@ One list, in `packages/app-server-protocol/src/limits.ts`; the client and the se
 | `MAX_UNDO_PATHS` | 300 | Paths in the lists of `session.undo` (the journal holds at most 300 files a turn), and one path of them, in characters. |
 | `MAX_UNDO_PATH_CHARS` | 400 | One path of a `session.undo` list, in characters. |
 | `MAX_VALUE_NODES` | 2_097_152 | The most values (strings, numbers, arrays, objects ...) one `validate` call visits; a shared sub-tree counts every time. |
+| `MAX_MCP_SERVERS` | 8 | The MCP servers `session.start` / `session.resume` and `mcp.status` list. |
 | `MAX_WARNINGS` | 16 | Warnings `session.start` / `session.resume` return. |
 | `MAX_WARNING_CHARS` | 500 | A warning of a session, a fixed sentence, in characters; and how many `session.start` may return. |
 
@@ -384,7 +401,23 @@ Each example below is a message as it appears in `params` or `result`; the tests
   "trust": {
     "permissions": "none",
     "instructions": "untrusted"
-  }
+  },
+  "sandbox": {
+    "state": "active",
+    "mode": "auto",
+    "kind": "bubblewrap",
+    "network": true,
+    "unixSockets": false
+  },
+  "mcp": [
+    {
+      "name": "files",
+      "state": "starting",
+      "tools": 0,
+      "sandbox": "active",
+      "cwd": "private"
+    }
+  ]
 }
 ```
 
@@ -970,6 +1003,36 @@ Compaction may wait for the summariser (up to 120 s by default), so a handler is
   },
   "toolCalls": 2,
   "deniedCount": 0
+}
+```
+
+
+#### `mcp.status`
+
+<!-- example: notification mcp.status params -->
+```json
+{
+  "sessionId": "s_abcdefghijklmnop",
+  "seq": 1,
+  "servers": [
+    {
+      "name": "files",
+      "state": "ready",
+      "tools": 3,
+      "dropped": 0,
+      "blocked": 0,
+      "sandbox": "active",
+      "cwd": "private"
+    },
+    {
+      "name": "web",
+      "state": "failed",
+      "tools": 0,
+      "sandbox": "none",
+      "cwd": "project",
+      "failure": "crashed"
+    }
+  ]
 }
 ```
 

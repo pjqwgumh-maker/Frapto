@@ -32,7 +32,7 @@ import {
   useState,
   type ReactElement,
 } from 'react';
-import type { AgentEvent, ApprovalDecision } from '@frapto/agent-core';
+import type { AgentEvent, ApprovalDecision, McpServerStatus } from '@frapto/agent-core';
 import {
   COMMANDS,
   MAX_FOCUS_CHARS,
@@ -69,6 +69,14 @@ import type { TrustOffer } from './trust-offers.ts';
 import type { GuardedStdin } from './guarded-stdin.ts';
 import type { ApprovalRequest, TuiHost } from './host.ts';
 import { PromptView, StatusLine } from './Prompt.tsx';
+import {
+  isExternalTool,
+  mcpLines,
+  mcpShort,
+  mcpStatusLine,
+  sandboxLine,
+  sandboxLines,
+} from './mcp-view.ts';
 import { initialState, reduce, shortTokens, type UiAction } from './reducer.ts';
 import { GATE_TAG, scrubLine } from './safe.ts';
 import { textWidth, type Theme } from './theme.ts';
@@ -287,7 +295,7 @@ export function App({
           const entry: GateEntry = {
             id: req.id,
             shownAt: Date.now(),
-            canRemember: req.canRemember,
+            canRemember: req.canRemember && !isExternalTool(req.tool),
             resolve,
             cleanup: () => signal.removeEventListener('abort', onAbort),
           };
@@ -302,6 +310,16 @@ export function App({
       settleGate('reject');
     };
   }, [host, settleGate]);
+
+  // ---- the MCP servers: a change of state redraws the status line, a late warning is said
+  const [mcpList, setMcpList] = useState<readonly McpServerStatus[]>(() => host.status().mcp);
+  useEffect(() => {
+    setMcpList(host.status().mcp);
+    return host.onMcp?.((e) => {
+      if (e.warning !== undefined) say(e.warning, 'warn');
+      setMcpList(host.status().mcp);
+    });
+  }, [host, say]);
 
   // ---- turns
   const startTurnRef = useRef<(text: string) => void>(() => undefined);
@@ -442,24 +460,17 @@ export function App({
           if (stateRef.current.elisions > 0)
             lines.push(t('tui.status.elisions', { count: stateRef.current.elisions }));
           if (!c.autoCompact) lines.push(t('tui.status.auto_off'));
-          const sb = s.sandbox;
-          if (sb.mode === 'off') lines.push(t('tui.status.sandbox_off'));
-          else if (sb.status.state === 'active')
-            lines.push(
-              t(sb.status.network ? 'tui.status.sandbox_on_cut' : 'tui.status.sandbox_on', {
-                kind: sb.status.kind,
-              }),
-            );
-          else
-            lines.push(
-              t(sb.mode === 'required' ? 'tui.status.sandbox_refuse' : 'tui.status.sandbox_none', {
-                reason: sb.status.state === 'unavailable' ? sb.status.reason : 'unknown',
-              }),
-            );
+          lines.push(sandboxLine(t, s.sandbox), ...mcpStatusLine(t, s.mcp));
           if (s.tainted) lines.push(t('tui.status.tainted'));
           say(lines.join('\n'));
           return;
         }
+        case 'mcp':
+          say(mcpLines(t, host.status().mcp).join('\n'));
+          return;
+        case 'sandbox':
+          say(sandboxLines(t, host.status().sandbox).join('\n'));
+          return;
         case 'approval':
           try {
             host.setMode(plan.mode);
@@ -1069,6 +1080,7 @@ export function App({
           armed ? 'quit' : state.busy ? 'busy' : state.compacting === true ? 'compacting' : 'idle'
         }
         elapsed={elapsed}
+        mcp={mcpShort(t, mcpList)}
       />
     </Box>
   );

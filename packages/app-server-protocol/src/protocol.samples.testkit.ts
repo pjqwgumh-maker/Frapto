@@ -247,6 +247,28 @@ export const NOTIFICATION_SAMPLES: Record<string, unknown> = {
     toolCalls: 2,
     deniedCount: 0,
   },
+  'mcp.status': {
+    ...base,
+    servers: [
+      {
+        name: 'files',
+        state: 'ready',
+        tools: 3,
+        dropped: 0,
+        blocked: 0,
+        sandbox: 'active',
+        cwd: 'private',
+      },
+      {
+        name: 'web',
+        state: 'failed',
+        tools: 0,
+        sandbox: 'none',
+        cwd: 'project',
+        failure: 'crashed',
+      },
+    ],
+  },
   'session.warning': { ...base, text: 'The session log is nearly full.' },
   'session.closed': { ...base, reason: 'closed' },
 };

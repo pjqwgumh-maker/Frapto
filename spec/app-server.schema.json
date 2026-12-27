@@ -187,6 +187,10 @@
           "const": 50,
           "type": "number"
         },
+        "MAX_MCP_SERVERS": {
+          "const": 8,
+          "type": "number"
+        },
         "MAX_MESSAGE_TEXT_CHARS": {
           "const": 400000,
           "type": "number"
@@ -306,6 +310,7 @@
         "MAX_LINE_BYTES_IN",
         "MAX_LINE_BYTES_OUT",
         "MAX_LISTED_SESSIONS",
+        "MAX_MCP_SERVERS",
         "MAX_MESSAGE_TEXT_CHARS",
         "MAX_METHOD_NAME_CHARS",
         "MAX_PATTERN_INPUT_CHARS",
@@ -1002,11 +1007,126 @@
                   "maxLength": 1024,
                   "type": "string"
                 },
+                "mcp": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "blocked": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "cwd": {
+                        "enum": [
+                          "private",
+                          "project"
+                        ],
+                        "type": "string"
+                      },
+                      "dropped": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "failure": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z0-9_]+$",
+                        "type": "string"
+                      },
+                      "name": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[A-Za-z0-9_.-]+$",
+                        "type": "string"
+                      },
+                      "sandbox": {
+                        "enum": [
+                          "active",
+                          "none",
+                          "off"
+                        ],
+                        "type": "string"
+                      },
+                      "state": {
+                        "enum": [
+                          "starting",
+                          "ready",
+                          "idle",
+                          "reconnecting",
+                          "failed",
+                          "disabled"
+                        ],
+                        "type": "string"
+                      },
+                      "tools": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "cwd",
+                      "name",
+                      "sandbox",
+                      "state",
+                      "tools"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 8,
+                  "type": "array"
+                },
                 "route": {
                   "maxLength": 100,
                   "minLength": 1,
                   "pattern": "^[\\x21-\\x7e]+$",
                   "type": "string"
+                },
+                "sandbox": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "bubblewrap",
+                        "seatbelt"
+                      ],
+                      "type": "string"
+                    },
+                    "mode": {
+                      "enum": [
+                        "off",
+                        "auto",
+                        "required"
+                      ],
+                      "type": "string"
+                    },
+                    "network": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "pattern": "^[a-z0-9_]+$",
+                      "type": "string"
+                    },
+                    "state": {
+                      "enum": [
+                        "off",
+                        "active",
+                        "unavailable"
+                      ],
+                      "type": "string"
+                    },
+                    "unixSockets": {
+                      "const": false,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "state"
+                  ],
+                  "type": "object"
                 },
                 "sessionId": {
                   "maxLength": 18,
@@ -1370,11 +1490,126 @@
                   "maxLength": 1024,
                   "type": "string"
                 },
+                "mcp": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "blocked": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "cwd": {
+                        "enum": [
+                          "private",
+                          "project"
+                        ],
+                        "type": "string"
+                      },
+                      "dropped": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "failure": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z0-9_]+$",
+                        "type": "string"
+                      },
+                      "name": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[A-Za-z0-9_.-]+$",
+                        "type": "string"
+                      },
+                      "sandbox": {
+                        "enum": [
+                          "active",
+                          "none",
+                          "off"
+                        ],
+                        "type": "string"
+                      },
+                      "state": {
+                        "enum": [
+                          "starting",
+                          "ready",
+                          "idle",
+                          "reconnecting",
+                          "failed",
+                          "disabled"
+                        ],
+                        "type": "string"
+                      },
+                      "tools": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "cwd",
+                      "name",
+                      "sandbox",
+                      "state",
+                      "tools"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 8,
+                  "type": "array"
+                },
                 "route": {
                   "maxLength": 100,
                   "minLength": 1,
                   "pattern": "^[\\x21-\\x7e]+$",
                   "type": "string"
+                },
+                "sandbox": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "bubblewrap",
+                        "seatbelt"
+                      ],
+                      "type": "string"
+                    },
+                    "mode": {
+                      "enum": [
+                        "off",
+                        "auto",
+                        "required"
+                      ],
+                      "type": "string"
+                    },
+                    "network": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "pattern": "^[a-z0-9_]+$",
+                      "type": "string"
+                    },
+                    "state": {
+                      "enum": [
+                        "off",
+                        "active",
+                        "unavailable"
+                      ],
+                      "type": "string"
+                    },
+                    "unixSockets": {
+                      "const": false,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "state"
+                  ],
+                  "type": "object"
                 },
                 "sessionId": {
                   "maxLength": 18,
@@ -2185,6 +2420,107 @@
           ],
           "type": "object"
         },
+        "mcp.status": {
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "additionalProperties": true,
+              "properties": {
+                "seq": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "servers": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "blocked": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "cwd": {
+                        "enum": [
+                          "private",
+                          "project"
+                        ],
+                        "type": "string"
+                      },
+                      "dropped": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "failure": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z0-9_]+$",
+                        "type": "string"
+                      },
+                      "name": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[A-Za-z0-9_.-]+$",
+                        "type": "string"
+                      },
+                      "sandbox": {
+                        "enum": [
+                          "active",
+                          "none",
+                          "off"
+                        ],
+                        "type": "string"
+                      },
+                      "state": {
+                        "enum": [
+                          "starting",
+                          "ready",
+                          "idle",
+                          "reconnecting",
+                          "failed",
+                          "disabled"
+                        ],
+                        "type": "string"
+                      },
+                      "tools": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "cwd",
+                      "name",
+                      "sandbox",
+                      "state",
+                      "tools"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 8,
+                  "type": "array"
+                },
+                "sessionId": {
+                  "maxLength": 18,
+                  "minLength": 18,
+                  "pattern": "^s_[a-z2-7]{16}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "seq",
+                "servers",
+                "sessionId"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "params"
+          ],
+          "type": "object"
+        },
         "message.completed": {
           "additionalProperties": false,
           "properties": {
@@ -2798,6 +3134,7 @@
         "compaction.completed",
         "compaction.failed",
         "compaction.started",
+        "mcp.status",
         "message.completed",
         "message.delta",
         "relay.meta",

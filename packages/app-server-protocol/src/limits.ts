@@ -90,6 +90,8 @@ export const MAX_MESSAGE_TEXT_CHARS = 400_000;
 /** A warning of a session, a fixed sentence, in characters; and how many `session.start` may return. */
 export const MAX_WARNING_CHARS = 500;
 export const MAX_WARNINGS = 16;
+/** The MCP servers `session.start` / `mcp.status` list (the CLI runs at most this many). */
+export const MAX_MCP_SERVERS = 8;
 /** The transcript `session.resume` returns: the newest items, each cut to a length. */
 export const MAX_TRANSCRIPT_ITEMS = 100;
 export const MAX_TRANSCRIPT_ITEM_CHARS = 4_000;

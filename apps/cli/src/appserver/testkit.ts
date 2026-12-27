@@ -11,6 +11,7 @@ import {
   emptyRules,
   type ApprovalMode,
   type HistoryTrace,
+  type McpServerStatus,
   type Redactor,
 } from '@frapto/agent-core';
 import type { AgentDeps, AgentState, SessionWriter, Workspace } from '@frapto/agent-core';
@@ -109,9 +110,41 @@ export function sid(n: number): string {
   return `s_${out}`;
 }
 
+/** What the server needs of the MCP manager: its status and a way to hear of a change. Counts the listeners. */
+export interface FakeMcp {
+  status(): McpServerStatus[];
+  onStatus(cb: (s: McpServerStatus[]) => void): () => void;
+  /** Sets the status and tells every listener (what the manager does when a server changes state). */
+  change(next: McpServerStatus[]): void;
+  readonly listeners: number;
+}
+
+export function fakeMcp(initial: McpServerStatus[]): FakeMcp {
+  let current = initial;
+  const listeners = new Set<(s: McpServerStatus[]) => void>();
+  return {
+    status: () => current,
+    onStatus(cb) {
+      listeners.add(cb);
+      return () => void listeners.delete(cb);
+    },
+    change(next) {
+      current = next;
+      for (const cb of [...listeners]) cb(next);
+    },
+    get listeners() {
+      return listeners.size;
+    },
+  };
+}
+
 export interface FakeRuntime extends Runtime {
   /** How many times `dispose` ran (the lock is released by the first). */
   disposeCount: number;
+  /** What compose does for a late MCP warning: the line joins `warnings` and the listeners are told. */
+  tellMcp(line: string): void;
+  /** How many listeners of late MCP warnings are registered. */
+  mcpWarningListeners(): number;
 }
 
 export interface FakeRuntimeOptions {
@@ -132,6 +165,10 @@ export interface FakeRuntimeOptions {
   checkpointer?: Runtime['checkpointer'];
   reloadHistory?: Runtime['reloadHistory'];
   sessionAppend?: (r: unknown) => void;
+  /** What compose gives: the sandbox of the session, the MCP manager and the promise of its start. */
+  sandbox?: Runtime['sandbox'];
+  mcp?: FakeMcp;
+  mcpReady?: Promise<string[]>;
 }
 
 export function fakeRuntime(o: FakeRuntimeOptions): FakeRuntime {
@@ -151,6 +188,7 @@ export function fakeRuntime(o: FakeRuntimeOptions): FakeRuntime {
     tainted: false,
     ...(o.trace !== undefined ? { trace: o.trace } : {}),
   };
+  const warningListeners = new Set<(line: string) => void>();
   const rt = {
     deps: { model: o.route ?? 'frapto/auto', ...o.deps } as unknown as AgentDeps,
     state,
@@ -168,6 +206,18 @@ export function fakeRuntime(o: FakeRuntimeOptions): FakeRuntime {
     warnings: o.warnings ?? [],
     project: { trusted: false, ignoredAllowCount: 0 },
     disposeCount: 0,
+    ...(o.sandbox !== undefined ? { sandbox: o.sandbox } : {}),
+    ...(o.mcp !== undefined ? { mcp: o.mcp } : {}),
+    ...(o.mcpReady !== undefined ? { mcpReady: o.mcpReady } : {}),
+    onMcpWarning: (cb: (line: string) => void) => {
+      warningListeners.add(cb);
+      return () => void warningListeners.delete(cb);
+    },
+    tellMcp: (line: string) => {
+      rt.warnings.push(line);
+      for (const cb of [...warningListeners]) cb(line);
+    },
+    mcpWarningListeners: () => warningListeners.size,
     setApproval: (m: ApprovalMode) => engine.setMode(m),
     setRoute: (r: string) => {
       (rt.deps as { model: string }).model = r;

@@ -10,6 +10,7 @@
 //    display, so nothing here depends on that.
 //  - What a `retrying` event discards is the live text of the failed model call. A piece that already went to the
 //    scrollback cannot be taken back; the notice says the answer is repeated.
+import { isExternalTool } from './mcp-view.ts';
 import { wrapProse } from './width.ts';
 import type { ActionSummary, AgentEvent, ApprovalMode, DetailCode } from '@frapto/agent-core';
 import type { RelayMeta, Usage } from '@frapto/relay-client';
@@ -406,7 +407,7 @@ function step(s: UiState, a: AgentEvent | UiAction): UiState {
             tool: a.tool,
             summary: a.summary,
             reason: a.reason,
-            canRemember: a.canRemember,
+            canRemember: a.canRemember && !isExternalTool(a.tool),
             hazards: a.hazards,
             nonAscii: a.nonAscii,
           },

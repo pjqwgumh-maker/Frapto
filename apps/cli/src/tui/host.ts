@@ -9,6 +9,7 @@ import type {
   Approver,
   Display,
   ManualResult,
+  McpServerStatus,
   SandboxStatus,
 } from '@frapto/agent-core';
 import type { Translator } from '../messages/index.ts';
@@ -38,6 +39,8 @@ export interface HostStatus {
   tainted: boolean;
   /** The shell sandbox the session was composed with (decided once at start). */
   sandbox: { status: SandboxStatus; mode: 'off' | 'auto' | 'required' };
+  /** The MCP servers as the manager sees them now (empty: none is configured). Names and states only. */
+  mcp: readonly McpServerStatus[];
   /** What /status says about the context: a rough size, the window it is held to, and what compaction has done. */
   context: {
     /** What the next request would weigh (the loop's own estimate), in tokens. */
@@ -89,6 +92,12 @@ export interface TuiHost {
   listSessions(): Promise<SessionListing[]>;
   resume(id: string): Promise<{ sessionId?: string; warnings: string[]; messages: number }>;
   status(): HostStatus;
+  /**
+   * Told when the MCP servers change state (`{}`: look at `status().mcp` again) and when something is to be said about
+   * them after the start (`{ warning }`: a late start problem, a tool blocked after a reconnect). Returns the way to
+   * stop. Optional: a host without MCP never calls it.
+   */
+  onMcp?(cb: (e: { warning?: string }) => void): () => void;
   /** What the project asked to be trusted with (project permission rules, instructions); empty when nothing waits. */
   trustOffers(): TrustOffer[];
   /**

@@ -110,6 +110,7 @@ describe('the tables', () => {
         'compaction.failed',
         'compaction.started',
         'message.completed',
+        'mcp.status',
         'message.delta',
         'relay.meta',
         'session.closed',
@@ -535,6 +536,122 @@ describe('what the server tells is narrow: no secret has a place in the protocol
     expect(((relay['properties'] as Record<string, Obj>)['source'] as Obj)['enum']).toEqual([
       'env',
       'file',
+    ]);
+  });
+});
+
+describe('the sandbox and MCP state of a session (additive, optional)', () => {
+  const start = METHODS['session.start'].result;
+  const resume = METHODS['session.resume'].result;
+  const old = METHOD_SAMPLES['session.start']!.result as Record<string, unknown>;
+  const server = {
+    name: 'files',
+    state: 'ready',
+    tools: 3,
+    dropped: 0,
+    blocked: 0,
+    sandbox: 'active',
+    cwd: 'private',
+  };
+
+  test('session.start result accepts the new optional fields and an old result without them', () => {
+    expect(validate(start, old).ok, 'an old result').toBe(true);
+    expect(validate(resume, METHOD_SAMPLES['session.resume']!.result).ok, 'an old resume').toBe(
+      true,
+    );
+    const full = {
+      ...old,
+      sandbox: {
+        state: 'active',
+        mode: 'auto',
+        kind: 'bubblewrap',
+        network: true,
+        unixSockets: false,
+      },
+      mcp: [server, { ...server, name: 'web', state: 'failed', failure: 'startup_timeout' }],
+    };
+    expect(validate(start, full).ok).toBe(true);
+    expect(
+      validate(resume, { ...(METHOD_SAMPLES['session.resume']!.result as object), ...full }).ok,
+    ).toBe(true);
+    // the three states of the sandbox, and an unavailable one with its reason
+    for (const sb of [
+      { state: 'off' },
+      { state: 'unavailable', mode: 'required', reason: 'self_test_failed' },
+      { state: 'active', kind: 'seatbelt', network: false },
+    ])
+      expect(validate(start, { ...old, sandbox: sb }).ok, JSON.stringify(sb)).toBe(true);
+    // an empty list is a server with no MCP servers configured
+    expect(validate(start, { ...old, mcp: [] }).ok).toBe(true);
+  });
+
+  test('the new members are the only way in: a wrong state, a long list, a stray member of a client request', () => {
+    for (const bad of [
+      { state: 'on' },
+      { state: 'active', kind: 'docker' },
+      { state: 'active', unixSockets: true },
+      { state: 'off', network: 'yes' },
+      { state: 'unavailable', reason: 'x'.repeat(65) },
+      { state: 'unavailable', reason: 'has space' },
+      {},
+    ])
+      expect(validate(start, { ...old, sandbox: bad }).ok, JSON.stringify(bad)).toBe(false);
+    for (const bad of [
+      { ...server, state: 'running' },
+      { ...server, sandbox: 'yes' },
+      { ...server, cwd: '/tmp' },
+      { ...server, tools: -1 },
+      { ...server, name: '' },
+      { ...server, name: 'a b' },
+      { ...server, failure: 'x'.repeat(65) },
+      { name: 'x' },
+    ])
+      expect(validate(start, { ...old, mcp: [bad] }).ok, JSON.stringify(bad)).toBe(false);
+    const nine = Array.from({ length: 9 }, (_, i) => ({ ...server, name: `s${i}` }));
+    expect(validate(start, { ...old, mcp: nine }).ok).toBe(false);
+    expect(validate(start, { ...old, mcp: nine.slice(0, 8) }).ok).toBe(true);
+    // a client cannot set them: the params of the request stay closed
+    expect(
+      validate(METHODS['session.start'].params, { cwd: '/w', sandbox: { state: 'off' } }).ok,
+    ).toBe(false);
+    expect(validate(METHODS['session.start'].params, { cwd: '/w', mcp: [] }).ok).toBe(false);
+  });
+
+  test('mcp.status carries the servers of one session and a state each; an idle server is a state', () => {
+    const n = NOTIFICATIONS['mcp.status'].params;
+    const base = { sessionId: SID, seq: 4, servers: [server] };
+    expect(validate(n, base).ok).toBe(true);
+    for (const state of ['starting', 'ready', 'idle', 'reconnecting', 'failed', 'disabled'])
+      expect(validate(n, { ...base, servers: [{ ...server, state }] }).ok, state).toBe(true);
+    expect(validate(n, { ...base, servers: [] }).ok).toBe(true);
+    expect(validate(n, { ...base, servers: [{ ...server, state: 'gone' }] }).ok).toBe(false);
+    expect(validate(n, { sessionId: SID, seq: 4 }).ok).toBe(false);
+    expect(validate(n, { ...base, seq: 0 }).ok).toBe(false);
+    // a notification is open: a member this version does not know is kept, not an error
+    expect(validate(n, { ...base, later: 1, servers: [{ ...server, later: 1 }] }).ok).toBe(true);
+  });
+
+  test('nothing that launches a server has a place in these shapes: no command, arguments, environment or directory', () => {
+    const sch = [json(start), json(NOTIFICATIONS['mcp.status'].params)];
+    const members = new Set(sch.flatMap((x) => propertyNames(x)));
+    for (const bad of [
+      'command',
+      'args',
+      'argv',
+      'env',
+      'envPassthrough',
+      'path',
+      'dir',
+      'writable',
+      'cmd',
+    ])
+      expect(members.has(bad), bad).toBe(false);
+    // `cwd` of a server is one of two words, never a path
+    const mcp = (json(start)['properties'] as Record<string, Obj>)['mcp'] as Obj;
+    const item = mcp['items'] as Obj;
+    expect(((item['properties'] as Record<string, Obj>)['cwd'] as Obj)['enum']).toEqual([
+      'private',
+      'project',
     ]);
   });
 });

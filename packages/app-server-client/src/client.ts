@@ -67,6 +67,10 @@ export type StartSessionParams = MethodParams<'session.start'>;
 export type ResumeSessionParams = MethodParams<'session.resume'>;
 export type SessionInfo = MethodResult<'session.start'>;
 export type TranscriptItem = MethodResult<'session.resume'>['transcript'][number];
+/** What the shell sandbox of a session is, as its own self-test found it (absent: the server is older than this field). */
+export type SandboxState = NonNullable<MethodResult<'session.start'>['sandbox']>;
+/** One MCP server of a session: name and state only. */
+export type McpServerState = NonNullable<MethodResult<'session.start'>['mcp']>[number];
 export type TurnCompleted = NotificationParams<'turn.completed'>;
 export type UndoParams = Omit<MethodParams<'session.undo'>, 'sessionId'>;
 export type CompactParams = Omit<MethodParams<'session.compact'>, 'sessionId'>;
@@ -155,6 +159,8 @@ export interface Turn {
 
 export interface SessionEventMap {
   warning: NotificationParams<'session.warning'>;
+  /** The MCP servers changed state: the whole list (also readable as `session.mcp`). */
+  mcp: NotificationParams<'mcp.status'>;
   closed: { reason: NotificationParams<'session.closed'>['reason'] };
   compaction: CompactionEvent;
 }
@@ -163,6 +169,11 @@ export interface Session {
   readonly id: string;
   readonly info: SessionInfo;
   readonly isClosed: boolean;
+  /**
+   * The MCP servers as last heard: the answer of `session.start`, then every `mcp.status`. Undefined when the server does
+   * not report them (an older server). They start in the background, so the first list is usually all `starting`.
+   */
+  readonly mcp: readonly McpServerState[] | undefined;
   send(text: string): Turn;
   interrupt(o?: CallOptions): Promise<boolean>;
   undo(p?: UndoParams, o?: CallOptions): Promise<MethodResult<'session.undo'>>;
@@ -473,9 +484,11 @@ class SessionImpl implements Session {
   readonly #host: Host;
   readonly #listeners: { [K in keyof SessionEventMap]: Set<(v: SessionEventMap[K]) => void> } = {
     warning: new Set(),
+    mcp: new Set(),
     closed: new Set(),
     compaction: new Set(),
   };
+  mcp: readonly McpServerState[] | undefined;
   #closedFired = false;
   #idle: unknown;
   #closedReason: SessionEventMap['closed']['reason'] | undefined;
@@ -486,6 +499,7 @@ class SessionImpl implements Session {
     this.#host = host;
     this.id = info.sessionId;
     this.info = info;
+    this.mcp = info.mcp;
   }
 
   send(text: string): Turn {
@@ -1094,6 +1108,11 @@ export class AppServerClient {
     switch (ev.method) {
       case 'session.warning':
         session.emit('warning', ev.params);
+        return;
+      case 'mcp.status':
+        // a state, not an event of a turn: it may come at any time
+        session.mcp = ev.params.servers;
+        session.emit('mcp', ev.params);
         return;
       case 'session.closed':
         session.terminate(ev.params.reason, new AppServerClientError('session_closed'));

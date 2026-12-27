@@ -13,6 +13,7 @@
 import type { Display } from '@frapto/agent-core';
 import type { Translator } from '../messages/index.ts';
 import type { PendingApproval } from './reducer.ts';
+import { isExternalTool } from './mcp-view.ts';
 import { scrub, scrubLine } from './safe.ts';
 import type { Role, Theme } from './theme.ts';
 import type { TrustOffer } from './trust-offers.ts';
@@ -107,6 +108,7 @@ export function planGate(o: {
   }
   const warn = (text: string): GateLine[] => rowsOf(theme.glyph('warn') + gap(1) + text, 'gate');
   const warnings: GateLine[] = [
+    ...(isExternalTool(approval.tool) ? warn(t('tui.approval.external')) : []),
     ...(approval.hazards > 0 ? warn(t('tui.approval.hazards', { count: approval.hazards })) : []),
     ...(approval.nonAscii > 0
       ? warn(t('tui.approval.non_ascii', { count: approval.nonAscii }))

@@ -31,6 +31,7 @@ export class SessionHandle {
   doomed = false;
   /** The end of the session in progress (the same promise for everyone who asks). */
   ending: Promise<void> | undefined;
+  readonly #cleanups: (() => void)[] = [];
 
   constructor(id: string, rt: Runtime) {
     this.id = id;
@@ -68,11 +69,31 @@ export class SessionHandle {
     }
   }
 
+  /** Runs `fn` when the session is disposed (at once when it already was); never throws. */
+  onClose(fn: () => void): void {
+    if (!this.#disposed) {
+      this.#cleanups.push(fn);
+      return;
+    }
+    try {
+      fn();
+    } catch {
+      // nothing to say about it
+    }
+  }
+
   /** Disposes the runtime (which releases the session lock) exactly once; never throws. */
   close(): void {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#state = 'closing';
+    for (const fn of this.#cleanups.splice(0)) {
+      try {
+        fn();
+      } catch {
+        // a listener that cannot be removed is not a reason to keep the lock
+      }
+    }
     try {
       this.rt.dispose();
     } catch {

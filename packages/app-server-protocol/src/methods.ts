@@ -31,6 +31,7 @@ import {
   MAX_COMPACT_FOCUS_CHARS,
   MAX_CWD_CHARS,
   MAX_LISTED_SESSIONS,
+  MAX_MCP_SERVERS,
   MAX_REASON_CHARS,
   MAX_ROUTE_CHARS,
   MAX_SEND_TEXT_BYTES,
@@ -137,6 +138,42 @@ export const usageShape = open({
   estimated: s.optional(s.bool()),
 });
 
+/** A word of a code (a reason, a failure): lower-case letters, digits and `_`, so that a later value does not break an old client. */
+const codeWord = s.string({ min: 1, max: 64, pattern: /^[a-z0-9_]+$/ });
+
+/**
+ * What the shell sandbox of a session IS, as its own self-test found it (never what the configuration asked for):
+ * `state` `active` only after the test passed. `mode` is what cli.toml asked (`required` with `unavailable` means
+ * commands are refused). `network: true` says the self-test saw the network cut; `unixSockets` is always `false`
+ * when active: path-based unix sockets outside the hidden directories may stay reachable even with the network cut.
+ */
+export const sandboxState = open({
+  state: s.enumOf(['off', 'active', 'unavailable'] as const),
+  mode: s.optional(s.enumOf(['off', 'auto', 'required'] as const)),
+  kind: s.optional(s.enumOf(['bubblewrap', 'seatbelt'] as const)),
+  network: s.optional(s.bool()),
+  unixSockets: s.optional(s.literal(false)),
+  reason: s.optional(codeWord),
+});
+
+/**
+ * One configured MCP server, by name and state only: nothing that launches it (no command, arguments, environment or
+ * directory) is a member. `cwd` is which kind of directory it runs in (its own private one, or the project).
+ */
+export const mcpServerState = open({
+  name: s.string({ min: 1, max: 64, pattern: /^[A-Za-z0-9_.-]+$/ }),
+  state: s.enumOf(['starting', 'ready', 'idle', 'reconnecting', 'failed', 'disabled'] as const),
+  /** Tools the model can use from this server now. */
+  tools: count,
+  /** Tool definitions that were refused when the server was listed. */
+  dropped: s.optional(count),
+  /** Tools that cannot be called since a reconnect (their definition changed or they are gone). */
+  blocked: s.optional(count),
+  sandbox: s.enumOf(['active', 'none', 'off'] as const),
+  cwd: s.enumOf(['private', 'project'] as const),
+  failure: s.optional(codeWord),
+});
+
 const startResultShape = {
   sessionId,
   cwd: text(MAX_CWD_CHARS),
@@ -144,6 +181,9 @@ const startResultShape = {
   route,
   warnings: s.array(text(MAX_WARNING_CHARS), { max: MAX_WARNINGS }),
   trust: open({ permissions: trustState, instructions: trustState }),
+  /** Added later, optional: a server that does not know it leaves it out, a client that does not know it ignores it. */
+  sandbox: s.optional(sandboxState),
+  mcp: s.optional(s.array(mcpServerState, { max: MAX_MCP_SERVERS })),
 };
 
 const transcriptItem = s.union('kind', {

@@ -17,6 +17,8 @@ export {
   type ClientOptions,
   type ClientStats,
   type CompactParams,
+  type McpServerState,
+  type SandboxState,
   type CompactionEvent,
   type ProtocolError,
   type ResumedSession,

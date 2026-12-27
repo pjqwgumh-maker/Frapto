@@ -11,12 +11,13 @@
 import {
   MAX_DELTA_CHUNK_BYTES,
   MAX_ID_LENGTH,
+  MAX_MCP_SERVERS,
   MAX_MESSAGE_TEXT_CHARS,
   MAX_PREVIEW_CHARS,
   MAX_TOOL_NAME_CHARS,
   MAX_WARNING_CHARS,
 } from './limits';
-import { actionSummary, open, sessionId, tableOf, usageShape } from './methods';
+import { actionSummary, mcpServerState, open, sessionId, tableOf, usageShape } from './methods';
 import type { NotificationSpec } from './jsonrpc';
 import { s, type Infer, type Schema, type Shape } from './schema';
 
@@ -210,6 +211,11 @@ export const NOTIFICATIONS = tableOf([
       /** Compactions that succeeded in the turn. */
       compactions: s.optional(count),
     }),
+  ),
+  // the MCP servers of the session changed state (they start in the background): the whole list, names and states only
+  defineNotification(
+    'mcp.status',
+    inSession({ servers: s.array(mcpServerState, { max: MAX_MCP_SERVERS }) }),
   ),
   defineNotification('session.warning', inSession({ text: s.string({ max: MAX_WARNING_CHARS }) })),
   defineNotification(

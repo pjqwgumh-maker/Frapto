@@ -359,6 +359,7 @@ import {
   type AgentEvent,
   type ApprovalDecision,
   type ApprovalMode,
+  type McpServerStatus,
 } from '@frapto/agent-core';
 import { createTranslator, type Lang } from '../messages/index.ts';
 import type { UndoOutcome } from '../undo.ts';
@@ -398,6 +399,14 @@ export interface FakeHost extends TuiHost {
   context: HostStatus['context'];
   /** What `status().sandbox` says. */
   sandbox: HostStatus['sandbox'];
+  /** What `status().mcp` says. */
+  mcp: McpServerStatus[];
+  /** Tells the App that the servers changed (what the runtime does when a state changes). */
+  changeMcp(): void;
+  /** Tells the App a late warning. */
+  lateWarning(line: string): void;
+  /** How many listeners `onMcp` has now. */
+  mcpListeners(): number;
   handler: ApprovalHandler | undefined;
   calls: string[];
   disposed: number;
@@ -416,6 +425,7 @@ export function createFakeHost(
   o: { lang?: Lang; mode?: ApprovalMode; route?: string; warnings?: string[] } = {},
 ): FakeHost {
   const display = createDisplay(createRedactor([]));
+  const mcpListeners = new Set<(e: { warning?: string }) => void>();
   const host: FakeHost = {
     version: '0.0.0-test',
     cwd: '/home/me/app',
@@ -437,6 +447,20 @@ export function createFakeHost(
       autoCompact: true,
     },
     sandbox: { status: { state: 'off' }, mode: 'off' },
+    mcp: [],
+    changeMcp: () => {
+      for (const cb of [...mcpListeners]) cb({});
+    },
+    lateWarning: (line) => {
+      for (const cb of [...mcpListeners]) cb({ warning: line });
+    },
+    mcpListeners: () => mcpListeners.size,
+    onMcp(cb) {
+      mcpListeners.add(cb);
+      return () => {
+        mcpListeners.delete(cb);
+      };
+    },
     handler: undefined,
     calls: [],
     disposed: 0,
@@ -486,6 +510,7 @@ export function createFakeHost(
       tainted: false,
       context: host.context,
       sandbox: host.sandbox,
+      mcp: host.mcp,
     }),
     trustOffers: () => host.offers.slice(),
     trust: () => {

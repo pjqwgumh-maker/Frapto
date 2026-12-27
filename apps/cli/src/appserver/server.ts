@@ -59,6 +59,7 @@ import { cleanInput } from '../tui/editor.ts';
 import { ApprovalBridge, makeApprovalIdGenerator, type ApprovalAudit } from './approvals.ts';
 import { agentEventToNotification } from './events.ts';
 import { Outbox } from './outbox.ts';
+import { mcpReport, sandboxReport, watchMcp } from './status.ts';
 import { SessionHandle, buildTranscript, cut } from './session.ts';
 import { TrustService, type TrustState } from './trust.ts';
 
@@ -148,6 +149,9 @@ const ORDERED = new Set([
   'session.undo',
   'shutdown',
 ]);
+/** The most `mcp.status` notifications one session sends (a server that keeps changing state cannot flood the client). */
+const MAX_MCP_STATUSES = 100;
+
 /** How long shutdown waits for a compose that has not finished before it goes on without it. */
 const SHUTDOWN_GRACE_MS = 10_000;
 /** How long closing a session waits for its turn to end by itself after the abort. */
@@ -1036,6 +1040,12 @@ export class AppServer {
         warnings,
         trust,
       };
+      // what the sandbox and the MCP servers are NOW (the servers start in the background: `mcp.status` follows)
+      const sandbox = sandboxReport(rt.sandbox);
+      if (sandbox !== undefined) result['sandbox'] = sandbox;
+      const mcp = rt.mcp !== undefined ? mcpReport(rt.mcp.status()) : undefined;
+      if (mcp !== undefined) result['mcp'] = mcp;
+      const seenWarnings = Math.min(rt.warnings.length, MAX_WARNINGS);
       if (resuming) result['transcript'] = buildTranscript(rt);
       const checked = validate(
         METHODS[resuming ? 'session.resume' : 'session.start'].result,
@@ -1063,6 +1073,22 @@ export class AppServer {
       // an id that was closed is heard again (seq from 1)
       this.#outbox.openSession(id);
       registered = true;
+      // what the servers say from now on is told after the answer has been written (as the answer to `session.send` is)
+      setImmediate(() => {
+        if (handle.closed || this.#isDown) return;
+        const stop = watchMcp({
+          rt,
+          baseline: mcp,
+          seenWarnings,
+          push: (method, params) => this.#outbox.push(id, method, params),
+          redact: (t) => this.#o.redact(t),
+          cut,
+          maxWarningChars: MAX_WARNING_CHARS,
+          maxWarnings: MAX_WARNINGS,
+          maxStatuses: MAX_MCP_STATUSES,
+        });
+        handle.onClose(stop);
+      });
       release();
       return checked.value;
     } catch (e) {
