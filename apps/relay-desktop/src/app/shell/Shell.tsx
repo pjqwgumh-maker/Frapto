@@ -7,7 +7,7 @@ import { useConnection, useIsStale } from '../connection/useConnectionState';
 import { screenFor } from '../router/meta';
 import { useHealthDeep, useRecentLogs } from '../queries/useAdmin';
 import { AssistantSlot } from './AssistantSlot';
-import { sectionLamps } from './lamps';
+import { providersPaused, sectionLamps } from './lamps';
 import { Rack } from './Rack';
 
 const OVERLAY_QUERY = '(max-width: 900px)';
@@ -132,6 +132,7 @@ export function Shell() {
         onToggle={() => setRackOpen((v) => !v)}
         current={screen.rack}
         lamps={lamps}
+        paused={health.data ? providersPaused(health.data) : false}
       />
       <div className="app-center">
         <header className="app-top">

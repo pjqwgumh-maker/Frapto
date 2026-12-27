@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Schemas } from '@frapto/api-client';
 import { describe, expect, it } from 'vitest';
-import { failureRate, sectionLamps } from './lamps';
+import { failureRate, onlyPaused, providerLamp, providersPaused, sectionLamps } from './lamps';
 
 type Health = Schemas['HealthDeep'];
 const health = (o: Partial<Health> = {}): Health =>
@@ -121,5 +121,37 @@ describe('sectionLamps', () => {
     expect(sectionLamps({ logs: logs([200, 200]) }).logs).toBe('ok');
     expect(sectionLamps({ logs: logs([200, 200, 500]) }).logs).toBe('degraded');
     expect(sectionLamps({ logs: logs([500, 502, 200]) }).logs).toBe('down');
+  });
+});
+
+describe('paused providers (one rule for the rack and the dashboard)', () => {
+  it('a down provider whose keys are all cooling is paused, and the rack lamp is the half lamp', () => {
+    const h = health({ providers: [provider('down', ['cooling', 'cooling'])] });
+    expect(onlyPaused(h.providers[0]!)).toBe(true);
+    expect(providerLamp(h)).toBe('cooling');
+    expect(providersPaused(h)).toBe(true);
+    expect(sectionLamps({ health: h }).providers).toBe('cooling');
+  });
+
+  it('one cooling and one invalid key is not paused: the rejected key still shows', () => {
+    const p = provider('down', ['cooling', 'invalid']);
+    expect(onlyPaused(p)).toBe(false);
+    expect(providerLamp(health({ providers: [p] }))).toBe('down');
+  });
+
+  it('only a down provider can be paused', () => {
+    expect(onlyPaused(provider('degraded', ['cooling']))).toBe(false);
+    expect(onlyPaused(provider('ok', ['cooling']))).toBe(false);
+  });
+
+  it('a provider with no keys is not paused', () => {
+    expect(onlyPaused(provider('down', []))).toBe(false);
+    expect(providersPaused(health({ providers: [provider('down', [])] }))).toBe(false);
+  });
+
+  it('a cooling key on a healthy provider is cooling, but not "paused"', () => {
+    const h = health({ providers: [provider('ok', ['cooling', 'ok'])] });
+    expect(providerLamp(h)).toBe('cooling');
+    expect(providersPaused(h)).toBe(false);
   });
 });

@@ -448,9 +448,9 @@ button.fr-strip:hover {
   min-inline-size: 0;
   margin: 0;
   padding: 10px 14px 12px 28px;
-  background: color-mix(in srgb, var(--operator) 5%, var(--panel));
+  background: color-mix(in srgb, var(--operator) 9%, var(--panel));
   color: var(--ink);
-  border: 1px solid color-mix(in srgb, var(--operator) 28%, var(--line));
+  border: 1px solid color-mix(in srgb, var(--operator) 80%, var(--panel));
   border-inline-start: 2px solid var(--slip-edge);
   border-radius: 0;
   box-shadow: none;

@@ -190,4 +190,49 @@ describe("operator ink is the model's colour only", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  it('tokens.css only defines the two tokens: no rule or @theme alias hands them out', () => {
+    const lines = css.split('\n').filter((l) => /--(operator|slip-edge)\b/.test(l));
+    for (const l of lines)
+      expect(l.trim(), l).toMatch(/^--(operator|slip-edge)\s*:\s*(#[0-9a-f]{6}|color-mix\(.*\));/i);
+    // and `var(--operator)` appears there once, inside the slip-edge definition
+    expect(css.match(/var\(--operator\)/g)?.length ?? 0).toBe(1);
+  });
+
+  it('the two operator hex values are not copied anywhere outside tokens.css', () => {
+    const hexes = [light['operator']!, dark['operator']!].map((h) => h.toLowerCase());
+    const offenders = files.filter((f) => {
+      const text = readFileSync(f, 'utf8').toLowerCase();
+      return hexes.some((h) => text.includes(h));
+    });
+    expect(offenders).toEqual([]);
+  });
+
+  it('the slip outline stands out from the ground it lies on (edge/ground, not text)', () => {
+    const comp = readFileSync(join(here, 'components.css'), 'utf8').replace(
+      /\/\*[\s\S]*?\*\//g,
+      '',
+    );
+    const rule = comp.match(/\.fr-slip \{[^}]*\}/)![0];
+    const m = rule.match(
+      /\n\s*border: 1px solid color-mix\(in srgb, var\(--operator\) (\d+)%, var\(--(\w+)\)\);/,
+    );
+    expect(m, 'the slip border is a mix of --operator and a token').not.toBeNull();
+    const mix = (a: string, pct: number, b: string) =>
+      '#' +
+      [1, 3, 5]
+        .map((i) => {
+          const x = parseInt(a.slice(i, i + 2), 16);
+          const y = parseInt(b.slice(i, i + 2), 16);
+          return Math.round((x * pct + y * (100 - pct)) / 100)
+            .toString(16)
+            .padStart(2, '0');
+        })
+        .join('');
+    for (const theme of [light, dark]) {
+      const edge = mix(theme['operator']!, Number(m![1]), theme[m![2]!]!);
+      expect(contrast(edge, theme['bg']!)).toBeGreaterThanOrEqual(3);
+      expect(contrast(edge, theme['panel']!)).toBeGreaterThanOrEqual(3);
+    }
+  });
 });

@@ -27,14 +27,33 @@ export function failureRate(logs: Pick<Schemas['RequestLog'], 'status'>[]): numb
   return logs.filter((l) => l.status >= 400).length / logs.length;
 }
 
+type HealthProvider = Schemas['HealthDeep']['providers'][number];
+
+/**
+ * A provider whose every key is cooling down reports "down", but it is waiting, not broken:
+ * it is shown as paused (the half lamp) and comes back by itself. One invalid key, no keys,
+ * or any status other than `down` is not that.
+ */
+export function onlyPaused(p: HealthProvider): boolean {
+  return p.status === 'down' && p.keys.length > 0 && p.keys.every((k) => k.state === 'cooling');
+}
+
+/** One provider's lamp: its status and its worst key, with "paused" kept apart from "down". */
+export function providerState(p: HealthProvider): LampState {
+  if (onlyPaused(p)) return 'cooling';
+  return worst([
+    p.status,
+    ...p.keys.filter((k) => k.state === 'invalid' || k.state === 'cooling').map((k) => k.state),
+  ]);
+}
+
 export function providerLamp(h: Schemas['HealthDeep']): LampState {
-  const states: LampState[] = [];
-  for (const p of h.providers) {
-    states.push(p.status);
-    for (const k of p.keys)
-      if (k.state === 'invalid' || k.state === 'cooling') states.push(k.state);
-  }
-  return worst(states);
+  return worst(h.providers.map(providerState));
+}
+
+/** True when the providers lamp is cooling only because a provider is paused (as the dashboard says). */
+export function providersPaused(h: Schemas['HealthDeep']): boolean {
+  return providerLamp(h) === 'cooling' && h.providers.some(onlyPaused);
 }
 
 export function routeLamp(h: Schemas['HealthDeep']): LampState {

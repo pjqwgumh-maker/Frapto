@@ -53,6 +53,23 @@ describe('neighborInWrap', () => {
     ];
     expect(neighborInWrap(r, 1, 'down')).toBe(2);
     expect(neighborInWrap(r, 0, 'up')).toBe(0);
+    expect(neighborInWrap(r, 0, 'down')).toBe(2); // not item 1, which only sits 0.4px lower
+    expect(neighborInWrap(r, 2, 'up')).toBe(0); // the first of the row above, nearest the column
+  });
+
+  it('ragged rows: the nearest centre counts, width included; a tie takes the first', () => {
+    const r: WrapRect[] = [
+      { top: 0, left: 10, width: 10 }, // centre 15
+      { top: 20, left: 0, width: 10 }, // centre 5
+      { top: 20, left: 12, width: 30 }, // centre 27
+    ];
+    expect(neighborInWrap(r, 0, 'down')).toBe(1);
+    const tie: WrapRect[] = [
+      { top: 0, left: 5, width: 10 }, // centre 10
+      { top: 20, left: 0, width: 10 }, // centre 5
+      { top: 20, left: 10, width: 10 }, // centre 15
+    ];
+    expect(neighborInWrap(tie, 0, 'down')).toBe(1);
   });
 
   it('empty and out-of-range input return from unchanged', () => {

@@ -68,6 +68,53 @@ describe('DashboardScreen', () => {
     expect(screen.getAllByText('Paused').length).toBeGreaterThan(0);
   });
 
+  it('a cooling key beside a rejected one is not "Paused": the rejection stays visible', async () => {
+    renderDash(<DashboardScreen />, {
+      health: health({
+        providers: [
+          {
+            id: 'mixed',
+            type: 'openai',
+            category: 'chat',
+            status: 'down',
+            keys: [
+              key('k1', 'cool-key', 'cooling', {
+                until: new Date(Date.now() + 60_000).toISOString(),
+              }),
+              key('k2', 'bad-key', 'invalid'),
+            ],
+          },
+        ],
+      }),
+    });
+    await screen.findByText('bad-key');
+    expect(screen.queryByText('Paused')).toBeNull();
+    expect(screen.getAllByText('Key rejected').length).toBeGreaterThan(0);
+  });
+
+  it('a down provider with no keys, or a degraded one with a cooling key, is not "Paused"', async () => {
+    renderDash(<DashboardScreen />, {
+      health: health({
+        providers: [
+          { id: 'nokeys', type: 'openai', category: 'chat', status: 'down', keys: [] },
+          {
+            id: 'half',
+            type: 'openai',
+            category: 'chat',
+            status: 'degraded',
+            keys: [
+              key('k1', 'only-key', 'cooling', {
+                until: new Date(Date.now() + 60_000).toISOString(),
+              }),
+            ],
+          },
+        ],
+      }),
+    });
+    await screen.findByText('only-key');
+    expect(screen.queryByText('Paused')).toBeNull();
+  });
+
   it('still says Unreachable when the provider is down for another reason', async () => {
     renderDash(<DashboardScreen />, {
       health: health({

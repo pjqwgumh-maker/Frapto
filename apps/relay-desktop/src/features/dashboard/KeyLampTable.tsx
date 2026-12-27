@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ReadErrorState } from '../../app/ReadErrorState';
 import { qk } from '../../app/queries/keys';
-import { worst } from '../../app/shell/lamps';
+import { onlyPaused, providerState } from '../../app/shell/lamps';
 import { useNavigate } from 'react-router-dom';
 import { formatMinutes, minutesUntil } from './format';
 import { useLampBoot } from './lampBoot';
@@ -76,22 +76,6 @@ function useNowAndRecheck(health: Health): number {
       }
   }, [health, now, qc]);
   return now;
-}
-
-/**
- * A provider whose every key is cooling down reports "down", but it is waiting, not broken:
- * it is shown as paused (the half lamp) and comes back by itself.
- */
-function onlyPaused(p: Health['providers'][number]): boolean {
-  return p.status === 'down' && p.keys.length > 0 && p.keys.every((k) => k.state === 'cooling');
-}
-
-function providerState(p: Health['providers'][number]): LampState {
-  if (onlyPaused(p)) return 'cooling';
-  return worst([
-    p.status,
-    ...p.keys.filter((k) => k.state === 'invalid' || k.state === 'cooling').map((k) => k.state),
-  ]);
 }
 
 function Table({ health }: { health: Health }) {

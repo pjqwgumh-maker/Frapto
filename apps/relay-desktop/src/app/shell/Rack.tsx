@@ -39,6 +39,8 @@ export function Rack(p: {
   onToggle(): void;
   current: RackId;
   lamps: Record<RackId, LampState>;
+  /** The providers lamp is half because a provider is waiting on cooling keys: say "Paused", as the dashboard does. */
+  paused?: boolean;
 }) {
   const { t } = useTranslation();
   const compact = !p.expanded;
@@ -91,7 +93,15 @@ export function Rack(p: {
         {rackItems.map(({ id, to, Icon }) => {
           const label = t(`shell.rack.${id}`);
           const lamp = (
-            <Lamp state={p.lamps[id]} label={t(`shell.lamp.${p.lamps[id]}`)} compact={compact} />
+            <Lamp
+              state={p.lamps[id]}
+              label={
+                p.paused && p.lamps[id] === 'cooling' && (id === 'providers' || id === 'dashboard')
+                  ? t('dashboard.lamp.paused')
+                  : t(`shell.lamp.${p.lamps[id]}`)
+              }
+              compact={compact}
+            />
           );
           const body = (
             <>
