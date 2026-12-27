@@ -45,6 +45,10 @@ export const en = {
   'config.unknown_key_plain': 'cli.toml: an unknown setting (its name is not shown)',
   'config.secret_key':
     'Secrets cannot be written in cli.toml. The relay token comes from relay.json or from FRAPTO_RELAY_URL and FRAPTO_RELAY_TOKEN.',
+  'config.secret_key_named':
+    'Secrets cannot be written in cli.toml ("{key}" looks like the name of a secret). Pass a secret by the name of an environment variable (env_passthrough), not as a literal. The relay token comes from relay.json or from FRAPTO_RELAY_URL and FRAPTO_RELAY_TOKEN.',
+  'config.hard_linked':
+    'cli.toml has more than one name (a hard link), so it could be changed from somewhere else, and it is not used; keep a single copy in your own configuration directory',
   'config.wrong_type': 'cli.toml: the value of "{key}" is not valid',
   'config.out_of_range': 'cli.toml: the value of "{key}" is out of range ({min} to {max})',
   'config.secret_value': 'cli.toml: the value of "{key}" looks like a secret and was not accepted',

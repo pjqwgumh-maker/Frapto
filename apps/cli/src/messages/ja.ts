@@ -44,6 +44,10 @@ export const ja: Record<keyof typeof en, string> = {
   'config.unknown_key_plain': 'cli.toml: 不明な設定があります（名前は表示しません）',
   'config.secret_key':
     '秘密は cli.toml に書けません。Relay のトークンは relay.json か、環境変数 FRAPTO_RELAY_URL と FRAPTO_RELAY_TOKEN から読みます。',
+  'config.secret_key_named':
+    '秘密は cli.toml に書けません（"{key}" は秘密の名前のように見えます）。秘密は値ではなく環境変数の名前（env_passthrough）で渡してください。Relay のトークンは relay.json か、環境変数 FRAPTO_RELAY_URL と FRAPTO_RELAY_TOKEN から読みます。',
+  'config.hard_linked':
+    'cli.toml に複数の名前（ハードリンク）があり、ほかの場所から書き換えられる可能性があるため使いません。自分の設定ディレクトリに 1 つだけ置いてください',
   'config.wrong_type': 'cli.toml: "{key}" の値が正しくありません',
   'config.out_of_range': 'cli.toml: "{key}" の値が範囲外です（{min} から {max}）',
   'config.secret_value': 'cli.toml: "{key}" の値が秘密のように見えるため受け付けませんでした',

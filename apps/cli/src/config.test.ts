@@ -1,11 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 import { DEFAULT_LIMITS } from '@frapto/agent-core';
 import { resolveDirs } from '@frapto/relay-client';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ConfigError, configPath, defaultConfig, loadCliConfig } from './config.ts';
+import { ConfigError, configPath, defaultConfig, loadCliConfig as loadWithRoot } from './config.ts';
+
+// These tests are about the file, not about a project: no project root (explicitly null, see config.project.test.ts).
+const loadCliConfig = (path: string, t?: Parameters<typeof loadWithRoot>[1]) =>
+  loadWithRoot(path, t, null);
 
 let dir = '';
 beforeEach(() => {
@@ -1104,5 +1116,71 @@ describe('messages for the new settings', () => {
       expect(en[k], k).toBeTypeOf('string');
       expect(ja[k], k).toBeTypeOf('string');
     }
+  });
+});
+
+describe('review fixes: secret refusals name the key, and the sandbox paths are sane', () => {
+  const server = (extra: string): string => `[mcp.servers.fs]\ncommand = "npx"\n${extra}\n`;
+
+  it('a secret-looking key is refused with its NAME (a name that is not safe to show stays hidden)', async () => {
+    const e = await failure(server('') + '[mcp.servers.fs.env]\nDB_PASS = "hunter2hunter2"\n');
+    expect(e.code).toBe('secret_key');
+    expect(e.message).toContain('mcp.servers.fs.env');
+    expect(e.message).not.toContain('hunter2');
+    const k = await failure('[mcp.servers.key-vault]\ncommand = "x"\n');
+    expect(k.code).toBe('secret_key');
+    expect(k.message).toContain('key-vault');
+  });
+
+  it('MAX_TOKENS is a setting, not a secret: the plural of "token" is accepted in env', async () => {
+    const r = await loadCliConfig(
+      write(server('') + '[mcp.servers.fs.env]\nMAX_TOKENS = "4096"\n'),
+    );
+    expect(r.config.mcp.servers[0]!.env['MAX_TOKENS']).toBe('4096');
+  });
+
+  it('PASS, PASSWD and PWD-style names are secrets too (DB_PASS with a literal is refused)', async () => {
+    for (const name of ['DB_PASS', 'PASSWD', 'ADMIN_PASSWD']) {
+      const e = await failure(server('') + `[mcp.servers.fs.env]\n${name} = "hunter2hunter2"\n`);
+      expect(e.code, name).toBe('secret_key');
+    }
+  });
+
+  it('sandbox.writable and sandbox.hide refuse "/"', async () => {
+    for (const body of ['writable = ["/"]', 'hide = ["/"]', 'writable = ["/", "/tmp/x"]']) {
+      const e = await failure(`[sandbox]\n${body}\n`);
+      expect(e.code, body).toBe('wrong_type');
+    }
+  });
+
+  it('a hard link to the config file is refused (a project file could be the same inode)', async () => {
+    const p = write('[sandbox]\nmode = "required"\n');
+    linkSync(p, join(dir, 'also-here.toml'));
+    await expect(loadCliConfig(p)).rejects.toMatchObject({ code: 'hard_linked' });
+  });
+
+  it('a symlink to a regular file with one link still works', async () => {
+    const real = write('route = "a/b"\n', 0o600, 'real.toml');
+    const link = join(dir, 'link.toml');
+    symlinkSync(real, link);
+    const r = await loadCliConfig(link);
+    expect(r.config.route).toBe('a/b');
+  });
+
+  it('the project root is required: a relative one is a programming error, not a silent pass', async () => {
+    const p = write('route = "a/b"\n');
+    await expect(loadWithRoot(p, undefined, 'relative/dir')).rejects.toThrow(/absolute/);
+    await expect(loadWithRoot(p, undefined, '')).rejects.toThrow(/absolute/);
+  });
+
+  it('a sibling directory with the same prefix is not "inside" the project', async () => {
+    const proj = join(dir, 'p');
+    const sibling = join(dir, 'p2');
+    mkdirSync(proj);
+    mkdirSync(sibling);
+    const cfg = join(sibling, 'cli.toml');
+    writeFileSync(cfg, 'route = "a/b"\n', { mode: 0o600 });
+    const r = await loadWithRoot(cfg, undefined, proj);
+    expect(r.config.route).toBe('a/b');
   });
 });

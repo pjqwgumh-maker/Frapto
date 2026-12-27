@@ -1093,7 +1093,7 @@ export class AppServer {
   async #configGet(cwd: string | undefined): Promise<unknown> {
     const root = cwd !== undefined ? await this.#realCwd(cwd) : undefined;
     const { dirs } = this.#locations();
-    const { config } = await loadCliConfig(configPath(dirs), undefined, root);
+    const { config } = await loadCliConfig(configPath(dirs), undefined, root ?? null);
     let cs;
     try {
       cs = contextSettings(config.context);

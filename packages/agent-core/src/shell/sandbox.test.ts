@@ -174,6 +174,13 @@ describe('bwrapArgv', () => {
     expect(() => bwrapArgv(profile({ root: '/' }), inner, all)).toThrow(/refus/i);
   });
 
+  it('a writable path that does not exist is named in the error instead of every command failing to start', () => {
+    const missing = (p: string): boolean => p !== '/cache/gone';
+    expect(() => bwrapArgv(profile({ writable: ['/cache/gone'] }), inner, missing)).toThrow(
+      /writable path does not exist: \/cache\/gone/,
+    );
+  });
+
   it('keeps untrusted text out of option positions: the command stays after --', () => {
     const evil = { file: '/bin/sh', argv: ['--bind', '/', '/x', '-c', 'id'], cwd: '/work/proj' };
     const r = bwrapArgv(profile(), evil, all).argv;

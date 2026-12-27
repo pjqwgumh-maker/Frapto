@@ -25,7 +25,7 @@ import {
 } from '@frapto/agent-core';
 import { dirFile, type Dirs } from '@frapto/relay-client';
 import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { lstat, open, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, normalize, sep } from 'node:path';
 import { parse } from 'smol-toml';
 import { en } from './messages/en.ts';
@@ -134,7 +134,8 @@ export type ConfigErrorCode =
   | 'dir_in_workspace'
   | 'context_combination'
   | 'sandbox_combination'
-  | 'in_workspace';
+  | 'in_workspace'
+  | 'hard_linked';
 
 /** `params` hold key names, line numbers and numbers only: never a value and never a path. */
 export class ConfigError extends Error {
@@ -150,6 +151,7 @@ export class ConfigError extends Error {
 
 export function configKey(code: ConfigErrorCode, params: Params): keyof typeof en {
   if (code === 'unknown_key' && params['key'] === undefined) return 'config.unknown_key_plain';
+  if (code === 'secret_key' && params['key'] !== undefined) return 'config.secret_key_named';
   return `config.${code}`;
 }
 
@@ -198,7 +200,7 @@ const isInside = (child: string, parent: string): boolean =>
 
 async function readConfigFile(
   path: string,
-  projectRoot?: string,
+  projectRoot: string | null,
 ): Promise<{ text: string; groupWritable: boolean } | 'dangling' | undefined> {
   let fh;
   try {
@@ -218,7 +220,7 @@ async function readConfigFile(
   try {
     // A link is followed (dotfile managers use them), but not into the project: whoever can write the project could
     // otherwise write the person's settings (an MCP server to start, media on, the sandbox off).
-    if (projectRoot !== undefined) {
+    if (projectRoot !== null) {
       let real: string;
       try {
         real = await realpath(path);
@@ -228,10 +230,19 @@ async function readConfigFile(
       if (isInside(real, projectRoot)) throw new ConfigError('in_workspace');
     }
     const st = await fh.stat();
+    if (projectRoot !== null) {
+      // the path may have been re-pointed between the open and the realpath above: what was opened must be what the
+      // path resolves to now (device and inode)
+      const now = await stat(path).catch(() => undefined);
+      if (now === undefined || now.dev !== st.dev || now.ino !== st.ino)
+        throw new ConfigError('io');
+    }
     if (!st.isFile()) throw new ConfigError('not_regular');
     if (st.size > MAX_CONFIG_BYTES)
       throw new ConfigError('too_large', { limit: MAX_CONFIG_BYTES / 1024 });
     let groupWritable = false;
+    // A second name for the file (a hard link, possibly from the project) is a second way to change it.
+    if (POSIX && st.nlink > 1) throw new ConfigError('hard_linked');
     if (POSIX) {
       const me = process.getuid?.();
       if (me !== undefined && st.uid !== me) throw new ConfigError('unsafe_file');
@@ -270,7 +281,7 @@ const isTable = (v: unknown): v is Table =>
   typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof Date);
 
 const SECRET_KEY =
-  /(token|secret|passw|credential|bearer|api[-_]?key|(^|[-_])key($|[-_])|(^|[-_])auth($|[-_]))/i;
+  /(token(?!s)|secret|passw|(^|[-_])pass($|[-_])|credential|bearer|api[-_]?key|(^|[-_])key($|[-_])|(^|[-_])auth($|[-_]))/i;
 
 const KNOWN_TOP = new Set([
   'route',
@@ -317,16 +328,24 @@ const KNOWN_PATHS = new Set([
 ]);
 
 /** Pass 1: any key of any depth (arrays of tables included) that looks like a secret and is not a documented key. */
-function findSecretKey(v: unknown, prefix: string, depth: number): boolean {
+/** The path of the first key that looks like a secret's name, or undefined. */
+function findSecretKey(v: unknown, prefix: string, depth: number): string | undefined {
   if (depth > 16) throw new ConfigError('too_deep'); // absurdly deep: refuse rather than recurse
-  if (Array.isArray(v)) return v.some((x) => findSecretKey(x, prefix, depth + 1));
-  if (!isTable(v)) return false;
+  if (Array.isArray(v)) {
+    for (const x of v) {
+      const f = findSecretKey(x, prefix, depth + 1);
+      if (f !== undefined) return f;
+    }
+    return undefined;
+  }
+  if (!isTable(v)) return undefined;
   for (const k of Object.keys(v)) {
     const path = prefix === '' ? k : `${prefix}.${k}`;
-    if (!KNOWN_PATHS.has(path) && SECRET_KEY.test(k)) return true;
-    if (findSecretKey(v[k], path, depth + 1)) return true;
+    if (!KNOWN_PATHS.has(path) && SECRET_KEY.test(k)) return path;
+    const f = findSecretKey(v[k], path, depth + 1);
+    if (f !== undefined) return f;
   }
-  return false;
+  return undefined;
 }
 
 function shownKey(path: string, redact: (s: string) => string): string | undefined {
@@ -348,8 +367,12 @@ const LANGUAGES = ['auto', 'ja', 'en'] as const;
 export async function loadCliConfig(
   path: string,
   t: Translator = createTranslator('en'),
-  projectRoot?: string,
+  projectRoot: string | null,
 ): Promise<{ config: CliConfig; warnings: string[] }> {
+  // `null` means "no project" (config.get without a cwd). Leaving the root out silently dropped the link protection,
+  // so it is a required argument, and a relative one is a mistake of the caller, not something to pass quietly.
+  if (projectRoot !== null && (projectRoot === '' || !isAbsolute(projectRoot)))
+    throw new Error('loadCliConfig: projectRoot must be an absolute path or null');
   const redact = createRedactor([]);
   const config = defaultConfig();
   const warnings: string[] = [];
@@ -372,7 +395,11 @@ export async function loadCliConfig(
   if (!isTable(doc)) throw new ConfigError('syntax', { line: 0, column: 0 });
 
   // pass 1: secrets
-  if (findSecretKey(doc, '', 0)) throw new ConfigError('secret_key');
+  const secretAt = findSecretKey(doc, '', 0);
+  if (secretAt !== undefined) {
+    const shown = shownKey(secretAt, redact);
+    throw new ConfigError('secret_key', shown === undefined ? {} : { key: shown });
+  }
 
   // pass 2: unknown keys
   for (const k of Object.keys(doc)) {
@@ -567,7 +594,7 @@ const SERVER_KEYS = new Set([
   'network',
   'writable',
 ]);
-const SECRET_ENV_NAME = /TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL/i;
+const SECRET_ENV_NAME = /TOKEN(?!S)|SECRET|PASS(WORD|WD)?(_|$)|(^|_)PASS|API_KEY|CREDENTIAL/i;
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/;
 const MEDIA_NAME = /^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$/;
 
@@ -616,7 +643,7 @@ function readMcpSandboxMedia(doc: Table, config: CliConfig, g: Guards): void {
     return out;
   };
   const paths = (key: string, v: unknown, max: number): string[] =>
-    strings(key, v, max, absPath, false);
+    strings(key, v, max, (s) => absPath(s) && s !== '/', false);
 
   const sb = doc['sandbox'] as Table | undefined;
   if (sb !== undefined) {
@@ -742,7 +769,10 @@ function readServer(
         throw new ConfigError('wrong_type', { key: at('env') });
       // a literal under a secret-looking NAME is refused whatever it is (the generic pass 1 has usually said so
       // already); a secret-looking VALUE under any name too. The relay-style secret is passed by name instead.
-      if (SECRET_ENV_NAME.test(k)) throw new ConfigError('secret_key');
+      if (SECRET_ENV_NAME.test(k)) {
+        const shown = shownKey(`${at('env')}.${k}`, redact);
+        throw new ConfigError('secret_key', shown === undefined ? {} : { key: shown });
+      }
       if (redact(v) !== v) throw new ConfigError('secret_value', { key: at('env') });
       s.env[k] = v;
     }

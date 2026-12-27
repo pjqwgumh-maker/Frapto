@@ -120,7 +120,11 @@ export function bwrapArgv(
   argv.push('--ro-bind', '/proc/sys', '/proc/sys'); // sysctls (core_pattern) are host-wide
   argv.push('--tmpfs', '/tmp', '--bind', p.tmp, '/tmp');
   argv.push('--bind', p.root, p.root);
-  for (const w of p.writable) argv.push('--bind', w, w);
+  for (const w of p.writable) {
+    // bubblewrap fails to start on a missing source: say which path, instead of every command failing alike
+    if (!exists(w)) throw new Error(`sandbox writable path does not exist: ${w}`);
+    argv.push('--bind', w, w);
+  }
   // `.git` becomes a mount point of its own (bound onto itself): without it the directory can be renamed away and
   // a copy with a hook put back (`mv .git .g; cp -a .g .git`), although `.git/hooks` itself is read-only.
   if (exists(`${clean(p.root)}/.git`))
