@@ -11,6 +11,7 @@ export { capText } from './terminal.js';
 export {
   TOOL_RESULT_END_OPEN,
   TOOL_RESULT_OPEN,
+  pickBoundary,
   UNTRUSTED_DATA_RULE,
   wrapToolResult,
 } from './untrusted.js';

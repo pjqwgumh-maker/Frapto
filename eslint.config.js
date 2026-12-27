@@ -25,6 +25,20 @@ const hardcodedText = [
   },
 ];
 
+// The assistant reads the relay and talks to a model; it must never write. It gets only the
+// `AssistantPort` of port.ts (reads + chat), never the whole client, and no writer's name may
+// appear in its code. Tests are exempt (they name the writers to check they are absent).
+const WRITERS =
+  'putConfig|putConfigToml|validateConfig|diffConfig|createProvider|putProvider|deleteProvider|testProvider|createKey|deleteKey|testKey|enableKey|disableKey|createRoute|putRoute|deleteRoute';
+const writerMessage =
+  'The assistant never writes to the relay: a writer method is not allowed here (use AssistantPort).';
+const assistantNoWrite = [
+  ...hardcodedText,
+  { selector: `Identifier[name=/^(${WRITERS})$/]`, message: writerMessage },
+  { selector: `Literal[value=/^(${WRITERS})$/]`, message: writerMessage },
+  { selector: `TemplateElement[value.cooked=/^(${WRITERS})$/]`, message: writerMessage },
+];
+
 export default tseslint.config(
   {
     ignores: [
@@ -45,6 +59,29 @@ export default tseslint.config(
     rules: {
       'no-restricted-syntax': ['error', ...hardcodedText],
     },
+  },
+  {
+    files: ['apps/relay-desktop/src/features/assistant/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}', '**/testkit.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', ...assistantNoWrite],
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@frapto/api-client',
+              importNames: ['AdminClient', 'createAdminClient'],
+              message: 'Use AssistantPort from features/assistant/port.ts, not the whole client.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['apps/relay-desktop/src/features/assistant/port.ts'],
+    rules: { 'no-restricted-imports': 'off' },
   },
   {
     files: ['**/*.test.{ts,tsx}', '**/e2e/**', '**/gallery/**'],
