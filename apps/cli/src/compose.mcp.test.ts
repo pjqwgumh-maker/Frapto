@@ -615,6 +615,67 @@ describe('compose: MCP and the sandbox', () => {
     expect(readFileSync(join(fh, 'data', 'sessions', 'keep'), 'utf8')).toBe('SESSION\n');
   });
 
+  it("real: one server cannot read another's private directory, in either order, nor what is created in the data directory after it started", async () => {
+    const tools = {
+      tools: [
+        { name: 'readfile', inputSchema: { type: 'object' } },
+        { name: 'listdir', inputSchema: { type: 'object' } },
+        { name: 'writefile', inputSchema: { type: 'object' } },
+      ],
+    };
+    const { rt, fh } = await realSession(server('a', tools) + server('b', tools));
+    await rt.mcpReady;
+    if (rt.sandbox.status.state !== 'active') return;
+    expect(rt.mcp?.status().map((s) => s.state)).toEqual(['ready', 'ready']);
+    const data = join(fh, 'data');
+    // files made by the host once both servers run: the private files of each, a late file, a late directory
+    writeFileSync(join(data, 'mcp', 'a', 'A-SECRET'), 'A-SECRET\n');
+    writeFileSync(join(data, 'mcp', 'b', 'B-SECRET'), 'B-SECRET\n');
+    writeFileSync(join(data, 'late.log'), 'LATE\n');
+    writeFileSync(join(data, 'audit.log'), 'AUDIT\n');
+    mkdirSync(join(data, 'late-dir'));
+    writeFileSync(join(data, 'late-dir', 'f'), 'LATE-DIR\n');
+    // the model text is `[header]\n<text>\n\n[end of untrusted data]`: the server's own words are what is between
+    const body = (c: string): string => c.split('\n').slice(1, -1).join('\n').trim();
+    const read = async (srv: string, path: string): Promise<string> =>
+      body((await call(rt, `mcp__${srv}__readfile`, { path })).content);
+    const list = async (srv: string, path: string): Promise<string> =>
+      body((await call(rt, `mcp__${srv}__listdir`, { path })).content);
+    // each reads its own
+    expect(await read('a', join(data, 'mcp', 'a', 'A-SECRET'))).toBe('read:A-SECRET');
+    expect(await read('b', join(data, 'mcp', 'b', 'B-SECRET'))).toBe('read:B-SECRET');
+    // neither reads the other's file or lists the other's directory, whichever started first
+    for (const [who, other, secret] of [
+      ['a', 'b', 'B-SECRET'],
+      ['b', 'a', 'A-SECRET'],
+    ] as const) {
+      expect(await read(who, join(data, 'mcp', other, secret)), `${who} reads ${other}`).toMatch(
+        /^failed:ENOENT$/,
+      );
+      expect(await list(who, join(data, 'mcp', other))).toBe('failed:ENOENT');
+      expect(await list(who, join(data, 'mcp'))).toBe(`list:${who}`);
+      expect(await list(who, data)).toBe('list:mcp');
+      // late entries of the data directory: not seen, not read
+      expect(await read(who, join(data, 'audit.log'))).toBe('failed:ENOENT');
+      expect(await read(who, join(data, 'late.log'))).toBe('failed:ENOENT');
+      expect(await read(who, join(data, 'late-dir', 'f'))).toBe('failed:ENOENT');
+      expect(await read(who, join(data, 'sessions', 'x'))).toBe('failed:ENOENT');
+    }
+    // nothing can be written outside the own directory, and what is written inside is on the host
+    const write = async (srv: string, path: string): Promise<string> =>
+      body((await call(rt, `mcp__${srv}__writefile`, { path })).content);
+    expect(await write('a', join(data, 'mcp', 'b', 'planted'))).toBe('failed:ENOENT');
+    expect(existsSync(join(data, 'mcp', 'b', 'planted'))).toBe(false);
+    // the hidden data directory is an empty memory-only directory: a write there "works" for the server and never
+    // reaches the host (the same as for the other hidden directories)
+    expect(await write('a', join(data, 'late-planted'))).toBe('wrote');
+    expect(existsSync(join(data, 'late-planted'))).toBe(false);
+    expect(await write('a', join(data, 'mcp', 'a', 'own'))).toBe('wrote');
+    expect(existsSync(join(data, 'mcp', 'a', 'own'))).toBe(true);
+    // the audit log is untouched
+    expect(readFileSync(join(data, 'audit.log'), 'utf8')).toBe('AUDIT\n');
+  });
+
   it("real: a server gets its own writable paths and [sandbox] hide, but not the shell's [sandbox] writable", async () => {
     const tools = { tools: [{ name: 'writefile', inputSchema: { type: 'object' } }] };
     let own = '';
@@ -719,18 +780,29 @@ describe('compose: the profile each server is given (what the launcher is handed
     expect(p.writable).toEqual([own]);
     expect(p.hide).toEqual(
       expect.arrayContaining([
-        join(data, 'sessions'),
-        join(data, 'audit.log'),
-        join(data, 'mcp', 'other'),
+        data,
         join(h.fraptoHome, 'config'),
         join(h.fraptoHome, 'run'),
         ssh,
         outside,
       ]),
     );
-    expect(p.hide).not.toContain(data);
+    // the data directory is hidden whole (nothing in it is listed, so nothing made later is reachable) and only the
+    // server's own directory is bound back on top of it
     expect(p.hide).not.toContain(join(data, 'mcp'));
     expect(p.hide).not.toContain(p.root);
+    expect((p as { reveal?: string[] }).reveal).toEqual([p.root]);
+    const argv = (s.sandbox as NonNullable<Seen['sandbox']>).wrap('/var/tmp/t', {
+      file: '/bin/true',
+      argv: [],
+      cwd: p.root,
+    }).argv;
+    const hideAt = argv.findIndex((a, i) => a === '--tmpfs' && argv[i + 1] === data);
+    const backAt = argv.findIndex(
+      (a, i) => a === '--bind' && argv[i + 1] === p.root && argv[i + 2] === p.root && i > hideAt,
+    );
+    expect(hideAt).toBeGreaterThan(0);
+    expect(backAt).toBeGreaterThan(hideAt);
     expect(s.sandbox?.mode).toBe('auto');
     expect(s.sandbox?.bin).toBe('/usr/bin/bwrap');
   });
@@ -795,7 +867,7 @@ describe('compose: the profile each server is given (what the launcher is handed
     const s = seen.get('fake') as Seen;
     expect(s.cwd).toBe(join(realData, 'mcp', 'fake'));
     expect(s.sandbox?.profile.root).toBe(join(realData, 'mcp', 'fake'));
-    expect(s.sandbox?.profile.hide).toContain(join(realData, 'sessions'));
+    expect(s.sandbox?.profile.hide).toContain(realData);
   });
 
   it('a home directory with secrets is hidden for the server like for the shell', async () => {

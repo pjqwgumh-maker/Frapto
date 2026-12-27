@@ -50,6 +50,12 @@ export interface SandboxProfile {
   hide: readonly string[];
   /** Existing paths inside `root` that are overlaid read-only. */
   protect: readonly string[];
+  /**
+   * Writable paths that lie INSIDE a hidden directory and are bound again on top of it, after the hiding (so the
+   * rest of that directory, whatever is created in it later, stays hidden). The profile's own `root` when it lives
+   * inside a Frapto directory (an MCP server's private directory inside the data directory).
+   */
+  reveal?: readonly string[];
   /** false: the network is cut. */
   network: boolean;
 }
@@ -73,20 +79,25 @@ const inside = (parent: string, child: string): boolean =>
  */
 export function refuseProfile(
   p: SandboxProfile,
-  ctx: { home: string; protectedRoots: readonly string[] },
+  ctx: { home: string; protectedRoots: readonly string[]; revealIn?: readonly string[] },
 ): SandboxReason | undefined {
   const home = clean(ctx.home);
   const roots = ctx.protectedRoots.map(clean);
-  const bad = (path: string): boolean => {
+  const revealIn = new Set((ctx.revealIn ?? []).map(clean));
+  const bad = (path: string, mayReveal = false): boolean => {
     if (!isAbs(path)) return true;
     const c = clean(path);
     if (c === '/') return true;
     if (inside(c, home)) return true; // the home directory or an ancestor of it
-    for (const r of roots) if (inside(c, r) || inside(r, c)) return true;
+    for (const r of roots) {
+      if (inside(c, r)) return true; // the path holds (or is) a Frapto directory
+      // strictly inside a directory that is hidden whole and bound back for this path only: allowed for the root
+      if (inside(r, c) && !(mayReveal && c !== r && revealIn.has(r))) return true;
+    }
     return false;
   };
   if (!isAbs(p.tmp) || clean(p.tmp) === '/') return 'profile_refused';
-  if (bad(p.root)) return 'profile_refused';
+  if (bad(p.root, true)) return 'profile_refused';
   for (const w of p.writable) if (bad(w)) return 'profile_refused';
   return undefined;
 }
@@ -95,7 +106,7 @@ function refuseOrThrow(p: SandboxProfile): void {
   const wide = (path: string): boolean => !isAbs(path) || clean(path) === '/';
   if (wide(p.root) || wide(p.tmp) || p.writable.some(wide))
     throw new Error('sandbox profile refused: a writable path is not an absolute path below /');
-  for (const path of [...p.hide, ...p.protect])
+  for (const path of [...p.hide, ...p.protect, ...(p.reveal ?? [])])
     if (!isAbs(path)) throw new Error('sandbox profile refused: a path is not absolute');
 }
 
@@ -155,6 +166,13 @@ export function bwrapArgv(
     // bubblewrap cannot put a tmpfs on a FILE ("Not a directory"): a file is covered by /dev/null (empty, unreadable content)
     if (isDir(h)) argv.push('--tmpfs', h);
     else argv.push('--ro-bind', '/dev/null', h);
+  }
+  // what is bound again inside a hidden directory: after the hiding, with its own read-only overlays on top
+  for (const r of p.reveal ?? []) {
+    if (!exists(r)) throw new Error(`sandbox path does not exist: ${r}`);
+    argv.push('--bind', r, r);
+    for (const q of p.protect)
+      if (q !== r && inside(clean(r), q) && exists(q)) argv.push('--ro-bind', q, q);
   }
   if (exists('/run')) {
     argv.push('--tmpfs', '/run');
@@ -236,6 +254,8 @@ export function seatbeltProfile(p: SandboxProfile): string {
   ];
   for (const r of p.protect) lines.push(`(deny file-write* (subpath ${sbplString(r)}))`);
   for (const h of p.hide) lines.push(`(deny file-read* (subpath ${sbplString(h)}))`);
+  // a later rule wins: what is bound again inside a hidden directory can be read again
+  for (const r of p.reveal ?? []) lines.push(`(allow file-read* (subpath ${sbplString(r)}))`);
   lines.push(p.network ? '(allow network*)' : '(deny network*)');
   return `${lines.join('\n')}\n`;
 }
@@ -559,6 +579,12 @@ export interface ResolveInput {
   protectedRoots: readonly string[];
   /** More paths below the root that are read-only (the workspace's protected paths). */
   extraProtect?: readonly string[];
+  /**
+   * Protected roots (a subset of `protectedRoots`) that the root may lie strictly inside: each is hidden whole and
+   * the root is bound again on top, so nothing else in it is reachable, whenever it was created. Without this a
+   * root inside a protected root is refused.
+   */
+  revealIn?: readonly string[];
   /** The tool's absolute path from detection. */
   bin: string;
   exists: (path: string) => boolean;
@@ -575,15 +601,19 @@ function profileNow(o: ResolveInput): Omit<SandboxProfile, 'tmp'> {
   ];
   const seen = new Set<string>();
   const hide: string[] = [];
+  const revealIn = new Set((o.revealIn ?? []).map(clean));
   for (const h of hideCandidates) {
     if (seen.has(h)) continue;
     seen.add(h);
-    // hiding the workspace, or a directory that holds it, would hide the work itself
-    if (!isAbs(h) || inside(h, root) || !o.exists(h)) continue;
+    // hiding the workspace, or a directory that holds it, would hide the work itself (unless it is bound back)
+    if (!isAbs(h) || !o.exists(h)) continue;
+    if (inside(h, root) && !(h !== root && revealIn.has(h))) continue;
     hide.push(h);
   }
+  const reveal = hide.some((h) => inside(h, root)) ? [root] : [];
   return {
     root,
+    ...(reveal.length > 0 ? { reveal } : {}),
     writable: o.config.writable.map(clean).filter((w) => o.exists(w)),
     hide,
     protect: protectOverlays(root, {
@@ -606,7 +636,11 @@ export function resolveSandbox(
   const snapshot = profileNow(o);
   const probe: SandboxProfile = { ...snapshot, writable: o.config.writable, tmp: '/var/tmp/x' };
   for (const home of [o.home, ...(o.extraHomes ?? [])]) {
-    const why = refuseProfile(probe, { home, protectedRoots: o.protectedRoots });
+    const why = refuseProfile(probe, {
+      home,
+      protectedRoots: o.protectedRoots,
+      ...(o.revealIn === undefined ? {} : { revealIn: o.revealIn }),
+    });
     if (why !== undefined) return { ok: false, reason: why };
   }
   if (!isAbs(o.bin)) return { ok: false, reason: 'tool_missing' };

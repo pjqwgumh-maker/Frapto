@@ -86,7 +86,6 @@ import {
   type CliConfig,
 } from './config.ts';
 import { createTranslator, detectLanguage, type Translator } from './messages/index.ts';
-import { protectedRootsFor } from './mcpSandbox.ts';
 import { relayListsRoute } from './routeCheck.ts';
 
 export type ReloadResult = { ok: false } | { ok: true; warnings: string[] };
@@ -761,8 +760,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
         config: { mode: sandboxMode },
         resolve: (server, { root }) => {
           if (mcpSandbox === undefined || sandboxMode === 'off') return undefined;
-          // the server's own profile: its directory writable, Frapto's other directories hidden (the data
-          // directory is not protected whole: the server's private directory is inside it)
+          // the server's own profile: its directory writable, Frapto's directories hidden
           const r = resolveSandbox({
             kind: mcpSandbox.kind,
             mode: sandboxMode,
@@ -774,7 +772,11 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
             root,
             home: mcpSandbox.home,
             extraHomes: mcpSandbox.extraHomes,
-            protectedRoots: protectedRootsFor({ roots: mcpSandbox.roots, root, list: readdirSync }),
+            // Frapto's directories are hidden whole; a server whose directory is inside one (the private directory
+            // inside the data directory) gets that directory bound back and nothing else of it, so what is created
+            // later (another server's directory, the audit log) is hidden too
+            protectedRoots: mcpSandbox.roots,
+            revealIn: mcpSandbox.roots.filter((r) => r !== root && isInside(root, r)),
             extraProtect: workspace
               .protectedLocations()
               .filter((p) => isInside(p, root) && p !== root),

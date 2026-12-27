@@ -35,6 +35,7 @@
 //                 args.method (id `s1`) and then answers; `crash` exits 7; `garbage` writes a broken line and
 //                 invalid UTF-8, then answers; `cwd` answers process.cwd(); `env` answers the environment as JSON;
 //                 `pid` answers process.pid; `writefile` tries to write args.path and answers `wrote` or `failed:<code>`;
+//                 `readfile` answers `read:<content>` of args.path and `listdir` `list:<names>`, or `failed:<code>`;
 //                 `junk` writes args.lines lines of args.kind (nul, utf8, deep, blank, valid) and then answers.
 //                 `flood` writes args.lines `notifications/tools/list_changed` lines and then answers.
 //                 For reconnect tests, settings by START (the n-th time the same file is started): runFile (a path;
@@ -111,6 +112,12 @@ const mcp = (cfg) => {
       case 'pid': text(m, String(process.pid)); break;
       case 'writefile':
         try { require('fs').writeFileSync(a.path, 'x'); text(m, 'wrote'); } catch (e) { text(m, 'failed:' + e.code); }
+        break;
+      case 'readfile':
+        try { text(m, 'read:' + require('fs').readFileSync(a.path, 'utf8')); } catch (e) { text(m, 'failed:' + e.code); }
+        break;
+      case 'listdir':
+        try { text(m, 'list:' + require('fs').readdirSync(a.path).join(',')); } catch (e) { text(m, 'failed:' + e.code); }
         break;
       case 'flood': {
         const chunk = '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\\n'.repeat(1000);
