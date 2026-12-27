@@ -8,18 +8,6 @@ const R = '[redacted]';
 // run time so no secret-looking literal sits in the source.
 const relayToken = 'frl_' + 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fG3hJ5kL7mN9p';
 
-/** Best of three after a warm-up: a scheduler hiccup must not fail the test. */
-function bestMs(fn: () => unknown): number {
-  fn();
-  let best = Infinity;
-  for (let i = 0; i < 3; i++) {
-    const t = performance.now();
-    fn();
-    best = Math.min(best, performance.now() - t);
-  }
-  return best;
-}
-
 describe('createRedactor: registered values', () => {
   it('redacts a registered value inside JSON strings, URLs and error text', () => {
     const secret = 'hunter2-not-a-pattern';
@@ -250,7 +238,9 @@ describe('createRedactor: known patterns', () => {
 
 describe('createRedactor: adversarial inputs', () => {
   const redact = createRedactor(['hunter2-not-a-pattern', 'second-secret-value']);
-  const N = 100_000;
+  // No wall-clock assertion: a quadratic matcher on 400k characters needs minutes and hits the
+  // test timeout, a linear one needs milliseconds.
+  const N = 400_000;
   const inputs: Record<string, string> = {
     'plain a*100k': 'a'.repeat(N),
     'frl_ repeated': 'frl_'.repeat(N / 4),
@@ -271,8 +261,8 @@ describe('createRedactor: adversarial inputs', () => {
     'many registered hits': 'hunter2-not-a-pattern '.repeat(N / 22),
   };
   for (const [name, input] of Object.entries(inputs)) {
-    it(`stays under 50 ms for ${name}`, () => {
-      expect(bestMs(() => redact(input))).toBeLessThan(50);
+    it(`finishes on ${name}`, () => {
+      expect(typeof redact(input)).toBe('string');
     });
   }
 
@@ -313,6 +303,24 @@ describe('createRedactor: more encodings of a registered value', () => {
     const hex = Buffer.from(secret).toString('hex').toUpperCase();
     expect(redact(`h=${hex}!`)).toBe(`h=${R}!`);
     expect(redact(`h=${hex.toLowerCase()}!`)).toBe(`h=${R}!`);
+  });
+
+  it('redacts the hex of a value that holds bytes below 0x10 (each byte is two digits)', () => {
+    const odd = 'ab\u0001cd\u0002efgh\u000fij';
+    const r = createRedactor([odd]);
+    const lower = [...new TextEncoder().encode(odd)]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    expect(lower).toContain('6162016364');
+    expect(r(`h=${lower}!`)).toBe(`h=${R}!`);
+    expect(r(`h=${lower.toUpperCase()}!`)).toBe(`h=${R}!`);
+  });
+
+  it('registers a very long value without throwing and masks its base64 form', () => {
+    const big = 'k9'.repeat(150_000);
+    const r = createRedactor([big]);
+    expect(r(`x ${big} y`)).toBe(`x ${R} y`);
+    expect(r(`x ${Buffer.from(big).toString('base64')} y`)).toBe(`x ${R} y`);
   });
 
   it('redacts the form-encoded and CRLF forms', () => {
@@ -413,18 +421,15 @@ describe('createRedactor: review minors', () => {
     expect(r(`${j}\n${j}`)).toBe(`${R}\n${R}`);
   });
 
-  it('stays linear on JWT-shaped runs joined by "-" and "_"', () => {
+  it('finishes on JWT-shaped runs joined by "-" and "_"', () => {
     const r = createRedactor([]);
     for (const unit of ['eyJ-', 'eyJ_', 'eyJaaaaaaaa-', 'eyJaaaaaaaa.eyJaaaaaaaa-', 'eyJ.eyJ.']) {
-      const input = unit.repeat(100_000 / unit.length);
-      expect(
-        bestMs(() => r(input)),
-        unit,
-      ).toBeLessThan(50);
+      const input = unit.repeat(400_000 / unit.length);
+      expect(typeof r(input), unit).toBe('string');
     }
   });
 
-  it('stays linear on the new patterns', () => {
+  it('finishes on the new patterns', () => {
     const r = createRedactor([]);
     for (const unit of [
       'ghp_',
@@ -434,11 +439,8 @@ describe('createRedactor: review minors', () => {
       'eyJ',
       'eyJaaaaaaaa.eyJaaaaaaaa.',
     ]) {
-      const input = unit.repeat(100_000 / unit.length);
-      expect(
-        bestMs(() => r(input)),
-        unit,
-      ).toBeLessThan(50);
+      const input = unit.repeat(400_000 / unit.length);
+      expect(typeof r(input), unit).toBe('string');
     }
   });
 });

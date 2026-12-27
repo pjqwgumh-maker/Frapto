@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  CHARS_PER_TOKEN,
   createDisplay,
   createRedactor,
   estimateChars,
@@ -89,5 +90,26 @@ describe('@frapto/agent-core/browser', () => {
       expect(out, `pad ${pad}`).toContain('[redacted]');
       expect(out, `pad ${pad}`).not.toContain(b64.slice(4, 12));
     }
+  });
+
+  it('keeps a header name to the safe set, 128 characters, and never empty', () => {
+    const b = '0123456789abcdef';
+    const header = (name: string, id = 'i'): string =>
+      wrapToolResult(name, id, 'x', false, b).split('\n')[0]!;
+    expect(header('a-b.c:d_e')).toContain('name=a-b.c:d_e id=');
+    expect(header('a b\nc/d')).toContain('name=a_b_c_d id=');
+    expect(header('n'.repeat(200))).toContain(`name=${'n'.repeat(128)} id=`);
+    expect(header('n'.repeat(128))).toContain(`name=${'n'.repeat(128)} id=`);
+    expect(header('')).toContain('name=_ id=');
+    expect(header('x', '')).toContain('id=_ status=');
+  });
+
+  it('estimateChars rounds up and is zero for nothing', () => {
+    expect(estimateChars(1)).toBe(1);
+    expect(estimateChars(CHARS_PER_TOKEN)).toBe(1);
+    expect(estimateChars(CHARS_PER_TOKEN + 1)).toBe(2);
+    expect(estimateChars(0)).toBe(0);
+    expect(estimateChars(-3)).toBe(0);
+    expect(estimateChars('a'.repeat(CHARS_PER_TOKEN * 3 + 1))).toBe(4);
   });
 });
