@@ -65,6 +65,10 @@ export const en = {
     'the Frapto {what} directory is inside the working directory, where the project could change it; start frapto from another directory or point FRAPTO_HOME elsewhere',
   'config.context_combination':
     'cli.toml: the [context] settings do not fit together. Compaction keeps the newest part of the conversation and a summary, and both have to fit in 60% of window_tokens: make window_tokens larger, or keep_recent_tokens or summary_max_tokens smaller',
+  'config.sandbox_combination':
+    'cli.toml: the [mcp] settings ask for a required sandbox, but a server has sandbox = "off" (remove that line, or set the sandbox mode to "auto" and require_sandbox to false)',
+  'config.in_workspace':
+    'cli.toml is, or links to, a file inside the working directory, where the project could change it, so it is not used; keep your settings in your own configuration directory',
   'config.group_writable':
     'cli.toml is writable by its group; only you should be able to change it',
   'config.passthrough_secret':

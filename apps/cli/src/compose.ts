@@ -245,7 +245,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
   const display = createDisplay(redact);
 
   // 1. the user's own settings and rules. Before anything touches the network: a broken file stops the run here.
-  const loaded = await loadCliConfig(configPath(dirs), t);
+  const loaded = await loadCliConfig(configPath(dirs), t, realRoot);
   const config = loaded.config;
   o.onConfig?.(config);
   if (o.t === undefined) t = createTranslator(detectLanguage(env, config.language));

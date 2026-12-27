@@ -362,10 +362,10 @@ export class AppServer {
       }
       case 'trust.grant': {
         // off unless the person's own configuration says so (see CliConfig.appServer)
-        const { config } = await loadCliConfig(configPath(this.#locations().dirs));
+        const root = await this.#realCwd(p['cwd']);
+        const { config } = await loadCliConfig(configPath(this.#locations().dirs), undefined, root);
         if (!config.appServer.allowTrustGrant)
           throw err(RPC_ERRORS.methodNotFound, { code: 'disabled' });
-        const root = await this.#realCwd(p['cwd']);
         await this.#trustService().grant(
           root,
           this.#locations().dirs.config,
@@ -1091,9 +1091,9 @@ export class AppServer {
   }
 
   async #configGet(cwd: string | undefined): Promise<unknown> {
-    if (cwd !== undefined) await this.#realCwd(cwd);
+    const root = cwd !== undefined ? await this.#realCwd(cwd) : undefined;
     const { dirs } = this.#locations();
-    const { config } = await loadCliConfig(configPath(dirs));
+    const { config } = await loadCliConfig(configPath(dirs), undefined, root);
     let cs;
     try {
       cs = contextSettings(config.context);

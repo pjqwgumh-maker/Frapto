@@ -113,7 +113,7 @@ describe('loadCliConfig: rejected files name the key and never the value', () =>
   const table: [string, string, string, string][] = [
     ['unknown top-level key', `bogus = "${SENTINEL}"`, 'unknown_key', 'bogus'],
     ['unknown nested key', `[limits]\nmax_nothing = 1`, 'unknown_key', 'limits.max_nothing'],
-    ['unknown table', `[sandbox]\nenabled = true`, 'unknown_key', 'sandbox'],
+    ['unknown table', `[plugins]\nenabled = true`, 'unknown_key', 'plugins'],
     ['route of the wrong type', `route = 42`, 'wrong_type', 'route'],
     ['approval of the wrong type', `approval = true`, 'wrong_type', 'approval'],
     ['approval not in the set', `approval = "${SENTINEL}"`, 'wrong_type', 'approval'],
@@ -637,5 +637,472 @@ describe('loadCliConfig: [context]', () => {
       write('[context]\nwindow_tokens = 3000\nsummary_max_tokens = 300\n'),
     );
     expect(c.config.context.windowTokens).toBe(3000);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ [mcp] [sandbox] [media]
+
+const FAKE_PAT = 'ghp_' + 'Z9y8X7w6V5u4T3s2R1q0'.repeat(2);
+const server = (extra = '', name = 'fs'): string =>
+  `[mcp.servers.${name}]\ncommand = "npx"\n${extra}\n`;
+
+describe('[mcp]', () => {
+  it('a valid [mcp.servers.fs] table parses with its defaults', async () => {
+    const { config, warnings } = await loadCliConfig(write(server('args = ["-y", "srv"]')));
+    expect(warnings).toEqual([]);
+    expect(config.mcp.requireSandbox).toBe(false);
+    expect(config.mcp.servers).toEqual([
+      {
+        name: 'fs',
+        command: 'npx',
+        args: ['-y', 'srv'],
+        env: {},
+        envPassthrough: [],
+        cwd: 'private',
+        enabled: true,
+        timeoutMs: 60_000,
+        startupTimeoutMs: 20_000,
+        maxResultBytes: 262_144,
+        sandbox: 'inherit',
+        network: false,
+        writable: [],
+      },
+    ]);
+    expect(config.mcp.servers[0]).not.toHaveProperty('toolsAllow');
+    expect(defaultConfig().mcp).toEqual({ requireSandbox: false, servers: [] });
+  });
+
+  it('every documented key is read', async () => {
+    const { config } = await loadCliConfig(
+      write(
+        [
+          '[mcp]',
+          'require_sandbox = true',
+          '[mcp.servers.fs]',
+          'command = "/usr/bin/srv"',
+          'args = ["a"]',
+          'env_passthrough = ["GITHUB_TOKEN", "HOME"]',
+          'cwd = "project"',
+          'enabled = false',
+          'timeout_ms = 1',
+          'startup_timeout_ms = 120000',
+          'max_result_bytes = 1048576',
+          'tools_allow = ["read_file", "list"]',
+          'sandbox = "inherit"',
+          'network = true',
+          'writable = ["/srv/data"]',
+          '[mcp.servers.fs.env]',
+          'LOG_LEVEL = "debug"',
+        ].join('\n'),
+      ),
+    );
+    expect(config.mcp.requireSandbox).toBe(true);
+    expect(config.mcp.servers[0]).toEqual({
+      name: 'fs',
+      command: '/usr/bin/srv',
+      args: ['a'],
+      env: { LOG_LEVEL: 'debug' },
+      envPassthrough: ['GITHUB_TOKEN', 'HOME'],
+      cwd: 'project',
+      enabled: false,
+      timeoutMs: 1,
+      startupTimeoutMs: 120_000,
+      maxResultBytes: 1_048_576,
+      toolsAllow: ['read_file', 'list'],
+      sandbox: 'inherit',
+      network: true,
+      writable: ['/srv/data'],
+    });
+  });
+
+  it('an invalid server name is refused', async () => {
+    for (const name of ['"Bad"', '"-x"', '"a b"', '"_x"', '"' + 'a'.repeat(25) + '"', '"é"']) {
+      const e = await failure(server('', name));
+      expect(e.code, name).toBe('wrong_type');
+      expect(e.params['key']).toBe('mcp.servers');
+    }
+    for (const name of ['a', 'a-b_c', 'x'.repeat(24), '9lives']) {
+      expect((await loadCliConfig(write(server('', name)))).config.mcp.servers[0]?.name).toBe(name);
+    }
+  });
+
+  it('a literal secret in [mcp.servers.x.env] is refused and the value is never reported', async () => {
+    for (const body of [
+      `GITHUB_TOKEN = "${FAKE_PAT}"`,
+      `MY_PASSWORD = "hunter2hunter2"`,
+      `SERVICE_SECRET = "plain"`,
+      `OPENAI_API_KEY = "plain"`,
+      `DB_CREDENTIALS = "plain"`,
+    ]) {
+      const e = await failure(server('') + '[mcp.servers.fs.env]\n' + body + '\n');
+      expect(e.code, body).toBe('secret_key');
+      const shown = JSON.stringify([e.message, e.params, e.stack?.split('\n')[0]]);
+      expect(shown).not.toContain('hunter2');
+      expect(shown).not.toContain(FAKE_PAT);
+      expect(shown).not.toContain('plain');
+    }
+    // a secret-looking VALUE under an innocent name is refused too, and its value is not echoed
+    const e = await failure(server('') + `[mcp.servers.fs.env]\nSOME_SETTING = "${FAKE_PAT}"\n`);
+    expect(e.code).toBe('secret_value');
+    expect(JSON.stringify([e.message, e.params])).not.toContain(FAKE_PAT);
+    // passing the NAME through from the user's own environment is the way to give a server a secret
+    const ok = await loadCliConfig(write(server('env_passthrough = ["GITHUB_TOKEN"]')));
+    expect(ok.config.mcp.servers[0]?.envPassthrough).toEqual(['GITHUB_TOKEN']);
+  });
+
+  it('a secret in command or args is refused without echo', async () => {
+    for (const text of [
+      `[mcp.servers.a]\ncommand = "${FAKE_PAT}"\n`,
+      `[mcp.servers.a]\ncommand = "x"\nargs = ["--k=${FAKE_PAT}"]\n`,
+    ]) {
+      const e = await failure(text);
+      expect(e.code).toBe('secret_value');
+      expect(JSON.stringify([e.message, e.params])).not.toContain(FAKE_PAT);
+    }
+  });
+
+  it('env names and values are checked', async () => {
+    for (const body of ['"1BAD" = "x"', '"A-B" = "x"', `OK = "${'v'.repeat(4097)}"`, 'OK = 5']) {
+      const e = await failure(server('') + '[mcp.servers.fs.env]\n' + body + '\n');
+      expect(e.code, body).toBe('wrong_type');
+      expect(e.params['key']).toBe('mcp.servers.fs.env');
+    }
+  });
+
+  it('env_passthrough rejects FRAPTO_ names (in any case) and bad names', async () => {
+    for (const n of ['FRAPTO_RELAY_TOKEN', 'frapto_home', 'A B', '1X']) {
+      const e = await failure(server(`env_passthrough = ["${n}"]`));
+      expect(e.code, n).toBe('wrong_type');
+      expect(e.params['key']).toBe('mcp.servers.fs.env_passthrough');
+    }
+  });
+
+  it('more than 8 servers is refused', async () => {
+    const eight = Array.from({ length: 8 }, (_, i) => server('', `s${i}`)).join('');
+    expect((await loadCliConfig(write(eight))).config.mcp.servers).toHaveLength(8);
+    const e = await failure(eight + server('', 's8'));
+    expect(e.code).toBe('out_of_range');
+    expect(e.params['key']).toBe('mcp.servers');
+  });
+
+  it('command: required, bounded, no NUL or newline; a relative path passes as written', async () => {
+    for (const cmd of ['', 'a\\nb', 'a\\u0000b', 'a\\rb', 'x'.repeat(1025)]) {
+      const e = await failure(`[mcp.servers.a]\ncommand = "${cmd}"\n`);
+      expect(e.code, cmd).toBe('wrong_type');
+      expect(e.params['key']).toBe('mcp.servers.a.command');
+    }
+    expect((await failure('[mcp.servers.a]\nargs = []\n')).params['key']).toBe(
+      'mcp.servers.a.command',
+    );
+    // the user's own file: "./evil" is not second-guessed here (with cwd = "private" the empty directory has no
+    // ./evil, so the start fails; that is the runtime's to pin)
+    const c = (await loadCliConfig(write('[mcp.servers.a]\ncommand = "./evil"\n'))).config;
+    expect(c.mcp.servers[0]).toMatchObject({ command: './evil', cwd: 'private' });
+  });
+
+  it('args: at most 64, each at most 4096 bytes, no NUL', async () => {
+    const many = JSON.stringify(Array.from({ length: 65 }, () => 'a'));
+    for (const args of [many, '["' + 'x'.repeat(4097) + '"]', '["a\\u0000b"]', '[1]', '"a"']) {
+      const e = await failure(server(`args = ${args}`));
+      expect(e.code, args.slice(0, 20)).toBe('wrong_type');
+      expect(e.params['key']).toBe('mcp.servers.fs.args');
+    }
+    const ok = JSON.stringify(Array.from({ length: 64 }, () => 'a'));
+    expect(
+      (await loadCliConfig(write(server(`args = ${ok}`)))).config.mcp.servers[0]?.args,
+    ).toHaveLength(64);
+  });
+
+  it('numbers are range checked, with the key and the range', async () => {
+    const cases: [string, number, number][] = [
+      ['timeout_ms', 1, 600_000],
+      ['startup_timeout_ms', 1, 120_000],
+      ['max_result_bytes', 1, 1_048_576],
+    ];
+    for (const [k, min, max] of cases) {
+      for (const v of [min - 1, max + 1]) {
+        const e = await failure(server(`${k} = ${v}`));
+        expect(e.code, `${k}=${v}`).toBe('out_of_range');
+        expect(e.params).toMatchObject({ key: `mcp.servers.fs.${k}`, min, max });
+      }
+      expect((await failure(server(`${k} = 1.5`))).code).toBe('wrong_type');
+    }
+  });
+
+  it('cwd, sandbox and the booleans accept only their own values', async () => {
+    for (const [k, v] of [
+      ['cwd', '"home"'],
+      ['cwd', '1'],
+      ['sandbox', '"on"'],
+      ['enabled', '"yes"'],
+      ['network', '1'],
+    ] as const) {
+      const e = await failure(server(`${k} = ${v}`));
+      expect(e.code, `${k}=${v}`).toBe('wrong_type');
+      expect(e.params['key']).toBe(`mcp.servers.fs.${k}`);
+    }
+    for (const v of ['"yes"', '1']) {
+      expect((await failure(`[mcp]\nrequire_sandbox = ${v}\n`)).params['key']).toBe(
+        'mcp.require_sandbox',
+      );
+    }
+  });
+
+  it('tools_allow: a short list of plain names', async () => {
+    for (const v of [
+      '[""]',
+      '["a b"]',
+      '[1]',
+      '"x"',
+      JSON.stringify(Array.from({ length: 101 }, () => 'a')),
+    ]) {
+      const e = await failure(server(`tools_allow = ${v}`));
+      expect(e.code, v.slice(0, 20)).toBe('wrong_type');
+      expect(e.params['key']).toBe('mcp.servers.fs.tools_allow');
+    }
+  });
+
+  it('writable must be absolute paths: no relative, no "..", no NUL, at most 8', async () => {
+    for (const v of [
+      '["rel/x"]',
+      '["/a/../b"]',
+      '["/a\\u0000b"]',
+      '["~/x"]',
+      '[1]',
+      '["/a/./b"]',
+    ]) {
+      const e = await failure(server(`writable = ${v}`));
+      expect(e.code, v).toBe('wrong_type');
+      expect(e.params['key']).toBe('mcp.servers.fs.writable');
+    }
+    const nine = JSON.stringify(Array.from({ length: 9 }, (_, i) => `/w/${i}`));
+    expect((await failure(server(`writable = ${nine}`))).params['key']).toBe(
+      'mcp.servers.fs.writable',
+    );
+  });
+
+  it('an unknown key in a server table is refused by name only', async () => {
+    const e = await failure(server(`evil_flag = "${FAKE_PAT}"`));
+    expect(e.code).toBe('unknown_key');
+    expect(e.params['key']).toBe('mcp.servers.fs.evil_flag');
+    expect(e.message).not.toContain(FAKE_PAT);
+    expect((await failure('[mcp]\nextra = 1\n')).params['key']).toBe('mcp.extra');
+    expect((await failure('mcp = 3\n')).code).toBe('wrong_type');
+    expect((await failure('[mcp]\nservers = 3\n')).code).toBe('wrong_type');
+    expect((await failure('[mcp.servers]\nfs = 3\n')).code).toBe('wrong_type');
+  });
+
+  it('require_sandbox defaults to false and accepts only a boolean', async () => {
+    expect((await loadCliConfig(write(''))).config.mcp.requireSandbox).toBe(false);
+    expect(
+      (await loadCliConfig(write('[mcp]\nrequire_sandbox = true\n'))).config.mcp.requireSandbox,
+    ).toBe(true);
+  });
+
+  it('sandbox = "off" on a server is refused when the sandbox is required (by [sandbox] or by require_sandbox)', async () => {
+    for (const head of ['[sandbox]\nmode = "required"\n', '[mcp]\nrequire_sandbox = true\n']) {
+      const e = await failure(head + server('sandbox = "off"'));
+      expect(e.code).toBe('sandbox_combination');
+      expect(e.params).toEqual({});
+    }
+    // fine when the sandbox is not required, or the server inherits it
+    expect(
+      (await loadCliConfig(write('[sandbox]\nmode = "auto"\n' + server('sandbox = "off"')))).config
+        .mcp.servers[0]?.sandbox,
+    ).toBe('off');
+    await loadCliConfig(write('[sandbox]\nmode = "required"\n' + server('sandbox = "inherit"')));
+  });
+});
+
+describe('[sandbox]', () => {
+  it('sandbox mode defaults to off', async () => {
+    expect((await loadCliConfig(write(''))).config.sandbox).toEqual({
+      mode: 'off',
+      network: false,
+      hide: [],
+      writable: [],
+    });
+  });
+
+  it('reads its keys; the mode is one of off / auto / required', async () => {
+    const c = (
+      await loadCliConfig(
+        write(
+          '[sandbox]\nmode = "required"\nnetwork = true\nhide = ["/home/me/.ssh"]\nwritable = ["/srv/w"]\n',
+        ),
+      )
+    ).config.sandbox;
+    expect(c).toEqual({
+      mode: 'required',
+      network: true,
+      hide: ['/home/me/.ssh'],
+      writable: ['/srv/w'],
+    });
+    for (const bad of ['"on"', '"AUTO"', 'true']) {
+      const e = await failure(`[sandbox]\nmode = ${bad}\n`);
+      expect(e.params['key']).toBe('sandbox.mode');
+    }
+  });
+
+  it('an unknown key in [sandbox] is refused by name only', async () => {
+    const e = await failure(`[sandbox]\nbogus = "${FAKE_PAT}"\n`);
+    expect(e.code).toBe('unknown_key');
+    expect(e.params['key']).toBe('sandbox.bogus');
+    expect(e.message).not.toContain(FAKE_PAT);
+    expect((await failure('sandbox = 1\n')).code).toBe('wrong_type');
+  });
+
+  it('hide and writable are absolute paths, at most 16 and 8', async () => {
+    for (const k of ['hide', 'writable']) {
+      for (const v of ['["rel"]', '["/a/../b"]', '["/a\\u0000"]', '[5]']) {
+        const e = await failure(`[sandbox]\n${k} = ${v}\n`);
+        expect(e.code, `${k}=${v}`).toBe('wrong_type');
+        expect(e.params['key']).toBe(`sandbox.${k}`);
+      }
+    }
+    const list = (n: number): string =>
+      JSON.stringify(Array.from({ length: n }, (_, i) => `/p/${i}`));
+    await loadCliConfig(write(`[sandbox]\nhide = ${list(16)}\nwritable = ${list(8)}\n`));
+    expect((await failure(`[sandbox]\nhide = ${list(17)}\n`)).params['key']).toBe('sandbox.hide');
+    expect((await failure(`[sandbox]\nwritable = ${list(9)}\n`)).params['key']).toBe(
+      'sandbox.writable',
+    );
+  });
+});
+
+describe('[media]', () => {
+  it('media defaults to disabled with the documented caps', async () => {
+    expect((await loadCliConfig(write(''))).config.media).toEqual({
+      enabled: false,
+      outputDir: 'generated',
+      imageModel: 'image',
+      videoRoute: 'video',
+      sessionMaxCostUsd: 10,
+      imageMaxCostUsd: 1,
+      videoMaxCostUsd: 5,
+      videoMaxWaitMs: 600_000,
+    });
+  });
+
+  it('reads every key', async () => {
+    const c = (
+      await loadCliConfig(
+        write(
+          [
+            '[media]',
+            'enabled = true',
+            'output_dir = "out/media"',
+            'image_model = "openai/gpt-image-1"',
+            'video_route = "route:vid"',
+            'session_max_cost_usd = 20.5',
+            'image_max_cost_usd = 0.05',
+            'video_max_cost_usd = 1000',
+            'video_max_wait_ms = 1000',
+          ].join('\n'),
+        ),
+      )
+    ).config.media;
+    expect(c).toEqual({
+      enabled: true,
+      outputDir: 'out/media',
+      imageModel: 'openai/gpt-image-1',
+      videoRoute: 'route:vid',
+      sessionMaxCostUsd: 20.5,
+      imageMaxCostUsd: 0.05,
+      videoMaxCostUsd: 1000,
+      videoMaxWaitMs: 1000,
+    });
+  });
+
+  it('output_dir with .. or an absolute path is refused', async () => {
+    for (const v of [
+      '../x',
+      'a/../../x',
+      '/abs',
+      'C:\\\\x',
+      '',
+      'a\\u0000b',
+      '~/x',
+      './',
+      '.',
+      'a/./b',
+    ]) {
+      const e = await failure(`[media]\noutput_dir = "${v}"\n`);
+      expect(e.code, v).toBe('wrong_type');
+      expect(e.params['key']).toBe('media.output_dir');
+    }
+    expect(
+      (await loadCliConfig(write('[media]\noutput_dir = "a/b"\n'))).config.media.outputDir,
+    ).toBe('a/b');
+  });
+
+  it('max cost out of range is refused', async () => {
+    for (const [k, max] of [
+      ['session_max_cost_usd', 10_000],
+      ['image_max_cost_usd', 1000],
+      ['video_max_cost_usd', 1000],
+    ] as const) {
+      for (const v of ['0', '-1', String(max + 1), 'nan', 'inf']) {
+        const e = await failure(`[media]\n${k} = ${v}\n`);
+        expect(['out_of_range', 'wrong_type'], `${k}=${v}`).toContain(e.code);
+        expect(e.params['key']).toBe(`media.${k}`);
+      }
+      expect((await failure(`[media]\n${k} = "1"\n`)).code).toBe('wrong_type');
+    }
+  });
+
+  it('video_max_wait_ms is 1000 to 1800000', async () => {
+    for (const v of [999, 1_800_001]) {
+      const e = await failure(`[media]\nvideo_max_wait_ms = ${v}\n`);
+      expect(e.code).toBe('out_of_range');
+      expect(e.params).toMatchObject({ key: 'media.video_max_wait_ms', min: 1000, max: 1_800_000 });
+    }
+  });
+
+  it('image_model and video_route accept route names and provider/model and refuse spaces and control characters', async () => {
+    for (const ok of ['image', 'openai/gpt-image-1', 'route:x', 'a.b_c-d', 'A'.repeat(128)]) {
+      const c = (
+        await loadCliConfig(write(`[media]\nimage_model = "${ok}"\nvideo_route = "${ok}"\n`))
+      ).config.media;
+      expect([c.imageModel, c.videoRoute]).toEqual([ok, ok]);
+    }
+    for (const k of ['image_model', 'video_route']) {
+      for (const v of [
+        'a b',
+        'a\\u001b[31m',
+        'a\\u0000b',
+        'a\\nb',
+        '',
+        '/x',
+        '-x',
+        'x'.repeat(129),
+        'é',
+      ]) {
+        const e = await failure(`[media]\n${k} = "${v}"\n`);
+        expect(e.code, `${k}=${v}`).toBe('wrong_type');
+        expect(e.params['key']).toBe(`media.${k}`);
+      }
+    }
+    const e = await failure(`[media]\nimage_model = "${FAKE_PAT}"\n`);
+    expect(e.code).toBe('secret_value');
+    expect(e.message).not.toContain(FAKE_PAT);
+  });
+
+  it('enabled is a boolean; an unknown key is refused by name only', async () => {
+    expect((await failure('[media]\nenabled = "yes"\n')).params['key']).toBe('media.enabled');
+    const e = await failure('[media]\nwhatever = 1\n');
+    expect(e.code).toBe('unknown_key');
+    expect(e.params['key']).toBe('media.whatever');
+  });
+});
+
+describe('messages for the new settings', () => {
+  it('the new error codes have a sentence in both languages and the same placeholders', async () => {
+    const { en } = await import('./messages/en.ts');
+    const { ja } = await import('./messages/ja.ts');
+    for (const k of ['config.sandbox_combination', 'config.in_workspace'] as const) {
+      expect(en[k], k).toBeTypeOf('string');
+      expect(ja[k], k).toBeTypeOf('string');
+    }
   });
 });

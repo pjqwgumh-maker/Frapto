@@ -63,6 +63,10 @@ export const ja: Record<keyof typeof en, string> = {
     'Frapto の {what} ディレクトリが作業ディレクトリの中にあります（プロジェクトが書き換えられます）。別のディレクトリで起動するか、FRAPTO_HOME を別の場所にしてください',
   'config.context_combination':
     'cli.toml: [context] の設定が両立しません。圧縮は直近のやり取りと要約を残し、その合計が window_tokens の 60% に収まる必要があります。window_tokens を大きくするか、keep_recent_tokens または summary_max_tokens を小さくしてください',
+  'config.sandbox_combination':
+    'cli.toml: サンドボックスが必須の設定なのに、sandbox = "off" のサーバーがあります（その行を消すか、モードを "auto"・require_sandbox を false にしてください）',
+  'config.in_workspace':
+    'cli.toml が作業ディレクトリの中のファイル（またはその実体）なので使いません。プロジェクトが書き換えられるためです。設定は自分の設定ディレクトリに置いてください',
   'config.group_writable':
     'cli.toml がグループに書き込み可能です。変更できるのは自分だけにしてください',
   'config.passthrough_secret':
