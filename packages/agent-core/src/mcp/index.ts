@@ -3,3 +3,6 @@
 export * from './limits.js';
 export * from './definition.js';
 export * from './naming.js';
+export * from './peer.js';
+export * from './client.js';
+export * from './stdio.js';

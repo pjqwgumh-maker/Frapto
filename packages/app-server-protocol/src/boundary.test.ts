@@ -389,6 +389,59 @@ const judgeText = (text: string): string[] =>
     .map((r) => judge('/pkg/src/a.ts', r, ctx).problem)
     .filter((p): p is string => p !== undefined);
 
+describe('agent-core and the protocol package (the MCP client)', () => {
+  const coreDir = resolve(protocolDir, '..', 'agent-core');
+  const importedNames = (): Set<string> => {
+    const names = new Set<string>();
+    for (const f of sourceFiles(join(coreDir, 'src')).filter((x) => !TEST_FILE.test(x))) {
+      const text = readFileSync(f, 'utf8');
+      for (const m of text.matchAll(
+        /import\s+(?:type\s+)?\{([^}]*)\}\s+from\s+'@frapto\/app-server-protocol'/g,
+      )) {
+        for (const part of (m[1] ?? '').split(',')) {
+          const n = part
+            .trim()
+            .replace(/^type\s+/, '')
+            .split(/\s+as\s+/)[0]
+            ?.trim();
+          if (n) names.add(n);
+        }
+      }
+      // no other way of reaching the package (a star import, a default import, a deep path, a dynamic import)
+      expect(text, relative(coreDir, f)).not.toMatch(
+        /@frapto\/app-server-protocol\/|import\s+\*\s+as\s+\w+\s+from\s+'@frapto\/app-server-protocol'|import\s*\(\s*['"]@frapto\/app-server-protocol/,
+      );
+    }
+    return names;
+  };
+
+  test('agent-core imports only LineSplitter (and its event type), FrameWriter and the limits from the protocol package', () => {
+    const allowed = (n: string): boolean =>
+      n === 'LineSplitter' ||
+      n === 'LineEvent' ||
+      n === 'FrameWriter' ||
+      /^[A-Z][A-Z0-9_]+$/.test(n);
+    const names = importedNames();
+    expect([...names].filter((n) => !allowed(n))).toEqual([]);
+    expect(names.has('LineSplitter')).toBe(true); // the scan is not vacuous
+    expect(manifest(coreDir)['dependencies']).toMatchObject({
+      '@frapto/app-server-protocol': 'workspace:*',
+    });
+  });
+
+  test('app-server-client reaches agent-core only through its Node entry (the mark file), never through the main entry', () => {
+    // Desktop imports the client; the `mcp/` and `shell/` code of agent-core is Node only and must stay out of it.
+    const files = sourceFiles(join(clientDir, 'src')).filter((f) => !TEST_FILE.test(f));
+    for (const f of files) {
+      const text = readFileSync(f, 'utf8');
+      const uses = text.match(/@frapto\/agent-core[^'"]*/g) ?? [];
+      if (relative(clientDir, f) === join('src', 'node.ts'))
+        expect([...new Set(uses)], f).toEqual(['@frapto/agent-core/shell/marker']);
+      else expect(uses, f).toEqual([]);
+    }
+  });
+});
+
 describe('the boundary checker', () => {
   test('sees every way of writing an import of a Node module', () => {
     const spellings = [

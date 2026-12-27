@@ -106,6 +106,14 @@ function cut(s: string, max: number): string {
 const prose = (s: string): string =>
   cut(strip(s).replace(/\s+/g, ' ').trim(), MAX_DESCRIPTION_CHARS);
 
+/**
+ * Text a server gave about ITSELF (its name, its version) as it may be shown to a person: invisible and control
+ * characters removed, one line, at most `max` characters. Not a tool description (that has `describeForModel`).
+ */
+export function cleanServerText(s: string, max: number): string {
+  return cut(strip(s).replace(/\s+/g, ' ').trim(), max);
+}
+
 class Refusal extends Error {
   constructor(readonly problem: DefinitionProblem) {
     super(problem);

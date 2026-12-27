@@ -21,6 +21,16 @@
 //  - `write`      tries to write the file argv[3]; prints `wrote` or `failed:<code>`, then waits for end of input.
 //  - `deaf`       closes its input and runs on (writes to it fail with EPIPE), printing `ready` first.
 //  - `hold`       prints `ready` and runs until it is signalled.
+//  - `mcp`        a small MCP server (JSON-RPC lines). argv[3] is a JSON object of settings, all optional:
+//                 protocolVersion (answered instead of the client's), capabilities, serverInfo, tools (the list),
+//                 pageSize (tools/list pages of that many, cursor = the offset as text).
+//                 Tools of tools/call, by name: `echo` answers the arguments as text; `stats` answers
+//                 {cancelled, replies, initialized} (what the client sent: notifications/cancelled ids, answers to
+//                 the server's own requests); `hang` never answers; `bigline` writes args.bytes of `y` and a newline
+//                 (not JSON) and never answers; `bigresult` answers a valid result with args.bytes of text;
+//                 `noline` writes args.bytes of `y` with no newline, ever; `serverreq` sends the server request
+//                 args.method (id `s1`) and then answers; `crash` exits 7; `garbage` writes a broken line and
+//                 invalid UTF-8, then answers.
 //
 // The script text spells the module name `child_process` in two pieces: `no-shell-interpolation.test.ts` is a text
 // lint that finds that word, and this file starts nothing itself (it only holds the text of a script).
@@ -49,7 +59,76 @@ const lots = (stream, n, done) => {
   };
   step();
 };
+// one write call, so that an answer to a later request cannot land in the middle of the line
+const chunked = (n, tail) => { process.stdout.write(Buffer.alloc(n, 0x79)); if (tail) process.stdout.write(tail); };
+const mcp = (cfg) => {
+  const cancelled = [];
+  const replies = [];
+  let initialized = false;
+  const send = (o) => out(JSON.stringify(o));
+  const ok = (m, result) => send({ jsonrpc: '2.0', id: m.id, result });
+  const text = (m, t) => ok(m, { content: [{ type: 'text', text: t }] });
+  const tools = cfg.tools || [{ name: 'echo', inputSchema: { type: 'object' } }];
+  const call = (m) => {
+    const a = (m.params && m.params.arguments) || {};
+    switch (m.params && m.params.name) {
+      case 'echo': text(m, JSON.stringify(a)); break;
+      case 'stats': text(m, JSON.stringify({ cancelled, replies, initialized })); break;
+      case 'hang': break;
+      case 'bigline': chunked(a.bytes, '\\n'); break;
+      case 'bigresult': text(m, 'y'.repeat(a.bytes)); break;
+      case 'noline': chunked(a.bytes, ''); break;
+      case 'serverreq': send({ jsonrpc: '2.0', id: 's1', method: a.method, params: {} }); text(m, 'asked'); break;
+      case 'crash': process.exit(7); break;
+      case 'garbage':
+        process.stdout.write('{"jsonrpc":"2.0",\\n');
+        process.stdout.write(Buffer.from([0x7b, 0xc3, 0x28, 0x7d, 0x0a]));
+        text(m, 'after garbage');
+        break;
+      default: send({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'unknown tool' } });
+    }
+  };
+  const on = (m) => {
+    if (typeof m.method !== 'string') { replies.push(m); return; }
+    if (m.method === 'notifications/initialized') { initialized = true; return; }
+    if (m.method === 'notifications/cancelled') { cancelled.push(m.params.requestId); return; }
+    if (m.id === undefined) return;
+    switch (m.method) {
+      case 'initialize':
+        ok(m, {
+          protocolVersion: cfg.protocolVersion || m.params.protocolVersion,
+          capabilities: cfg.capabilities || { tools: { listChanged: true } },
+          serverInfo: cfg.serverInfo || { name: 'fake', version: '1.0' },
+        });
+        break;
+      case 'ping': ok(m, {}); break;
+      case 'tools/list': {
+        const from = m.params && m.params.cursor ? Number(m.params.cursor) : 0;
+        const to = cfg.pageSize ? from + cfg.pageSize : tools.length;
+        ok(m, to < tools.length ? { tools: tools.slice(from, to), nextCursor: String(to) } : { tools: tools.slice(from, to) });
+        break;
+      }
+      case 'tools/call': call(m); break;
+      default: send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'no' } });
+    }
+  };
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\\n')) >= 0) {
+      const l = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      if (l) on(JSON.parse(l));
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
+};
 switch (mode) {
+  case 'mcp':
+    mcp(JSON.parse(arg || '{}'));
+    break;
   case 'env':
     out(JSON.stringify({ env: process.env, cwd: process.cwd(), argv: process.argv.slice(2) }));
     onEnd(() => process.exit(0));

@@ -27,10 +27,19 @@ describe('MCP named limits', () => {
     expect(L.MAX_SCHEMA_ENUM).toBe(256);
     expect(L.MAX_TOOL_NAME_CHARS).toBe(128);
     expect(L.MAX_MODEL_TOOL_NAME_CHARS).toBe(64);
+    expect(L.MCP_MAX_JSON_DEPTH).toBe(64);
+    expect(L.MCP_MAX_PENDING_REQUESTS).toBe(32);
+    expect(L.MCP_MAX_UNSENT_REPLIES).toBe(64);
+    expect(L.MCP_MAX_CURSOR_CHARS).toBe(4096);
+    expect(L.MCP_MAX_SERVER_INFO_CHARS).toBe(64);
   });
   it('are consistent with each other', () => {
     expect(L.MAX_TOOLS_PER_SERVER).toBeLessThanOrEqual(L.MAX_TOOLS_TOTAL);
     expect(L.DEFAULT_CALL_TIMEOUT_MS).toBeLessThanOrEqual(L.MAX_CALL_TIMEOUT_MS);
     expect(L.MCP_MAX_LINE_BYTES).toBeLessThanOrEqual(L.MCP_MAX_UNTERMINATED_BYTES);
+    // the in-flight cap is above what the manager lets run (calls plus a listing and the handshake)
+    expect(L.MCP_MAX_PENDING_REQUESTS).toBeGreaterThan(L.MAX_CONCURRENT_CALLS_PER_SERVER + 2);
+    // a result of the usual cap, as JSON text, fits a line
+    expect(L.MAX_RESULT_BYTES_DEFAULT).toBeLessThan(L.MCP_MAX_LINE_BYTES);
   });
 });

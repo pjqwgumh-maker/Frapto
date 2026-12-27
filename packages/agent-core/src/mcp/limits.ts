@@ -39,3 +39,14 @@ export const MAX_SCHEMA_ENUM = 256;
 export const MAX_TOOL_NAME_CHARS = 128;
 /** A tool name as the model sees it (`mcp__<server>__<tool>`). */
 export const MAX_MODEL_TOOL_NAME_CHARS = 64;
+
+/** Nesting of arrays and objects in one line from a server; a deeper line is dropped. */
+export const MCP_MAX_JSON_DEPTH = 64;
+/** Requests to one server that may wait for an answer at the same time (the manager allows far fewer). */
+export const MCP_MAX_PENDING_REQUESTS = 32;
+/** Answers to the server's own requests that may wait to be written (a server that does not read its input). */
+export const MCP_MAX_UNSENT_REPLIES = 64;
+/** The longest `nextCursor` followed, in characters. */
+export const MCP_MAX_CURSOR_CHARS = 4096;
+/** The server's own name and version, as kept, in characters. */
+export const MCP_MAX_SERVER_INFO_CHARS = 64;
