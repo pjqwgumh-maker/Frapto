@@ -174,7 +174,7 @@ d('McpManager reconnects real processes', () => {
     const pid0 = pidOf(await toolOf(r.tools, 'mcp__a__pid').run({}, ctx()));
     const out = await toolOf(r.tools, 'mcp__a__crash').run({}, ctx());
     expect(out).toMatchObject({ isError: true, content: 'server connection closed' });
-    expect(await waitFor(() => stateOf(m) === 'reconnecting', 15_000)).toBe(true);
+    expect(await waitFor(() => stateOf(m) === 'idle', 15_000)).toBe(true);
     expect(await waitFor(() => alive(c.tag) === 0, 15_000)).toBe(true);
     // nobody calls: nothing starts, however much time passes
     await clock.advance(3_600_000);
@@ -242,10 +242,10 @@ d('McpManager reconnects real processes', () => {
       true,
     );
     await clock.advance(5_000);
-    expect(await p).toEqual({ content: 'server reconnecting', isError: true });
+    expect(await p).toEqual({ content: 'server disconnected', isError: true });
     // no process of the failed attempt is left
     expect(await waitFor(() => alive(c.tag) === 0, 15_000)).toBe(true);
-    expect(stateOf(m)).toBe('reconnecting');
+    expect(stateOf(m)).toBe('idle');
     // attempt 2 works
     const ok = await drive(pid, clock);
     expect(ok.isError).toBeFalsy();

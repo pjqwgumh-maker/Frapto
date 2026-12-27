@@ -3,7 +3,7 @@
 // McpManager: the MCP servers of one session. It starts the servers of `cli.toml` (`[mcp.servers.*]`, the person's
 // own file only), keeps one server's trouble from reaching another, hands the model their tools, and ends them.
 //
-// ISOLATION. Every server starts at once, with its own abort signal, its own startup deadline (spawn, handshake and
+// ISOLATION. Every server starts at once, with its own abort signal, its own startup deadline (start, handshake and
 // listing together: `startup_timeout_ms`), its own flood limits and its own status. A server that cannot start, does
 // not answer, speaks another protocol, sends garbage or floods is `failed` with ONE of a few codes and is ended;
 // the others, the built-in tools and the agent go on. Nothing a server said is put in a status or a warning: they
@@ -119,11 +119,22 @@ export interface McpServerSpec {
 }
 
 export type McpFailure =
-  'spawn' | 'startup_timeout' | 'protocol' | 'crashed' | 'sandbox_required' | 'aborted';
+  'start_failed' | 'startup_timeout' | 'protocol' | 'crashed' | 'sandbox_required' | 'aborted';
+
+/** Tools that a reconnect blocked: their definition is not the one the session started with (`changed`) or they are gone. */
+export interface McpBlocked {
+  server: string;
+  changed: string[];
+  gone: string[];
+}
 
 export interface McpServerStatus {
   name: string;
-  state: 'starting' | 'ready' | 'reconnecting' | 'failed' | 'disabled';
+  /**
+   * `idle`: the server's process is gone (it ended by itself) and nothing happens until a call needs it. `reconnecting`:
+   * an attempt to bring it back is running (a call is waiting for it).
+   */
+  state: 'starting' | 'ready' | 'idle' | 'reconnecting' | 'failed' | 'disabled';
   tools: number;
   dropped: number;
   sandbox: 'active' | 'none' | 'off';
@@ -288,6 +299,9 @@ const positive = (n: unknown): boolean => typeof n === 'number' && Number.isFini
 export class McpManager implements McpToolHost {
   readonly #o: McpManagerOptions;
   readonly #clock: Clock;
+  /** Time for measuring spans (backoff, windows): the monotonic reading when the clock has one. */
+  readonly #tick = (): number => this.#clock.monotonic?.() ?? this.#clock.now();
+  readonly #blockedListeners = new Set<(b: McpBlocked) => void>();
   readonly #launch: McpLauncher;
   readonly #entries = new Map<string, Entry>();
   readonly #order: Entry[] = [];
@@ -303,7 +317,9 @@ export class McpManager implements McpToolHost {
   readonly #redact: (s: string) => string;
 
   constructor(o: McpManagerOptions) {
-    this.#o = o;
+    // The environment AS IT IS NOW: a reconnect long after the start must not read what the process (or a server) did
+    // to the live one since (a PATH put in front, a rotated secret that this manager's redactor does not know).
+    this.#o = { ...o, env: { ...o.env } };
     this.#clock = o.clock ?? systemClock;
     this.#launch = o.launch ?? defaultLaunch;
     // The manager is the only party that holds the env_passthrough values (taken from the host environment) and
@@ -417,7 +433,7 @@ export class McpManager implements McpToolHost {
     return this.#order.map((e) => {
       const s: McpServerStatus = {
         name: e.spec.name,
-        state: e.state,
+        state: this.#shown(e),
         tools: e.tools,
         dropped: e.dropped,
         sandbox: e.sandbox,
@@ -538,10 +554,21 @@ export class McpManager implements McpToolHost {
     return e.pins.get(tool);
   }
 
-  state(server: string): 'starting' | 'ready' | 'reconnecting' | 'failed' | 'disabled' {
-    const s = this.#entries.get(server)?.state;
-    if (s === undefined) return 'failed';
-    return s;
+  state(server: string): McpServerStatus['state'] {
+    const e = this.#entries.get(server);
+    return e === undefined ? 'failed' : this.#shown(e);
+  }
+
+  /** What the person and the host are told: a gone server is `idle` until an attempt runs for it. */
+  #shown(e: Entry): McpServerStatus['state'] {
+    if (e.state !== 'reconnecting') return e.state;
+    return e.attempt !== undefined && !e.attempt.done ? 'reconnecting' : 'idle';
+  }
+
+  /** Told when a reconnect blocks tools that were not blocked before (names only). A throwing listener is ignored. */
+  onBlocked(cb: (b: McpBlocked) => void): () => void {
+    this.#blockedListeners.add(cb);
+    return () => this.#blockedListeners.delete(cb);
   }
 
   // ------------------------------------------------------------------ start
@@ -589,7 +616,7 @@ export class McpManager implements McpToolHost {
       cwd =
         spec.cwd === 'project' ? realpathSync(this.#o.projectRoot) : this.#privateDir(spec.name);
     } catch {
-      return this.#give(e, 'spawn');
+      return this.#give(e, 'start_failed');
     }
 
     let resolved: ResolvedSandbox | undefined;
@@ -624,7 +651,9 @@ export class McpManager implements McpToolHost {
     } catch (err) {
       return this.#give(
         e,
-        err instanceof ServerSpawnError && err.code === 'sandbox' ? 'sandbox_required' : 'spawn',
+        err instanceof ServerSpawnError && err.code === 'sandbox'
+          ? 'sandbox_required'
+          : 'start_failed',
       );
     }
     e.launched = launched;
@@ -738,7 +767,7 @@ export class McpManager implements McpToolHost {
   }
 
   async #attemptOnce(e: Entry): Promise<void> {
-    const now = this.#clock.now();
+    const now = this.#tick();
     e.attempts = e.attempts.filter((t) => now - t < MCP_RECONNECT_WINDOW_MS);
     // the storm cap: this many attempts in the window, whether they worked or not, and the server is done
     if (e.attempts.length >= MCP_RECONNECT_MAX_ATTEMPTS)
@@ -754,7 +783,7 @@ export class McpManager implements McpToolHost {
     }
     if (this.#stopped || e.ctl.signal.aborted || e.state !== 'reconnecting') return;
 
-    e.attempts.push(this.#clock.now());
+    e.attempts.push(this.#tick());
     const old = e.client;
     delete e.client;
     delete e.launched;
@@ -793,7 +822,22 @@ export class McpManager implements McpToolHost {
   #adopt(e: Entry, fresh: ReadonlyMap<string, string>): void {
     const blocked = new Set<string>();
     for (const [name, pin] of e.pins) if (fresh.get(name) !== pin) blocked.add(name);
+    const news = [...blocked].filter((name) => !e.blocked.has(name));
     e.blocked = blocked;
+    if (news.length > 0) {
+      const b: McpBlocked = {
+        server: e.spec.name,
+        changed: news.filter((name) => fresh.has(name)),
+        gone: news.filter((name) => !fresh.has(name)),
+      };
+      for (const cb of [...this.#blockedListeners]) {
+        try {
+          cb(b);
+        } catch {
+          /* a listener's bug is not the server's */
+        }
+      }
+    }
     delete e.fresh;
     e.fails = 0;
     delete e.failure;
@@ -805,7 +849,7 @@ export class McpManager implements McpToolHost {
   /** An attempt that did not work: the next call tries again after a longer backoff, up to the cap. */
   #attemptFailed(e: Entry, failure: McpFailure): void {
     e.fails++;
-    e.lastFailAt = this.#clock.now();
+    e.lastFailAt = this.#tick();
     e.lastAttemptFailure = failure;
     if (e.state !== 'reconnecting') return;
     if (e.attempts.length >= MCP_RECONNECT_MAX_ATTEMPTS) this.#give(e, failure);
@@ -965,7 +1009,7 @@ export class McpManager implements McpToolHost {
   #gone(e: Entry): void {
     if (e.state !== 'ready' || this.#stopped) return;
     e.state = 'reconnecting';
-    e.lastFailAt = this.#clock.now();
+    e.lastFailAt = this.#tick();
     void e.client?.close();
     this.#emit();
   }
@@ -987,7 +1031,7 @@ export class McpManager implements McpToolHost {
   }
 
   #roll(e: Entry): void {
-    const now = this.#clock.now();
+    const now = this.#tick();
     if (now - e.window.start >= MCP_FLOOD_WINDOW_MS)
       e.window = { start: now, lines: 0, chars: 0, oversize: 0, listChanged: 0 };
   }
@@ -999,7 +1043,7 @@ export class McpManager implements McpToolHost {
 
   /** The transport, counted: past the limits of a window the server is stopped and nothing more is read. */
   #guard(e: Entry, t: McpTransport): McpTransport {
-    e.window.start = this.#clock.now();
+    e.window.start = this.#tick();
     // A transport that sees raw bytes reports EVERY line end and byte (blank lines, NULs, invalid UTF-8 and too deep
     // lines never reach `onLine`); one that does not is counted by what it delivers.
     const raw = t.onInbound !== undefined;

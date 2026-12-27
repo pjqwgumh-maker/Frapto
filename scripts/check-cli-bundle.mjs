@@ -139,11 +139,6 @@ export const CHILD_PROCESS_ALLOWED = [
     names: ['execFile', 'spawn'],
     why: 'the MCP server launcher starts the servers the person configured (an argv, never a shell string; scrubbed environment; optionally inside the sandbox) and kills their process group',
   },
-  {
-    module: 'packages/agent-core/src/mcp/manager.ts',
-    names: ['spawn'],
-    why: 'the scan is textual: the manager only has the failure code "spawn" as a string; it starts servers through serverProcess.ts and imports nothing from child_process',
-  },
 ];
 
 /**

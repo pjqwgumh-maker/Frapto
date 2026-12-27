@@ -508,7 +508,7 @@ const REGION_MANAGER = '// ../../packages/agent-core/src/mcp/manager.ts';
 /** A bundle in which the shell tool, the MCP server launcher and the MCP manager each use what they may. */
 function withMcp(
   server = 'execFile("true", []);\nspawn("true", []);',
-  manager = 'give(e, "spawn");',
+  manager = 'give(e, "start_failed");',
 ) {
   return withShell().replace(
     REGION_INK,
@@ -520,26 +520,23 @@ test('child_process: the MCP server launcher (serverProcess.ts) may use execFile
   assert.deepEqual(scan(makeApp({ bundle: withMcp() })), []);
 });
 
-test('child_process: the MCP manager carries the word spawn (a failure code) but may not use anything else', () => {
-  // the scan is textual: the string "spawn" in manager.ts is a use of the binding by name
-  assert.deepEqual(scan(makeApp({ bundle: withMcp(undefined, 'give(e, "spawn");') })), []);
-  assertProblem(
-    scan(makeApp({ bundle: withMcp(undefined, 'execFile("sh", ["-c", "id"]);') })),
-    /child_process.*execFile.*mcp\/manager\.ts/,
-  );
+test('child_process: the MCP manager may not start anything itself (it goes through serverProcess.ts)', () => {
+  for (const use of ['spawn("sh", ["-c", "id"]);', 'execFile("sh", ["-c", "id"]);']) {
+    assertProblem(
+      scan(makeApp({ bundle: withMcp(undefined, use) })),
+      /child_process.*(?:spawn|execFile).*mcp\/manager\.ts/,
+    );
+  }
+  // a failure code that is the word "start_failed" is no use of anything
+  assert.deepEqual(scan(makeApp({ bundle: withMcp(undefined, 'give(e, "start_failed");') })), []);
 });
 
 test('child_process: the MCP files are allowed by path suffix only', () => {
-  for (const [region, name] of [
-    [REGION_SERVER, 'serverProcess'],
-    [REGION_MANAGER, 'manager'],
-  ]) {
-    const imposter = withMcp().replace(
-      region,
-      `// ../../node_modules/evil/packages/agent-core/src/${name}.ts.js`,
-    );
-    assertProblem(scan(makeApp({ bundle: imposter })), /child_process.*(?:spawn|execFile)/);
-  }
+  const imposter = withMcp().replace(
+    REGION_SERVER,
+    '// ../../node_modules/evil/packages/agent-core/src/shell/serverProcess.ts.js',
+  );
+  assertProblem(scan(makeApp({ bundle: imposter })), /child_process.*(?:spawn|execFile)/);
   // another module of the MCP directory is not the launcher
   const other = withMcp().replace(REGION_SERVER, '// ../../packages/agent-core/src/mcp/client.ts');
   assertProblem(scan(makeApp({ bundle: other })), /child_process.*mcp\/client\.ts/);

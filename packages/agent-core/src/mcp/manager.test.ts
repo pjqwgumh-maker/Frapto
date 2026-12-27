@@ -145,7 +145,11 @@ describe('failure isolation', () => {
     const s = scripted({ bad: { spawnError: 'enoent' } });
     const { m } = make([spec('bad'), spec('good')], s);
     const r = await go(m);
-    expect(byName(r.status, 'bad')).toMatchObject({ state: 'failed', failure: 'spawn', tools: 0 });
+    expect(byName(r.status, 'bad')).toMatchObject({
+      state: 'failed',
+      failure: 'start_failed',
+      tools: 0,
+    });
     expect(byName(r.status, 'good')).toMatchObject({ state: 'ready', tools: 1 });
     expect(names(r.tools)).toEqual(['mcp__good__echo']);
   });
@@ -571,7 +575,7 @@ describe('what a server is given', () => {
     const s = scripted();
     const { m } = make([spec('a'), spec('b')], s);
     const r = await go(m);
-    expect(byName(r.status, 'a')).toMatchObject({ state: 'failed', failure: 'spawn' });
+    expect(byName(r.status, 'a')).toMatchObject({ state: 'failed', failure: 'start_failed' });
     expect(byName(r.status, 'b').state).toBe('ready');
     expect(s.servers.map((x) => x.name)).toEqual(['b']);
   });
@@ -583,7 +587,7 @@ describe('what a server is given', () => {
     const s = scripted();
     const { m } = make([spec('a')], s);
     const r = await go(m);
-    expect(byName(r.status, 'a')).toMatchObject({ state: 'failed', failure: 'spawn' });
+    expect(byName(r.status, 'a')).toMatchObject({ state: 'failed', failure: 'start_failed' });
     expect(s.servers).toHaveLength(0);
     expect(lstatSync(join(dataDir, 'mcp')).isSymbolicLink()).toBe(true);
   });
@@ -1033,7 +1037,7 @@ describe('a hostile flood', () => {
 });
 
 describe('a server that dies later', () => {
-  it('goes to reconnecting; its call fails closed; the others are not touched (the reconnect is manager.reconnect.test.ts)', async () => {
+  it('goes idle; its call fails closed; the others are not touched (the reconnect is manager.reconnect.test.ts)', async () => {
     const s = scripted({
       a: {
         tools: [tool('crash')],
@@ -1051,11 +1055,11 @@ describe('a server that dies later', () => {
     const out = await t.run({}, ctx());
     expect(out).toMatchObject({ isError: true, content: 'server connection closed' });
     await settle();
-    expect(byName(m.status(), 'a')).toMatchObject({ state: 'reconnecting', tools: 1 });
+    expect(byName(m.status(), 'a')).toMatchObject({ state: 'idle', tools: 1 });
     expect(byName(m.status(), 'a').failure).toBeUndefined();
-    expect(seen.some((st) => byName(st, 'a').state === 'reconnecting')).toBe(true);
+    expect(seen.some((st) => byName(st, 'a').state === 'idle')).toBe(true);
     expect(byName(m.status(), 'b').state).toBe('ready');
-    expect(m.state('a')).toBe('reconnecting');
+    expect(m.state('a')).toBe('idle');
     expect(m.state('b')).toBe('ready');
     expect(m.pinnedHash('a', 'crash')).toMatch(/^[0-9a-f]{64}$/); // the pin stays: a reconnect compares with it
   });
@@ -1373,7 +1377,7 @@ describe('review fixes', () => {
     const s = scripted();
     const { m } = make([spec('a'), spec('b', { cwd: 'project' })], s, { dataDir: inside });
     const r = await go(m);
-    expect(byName(r.status, 'a')).toMatchObject({ state: 'failed', failure: 'spawn' });
+    expect(byName(r.status, 'a')).toMatchObject({ state: 'failed', failure: 'start_failed' });
     expect(s.servers.map((x) => x.name)).toEqual(['b']); // the project is the project: that one is the person's choice
     expect(existsSync(join(inside, 'mcp'))).toBe(false);
   });
@@ -1382,7 +1386,7 @@ describe('review fixes', () => {
     const s = scripted();
     const { m } = make([spec('a')], s, { dataDir: projectRoot });
     const r = await go(m);
-    expect(byName(r.status, 'a')).toMatchObject({ state: 'failed', failure: 'spawn' });
+    expect(byName(r.status, 'a')).toMatchObject({ state: 'failed', failure: 'start_failed' });
     expect(existsSync(join(projectRoot, 'mcp'))).toBe(false);
   });
 

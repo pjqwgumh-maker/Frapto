@@ -166,7 +166,7 @@ d('McpManager over real processes', () => {
     const r = await go(m);
     const out = await toolOf(r.tools, 'mcp__a__crash').run({}, ctx());
     expect(out).toMatchObject({ isError: true, content: 'server connection closed' });
-    expect(await waitFor(() => stateOf(m, 'a') === 'reconnecting')).toBe(true);
+    expect(await waitFor(() => stateOf(m, 'a') === 'idle')).toBe(true);
     expect(m.status().find((s) => s.name === 'a')?.failure).toBeUndefined();
     expect(m.status().find((s) => s.name === 'b')?.state).toBe('ready');
     const ok = await toolOf(r.tools, 'mcp__b__echo').run({}, ctx());
@@ -216,7 +216,7 @@ d('McpManager over real processes', () => {
     expect(swept.killed).toHaveLength(1);
     expect(alive(c.tag)).toBe(0);
     // a server that is ended from outside is reconnecting (and nothing restarts until a call needs it)
-    expect(await waitFor(() => stateOf(m, 'a') === 'reconnecting')).toBe(true);
+    expect(await waitFor(() => stateOf(m, 'a') === 'idle')).toBe(true);
     expect(alive(c.tag)).toBe(0);
   });
 
@@ -272,7 +272,7 @@ d('McpManager over real processes', () => {
     const r = await go(m);
     expect(r.status.find((s) => s.name === 'gone')).toMatchObject({
       state: 'failed',
-      failure: 'spawn',
+      failure: 'start_failed',
     });
     expect(r.status.find((s) => s.name === 'good')?.state).toBe('ready');
   });
@@ -281,7 +281,7 @@ d('McpManager over real processes', () => {
     const c = fresh();
     const m = manager(c, [server(c, 'rel', {}, { command: './server' })]);
     const r = await go(m);
-    expect(r.status[0]).toMatchObject({ state: 'failed', failure: 'spawn' });
+    expect(r.status[0]).toMatchObject({ state: 'failed', failure: 'start_failed' });
   });
 
   it('a program found on a PATH entry inside the project is not started, though the server runs in its private directory', async () => {
@@ -293,7 +293,7 @@ d('McpManager over real processes', () => {
       env: { PATH: `${fake}:/usr/bin` },
     });
     const r = await go(m);
-    expect(r.status[0]).toMatchObject({ state: 'failed', failure: 'spawn' });
+    expect(r.status[0]).toMatchObject({ state: 'failed', failure: 'start_failed' });
     expect(alive(c.tag)).toBe(0);
   });
 
@@ -315,7 +315,7 @@ d('McpManager over real processes', () => {
     symlinkSync(other, join(c2.dataDir, 'mcp', 'a'));
     const m2 = manager(c2, [server(c2, 'a')]);
     const r2 = await go(m2);
-    expect(r2.status[0]).toMatchObject({ state: 'failed', failure: 'spawn' });
+    expect(r2.status[0]).toMatchObject({ state: 'failed', failure: 'start_failed' });
     expect(alive(c2.tag)).toBe(0);
   });
 

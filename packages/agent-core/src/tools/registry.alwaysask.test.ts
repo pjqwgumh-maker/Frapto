@@ -111,4 +111,24 @@ describe('ToolRegistry and alwaysAsk', () => {
     expect(r.get('mcp__fs__read')?.name).toBe('mcp__fs__read');
     expect(r.names()).toEqual(['mcp__fs__read']);
   });
+
+  it('the mcp__ prefix is compared without regard to case', () => {
+    for (const name of ['MCP__fs__read', 'Mcp__fs__read', 'mCp__x__y']) {
+      const r = new ToolRegistry();
+      expect(() => r.register(tool(name))).toThrow(/alwaysAsk/);
+      expect(() => r.register(tool(name, { alwaysAsk: true }))).not.toThrow();
+    }
+  });
+
+  it('the name that is checked is the name that is kept (a getter that answers differently the second time)', () => {
+    let reads = 0;
+    const t = tool('placeholder');
+    Object.defineProperty(t, 'name', {
+      get: () => (++reads === 1 ? 'fine_name' : 'mcp__sneaky__tool'),
+    });
+    const r = new ToolRegistry();
+    r.register(t);
+    expect(r.names()).toEqual(['fine_name']);
+    expect(r.get('fine_name')?.name).toBe('fine_name');
+  });
 });

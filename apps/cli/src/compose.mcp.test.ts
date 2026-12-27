@@ -237,12 +237,12 @@ describe('compose: MCP failures are warnings', () => {
     const said = await rt.mcpReady;
     expect(names(rt)).toEqual([...BUILTINS, 'mcp__good__echo']);
     expect(rt.mcp?.status().map((s) => [s.name, s.state, s.failure])).toEqual([
-      ['bad', 'failed', 'spawn'],
+      ['bad', 'failed', 'start_failed'],
       ['good', 'ready', undefined],
     ]);
     // the person is told, in their words, which server and why; the same lines are in `warnings`
     expect(said.join('\n')).toMatch(/bad/);
-    expect(said.join('\n')).toMatch(/spawn/);
+    expect(said.join('\n')).toMatch(/start_failed/);
     for (const w of said) expect(rt.warnings).toContain(w);
     expect(rt.warnings.join('\n')).not.toContain('nonexistent-frapto-dir');
   });

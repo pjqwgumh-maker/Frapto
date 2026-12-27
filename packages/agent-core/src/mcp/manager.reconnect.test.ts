@@ -363,16 +363,16 @@ describe('reconnecting', () => {
     const seen: McpServerStatus[][] = [];
     m.onStatus((st) => seen.push(st));
     await crash(s);
-    expect(m.state('a')).toBe('reconnecting');
-    expect(statusOf(m)).toMatchObject({ state: 'reconnecting', tools: 2 });
+    expect(m.state('a')).toBe('idle');
+    expect(statusOf(m)).toMatchObject({ state: 'idle', tools: 2 });
     expect(statusOf(m).failure).toBeUndefined();
-    expect(seen.some((st) => st.find((x) => x.name === 'a')?.state === 'reconnecting')).toBe(true);
+    expect(seen.some((st) => st.find((x) => x.name === 'a')?.state === 'idle')).toBe(true);
     expect(m.state('b')).toBe('ready');
     // an hour with nobody calling: no process is started
     await clock.advance(3_600_000);
     await settle();
     expect(s.startsOf('a')).toBe(1);
-    expect(m.state('a')).toBe('reconnecting');
+    expect(m.state('a')).toBe('idle');
     // the old process was asked to end
     expect(s.byName('a').stops).toBeGreaterThanOrEqual(1);
   });
@@ -395,7 +395,7 @@ describe('reconnecting', () => {
       const out = await p;
       expect(out.isError).toBe(true);
       expect(out.content).not.toBe('definition changed');
-      if (i < steps.length - 1) expect(m.state('a')).toBe('reconnecting');
+      if (i < steps.length - 1) expect(m.state('a')).toBe('idle');
     }
     expect(m.state('a')).toBe('failed');
     expect(statusOf(m).failure).toBe('crashed');
@@ -594,7 +594,7 @@ describe('reconnecting', () => {
     expect(s.last('a').requestsOf('tools/call')).toHaveLength(1);
     s.last('a').die();
     expect(await p).toEqual({ content: 'server connection closed', isError: true });
-    expect(m.state('a')).toBe('reconnecting');
+    expect(m.state('a')).toBe('idle');
     const out = await callAfter(toolOf(r.tools, 'mcp__a__echo'), clock, B1);
     expect(out.content).toContain('called echo on 1');
     const calls = s.last('a').requestsOf('tools/call');
@@ -733,7 +733,7 @@ describe('reconnecting', () => {
       expect(out.isError).toBe(true);
     }
     expect(m.state('a')).toBe('failed');
-    expect(statusOf(m).failure).toBe('spawn');
+    expect(statusOf(m).failure).toBe('start_failed');
   });
 
   it('a server that listed its tools and died at once is a failed attempt, not a ready server', async () => {
@@ -743,7 +743,7 @@ describe('reconnecting', () => {
     await crash(s);
     const out = await callAfter(toolOf(r.tools, 'mcp__a__other'), clock, B1);
     expect(out.isError).toBe(true);
-    expect(m.state('a')).toBe('reconnecting');
+    expect(m.state('a')).toBe('idle');
     expect(s.last('a').gone).toBe(true);
   });
 
@@ -855,7 +855,7 @@ describe('no process is left behind', () => {
     expect((await p).isError).toBe(true);
     expect(s.last('a').gone).toBe(true);
     expect(s.last('a').stops).toBeGreaterThanOrEqual(1);
-    expect(m.state('a')).toBe('reconnecting');
+    expect(m.state('a')).toBe('idle');
   });
 
   it('every process of every attempt is gone after the last failure and after stop', async () => {
@@ -915,7 +915,7 @@ describe('what is reported', () => {
       for (const x of st) for (const k of Object.keys(x)) expect(allowed.has(k)).toBe(true);
     expect(seen.at(-1)?.[0]).toMatchObject({ state: 'ready', blocked: 1 });
     const states = seen.map((st) => st[0]?.state);
-    expect(states).toContain('reconnecting');
+    expect(states).toContain('idle');
     expect(states.at(-1)).toBe('ready');
     expect(m.diagnostics('a')).not.toContain(CANARY);
   });
@@ -1165,7 +1165,7 @@ describe('details of the reconnect', () => {
     // the connection ends while the process lives on: the call that finds it out sends the server to reconnecting
     s.last('a').mem.pushClose('eof');
     expect(await hung).toEqual({ content: 'server connection closed', isError: true });
-    expect(m.state('a')).toBe('reconnecting');
+    expect(m.state('a')).toBe('idle');
     expect((await callAfter(toolOf(r.tools, 'mcp__a__other'), clock, B1)).isError).toBeFalsy();
     expect(m.state('a')).toBe('ready');
     // the old process finally ends

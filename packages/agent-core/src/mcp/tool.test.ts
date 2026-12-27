@@ -351,11 +351,12 @@ describe('run', () => {
     const def = defOf();
     const texts: Record<string, string> = {
       starting: 'server starting',
+      idle: 'server disconnected',
       reconnecting: 'server reconnecting',
       failed: 'server failed',
       disabled: 'server disabled',
     };
-    for (const state of ['starting', 'reconnecting', 'failed', 'disabled'] as const) {
+    for (const state of ['starting', 'idle', 'reconnecting', 'failed', 'disabled'] as const) {
       const { tool, log } = toolOf(def, hostOf(def, { state }));
       const out = await tool.run({}, ctx());
       expect(out, state).toEqual({ content: texts[state], isError: true });
@@ -368,9 +369,10 @@ describe('run', () => {
     function reconnecting(
       def: McpToolDefinition,
       after: { state: St; pinned?: string | undefined; reject?: boolean },
+      before: St = 'reconnecting',
     ) {
-      const h = hostOf(def, { state: 'reconnecting' });
-      let current: St = 'reconnecting';
+      const h = hostOf(def, { state: before });
+      let current: St = before;
       const asked: { server: string; signal: AbortSignal }[] = [];
       h.host.state = () => current;
       h.host.pinnedHash = () => ('pinned' in after ? after.pinned : def.sha256);
@@ -391,6 +393,15 @@ describe('run', () => {
       expect(r.asked).toHaveLength(1);
       expect(r.asked[0]?.server).toBe('fs');
       expect(r.log.calls).toHaveLength(1);
+    });
+
+    it('asks for a server that is idle (gone, nothing running) the same way', async () => {
+      const def = defOf();
+      const r = reconnecting(def, { state: 'ready' }, 'idle');
+      const { tool } = toolOf(def, r);
+      const out = await tool.run({ path: 'a' }, ctx());
+      expect(out.isError).toBeFalsy();
+      expect(r.asked).toHaveLength(1);
     });
 
     it('does not ask for a server that is ready, failed, disabled or starting', async () => {
