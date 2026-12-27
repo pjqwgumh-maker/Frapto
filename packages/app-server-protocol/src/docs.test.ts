@@ -417,3 +417,24 @@ describe('CLAUDE.md and the README know about app-server', () => {
     expect(r).toContain('spec/app-server.protocol.md');
   });
 });
+
+describe('the SIGKILL limit is stated without a false mitigation', () => {
+  test('no document tells a client to kill a process group to reach the shell children', () => {
+    for (const rel of ['docs/cli.md', 'spec/app-server.protocol.md']) {
+      const t = squash(read(rel));
+      expect(t, rel).not.toMatch(/kill (that|the) group/i);
+      expect(t, rel).not.toMatch(/process group of its own/i);
+    }
+    expect(squash(read('docs/cli.md'))).toMatch(
+      /own session.{0,120}group kill (does not|cannot) reach/i,
+    );
+  });
+  test('the spec covers every text a client displays and the flood and compaction-cancel limits', () => {
+    const t = squash(read('spec/app-server.protocol.md'));
+    expect(t).toMatch(
+      /never as markup: this covers `message\.delta`.{0,200}`summary`.{0,200}`warnings`/i,
+    );
+    expect(t).toMatch(/memory-bounded.{0,40}not CPU-bounded/i);
+    expect(t).toMatch(/interrupted compaction answers.{0,40}`failed`.{0,120}cannot be told apart/i);
+  });
+});

@@ -598,8 +598,9 @@ to combine it with `-p`, `--resume`, `--cwd`, a prompt or any other option.
   a hard one by the code alone. A failure of standard input exits 1 with one line on standard error.
 - **SIGKILL of frapto itself** is not handled by anything: the shell commands it started keep running (they belong to
   their own process groups) until they end by themselves, and the lock files of its sessions stay behind (recognised as
-  stale at the next start). The guarantee above is for EOF, `shutdown`, signals and `--parent-pid`; a client that must
-  also survive its own server being killed should start frapto in a process group of its own and kill that group.
+  stale at the next start). The guarantee above is for EOF, `shutdown`, signals and `--parent-pid`; there is **no
+  working mitigation yet**: the shell tool starts each command detached, in its own session and group ("own session"), so a group kill of
+  the server's group does not reach it (the library has no pid export, no kill escalation and no marker to sweep by).
 - **A truncated last frame.** When the server leaves with output still queued (a client that stopped reading, exit 5 on a
   write overflow, a crash), the stream can end in the middle of a line. A reader must treat an unterminated last line as
   lost (the protocol's line splitter reports it as truncated).
@@ -653,8 +654,8 @@ hands it on). What a client developer must know:
   the file, which any local client can compute, so it is not a human factor; it affects new sessions only.
 - **Orphans.** End of input, `shutdown`, SIGTERM, SIGHUP and `--parent-pid` stop every turn and kill the shell command
   groups. **SIGKILL of the server cannot be handled: commands it started may keep running** (Node has no parent-death
-  signal; as with `setsid` in the model above) and lock files are left stale. Start the server in its own process group
-  and kill the group, or accept the limit. Tests pin the limit (`SIGKILL of the server`).
+  signal; as with `setsid` in the model above) and lock files are left stale. Shell commands run in their own session, so a
+  group kill does not reach them either (see "own session" above); accept the limit. Tests pin it (`SIGKILL of the server`).
 - **`bun` single-file binary: `app-server` is UNVERIFIED there** (the binary itself is experimental). Use the Node bundle.
 - **Not covered by any test:** Windows and macOS (pipes, signals, process trees), a real Tauri sidecar, real providers'
   compaction quality; see the follow-ups document of Phase 3b-1.

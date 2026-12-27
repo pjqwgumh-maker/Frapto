@@ -142,6 +142,15 @@ The Go code is frozen in this phase; these are requests.
 | `/.local/share/frapto` empty directory | manual | section 2, last box |
 | Decisions the owner still has to take (plan, "未解決の確認事項") | the owner | process granularity (1 process, up to 8 sessions), 600 s approval timeout, default summariser route, whether to expose `trust.grant` at all (now off by default), draft status of protocol v1, single-binary size and bundling, success criterion for compaction, whether the Relay findings become a plan before Phase 4 |
 
+**TODO for Phase 4 / 3b-2 (found by the whole-branch review):** (a) the SIGKILL orphan problem has no real fix yet:
+export the child's pid and a close-and-wait from `@frapto/app-server-client/node`, and mark the shell tool's children
+with an environment marker so a host can sweep them (group kills do not work, children are in their own session,
+`agent-core/src/shell/exec.ts`); the earlier advice to kill the server's group was wrong and was removed from the docs.
+(b) Duplicated constants: the approval timeout 600 s in `limits.ts:31`, `args.ts:33`, `lifekit.ts:197`;
+`MAX_WARNING_CHARS` in `hygiene.ts:49` and `limits.ts:91`; `MAX_TIMER_MS` three times. (c) No test ties the timeout chain
+together (client 30/60/180 s, server handler 150 s, summariser 120 s). (d) `isSafeCut` duplicates `openBefore` in
+`select.ts`. (e) An interrupted compaction answers `failed` (documented in the spec).
+
 Deliberate deviations from the plan that later work should know about: `window_tokens` has no automatic source (Relay
 finding 1); `SERVER_HANDLER_TIMEOUT_MS` is 150 s (plan said 60 s) so that a compaction can finish; `trust.grant` is off
 by default and needs `[app_server] allow_trust_grant = true` in the person's own `cli.toml`; `MAX_BUNDLE_SIZE` was
@@ -183,13 +192,12 @@ plausibility-capped (forged records of 1e9 can block a session under a token bud
 disagree for an implausibly large summariser usage; M8 the TUI / app-server idle-only rules are what keep `/compact` and
 `/undo` apart (no check inside `runUndo`).
 
-**Task 7 (task-7-review.md):** M2 with `summarizer_route` set, a stalled relay costs up to 3 s at start (also `-p`); M3
+**Task 7 (task-7-review.md):** M3
 see Task 6 M1; M4 `summarizer_usage` excludes failed summariser calls, `usage` includes them; M5 `compactions` in `-p`
 counts summaries and elisions, `/status` counts summaries only; M6 a thrown bug in compaction leaves the "Ctrl-C cancels"
 hint until the next event; M7 lowering `summary_max_tokens` makes an existing longer summary be ignored on resume with a
 warning and the whole history returns; M8 `stop_reason: "budget"` is reused for `context_full` (`stop_detail`
-disambiguates; `--help` and `exit.ts` comments do not mention it); M9 the transcript, file contents the model read
-included, goes to the `summarizer_route` provider: this is a data-flow decision the guide only hints at; M10 test gaps
+disambiguates; `--help` and `exit.ts` comments do not mention it); M10 test gaps
 (route-check path, 512 KiB cap, 3 s timeout, `route:` prefix; no cli-level undo-after-real-`/compact` test). Not
 covered: Ctrl-C during a compaction in a pty.
 

@@ -276,14 +276,16 @@ These are not new rules; they are what the sections above mean for someone who w
 - **`session.send` answers first.** Its response means "the turn started"; every notification of the turn (`turn.started` to `turn.completed`) is written after it. Wait for `turn.completed`, not for the response.
 - **Warnings are text in the language of the CLI** (`session.start` `warnings`, chosen by the person's `language` setting), not translated or structured. A GUI that must act on a trust state reads `trust`, not the warnings.
 - **Start the server with a clean `NODE_OPTIONS`.** A `--require` or `--import` preload runs before the server can guard standard output.
-- **SIGKILL of the server can leave its shell commands running** (and stale lock files). Start the server in a process group of its own and kill the group if you must survive that, or pass `--parent-pid`.
+- **SIGKILL of the server can leave its shell commands running** (and stale lock files). The guarantee of Termination covers a graceful stop (EOF, `shutdown`, signals, `--parent-pid`) only. Shell commands run in their own session, so killing the server's process group does not reach them; there is no mitigation in v1.
 - **The single-file `bun` binary is UNVERIFIED for `app-server`.** The protocol was exercised against the Node bundle only.
 
 ## Security and secret hygiene
 
 - There is no token, key, password, environment variable or configuration path in any message, in either direction. No field of the protocol could carry one:
   the schema has no such member, and a test scans the generated schema for the names of such members. The relay token is read by the server from `relay.json` or the environment and never leaves the process.
-- Texts that come from a model or a tool are data. They are sanitised for display and redacted by the server before they are sent, and a client shows them as text.
+- Texts that come from a model or a tool are data. They are sanitised for display and redacted by the server before they are sent, and a client shows them as text, never as markup: this covers `message.delta`, the `summary` and assistant items of the transcript, `warnings` and approval summaries alike.
+- A flood from a client is memory-bounded but not CPU-bounded: the server keeps its queues within the limits, but a client can still make it spend CPU answering refusals.
+- Known limitation: an interrupted compaction answers with status `failed`; a cancel cannot be told apart from a real failure.
 - The server answers every refusal with the fixed text of the code. Nothing a client sent is echoed back in an error.
 - Opening a session in a folder never trusts what is in it: project permissions and instructions are used only after `trust.grant` for the hash the person was shown, and only for new sessions.
 - A `route` that is, or contains, a secret-shaped string is refused with -32602 `data.code` `bad_route` (the same check a configuration file's route gets), and a `cwd` that is `/` or inside Frapto's own folders with `bad_cwd`; neither is echoed.
