@@ -62,11 +62,6 @@ export function flag(v: unknown): string {
 }
 
 const MARK = '[redacted]';
-/**
- * A JSON web token anywhere in the text. The shared redactor does not mask one that
- * follows `-` or `_` (`name-eyJ...`), and a peer controls the characters before it.
- */
-export const JWT_ANYWHERE = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 const marks = (s: string): number => s.split(MARK).length - 1;
 
 export interface Cleaner {
@@ -88,7 +83,7 @@ export function createCleaner(redact: Redactor): Cleaner {
       const s =
         typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
       if (s === '') return '';
-      const shown = display.render(s).replace(JWT_ANYWHERE, MARK);
+      const shown = display.render(s);
       n += Math.max(0, marks(shown) - marks(s));
       const one = shown.replace(/[\r\n\t]+/g, ' ').trim();
       const cps = Array.from(one.length > max * 4 ? one.slice(0, max * 4) : one);

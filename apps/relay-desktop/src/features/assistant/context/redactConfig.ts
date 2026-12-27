@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createRedactor } from '@frapto/agent-core/browser';
 import { hasCredentialLiterals } from '../../config/literals';
-import { JWT_ANYWHERE } from './safe';
 
 const LINE = '[redacted line]';
 const REF = /^(keychain|env|file):/;
@@ -60,7 +59,7 @@ export function redactConfigText(toml: string): { text: string; redactions: numb
       continue;
     }
     const line = raw.trim();
-    if (SHAPES(raw) !== raw || new RegExp(JWT_ANYWHERE.source).test(raw)) {
+    if (SHAPES(raw) !== raw) {
       cut();
       continue;
     }

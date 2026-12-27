@@ -309,6 +309,12 @@ describe('createRedactor: more encodings of a registered value', () => {
     expect(redact(`h=${hex}!`)).toBe(`h=${R}!`);
   });
 
+  it('redacts the upper-case hex of a registered value too', () => {
+    const hex = Buffer.from(secret).toString('hex').toUpperCase();
+    expect(redact(`h=${hex}!`)).toBe(`h=${R}!`);
+    expect(redact(`h=${hex.toLowerCase()}!`)).toBe(`h=${R}!`);
+  });
+
   it('redacts the form-encoded and CRLF forms', () => {
     const r2 = createRedactor(['multi word secret value\nsecond line here']);
     expect(r2('a=multi+word+secret+value%0Asecond+line+here')).not.toContain('multi+word');
@@ -359,6 +365,62 @@ describe('createRedactor: review minors', () => {
       'a.b.c',
     ]) {
       expect(r(ok), ok).toBe(ok);
+    }
+  });
+
+  it('masks a JSON web token wherever it starts, also after "-", "_" or a letter', () => {
+    const r = createRedactor([]);
+    const jwt =
+      'eyJhbGciOiJIUzI1NiJ9' +
+      '.eyJzdWIiOiIxMjM0NTY3ODkwIn0' +
+      '.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+    for (const before of ['name-', 'name_', '-', '_', 'x', 'Zq9', 'a.b.', '"', '=']) {
+      expect(r(`v=${before}${jwt};`), before).toBe(`v=${before}${R};`);
+    }
+    // The leftmost start wins and the whole run to the last dot-segment goes.
+    expect(r(`a-b-${jwt}-tail`)).toBe(`a-b-${R}`);
+  });
+
+  it('still leaves JWT lookalikes alone after the wider match', () => {
+    const r = createRedactor([]);
+    for (const ok of [
+      'eyJaaaaaaaaaa.bbbbbbbbbbbb.cccccccccccc',
+      'eyJaaaaaaaaaa.eyJbbbbbbbbbb.ccc',
+      '-eyJaa.eyJaaaaaaaaaa.cccccccccc',
+      'eyJaaaaaaaaaa.eyJbbbbbbbbbb',
+    ]) {
+      expect(r(ok), ok).toBe(ok);
+    }
+  });
+
+  it('masks a JSON web token at the exact part lengths and no shorter', () => {
+    const r = createRedactor([]);
+    const mk = (a: number, b: number, c: number): string =>
+      `eyJ${'a'.repeat(a)}.eyJ${'b'.repeat(b)}.${'c'.repeat(c)}`;
+    expect(r(mk(8, 8, 8))).toBe(R);
+    expect(r(mk(7, 8, 8))).toBe(mk(7, 8, 8));
+    expect(r(mk(8, 7, 8))).toBe(mk(8, 7, 8));
+    expect(r(mk(8, 8, 7))).toBe(mk(8, 8, 7));
+    // the second part must be followed by a dot, not by anything else
+    expect(r('eyJaaaaaaaa.eyJbbbbbbbb!cccccccccc')).toBe('eyJaaaaaaaa.eyJbbbbbbbb!cccccccccc');
+  });
+
+  it('masks every token in a text, also when they touch the separators', () => {
+    const r = createRedactor([]);
+    const j = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N';
+    expect(r(`${j} ${j}`)).toBe(`${R} ${R}`);
+    expect(r(`${j},${j}`)).toBe(`${R},${R}`);
+    expect(r(`${j}\n${j}`)).toBe(`${R}\n${R}`);
+  });
+
+  it('stays linear on JWT-shaped runs joined by "-" and "_"', () => {
+    const r = createRedactor([]);
+    for (const unit of ['eyJ-', 'eyJ_', 'eyJaaaaaaaa-', 'eyJaaaaaaaa.eyJaaaaaaaa-', 'eyJ.eyJ.']) {
+      const input = unit.repeat(100_000 / unit.length);
+      expect(
+        bestMs(() => r(input)),
+        unit,
+      ).toBeLessThan(50);
     }
   });
 

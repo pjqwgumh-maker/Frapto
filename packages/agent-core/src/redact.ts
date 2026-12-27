@@ -50,10 +50,53 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}/g, MARK],
   [/(?<![A-Za-z0-9])A[KS]IA[0-9A-Z]{16}(?![A-Za-z0-9])/g, MARK],
   [/(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g, MARK],
-  [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, MARK],
   // HTTP bearer credentials. The scheme word is kept so logs stay readable.
   [/\b(Bearer)[ \t]+[A-Za-z0-9._~+/=-]{16,}/gi, `$1 ${MARK}`],
 ];
+
+const isB64Url = (c: number): boolean =>
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 95;
+
+function runEnd(text: string, from: number): number {
+  let i = from;
+  while (i < text.length && isB64Url(text.charCodeAt(i))) i++;
+  return i;
+}
+
+/**
+ * Masks JSON web tokens (`eyJ…` . `eyJ…` . signature, each part base64url, at least
+ * eight characters after the `eyJ` of the first two and eight in the signature) wherever
+ * they start: after `-`, `_`, a letter or a digit as well, because whoever controls the
+ * text before the token must not be able to hide it. Not a regex: with `-` and `_`
+ * inside the alphabet a regex retries every start in a long run (quadratic). Here a run
+ * is walked once, and every start inside it shares the run's end, so a failure skips
+ * the whole run.
+ */
+function maskJwts(text: string): string {
+  let at = text.indexOf('eyJ');
+  if (at === -1) return text;
+  let out = '';
+  let pos = 0;
+  while (at !== -1) {
+    const e1 = runEnd(text, at);
+    let end = -1;
+    if (e1 - at >= 11 && text[e1] === '.' && text.startsWith('eyJ', e1 + 1)) {
+      const e2 = runEnd(text, e1 + 1);
+      if (e2 - (e1 + 1) >= 11 && text[e2] === '.') {
+        const e3 = runEnd(text, e2 + 1);
+        if (e3 - (e2 + 1) >= 8) end = e3;
+      }
+    }
+    if (end === -1) {
+      at = text.indexOf('eyJ', e1);
+      continue;
+    }
+    out += text.slice(pos, at) + MARK;
+    pos = end;
+    at = text.indexOf('eyJ', end);
+  }
+  return out + text.slice(pos);
+}
 
 const KEY_BEGIN = /-----BEGIN [A-Z0-9 ]{0,200}PRIVATE KEY(?: BLOCK)?-----/g;
 const KEY_END = /^-----END [A-Z0-9 ]{0,200}PRIVATE KEY(?: BLOCK)?-----/;
@@ -200,7 +243,9 @@ function variantsOf(value: string): string[] {
     forms.add(uri.replace(/%20/g, '+'));
     if (v.length >= MIN_ENCODED_SOURCE_LENGTH) {
       const bytes = utf8.encode(v);
-      forms.add(toHex(bytes));
+      const hex = toHex(bytes);
+      forms.add(hex);
+      forms.add(hex.toUpperCase());
       for (const f of base64Forms(bytes)) forms.add(f);
     }
   }
@@ -280,7 +325,7 @@ export function createRedactor(secrets: readonly SecretLike[]): Redactor {
     let out = redactKnown(text, [...needles]);
     out = scanKeys(out).out;
     for (const [re, replacement] of PATTERNS) out = out.replace(re, replacement);
-    return out;
+    return maskJwts(out);
   };
 
   const holdFrom = (text: string, proposed: number): number => {
