@@ -45,12 +45,17 @@ export type DefinitionProblem =
   | 'external_ref'
   | 'not_json';
 
-// Control characters but \n and \t (C0, DEL, C1), U+061C, zero-width and direction marks U+200B-200F, line and
-// paragraph separators and the bidi embeddings U+2028-202E, U+2060, the bidi isolates U+2066-2069, U+FEFF and the
-// Unicode tag characters U+E0000-E007F.
+// What is invisible or formats text and so can carry a hidden message, by Unicode category and by name:
+//  - Cc controls but \n and \t (those two are collapsed to spaces in prose and refused in names),
+//    Cf format characters (soft hyphen, ZWSP/ZWJ, LRM/RLM, bidi embeddings and isolates, U+2060-2064, deprecated
+//    U+206A-206F, BOM, U+FFF9-FFFB, Unicode tags U+E0000-E007F ...), Co private use, Cn unassigned and
+//    noncharacters, Cs lone surrogates, Zl/Zp line and paragraph separators, variation selectors (U+FE00-FE0F,
+//    U+E0100-E01EF);
+//  - letters and marks that render as nothing: U+034F, Hangul fillers U+115F U+1160 U+3164 U+FFA0, Khmer
+//    U+17B4-17B5, braille blank U+2800, object replacement U+FFFC, and U+2060-206F whole.
 const STRIP =
-  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028-\u202E\u2060\u2066-\u2069\uFEFF\u{E0000}-\u{E007F}]/gu;
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+  /(?![\n\t])\p{Cc}|[\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Zl}\p{Zp}\p{Variation_Selector}\u034F\u115F\u1160\u17B4\u17B5\u2060-\u206F\u2800\u3164\uFFA0\uFFFC]/gu;
+const STRIP_PASSES = 8;
 const TOOL_NAME = new RegExp(`^[A-Za-z0-9_.-]{1,${MAX_TOOL_NAME_CHARS}}$`);
 const POISONED_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 const REF_KEYS: ReadonlySet<string> = new Set(['$ref', '$dynamicRef', '$recursiveRef']);
@@ -66,9 +71,20 @@ const PROSE_DATA_KEYS: ReadonlySet<string> = new Set(['default', 'examples']);
 const IDENT_DATA_KEYS: ReadonlySet<string> = new Set(['enum', 'const']);
 const MAX_FAILED_NAME_CHARS = 64;
 
-/** Removes what must never reach the model (see STRIP), and lone surrogates. */
+/**
+ * Removes what must never reach the model (see STRIP). Removing a character can bring the two halves of a
+ * surrogate pair together (a high half, ZWSP, a low half) into a new character that is itself invisible, so it
+ * repeats until nothing changes. A text that is still changing after STRIP_PASSES passes is deliberately
+ * nested: every surrogate left is then dropped (no pair can form any more) and the text cleaned once more.
+ */
 function strip(s: string): string {
-  return s.replace(STRIP, '').replace(LONE_SURROGATE, '');
+  let cur = s;
+  for (let i = 0; i < STRIP_PASSES; i++) {
+    const next = cur.replace(STRIP, '');
+    if (next === cur) return cur;
+    cur = next;
+  }
+  return cur.replace(/[\uD800-\uDFFF]/g, '').replace(STRIP, '');
 }
 
 /** At most `max` code points; a longer text keeps `max - 1` of them and `…`. Never splits a surrogate pair. */
@@ -86,7 +102,9 @@ function cut(s: string, max: number): string {
   return s;
 }
 
-const prose = (s: string): string => cut(strip(s), MAX_DESCRIPTION_CHARS);
+/** Prose is one line: every run of whitespace (newlines, tabs) becomes one space. */
+const prose = (s: string): string =>
+  cut(strip(s).replace(/\s+/g, ' ').trim(), MAX_DESCRIPTION_CHARS);
 
 class Refusal extends Error {
   constructor(readonly problem: DefinitionProblem) {
@@ -101,7 +119,11 @@ type Kind = 'schema' | 'map' | 'prose-data' | 'ident-data';
 
 /** A string that must stay as it is: refused when cleaning would change it or it is too long. */
 function ident(s: string): string {
-  if (strip(s) !== s || [...cut(s, MAX_DESCRIPTION_CHARS + 1)].length > MAX_DESCRIPTION_CHARS)
+  if (
+    strip(s) !== s ||
+    /[\n\t]/.test(s) ||
+    [...cut(s, MAX_DESCRIPTION_CHARS + 1)].length > MAX_DESCRIPTION_CHARS
+  )
     refuse('bad_shape');
   return s;
 }
@@ -181,9 +203,16 @@ const own = (o: Record<string, unknown>, k: string): unknown =>
 /** The schema, cleaned and checked; throws Refusal. */
 function cleanSchema(schema: unknown): Record<string, unknown> {
   if (!isRecord(schema) || own(schema, 'type') !== 'object') return refuse('schema_not_object');
+  // The size first, on the raw text: a huge schema is refused without being walked. A schema that cannot be
+  // serialised (a cycle, a stack-deep one) is left to the walk, which tells them apart.
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(schema);
+  } catch {
+    json = undefined;
+  }
+  if (json !== undefined && Buffer.byteLength(json) > MAX_SCHEMA_BYTES) refuse('schema_too_big');
   const cleaned = copy(schema, 'schema', 0, '', new Set()) as Record<string, unknown>;
-  // The raw size counts, not the cleaned one: a huge description must not hide a huge schema.
-  if (Buffer.byteLength(JSON.stringify(schema)) > MAX_SCHEMA_BYTES) refuse('schema_too_big');
   return cleaned;
 }
 
@@ -198,7 +227,9 @@ export function sanitizeDefinition(
   const failed = (
     problem: DefinitionProblem,
   ): { ok: false; problem: DefinitionProblem; toolName?: string } => {
-    const shown = typeof name === 'string' ? cut(strip(name), MAX_FAILED_NAME_CHARS) : '';
+    // Never server text: a name is echoed only when it is a legal name (letters, digits, `_`, `.`, `-`).
+    const shown =
+      typeof name === 'string' && TOOL_NAME.test(name) ? cut(name, MAX_FAILED_NAME_CHARS) : '';
     return shown === '' ? { ok: false, problem } : { ok: false, problem, toolName: shown };
   };
   if (!SERVER_NAME.test(serverName)) return failed('bad_name');
@@ -233,7 +264,8 @@ export function describeForModel(def: McpToolDefinition): string {
   )
     .slice(0, 24)
     .join('');
-  return `[MCP server "${server}" (untrusted)] ${prose(def.description)}`;
+  // One line, and no square brackets: nothing in the description can imitate or close the marker.
+  return `[MCP server "${server}" (untrusted)] ${prose(def.description).replace(/\[/g, '(').replace(/\]/g, ')')}`;
 }
 
 function canonical(v: unknown): string {

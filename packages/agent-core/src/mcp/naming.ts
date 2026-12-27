@@ -44,14 +44,19 @@ export function resolveNames(
     (a, b) => byCode(a.serverName, b.serverName) || byCode(a.toolName, b.toolName),
   );
   const named = sorted.map((def) => ({ def, name: modelToolName(def.serverName, def.toolName) }));
+  // Names that differ only in case count as the same name (a case-insensitive log or provider would confuse them).
+  const takenLower = new Set([...taken].map((t) => t.toLowerCase()));
   const uses = new Map<string, number>();
-  for (const { name } of named) uses.set(name, (uses.get(name) ?? 0) + 1);
+  for (const { name } of named)
+    uses.set(name.toLowerCase(), (uses.get(name.toLowerCase()) ?? 0) + 1);
   const kept: { name: string; def: McpToolDefinition }[] = [];
   const dropped: DroppedTool[] = [];
   for (const { def, name } of named) {
     const base = { toolName: def.toolName, serverName: def.serverName };
-    if (taken.has(name)) dropped.push({ ...base, reason: 'collides_with_existing' });
-    else if ((uses.get(name) ?? 0) > 1) dropped.push({ ...base, reason: 'ambiguous' });
+    if (takenLower.has(name.toLowerCase()))
+      dropped.push({ ...base, reason: 'collides_with_existing' });
+    else if ((uses.get(name.toLowerCase()) ?? 0) > 1)
+      dropped.push({ ...base, reason: 'ambiguous' });
     else kept.push({ name, def });
   }
   kept.sort((a, b) => byCode(a.name, b.name));

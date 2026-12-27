@@ -273,6 +273,36 @@ describe('alwaysAsk', () => {
     );
     expect(d).toEqual(asked);
   });
+
+  it('a command remembered for an ordinary tool does not lift an alwaysAsk tool with the same command', () => {
+    const e = engineOf('suggest');
+    const ordinary = toolOf('run_command', 'exec', undefined);
+    const first = planned(ordinary, { command: 'touch seeded-file' });
+    const d = e.decide(first, clean);
+    expect(d).toMatchObject({ kind: 'ask', canRemember: true });
+    e.remember(first);
+    // the seeding really worked: the same command is now allowed for the ordinary tool
+    expect(e.decide(planned(ordinary, { command: 'touch seeded-file' }), clean)).toEqual({
+      kind: 'allow',
+    });
+    // but not for the alwaysAsk tool
+    const ext = toolOf('mcp__x__run', 'exec', true);
+    expect(e.decide(planned(ext, { command: 'touch seeded-file' }), clean)).toEqual(asked);
+  });
+
+  it('a path remembered for an ordinary tool does not lift an alwaysAsk tool with the same path', () => {
+    const e = engineOf('suggest');
+    const path = join(ROOT, 'seeded.txt');
+    const ordinary = toolOf('write_file', 'write', undefined);
+    const first = planned(ordinary, { verdicts: [okV(path)] });
+    expect(e.decide(first, clean)).toMatchObject({ kind: 'ask', canRemember: true });
+    e.remember(first);
+    expect(e.decide(planned(ordinary, { verdicts: [okV(path)] }), clean)).toEqual({
+      kind: 'allow',
+    });
+    const ext = toolOf('mcp__x__write', 'write', true);
+    expect(e.decide(planned(ext, { verdicts: [okV(path)] }), clean)).toEqual(asked);
+  });
 });
 
 function kindArgs(kind: ToolKind): { verdicts?: PathVerdict[]; command?: string } {

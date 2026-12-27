@@ -223,6 +223,24 @@ describe('resolveNames', () => {
     const r = resolveNames([d('a', 'x'), d('a-b', 'x')], new Set());
     expect([...r.accepted.keys()]).toEqual(['mcp__a-b__x', 'mcp__a__x']);
   });
+  it('names that differ only in case are ambiguous, and a taken name matches without regard to case', () => {
+    const r = resolveNames(
+      [d('fs', 'Read_File'), d('fs', 'read_file'), d('fs', 'other')],
+      new Set(),
+    );
+    expect([...r.accepted.keys()]).toEqual(['mcp__fs__other']);
+    expect(r.dropped.map((x) => `${x.toolName}/${x.reason}`)).toEqual([
+      'Read_File/ambiguous',
+      'read_file/ambiguous',
+    ]);
+    const t = resolveNames([d('fs', 'READ')], new Set(['mcp__fs__read']));
+    expect(t.dropped).toEqual([
+      { toolName: 'READ', serverName: 'fs', reason: 'collides_with_existing' },
+    ]);
+    expect(resolveNames([d('fs', 'a'), d('fs', 'b')], new Set(['MCP__FS__C'])).accepted.size).toBe(
+      2,
+    );
+  });
   it('an empty list gives empty results', () => {
     const r = resolveNames([], new Set());
     expect(r.accepted.size).toBe(0);
