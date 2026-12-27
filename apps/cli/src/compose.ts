@@ -85,7 +85,12 @@ import {
   loadCliConfig,
   type CliConfig,
 } from './config.ts';
-import { createTranslator, detectLanguage, type Translator } from './messages/index.ts';
+import {
+  createTranslator,
+  detectLanguage,
+  type MessageKey,
+  type Translator,
+} from './messages/index.ts';
 import { relayListsRoute } from './routeCheck.ts';
 
 export type ReloadResult = { ok: false } | { ok: true; warnings: string[] };
@@ -134,6 +139,12 @@ export interface ComposeOptions {
   tools?: readonly Tool[];
   /** Test seam: how an MCP server is started (a test that wants to see the options a server is given). Production passes nothing. */
   mcp?: { launch?: McpLauncher };
+  /**
+   * The MCP servers are not started before this settles (a rejection counts as settled), and not at all when the
+   * session ends first. A host that replaces a runtime by another one (the TUI) passes the moment the old servers have
+   * stopped, so that the old and the new never run side by side.
+   */
+  mcpAfter?: Promise<void>;
   /** Told the user's settings as soon as they are read (so that an error later on is shown in their language). */
   onConfig?: (config: CliConfig) => void;
 }
@@ -174,6 +185,17 @@ export interface Runtime {
    * TUI) does not.
    */
   mcpReady: Promise<string[]>;
+  /**
+   * Told (localised, sanitised) when something about the MCP servers changes after the start: a reconnect blocked tools
+   * whose definition changed. The line is also appended to `warnings`. Returns the way to stop listening. A listener
+   * that throws is ignored. Nothing is told after `dispose()`.
+   */
+  onMcpWarning(cb: (line: string) => void): () => void;
+  /**
+   * What a request carries besides the history, in estimated tokens: the system prompt and the tool specs. It grows
+   * when MCP tools join the registry. (A resumed history is trimmed at compose time, before any MCP tool is known; the
+   * 20 % the window keeps free and the loop's own compaction, which counts the live tool list, are what cover them.)
+   */
   reservedTokens: number;
   /**
    * Changes the approval mode of the running session: the engine decides by it from the next request on, and the
@@ -626,6 +648,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     sandbox: { status: sandboxCtx.status, mode: sandboxMode },
     mcp: undefined,
     mcpReady: Promise.resolve([]),
+    onMcpWarning: () => () => undefined,
     reservedTokens,
     setApproval: () => undefined,
     setRoute: () => undefined,
@@ -727,9 +750,12 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     }
     // only this session's commands: the process may hold other sessions (the app-server); the program's own end
     // (main.ts, bin.ts, the exit hook) still ends every command
-    killShellGroupsOf(shellOwner);
-    // nothing of the servers outlives the session; `rt.mcp.stop()` is the promise a caller can wait for
-    mcpStop?.();
+    try {
+      killShellGroupsOf(shellOwner);
+    } finally {
+      // nothing of the servers outlives the session; `rt.mcp.stop()` is the promise a caller can wait for
+      mcpStop?.();
+    }
   };
 
   // 8. the MCP servers: the user's cli.toml only. Last, so that nothing is started for a compose that fails above.
@@ -796,13 +822,67 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     });
     rt.mcp = mcp;
     const ctl = new AbortController();
+    let endGate: () => void = () => undefined;
+    const gateEnded = new Promise<void>((r) => {
+      endGate = r;
+    });
     mcpStop = () => {
       ctl.abort();
+      endGate();
       void mcp.stop().catch(() => undefined);
+    };
+    // what the person is told after the start (a reconnect that blocked tools): a line in `warnings` and to listeners
+    const listeners = new Set<(line: string) => void>();
+    rt.onMcpWarning = (cb) => {
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
+    };
+    const tell = (line: string): void => {
+      if (disposed) return;
+      warnings.push(line);
+      for (const cb of [...listeners]) {
+        try {
+          cb(line);
+        } catch {
+          /* a listener's bug is not the session's */
+        }
+      }
+    };
+    mcp.onBlocked((b) => {
+      const names = [...b.changed, ...b.gone].map((n) => display.render(n));
+      const shown =
+        names.length > MCP_NAMES_SHOWN
+          ? `${names.slice(0, MCP_NAMES_SHOWN).join(', ')}, … (${names.length})`
+          : names.join(', ');
+      tell(t('warn.mcp_tool_blocked', { server: display.render(b.server), tools: shown }));
+    });
+    // a tool that arrives while a turn runs waits for the next turn: the tool list of a turn does not change under it
+    // (the provider's prompt cache is keyed on it, and the model is not offered a tool halfway through)
+    const systemTokens = estimateTokens(systemPrompt);
+    const recount = (): void => {
+      rt.reservedTokens = systemTokens + estimateTokens(JSON.stringify(tools.specs()));
+    };
+    tools.onSpecs = () => {
+      const known = tools.names().length;
+      const failed = tools.flushStaged(rt.state.turn);
+      for (const f of failed) tell(t('warn.mcp_tool_refused', { name: display.render(f.name) }));
+      if (tools.names().length !== known) recount();
     };
     rt.mcpReady = (async (): Promise<string[]> => {
       const said: string[] = [];
       try {
+        if (o.mcpAfter !== undefined) {
+          await Promise.race([
+            o.mcpAfter.then(
+              () => undefined,
+              () => undefined,
+            ),
+            gateEnded,
+          ]);
+          if (disposed) return [];
+        }
         let result: McpStartResult | undefined;
         try {
           result = await mcp.start(ctl.signal);
@@ -813,11 +893,16 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
         if (result !== undefined) {
           for (const tool of result.tools) {
             try {
-              tools.register(tool);
+              if (isTurnInProgress(rt.state)) {
+                tools.stage(tool, rt.state.turn);
+              } else {
+                tools.register(tool);
+              }
             } catch {
               said.push(t('warn.mcp_tool_refused', { name: display.render(tool.name) }));
             }
           }
+          recount();
           said.push(...mcpWarnings(result, t, display.render, toldNotSandboxed));
         }
       } catch {
@@ -830,7 +915,14 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
   return rt;
 }
 
-/** The manager's `<code>: <english>` lines as sentences in the person's language (the codes are fixed, the rest is cleaned). */
+/** How many tool names a warning lists. */
+const MCP_NAMES_SHOWN = 5;
+
+/**
+ * The manager's `<code>: <english>` lines as sentences in the person's language. The codes are fixed; what is read out
+ * of the English text (a server name, a count, a problem code) is matched strictly and cleaned, and a line of a code
+ * (or a shape) this does not know is shown as it is, cleaned: never lost.
+ */
 function mcpWarnings(
   result: McpStartResult,
   t: Translator,
@@ -838,24 +930,94 @@ function mcpWarnings(
   told: ReadonlySet<string>,
 ): string[] {
   const out: string[] = [];
+  const NAME = '([a-z0-9][a-z0-9_-]{0,23})';
   for (const raw of result.warnings) {
     const m = /^([a-z_]+): ([\s\S]*)$/.exec(raw);
     const code = m?.[1];
     const text = m?.[2] ?? raw;
-    const server = /^server "([a-z0-9][a-z0-9_-]{0,23})"/.exec(text)?.[1];
-    if (code === 'not_sandboxed' && server !== undefined) {
-      if (!told.has(server)) out.push(t('warn.mcp_not_sandboxed', { server }));
-    } else if (code === 'server_failed' && server !== undefined) {
-      const failure = /\(([a-z_]+)\)$/.exec(text)?.[1] ?? 'unknown';
-      out.push(t('warn.mcp_server_failed', { server, failure }));
-    } else if (code === 'tool_dropped') {
-      out.push(t('warn.mcp_tool_dropped', { detail: render(text) }));
-    } else {
-      out.push(t('warn.mcp_note', { problem: render(text) }));
-    }
+    const server = new RegExp(`^server "${NAME}"`).exec(text)?.[1];
+    const line = ((): string | undefined => {
+      switch (code) {
+        case 'not_sandboxed':
+          if (server === undefined) return undefined;
+          return told.has(server) ? '' : t('warn.mcp_not_sandboxed', { server });
+        case 'server_failed': {
+          if (server === undefined) return undefined;
+          const failure = /\(([a-z_]+)\)$/.exec(text)?.[1] ?? 'unknown';
+          return t('warn.mcp_server_failed', { server, failure });
+        }
+        case 'bad_server_name':
+          return t('warn.mcp_bad_server_name');
+        case 'duplicate_server': {
+          const dup = new RegExp(`^a second server named "${NAME}" is ignored$`).exec(text)?.[1];
+          return dup === undefined ? undefined : t('warn.mcp_duplicate_server', { server: dup });
+        }
+        case 'bad_server_config':
+          return server === undefined ? undefined : t('warn.mcp_bad_server_config', { server });
+        case 'too_many_servers': {
+          const max = /at most (\d{1,4}) servers run$/.exec(text)?.[1];
+          return server === undefined || max === undefined
+            ? undefined
+            : t('warn.mcp_too_many_servers', { server, max });
+        }
+        case 'tool_dropped': {
+          if (server === undefined) return undefined;
+          const d = /^server "[^"]*" tool (\(unnamed\)|"([\s\S]*)") was dropped: ([a-z_]+)$/.exec(
+            text,
+          );
+          if (d === null) return undefined;
+          const problem = d[3] as string;
+          const known = DROP_REASONS.has(problem);
+          return t('warn.mcp_tool_dropped', {
+            server,
+            tool: d[2] === undefined ? t('warn.mcp_unnamed_tool') : `"${render(d[2])}"`,
+            reason: known
+              ? `${t(`warn.mcp_reason.${problem}` as MessageKey)} (${problem})`
+              : problem,
+          });
+        }
+        case 'tools_capped':
+        case 'definitions_capped': {
+          const c = /: (\d{1,6}) tools dropped, at most (\d{1,9}) /.exec(text);
+          if (server === undefined || c === null) return undefined;
+          return t(
+            code === 'tools_capped' ? 'warn.mcp_tools_capped' : 'warn.mcp_definitions_capped',
+            {
+              server,
+              count: c[1] as string,
+              max: c[2] as string,
+            },
+          );
+        }
+        case 'tools_truncated': {
+          const max = /at most (\d{1,6}) tools per server/.exec(text)?.[1];
+          return server === undefined || max === undefined
+            ? undefined
+            : t('warn.mcp_tools_truncated', { server, max });
+        }
+        default:
+          return undefined;
+      }
+    })();
+    if (line === '') continue;
+    out.push(line ?? t('warn.mcp_note', { problem: render(text) }));
   }
   return out;
 }
+
+/** What a tool definition can be dropped for (manager.ts / definition.ts / naming.ts): each has a sentence. */
+const DROP_REASONS: ReadonlySet<string> = new Set([
+  'bad_shape',
+  'bad_name',
+  'schema_not_object',
+  'schema_too_big',
+  'schema_too_deep',
+  'schema_too_many_properties',
+  'external_ref',
+  'not_json',
+  'collides_with_existing',
+  'ambiguous',
+]);
 
 async function exists(path: string): Promise<boolean> {
   try {

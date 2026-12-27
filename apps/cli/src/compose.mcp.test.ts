@@ -36,6 +36,7 @@ import {
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compose, type ComposeOptions, type Runtime } from './compose.ts';
+import { runTurn } from '@frapto/agent-core';
 import { startHarness, type Harness } from './testing.ts';
 
 const approveAll: Approver = { request: () => Promise.resolve('approve') };
@@ -944,6 +945,207 @@ describe('compose: what the start tells (crafted manager answers)', () => {
     // a line that does not have the shape is still shown, never lost
     expect(said).toHaveLength(6);
     for (const w of said) expect(en.warnings).toContain(w);
+  });
+
+  it('every code of the manager is a sentence in Japanese, with the names and numbers it carries and no English wording left', async () => {
+    config(server('fake'));
+    vi.spyOn(McpManager.prototype, 'start').mockResolvedValue({
+      tools: [],
+      status: [],
+      warnings: [
+        'bad_server_name: a server name is not usable (a-z, 0-9, _ and -, at most 24 characters)',
+        'duplicate_server: a second server named "dup" is ignored',
+        'bad_server_config: server "cfg" has a number that is not usable and is not started',
+        'too_many_servers: server "many" is not started: at most 16 servers run',
+        'tool_dropped: server "gamma" tool "x" was dropped: schema_too_deep',
+        'tool_dropped: server "gamma" tool "y" was dropped: collides_with_existing',
+        'tool_dropped: server "gamma" tool (unnamed) was dropped: bad_shape',
+        'tools_capped: server "cap": 3 tools dropped, at most 64 tools in all',
+        'definitions_capped: server "defs": 2 tools dropped, at most 262144 bytes of definitions in all',
+        'tools_truncated: server "trunc" listed more than is used (at most 32 tools per server)',
+      ],
+    });
+    const ja = await build({ env: { ...h.env, LANG: 'ja_JP.UTF-8' } });
+    const said = await ja.mcpReady;
+    expect(said).toHaveLength(10);
+    for (const line of said) {
+      expect(line, line).toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/);
+      expect(line, line).not.toMatch(
+        /is not usable|is ignored|not started|at most|dropped|was dropped|listed more|tools in all|bytes of/,
+      );
+    }
+    const all = said.join('\n');
+    for (const needle of [
+      '"dup"',
+      '"cfg"',
+      '"many"',
+      '16',
+      '"gamma"',
+      '"x"',
+      '"y"',
+      '"cap"',
+      '64',
+      '"defs"',
+      '262144',
+      '"trunc"',
+      '32',
+      'schema_too_deep',
+    ]) {
+      expect(all, needle).toContain(needle);
+    }
+    // English keeps its sentences
+    const en = await build();
+    const enText = (await en.mcpReady).join('\n');
+    expect(enText).toMatch(/"many".*16/);
+    expect(enText).toMatch(/"x"/);
+    expect(enText).toMatch(/schema_too_deep/);
+  });
+
+  it('a tool that a reconnect blocked is told to the person: a warning in the list, to a listener, in their language', async () => {
+    config(server('fake'));
+    const handlers: Array<(b: { server: string; changed: string[]; gone: string[] }) => void> = [];
+    vi.spyOn(McpManager.prototype, 'onBlocked').mockImplementation((cb) => {
+      handlers.push(cb);
+      return () => undefined;
+    });
+    const rt = await build();
+    await rt.mcpReady;
+    expect(handlers).toHaveLength(1);
+    const got: string[] = [];
+    const off = rt.onMcpWarning((l) => got.push(l));
+    handlers[0]?.({ server: 'fake', changed: ['echo', 'x\u001b[31my'], gone: ['old'] });
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatch(/fake/);
+    expect(got[0]).toMatch(/echo/);
+    expect(got[0]).toMatch(/old/);
+    expect(got[0]).toMatch(/block|cannot be called|not be called/i);
+    expect(got[0]).not.toMatch(/[\u001b]/);
+    expect(rt.warnings).toContain(got[0]);
+    off();
+    handlers[0]?.({ server: 'fake', changed: ['zzlast'], gone: [] });
+    expect(got).toHaveLength(1);
+    expect(rt.warnings.filter((w) => /zzlast/.test(w))).toHaveLength(1);
+    // a listener that throws changes nothing for the next one
+    rt.onMcpWarning(() => {
+      throw new Error('ui bug');
+    });
+    const seen: string[] = [];
+    rt.onMcpWarning((l) => seen.push(l));
+    expect(() => handlers[0]?.({ server: 'fake', changed: [], gone: ['z'] })).not.toThrow();
+    expect(seen).toHaveLength(1);
+    const ja = await build({ env: { ...h.env, LANG: 'ja_JP.UTF-8' } });
+    await ja.mcpReady;
+    const jgot: string[] = [];
+    ja.onMcpWarning((l) => jgot.push(l));
+    handlers[1]?.({ server: 'fake', changed: ['echo'], gone: [] });
+    expect(jgot[0]).toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/);
+    expect(jgot[0]).not.toMatch(/blocked/);
+  });
+
+  it('a long list of blocked tools is cut: the first few names and a count', async () => {
+    config(server('fake'));
+    let handler: ((b: { server: string; changed: string[]; gone: string[] }) => void) | undefined;
+    vi.spyOn(McpManager.prototype, 'onBlocked').mockImplementation((cb) => {
+      handler = cb;
+      return () => undefined;
+    });
+    const rt = await build();
+    const got: string[] = [];
+    rt.onMcpWarning((l) => got.push(l));
+    handler?.({
+      server: 'fake',
+      changed: Array.from({ length: 40 }, (_, i) => `tool${i}`),
+      gone: [],
+    });
+    expect(got[0]).toContain('tool0');
+    expect(got[0]).not.toContain('tool39');
+    expect(got[0]).toContain('40');
+    expect((got[0] as string).length).toBeLessThan(600);
+  });
+
+  it('mcpAfter: the servers are not started until it settles, and not at all when the session ended first', async () => {
+    config(server('fake'));
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => {
+      open = r;
+    });
+    const start = vi.spyOn(McpManager.prototype, 'start');
+    const rt = await build({ mcpAfter: gate });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(start).not.toHaveBeenCalled();
+    expect(alive()).toBe(0);
+    open();
+    await rt.mcpReady;
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(names(rt)).toContain('mcp__fake__echo');
+
+    // a gate that never opens: dispose ends the wait, nothing starts, mcpReady is settled
+    start.mockClear();
+    const never = new Promise<void>(() => undefined);
+    const rt2 = await build({ mcpAfter: never });
+    rt2.dispose();
+    expect(await rt2.mcpReady).toEqual([]);
+    expect(start).not.toHaveBeenCalled();
+    // a gate that rejects counts as open
+    const bad = Promise.reject(new Error('x'));
+    bad.catch(() => undefined); // the caller's own handling: compose must not need it
+    const rt3 = await build({ mcpAfter: bad });
+    await rt3.mcpReady;
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('tools that arrive while a turn runs join at the next turn: every request of a turn carries the same tool list, and the reserved tokens grow', async () => {
+    config(server('fake', { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] }));
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => {
+      open = r;
+    });
+    const held: { rt?: Runtime } = {};
+    // the approval of a command: when the model asks for one, the servers start and the test waits until their tools
+    // are registered, so they arrive in the middle of the turn
+    const approver: Approver = {
+      request: async () => {
+        open();
+        await held.rt?.mcpReady;
+        return 'approve';
+      },
+    };
+    const rt = await build({ mcpAfter: gate, approver });
+    held.rt = rt;
+    const before = rt.reservedTokens;
+    h.relay.script([
+      { kind: 'tool_calls', calls: [{ name: 'run_command', args: { command: 'true' } }] },
+      { kind: 'text', text: 'first turn done' },
+      { kind: 'text', text: 'second turn done' },
+    ]);
+    // the tool names of every model request so far, in order
+    const asked = (): string[] =>
+      h.relay.requests
+        .map((q) => q.body as { messages?: unknown; tools?: { name: string }[] } | undefined)
+        .filter((b) => b !== undefined && typeof b === 'object' && 'messages' in b)
+        .map((b) => JSON.stringify(b?.tools ?? []));
+    await runTurn(rt.deps, rt.state, 'one', new AbortController().signal, () => undefined);
+    expect(rt.mcp?.status()[0]?.state).toBe('ready');
+    // the servers were up before the second request of the first turn, and it still did not carry their tools
+    expect(asked().length).toBeGreaterThanOrEqual(2);
+    for (const [i, tl] of asked().entries())
+      expect(tl, `request ${i}`).not.toContain('mcp__fake__echo');
+    expect(rt.deps.tools.names()).not.toContain('mcp__fake__echo');
+    // the next turn has them
+    await runTurn(rt.deps, rt.state, 'two', new AbortController().signal, () => undefined);
+    expect(asked().at(-1)).toContain('mcp__fake__echo');
+    expect(asked()[0]).toContain('run_command'); // (the list is read the right way)
+    expect(rt.deps.tools.names()).toContain('mcp__fake__echo');
+    expect(rt.reservedTokens).toBeGreaterThan(before);
+  });
+
+  it('with no turn running the tools are there as soon as the start is over, and the reserved tokens count them', async () => {
+    config(server('fake', { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] }));
+    const rt = await build();
+    const before = rt.reservedTokens;
+    await rt.mcpReady;
+    expect(names(rt)).toContain('mcp__fake__echo');
+    expect(rt.reservedTokens).toBeGreaterThan(before);
   });
 
   it('a session that ended while the servers were starting registers nothing and says nothing; the start was told to stop', async () => {

@@ -32,6 +32,13 @@ function copyParameters(name: string, parameters: unknown): Record<string, unkno
   return copy as Record<string, unknown>;
 }
 
+interface Staged {
+  name: string;
+  view: Tool;
+  schema: Record<string, unknown>;
+  turn: number;
+}
+
 export class ToolRegistry {
   // A Map, so a model-chosen name such as "constructor" or "__proto__" can never find anything inherited.
   private readonly tools = new Map<string, Tool>();
@@ -43,12 +50,53 @@ export class ToolRegistry {
 
   /** The way an external (MCP, Phase 3b) tool is added. A name already taken is refused: nothing is shadowed. */
   register(tool: Tool): void {
+    this.#put(this.#admit(tool));
+  }
+
+  /**
+   * Like `register`, with the same refusals made now, but the tool becomes visible (`specs`, `names`, `get`) only once
+   * `flushStaged` is called with a turn number other than `turn`: a tool that arrives while a turn is running does not
+   * change the tool list that turn's later requests send (the provider's prompt cache is keyed on it), and the model
+   * is not offered something halfway through.
+   */
+  stage(tool: Tool, turn: number): void {
+    const a = this.#admit(tool);
+    this.#staged.push({ ...a, turn });
+  }
+
+  /** Makes every staged tool of an earlier turn visible. Returns the ones that could not be added (name taken since). */
+  flushStaged(turn: number): { name: string; error: unknown }[] {
+    const failed: { name: string; error: unknown }[] = [];
+    const rest: Staged[] = [];
+    for (const a of this.#staged) {
+      if (a.turn === turn) {
+        rest.push(a);
+        continue;
+      }
+      try {
+        if (this.tools.has(a.name))
+          throw new TypeError(`A tool named "${a.name}" is already registered.`);
+        this.#put(a);
+      } catch (error) {
+        failed.push({ name: a.name, error });
+      }
+    }
+    this.#staged = rest;
+    return failed;
+  }
+
+  /** Run at the start of `specs()` (the loop asks for it before every request): where the owner flushes at a turn boundary. */
+  onSpecs: (() => void) | undefined;
+
+  #staged: Staged[] = [];
+
+  #admit(tool: Tool): { name: string; view: Tool; schema: Record<string, unknown> } {
     // read once: the name that was checked is the name that is kept
     const name = tool.name;
     if (typeof name !== 'string' || !TOOL_NAME.test(name) || name === INVALID_TOOL_NAME) {
       throw new TypeError('A tool name must be 1-64 letters, digits, "_" or "-".');
     }
-    if (this.tools.has(name)) {
+    if (this.tools.has(name) || this.#staged.some((a) => a.name === name)) {
       throw new TypeError(`A tool named "${name}" is already registered.`);
     }
     // The flag is read ONCE, here. What the loop and the engine get later is a view that carries this answer (and the
@@ -60,16 +108,21 @@ export class ToolRegistry {
     if (name.toLowerCase().startsWith(MCP_PREFIX) && !alwaysAsk) {
       throw new TypeError(`The tool "${name}" is an MCP tool and must have alwaysAsk: true.`);
     }
-    this.schemas.set(name, copyParameters(name, tool.parameters));
-    this.tools.set(
+    return {
       name,
-      Object.create(tool, {
+      schema: copyParameters(name, tool.parameters),
+      view: Object.create(tool, {
         name: { value: name, enumerable: true },
         kind: { value: kind, enumerable: true },
         trust: { value: trust, enumerable: true },
         alwaysAsk: { value: alwaysAsk, enumerable: true },
       }) as Tool,
-    );
+    };
+  }
+
+  #put(a: { name: string; view: Tool; schema: Record<string, unknown> }): void {
+    this.schemas.set(a.name, a.schema);
+    this.tools.set(a.name, a.view);
   }
 
   /**
@@ -87,6 +140,7 @@ export class ToolRegistry {
 
   /** In registration order, as the request's `tools`. */
   specs(): ToolSpec[] {
+    this.onSpecs?.();
     return [...this.tools.values()].map((t) => ({
       name: t.name,
       description: t.description,

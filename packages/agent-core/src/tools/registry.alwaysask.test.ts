@@ -131,4 +131,60 @@ describe('ToolRegistry and alwaysAsk', () => {
     expect(r.names()).toEqual(['fine_name']);
     expect(r.get('fine_name')?.name).toBe('fine_name');
   });
+
+  describe('staging for the next turn', () => {
+    it('a staged tool is not seen by specs, names or get until the turn changes; then it is, in order', () => {
+      const r = new ToolRegistry([tool('base')]);
+      r.stage(tool('mcp__a__x', { alwaysAsk: true }), 3);
+      expect(r.specs().map((s) => s.name)).toEqual(['base']);
+      expect(r.names()).toEqual(['base']);
+      expect(r.get('mcp__a__x')).toBeUndefined();
+      expect(r.flushStaged(3)).toEqual([]); // still the turn it was staged in
+      expect(r.names()).toEqual(['base']);
+      expect(r.flushStaged(4)).toEqual([]);
+      expect(r.specs().map((s) => s.name)).toEqual(['base', 'mcp__a__x']);
+      expect(r.get('mcp__a__x')?.alwaysAsk).toBe(true);
+      expect(r.validateArgs('mcp__a__x', {})).toBeUndefined();
+    });
+
+    it('is refused at once for what register refuses: bad name, missing flag, a name taken or staged', () => {
+      const r = new ToolRegistry([tool('base')]);
+      expect(() => r.stage(tool('mcp__a__x'), 1)).toThrow(/alwaysAsk/);
+      expect(() => r.stage(tool('bad name'), 1)).toThrow(/name/);
+      expect(() => r.stage(tool('base'), 1)).toThrow(/already/);
+      r.stage(tool('mcp__a__y', { alwaysAsk: true }), 1);
+      expect(() => r.stage(tool('mcp__a__y', { alwaysAsk: true }), 1)).toThrow(/already/);
+      expect(() => r.register(tool('mcp__a__y', { alwaysAsk: true }))).toThrow(/already/);
+    });
+
+    it('the flag is snapshotted at staging, not at the flush', () => {
+      const r = new ToolRegistry();
+      const t = tool('mcp__a__x', { alwaysAsk: true });
+      r.stage(t, 1);
+      (t as { alwaysAsk: boolean }).alwaysAsk = false;
+      r.flushStaged(2);
+      expect(r.get('mcp__a__x')?.alwaysAsk).toBe(true);
+    });
+
+    it('specs() runs the boundary hook first, so a tool staged in an earlier turn is in the next request', () => {
+      const r = new ToolRegistry();
+      let turn = 1;
+      r.onSpecs = () => r.flushStaged(turn);
+      r.stage(tool('mcp__a__x', { alwaysAsk: true }), 1);
+      expect(r.specs()).toHaveLength(0);
+      turn = 2;
+      expect(r.specs().map((s) => s.name)).toEqual(['mcp__a__x']);
+    });
+
+    it('a name that was registered meanwhile is a failure of the flush, and the others still go in', () => {
+      const r = new ToolRegistry();
+      r.stage(tool('mcp__a__x', { alwaysAsk: true }), 1);
+      r.stage(tool('mcp__a__y', { alwaysAsk: true }), 1);
+      // can only happen by a path around stage(); simulate with a second registry state
+      (r as unknown as { tools: Map<string, Tool> }).tools.set('mcp__a__x', tool('mcp__a__x'));
+      const failed = r.flushStaged(2);
+      expect(failed.map((f) => f.name)).toEqual(['mcp__a__x']);
+      expect(r.names()).toContain('mcp__a__y');
+    });
+  });
 });

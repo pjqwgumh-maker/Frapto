@@ -149,13 +149,14 @@ export async function runTui(o: TuiRun): Promise<number> {
       t,
       bridge,
       offers,
-      recompose: ({ resume, approval, route }) => {
+      recompose: ({ resume, approval, route, mcpAfter }) => {
         offers.clear();
         const rest = { ...o.args };
         delete rest.resume;
         return compose({
           ...base,
           approver: bridge.approver,
+          ...(mcpAfter !== undefined ? { mcpAfter } : {}),
           args: {
             ...rest,
             approval: approval as ApprovalMode,

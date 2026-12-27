@@ -98,7 +98,34 @@ export const ja: Record<keyof typeof en, string> = {
     'MCP サーバー "{server}" はサンドボックスなしで動いています: あなたのユーザー権限のまま（ネットワークも ~/.ssh などのファイルも）実行されます。ツールの呼び出しは毎回確認されますが、サーバーのプロセス自体は隔離されていません。変えるには [sandbox] mode = "auto"、または [mcp] require_sandbox = true を設定してください。',
   'warn.mcp_server_failed':
     'MCP サーバー "{server}" を起動できませんでした（{failure}）。このサーバーなしで続けます。',
-  'warn.mcp_tool_dropped': 'MCP: {detail}',
+  'warn.mcp_tool_dropped': 'MCP サーバー "{server}": ツール {tool} を除外しました（{reason}）。',
+  'warn.mcp_unnamed_tool': '（名前なし）',
+  'warn.mcp_bad_server_name':
+    'MCP: 使えないサーバー名があります（使えるのは a-z、0-9、_、-、24 文字まで）。そのサーバーは起動しません。',
+  'warn.mcp_duplicate_server':
+    'MCP: "{server}" という名前のサーバーが重複しています。2 つ目は無視し、1 つ目を使います。',
+  'warn.mcp_bad_server_config':
+    'MCP サーバー "{server}" の設定に使えない数値があるため、起動しません。',
+  'warn.mcp_too_many_servers':
+    'MCP サーバー "{server}" は起動しません: 同時に動かせるサーバーは {max} 個までです。',
+  'warn.mcp_tools_capped':
+    'MCP サーバー "{server}": ツール {count} 個を除外しました（全体で使えるツールは {max} 個までです）。',
+  'warn.mcp_definitions_capped':
+    'MCP サーバー "{server}": ツール {count} 個を除外しました（ツール定義は全体で {max} バイトまでです）。',
+  'warn.mcp_tools_truncated':
+    'MCP サーバー "{server}" は使える数より多くのツールを返しました（1 サーバーあたり {max} 個まで）。',
+  'warn.mcp_tool_blocked':
+    'MCP サーバー "{server}" がセッション開始時と変わりました: {tools} はこのセッションでは呼び出せません（定義が変わった、またはツールが無くなったため遮断）。今のサーバーを使うには新しいセッションを始めてください。',
+  'warn.mcp_reason.bad_shape': 'ツール定義の形ではありません',
+  'warn.mcp_reason.bad_name': '名前が使えません',
+  'warn.mcp_reason.schema_not_object': '引数がオブジェクトのスキーマではありません',
+  'warn.mcp_reason.schema_too_big': 'スキーマが大きすぎます',
+  'warn.mcp_reason.schema_too_deep': 'スキーマの入れ子が深すぎます',
+  'warn.mcp_reason.schema_too_many_properties': 'スキーマのプロパティが多すぎます',
+  'warn.mcp_reason.external_ref': 'スキーマが外部を参照しています',
+  'warn.mcp_reason.not_json': '定義が単純な JSON ではありません',
+  'warn.mcp_reason.collides_with_existing': '同じ名前のツールが既にあります',
+  'warn.mcp_reason.ambiguous': '同じサーバーの別のツールと名前が紛らわしいです',
   'warn.mcp_note': 'MCP: {problem}',
   'warn.mcp_start_failed': 'MCP サーバーを起動できませんでした。サーバーなしで続けます。',
   'warn.mcp_tool_refused': 'MCP ツール "{name}" をセッションに追加できなかったため、使えません。',

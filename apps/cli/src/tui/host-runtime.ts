@@ -64,8 +64,17 @@ export interface HostOptions {
   bridge: ApproverBridge;
   /** What compose asked about trust (for /trust). */
   offers: TrustOffers;
-  /** Composes a replacement runtime: `resume` is a session id, or absent for a new session. */
-  recompose(o: { resume?: string; approval: string; route: string }): Promise<Runtime>;
+  /**
+   * Composes a replacement runtime: `resume` is a session id, or absent for a new session. `mcpAfter`, when given, is to
+   * be passed to compose (`ComposeOptions.mcpAfter`): the new runtime starts its MCP servers only after the old
+   * runtime's servers have stopped, so the old and the new never run side by side.
+   */
+  recompose(o: {
+    resume?: string;
+    approval: string;
+    route: string;
+    mcpAfter?: Promise<void>;
+  }): Promise<Runtime>;
   resumed?: { messages: number };
 }
 
@@ -181,6 +190,8 @@ export function createHost(o: HostOptions): TuiHost {
       const id = rt.session?.id;
       // the session's lock is held by the running runtime: let it go before the same session is opened again
       rt.dispose();
+      // its servers are gone before the new runtime's are started (both use the same private directories)
+      await rt.mcp?.stop().catch(() => undefined);
       let next: Runtime;
       try {
         next = await o.recompose({ ...(id !== undefined ? { resume: id } : {}), approval, route });
@@ -207,14 +218,31 @@ export function createHost(o: HostOptions): TuiHost {
   };
 
   async function swap(resume: string | undefined) {
-    const next = await o.recompose({
-      ...(resume !== undefined ? { resume } : {}),
-      approval: rt.engine.getMode(),
-      route: rt.deps.model,
+    // the new runtime waits for the old one's MCP servers to be gone (see `mcpAfter`)
+    let release: () => void = () => undefined;
+    const oldStopped = new Promise<void>((r) => {
+      release = r;
     });
+    let next: Runtime;
+    try {
+      next = await o.recompose({
+        ...(resume !== undefined ? { resume } : {}),
+        approval: rt.engine.getMode(),
+        route: rt.deps.model,
+        mcpAfter: oldStopped,
+      });
+    } catch (e) {
+      release();
+      throw e;
+    }
     const old = rt;
     rt = next;
-    old.dispose();
+    try {
+      old.dispose();
+      await old.mcp?.stop().catch(() => undefined);
+    } finally {
+      release();
+    }
     return {
       ...(next.session !== undefined ? { sessionId: next.session.id } : {}),
       warnings: next.warnings.slice(),

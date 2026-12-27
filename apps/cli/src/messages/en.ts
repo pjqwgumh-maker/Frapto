@@ -101,7 +101,33 @@ export const en = {
     'MCP server "{server}" is not sandboxed: it runs with your full user rights (network, ~/.ssh and your other files). Its tool calls are always confirmed, but the server process itself is not confined. Set [sandbox] mode = "auto" or [mcp] require_sandbox = true to change that.',
   'warn.mcp_server_failed':
     'MCP server "{server}" did not start ({failure}); the session goes on without it.',
-  'warn.mcp_tool_dropped': 'MCP: {detail}',
+  'warn.mcp_tool_dropped': 'MCP server "{server}": tool {tool} was dropped ({reason}).',
+  'warn.mcp_unnamed_tool': '(unnamed)',
+  'warn.mcp_bad_server_name':
+    'MCP: a server name is not usable (a-z, 0-9, _ and -, at most 24 characters); that server is not started.',
+  'warn.mcp_duplicate_server':
+    'MCP: a second server named "{server}" is ignored (the first one is used).',
+  'warn.mcp_bad_server_config':
+    'MCP server "{server}" has a number in its settings that is not usable and is not started.',
+  'warn.mcp_too_many_servers': 'MCP server "{server}" is not started: at most {max} servers run.',
+  'warn.mcp_tools_capped':
+    'MCP server "{server}": {count} tools were dropped; at most {max} tools are used in all.',
+  'warn.mcp_definitions_capped':
+    'MCP server "{server}": {count} tools were dropped; at most {max} bytes of tool definitions are used in all.',
+  'warn.mcp_tools_truncated':
+    'MCP server "{server}" listed more tools than are used (at most {max} per server).',
+  'warn.mcp_tool_blocked':
+    'MCP server "{server}" is not what the session started with: {tools} cannot be called any more in this session (blocked, because the definition changed or the tool is gone). Start a new session to use the server as it is now.',
+  'warn.mcp_reason.bad_shape': 'not a tool definition',
+  'warn.mcp_reason.bad_name': 'the name is not usable',
+  'warn.mcp_reason.schema_not_object': 'the arguments are not an object schema',
+  'warn.mcp_reason.schema_too_big': 'the schema is too big',
+  'warn.mcp_reason.schema_too_deep': 'the schema is nested too deeply',
+  'warn.mcp_reason.schema_too_many_properties': 'the schema has too many properties',
+  'warn.mcp_reason.external_ref': 'the schema refers to something outside itself',
+  'warn.mcp_reason.not_json': 'the definition is not plain JSON',
+  'warn.mcp_reason.collides_with_existing': 'another tool already has that name',
+  'warn.mcp_reason.ambiguous': 'its name is too close to another tool of the server',
   'warn.mcp_note': 'MCP: {problem}',
   'warn.mcp_start_failed':
     'The MCP servers could not be started; the session goes on without them.',
