@@ -67,9 +67,22 @@ export class RelayHttpError extends Error {
   readonly status: number;
   readonly type: string;
   readonly attempts: RelayAttempt[] | undefined;
+  /**
+   * True when the relay may have done (and billed) the work although this error came back: a gateway
+   * timeout (502/504), or an answer to a media call that could not be understood. A caller must not send
+   * a paid media request again on its own after such an error.
+   */
+  readonly outcomeUnknown: boolean;
 
-  constructor(status: number, type: string, message: string, attempts?: RelayAttempt[]) {
+  constructor(
+    status: number,
+    type: string,
+    message: string,
+    attempts?: RelayAttempt[],
+    outcomeUnknown: boolean = status === 502 || status === 504,
+  ) {
     super(message);
+    this.outcomeUnknown = outcomeUnknown;
     this.name = 'RelayHttpError';
     this.status = status;
     this.type = type;

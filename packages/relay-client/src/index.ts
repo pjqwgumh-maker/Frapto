@@ -35,3 +35,11 @@ export {
   StreamInterrupted,
   type RelayAttempt,
 } from './errors';
+export {
+  createMediaClient,
+  FILE_ID,
+  type JobStatus,
+  type MediaClient,
+  type MediaClientOptions,
+  type VideoRequest,
+} from './media';

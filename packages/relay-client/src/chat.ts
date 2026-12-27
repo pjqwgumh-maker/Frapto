@@ -153,7 +153,7 @@ const TOKEN_SHAPE = /frl_[A-Za-z0-9]{16,}/g;
  * Text that came from the network and may be shown or put in an error: the token (and anything shaped like
  * one) replaced, control characters removed, cut at `max` characters (never in the middle of a surrogate pair).
  */
-function safeText(s: string, secret: Secret, max: number): string {
+export function safeText(s: string, secret: Secret, max: number): string {
   let out = s;
   const token = secret.reveal();
   if (token.length >= 8) out = out.split(token).join('[redacted]');
@@ -227,7 +227,7 @@ const abortError = (): DOMException => new DOMException('The operation was abort
 
 // ---------------------------------------------------------------- error answers
 
-async function readCapped(res: Response, cap: number): Promise<string | null> {
+export async function readCapped(res: Response, cap: number): Promise<string | null> {
   if (res.body === null) return '';
   const parts: Uint8Array[] = [];
   let total = 0;
@@ -243,7 +243,7 @@ async function readCapped(res: Response, cap: number): Promise<string | null> {
   return new TextDecoder('utf-8', { fatal: false }).decode(Buffer.concat(parts));
 }
 
-async function httpError(res: Response, token: Secret): Promise<RelayHttpError> {
+export async function httpError(res: Response, token: Secret): Promise<RelayHttpError> {
   const status = res.status;
   const fallbackMessage = `HTTP ${status}`;
   const raw = await readCapped(res, MAX_ERROR_BODY);
@@ -290,7 +290,7 @@ const NOT_CONNECTED = new Set([
 ]);
 
 /** The text of a transport error is never forwarded (it can quote the URL); only a recognised code is. */
-function networkError(e: unknown): RelayNetworkError {
+export function networkError(e: unknown): RelayNetworkError {
   const own = (e as { code?: unknown } | null)?.code;
   if (typeof own === 'string' && own.startsWith('ERR_INVALID_')) {
     // node refused to build the request (a header value with CR/LF, say): nothing was sent
