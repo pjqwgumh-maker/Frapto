@@ -48,6 +48,7 @@ describe.skipIf(process.platform !== 'linux')('spawnServer spawn call', () => {
       args,
       cwd: dir,
       env: { PATH: '/usr/bin:/bin', KEEP: '1', FRAPTO_CHILD_MARK: 'forged' },
+      sandbox: undefined,
       mark,
     });
     expect(spawnCalls).toHaveLength(1);
@@ -69,7 +70,15 @@ describe.skipIf(process.platform !== 'linux')('spawnServer spawn call', () => {
 
   it('nothing is spawned for options that are refused before the start', () => {
     expect(() =>
-      spawnServer({ name: 'x', command: '', args: [], cwd: dir, env: {}, mark: newChildMark() }),
+      spawnServer({
+        name: 'x',
+        command: '',
+        args: [],
+        cwd: dir,
+        env: {},
+        sandbox: undefined,
+        mark: newChildMark(),
+      }),
     ).toThrow();
     expect(() =>
       spawnServer({
@@ -78,6 +87,7 @@ describe.skipIf(process.platform !== 'linux')('spawnServer spawn call', () => {
         args: ['a\0b'],
         cwd: dir,
         env: {},
+        sandbox: undefined,
         mark: newChildMark(),
       }),
     ).toThrow();
@@ -88,6 +98,7 @@ describe.skipIf(process.platform !== 'linux')('spawnServer spawn call', () => {
         args: [],
         cwd: 'relative',
         env: {},
+        sandbox: undefined,
         mark: newChildMark(),
       }),
     ).toThrow();

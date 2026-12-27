@@ -88,7 +88,12 @@ export interface ServerSpawnOptions {
   /** The host's mark (`shell/marker.ts`), put in the environment last. */
   mark: string;
   /** Start inside this sandbox. A temporary directory is made for the start and removed once the server is gone. */
-  sandbox?: ServerSandbox;
+  sandbox: ServerSandbox | undefined;
+  /**
+   * Directories (the project, the workspace root) that a program found by a BARE command name must not lie in,
+   * by its real path (a symlink into them is refused too). The working directory is always one of them.
+   */
+  denyInside?: readonly string[];
   /** `killServerGroupsOf(owner)` ends the servers of this owner only. */
   owner?: object;
   /** End the server when it has written more than this many bytes of output in total. Default: no limit. */
@@ -179,6 +184,13 @@ function inside(child: string, parent: string): boolean {
   return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 }
 
+function absoluteEntries(path: string): string {
+  return path
+    .split(delimiter)
+    .filter((d) => d !== '' && isAbsolute(d))
+    .join(delimiter);
+}
+
 function resolveCommand(o: ServerSpawnOptions, name: string): Resolved {
   const fail = (code: ServerSpawnCode, why: string): never => {
     throw new ServerSpawnError(code, `MCP server "${name}": ${why}`);
@@ -206,18 +218,24 @@ function resolveCommand(o: ServerSpawnOptions, name: string): Resolved {
     if (st === 'no_exec') sawNonExecutable = true;
     if (st !== 'yes') continue;
     let real = candidate;
-    let cwdReal = o.cwd;
     try {
       real = realpathSync(candidate);
-      cwdReal = realpathSync(o.cwd);
     } catch {
       /* the checks above passed a moment ago */
     }
-    if (inside(candidate, o.cwd) || inside(real, cwdReal) || inside(real, o.cwd))
-      return fail(
-        'relative_command',
-        'the command would run a program from the working directory; use an absolute path',
-      );
+    for (const root of [o.cwd, ...(o.denyInside ?? [])]) {
+      let rootReal = root;
+      try {
+        rootReal = realpathSync(root);
+      } catch {
+        /* a root that does not exist holds nothing */
+      }
+      if (inside(candidate, root) || inside(real, rootReal) || inside(real, root))
+        return fail(
+          'relative_command',
+          'the command would run a program from the working directory or the project; use an absolute path',
+        );
+    }
     return { file: candidate };
   }
   return sawNonExecutable
@@ -386,7 +404,7 @@ function installExitHook(): void {
 // ---------------------------------------------------------------- the diagnostics ring
 
 const ANSI =
-  /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b\[[0-?]*[ -/]*[@-~]|\u009b[0-?]*[ -/]*[@-~]|\u001b[@-Z\\-_]?/g;
+  /\u001b\][^\u0007\u001b\n]{0,512}(?:\u0007|\u001b\\)?|\u001b\[[0-?]*[ -/]*[@-~]|\u009b[0-?]*[ -/]*[@-~]|\u001b[@-Z\\-_]?/g;
 const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const INVISIBLE =
   /[\u061c\u180e\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]|[\u{e0000}-\u{e007f}]/gu;
@@ -462,7 +480,9 @@ export function spawnServer(o: ServerSpawnOptions): ServerProcess {
     )
       continue;
     if (k.toUpperCase().startsWith('FRAPTO_')) continue;
-    env[k] = v;
+    // `.`, empty and relative PATH entries would mean "the working directory" to a program that looks things up
+    // itself (`#!/usr/bin/env node`): they are not passed on
+    env[k] = k === 'PATH' && !isWin() ? absoluteEntries(v) : v;
   }
   env[CHILD_MARK_NAME] = o.mark;
 

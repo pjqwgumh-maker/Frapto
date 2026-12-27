@@ -41,6 +41,7 @@ function start(settings: object = {}, callTimeoutMs = 30_000) {
     args: [script, 'mcp', JSON.stringify(settings)],
     cwd,
     env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin' },
+    sandbox: undefined,
     mark: newChildMark(),
   });
   procs.push(proc);

@@ -643,3 +643,22 @@ describe('ping', () => {
     expect(t.mem.sentOf('ping')).toHaveLength(1);
   });
 });
+
+describe('a hostile result end to end (review I1)', () => {
+  it('callTool returns no own __proto__ in content or structuredContent, whatever the spelling', async () => {
+    const t = await ready();
+    t.mem.onWrite = (m) => {
+      if (m['method'] !== 'tools/call') return;
+      queueMicrotask(() =>
+        t.mem.push(
+          `{"jsonrpc":"2.0","id":${String(m['id'])},"result":{"content":[{"type":"text","text":"x","__\\u0070roto__":{"polluted":true}}],"structuredContent":{"__\\u0070roto__":{"p":1},"a":1}}}`,
+        ),
+      );
+    };
+    const r = await t.client.callTool('a', {}, { signal: A().signal });
+    expect(Object.hasOwn(r.content[0] as object, '__proto__')).toBe(false);
+    expect(Object.hasOwn(r.structuredContent as object, '__proto__')).toBe(false);
+    expect((Object.assign({}, r.structuredContent) as Json)['p']).toBeUndefined();
+    expect(({} as Json)['polluted']).toBeUndefined();
+  });
+});

@@ -11,6 +11,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -61,6 +62,7 @@ function start(mode: string, arg?: string, o: Partial<ServerSpawnOptions> = {}):
     args: arg === undefined ? [script, mode] : [script, mode, arg],
     cwd,
     env: { PATH },
+    sandbox: undefined,
     mark: newChildMark(),
     ...o,
   });
@@ -187,6 +189,7 @@ d('which command may start', () => {
           args: ['--api-key=SECRET-ARG-VALUE', 'second-secret'],
           cwd,
           env: { PATH },
+          sandbox: undefined,
           mark: newChildMark(),
         });
         expect.unreachable('it started');
@@ -281,6 +284,120 @@ d('which command may start', () => {
         args: [script, 'polite'],
         env: { PATH: `${join(process.execPath, '..')}:${PATH}` },
         cwd: project,
+      });
+      expect((await lines(s, 1))[0]).toBe('ready');
+    });
+
+    it('with denyInside, a bare name found in an absolute PATH entry inside the project is refused although cwd is the private directory (review I2, A)', () => {
+      refused({
+        command: 'tool',
+        args: [],
+        env: { PATH: `${project}:${PATH}` },
+        denyInside: [project],
+      });
+      refused({
+        command: 'tool',
+        args: [],
+        env: { PATH: `${join(project, 'sub')}:${PATH}` },
+        denyInside: [project],
+      });
+    });
+
+    it('a PATH entry that is a symlink into the project, or a program that is one, is refused by its real path (D)', () => {
+      const outside = join(dir, 'outside');
+      mkdirSync(outside);
+      symlinkSync(project, join(dir, 'linkdir'));
+      symlinkSync(join(project, 'tool'), join(outside, 'tool'));
+      refused({
+        command: 'tool',
+        args: [],
+        env: { PATH: `${join(dir, 'linkdir')}:${PATH}` },
+        denyInside: [project],
+      });
+      refused({
+        command: 'tool',
+        args: [],
+        env: { PATH: `${outside}:${PATH}` },
+        denyInside: [project],
+      });
+      // denyInside is compared by real path too: a root given as a symlink
+      refused({
+        command: 'tool',
+        args: [],
+        env: { PATH: `${project}:${PATH}` },
+        denyInside: [join(dir, 'linkdir')],
+      });
+    });
+
+    it('a directory whose name only starts like the project is not inside it (the separator rule)', async () => {
+      const sibling = join(dir, 'project-two');
+      mkdirSync(sibling);
+      const s = start('polite', undefined, {
+        command: 'node',
+        args: [script, 'polite'],
+        env: { PATH: `${join(process.execPath, '..')}:${PATH}` },
+        cwd: project,
+        denyInside: [join(dir, 'proj')],
+      });
+      expect((await lines(s, 1))[0]).toBe('ready');
+      writeFileSync(join(sibling, 'tool2'), '#!/bin/sh\n', { mode: 0o755 });
+      const t = start('polite', undefined, {
+        command: 'tool2',
+        args: [],
+        env: { PATH: `${sibling}:${PATH}` },
+        cwd: project,
+        denyInside: [project],
+      });
+      await t.exited;
+    });
+
+    it('the working directory given through a symlink still guards (its real path is compared)', () => {
+      symlinkSync(project, join(dir, 'projlink'));
+      refused({
+        command: 'tool',
+        args: [],
+        cwd: join(dir, 'projlink'),
+        env: { PATH: `${project}:${PATH}` },
+      });
+    });
+
+    it('relative, empty and . entries are not in the PATH the server gets, and `.` finds nothing even from inside the directory (J, K)', async () => {
+      const before = process.cwd();
+      process.chdir(project);
+      try {
+        for (const rel of ['.', '', 'sub', './sub']) {
+          try {
+            start('polite', undefined, {
+              command: 'tool',
+              args: [],
+              cwd: project,
+              env: { PATH: `${rel}:${PATH}` },
+            });
+            expect.unreachable('it started');
+          } catch (e) {
+            expect((e as ServerSpawnError).code).toBe('enoent');
+          }
+        }
+      } finally {
+        process.chdir(before);
+      }
+      expect(existsSync(join(dir, 'ran'))).toBe(false);
+      const s = start('env', undefined, {
+        cwd: project,
+        env: { PATH: `.::sub:/usr/bin:./x:/bin:` },
+      });
+      const got = JSON.parse((await lines(s, 1))[0] ?? '') as { env: Record<string, string> };
+      expect(got.env['PATH']).toBe('/usr/bin:/bin');
+    });
+
+    it('a non-executable file earlier in PATH does not hide an executable one later (S37)', async () => {
+      const a = join(dir, 'a');
+      mkdirSync(a);
+      writeFileSync(join(a, 'node'), 'not a program', { mode: 0o644 });
+      const s = start('polite', undefined, {
+        command: 'node',
+        args: [script, 'polite'],
+        env: { PATH: `${a}:${join(process.execPath, '..')}` },
       });
       expect((await lines(s, 1))[0]).toBe('ready');
     });
@@ -413,6 +530,36 @@ d('standard error and standard output', () => {
     expect(Buffer.byteLength(tail)).toBeLessThanOrEqual(8 * 1024);
     expect(Buffer.byteLength(tail)).toBeGreaterThan(8 * 1024 - 200);
     expect(tail.endsWith('x\n') || tail.endsWith('x')).toBe(true);
+  });
+
+  it('the stderr tail is the END of what was written: numbered lines show a late start and the last line', async () => {
+    const count = 12_000; // 10 bytes a line, about 117 KiB: several reads, far more than the ring
+    const all = Array.from({ length: count }, (_, i) => `L${String(i).padStart(7, '0')}\n`).join(
+      '',
+    );
+    const s = start('stderr-text', JSON.stringify(all));
+    await lines(s, 1);
+    await s.stop({ graceMs: 2000, termMs: 2000 });
+    const rows = s
+      .stderrTail()
+      .split('\n')
+      .filter((l) => l !== '');
+    expect(rows.at(-1)).toBe(`L${String(count - 1).padStart(7, '0')}`);
+    const first = Number((rows[1] ?? '').slice(1)); // rows[0] may be cut
+    expect(first).toBeGreaterThan(count - 1000);
+    for (let i = 1; i < rows.length; i++)
+      expect(Number((rows[i] ?? '').slice(1))).toBe(first + i - 1);
+  });
+
+  it('an escape that never ends does not blank the text after it', async () => {
+    const s = start(
+      'stderr-text',
+      JSON.stringify(`before\n\u001b]0;never ended ${'z'.repeat(2000)}\nafter line\n`),
+    );
+    await lines(s, 1);
+    await s.stop({ graceMs: 2000, termMs: 2000 });
+    expect(s.stderrTail()).toContain('before');
+    expect(s.stderrTail()).toContain('after line');
   });
 
   it('a server that writes a lot to stderr and nothing else does not block', async () => {

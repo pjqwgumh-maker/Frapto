@@ -11,7 +11,7 @@
 //    to a request that timed out cannot be taken for a later one); a double or unknown answer is dropped;
 //  - an answer that has both `result` and `error`, or neither, is dropped and the request keeps waiting;
 //  - the server's error text is NEVER copied into an error: an McpError carries a fixed sentence and the numeric
-//    code. A key `__proto__` is deleted from what is parsed;
+//    code. An own key `__proto__` is deleted from what is parsed, in any spelling;
 //  - nothing grows without bound: requests in flight, answers waiting to be written, counters are all capped;
 //  - every request ends: with an answer, a timeout, an abort or the close of the connection.
 
@@ -83,20 +83,31 @@ interface Pending {
 const LIST_CHANGED = 'notifications/tools/list_changed';
 const RAW_SEPARATORS = /[\u0085\u2028\u2029]/g;
 const MAX_ECHOED_ID_CHARS = 256;
-/** Parsed text that may hold a key `__proto__`, spelled out or with an escape for `_`. */
-const MAYBE_PROTO = /__proto__|\\u005f/i;
 
 const own = (o: Json, k: string): unknown => (Object.hasOwn(o, k) ? o[k] : undefined);
 const isRecord = (v: unknown): v is Json =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
-const dropProto = (k: string, v: unknown): unknown => (k === '__proto__' ? undefined : v);
 
+/**
+ * Parses a line and removes every own `__proto__` key, whatever way it was spelled in the text (a JSON escape can
+ * spell any letter, so the text is not searched: the PARSED keys are). One iterative walk (no recursion, so depth
+ * cannot overflow the stack); a plain parse is several times faster than one with a reviver on a wide result.
+ */
 function parseLine(text: string): unknown {
+  let root: unknown;
   try {
-    return MAYBE_PROTO.test(text) ? JSON.parse(text, dropProto) : JSON.parse(text);
+    root = JSON.parse(text);
   } catch {
     return undefined; // the engine's message quotes the input: it is not kept
   }
+  if (typeof root !== 'object' || root === null) return root;
+  const stack: object[] = [root];
+  while (stack.length > 0) {
+    const o = stack.pop() as Record<string, unknown>;
+    if (!Array.isArray(o)) delete o['__proto__'];
+    for (const v of Object.values(o)) if (typeof v === 'object' && v !== null) stack.push(v);
+  }
+  return root;
 }
 
 /** A wait in milliseconds: never above the longest call, never negative; one that is not a number fires at once. */

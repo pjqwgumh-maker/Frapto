@@ -719,3 +719,55 @@ describe('what a finished request leaves behind', () => {
     expect((p.error as McpError).message).toBe('the server returned an error');
   });
 });
+
+describe('the __proto__ key in every spelling (review I1)', () => {
+  const spellings = [
+    '__proto__',
+    '__\\u0070roto__',
+    '\\u005f\\u005fproto__',
+    '\\u005F\\u005Fproto\\u005f\\u005f',
+    '\\u005f_pr\\u006fto__',
+    '_\\u005fproto_\\u005f',
+    '\\u0070\\u0072\\u006f\\u0074\\u006f',
+  ];
+  it.each(spellings)('%s is not an own key anywhere in a result, and Object.assign takes nothing from it', async (key) => {
+    const s = setup();
+    const p = s.peer.request('a', {}, T);
+    const text = `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"x","${key}":{"polluted":true}},[{"${key}":{"deep":1}}]],"structuredContent":{"${key}":{"p":1},"a":1,"n":{"${key}":[{"${key}":1}]}}}}`;
+    s.peer.handleLine(text);
+    const r = (await p) as Json;
+    const found: string[] = [];
+    const walk = (v: unknown, at: string): void => {
+      if (typeof v !== 'object' || v === null) return;
+      if (Object.hasOwn(v, '__proto__')) found.push(at);
+      for (const [k, c] of Object.entries(v)) walk(c, `${at}.${k}`);
+    };
+    walk(r, 'r');
+    expect(found).toEqual([]);
+    const sc = (r['structuredContent'] ?? {}) as Json;
+    const merged = Object.assign({}, sc) as Json;
+    expect(merged['p']).toBeUndefined();
+    expect(merged['a']).toBe(1);
+    expect(Object.getPrototypeOf(merged)).toBe(Object.prototype);
+    const item = ((r['content'] as Json[])[0] ?? {}) as Json;
+    expect(item['text']).toBe('x');
+    expect(Object.getPrototypeOf(Object.assign({}, item))).toBe(Object.prototype);
+    expect(({} as Json)['polluted']).toBeUndefined();
+  });
+
+  it('a key that merely contains the word is kept', async () => {
+    const s = setup();
+    const p = s.peer.request('a', {}, T);
+    s.peer.handleLine('{"jsonrpc":"2.0","id":1,"result":{"my__proto__x":1,"proto":2,"constructor":3}}');
+    expect(await p).toEqual({ my__proto__x: 1, proto: 2, constructor: 3 });
+  });
+
+  it('a very deep value is walked without recursion (no stack overflow)', async () => {
+    const s = setup();
+    const p = s.peer.request('a', {}, T);
+    const deep = `${'{"a":'.repeat(20000)}1${'}'.repeat(20000)}`;
+    s.peer.handleLine(`{"jsonrpc":"2.0","id":1,"result":{"d":${deep},"__\\u0070roto__":1}}`);
+    const r = (await p) as Json;
+    expect(Object.hasOwn(r, '__proto__')).toBe(false);
+  });
+});
