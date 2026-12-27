@@ -6,7 +6,6 @@ import {
   wrapToolResult,
   type Redactor,
 } from '@frapto/agent-core/browser';
-import { redactConfigText } from './redactConfig';
 import {
   arrayLength,
   createCleaner,
@@ -28,7 +27,8 @@ export type SectionId = (typeof SECTION_IDS)[number];
 export const MAX_CONTEXT_BYTES = 24 * 1024;
 const CONFIG_BYTES = 8 * 1024;
 const CONFIG_BYTES_FOCUSED = 16 * 1024;
-const TRUNCATED = '（以降省略）';
+/** Neutral on purpose: the model answers in the language of the UI, and the marker is data. */
+const TRUNCATED = '(… truncated)';
 const BOUNDARY_PLACEHOLDER = '0'.repeat(16);
 
 const MAX_ROUTES = 50;
@@ -38,6 +38,7 @@ const MAX_KEYS = 100;
 const MAX_HEALTH = 50;
 const MAX_LOGS = 20;
 const MAX_CONFIG_LINES = 800;
+const MAX_ALIASES = 700;
 
 export type PackScope =
   | { kind: 'overview' }
@@ -63,17 +64,61 @@ function more(n: number): string[] {
   return n > 0 ? [`(+${n} more)`] : [];
 }
 
-function configLines(
-  d: AssistantData,
-  scope: PackScope,
-  c: Cleaner,
-): { lines: string[]; cut: number } {
+/** A config value as one short token: strings are cleaned, numbers and booleans are written out. */
+function scalar(v: unknown, c: Cleaner): string {
+  if (typeof v === 'string') return c.text(v, 120) || '""';
+  if (typeof v === 'number') return num(v);
+  if (typeof v === 'boolean') return flag(v);
+  return '?';
+}
+
+/** `name=a,b` for a list of strings (at most 20, then a count). */
+function listText(v: unknown, c: Cleaner): string {
+  const items = list(v, 20).map((x) => c.text(x, 120));
+  const left = arrayLength(v) - items.length;
+  return `[${items.join(', ')}${left > 0 ? `, (+${left} more)` : ''}]`;
+}
+
+/**
+ * The config section is built from the assistant view of the document (a typed, already redacted
+ * copy) by name, like every other section. Comments, header values, fake-provider scripts and keys
+ * this version does not know are not in that view and are not here; the section says so instead
+ * of reaching for the file.
+ */
+function configLines(d: AssistantData, scope: PackScope, c: Cleaner): string[] {
   const head = [`scope: ${scopeText(scope, c)}`];
-  if (typeof d.configToml !== 'string') return { lines: [...head, 'config: unavailable'], cut: 0 };
-  const r = redactConfigText(d.configToml);
-  const lines = r.text.split('\n').filter((l) => l.trim() !== '');
-  const shown = lines.slice(0, MAX_CONFIG_LINES).map((l) => c.text(l, 300));
-  return { lines: [...head, ...shown, ...more(lines.length - shown.length)], cut: r.redactions };
+  const cfg: unknown = d.config;
+  if (!isRec(cfg)) return [...head, 'config: unavailable'];
+  const out: string[] = [`version=${scalar(own(cfg, 'version'), c)}`];
+  const server = own(cfg, 'server');
+  if (isRec(server)) {
+    out.push(
+      `server listen=${scalar(own(server, 'listen'), c)} log_bodies=${flag(own(server, 'log_bodies'))} allowed_hosts=${listText(own(server, 'allowed_hosts'), c)} allowed_origins=${listText(own(server, 'allowed_origins'), c)}`,
+    );
+  }
+  const defaults = own(cfg, 'defaults');
+  if (isRec(defaults)) {
+    for (const k of sortedKeys(defaults, 10).keys) {
+      out.push(`default ${c.text(k, 20)}=${scalar(own(defaults, k), c)}`);
+    }
+  }
+  const policy = own(cfg, 'policy');
+  if (isRec(policy)) {
+    const p = sortedKeys(policy, 40);
+    for (const k of p.keys) out.push(`policy ${c.text(k, 40)}=${scalar(own(policy, k), c)}`);
+    out.push(...more(p.more));
+  }
+  out.push(
+    `providers=${arrayLength(own(cfg, 'providers'))} routes=${arrayLength(own(cfg, 'routes'))} (listed in their own sections)`,
+    'not shown: comments, header values, fake-provider scripts, unknown keys',
+  );
+  const aliases = sortedKeys(own(cfg, 'aliases'), MAX_ALIASES);
+  for (const k of aliases.keys) {
+    out.push(`alias ${c.text(k, 80)} -> ${scalar(own(own(cfg, 'aliases'), k), c)}`);
+  }
+  out.push(...more(aliases.more));
+  const shown = out.slice(0, MAX_CONFIG_LINES);
+  return [...head, ...shown, ...more(out.length - shown.length)];
 }
 
 function scopeText(scope: PackScope, c: Cleaner): string {
@@ -276,10 +321,8 @@ export function buildContext(
 ): ContextPack {
   const c = createCleaner(redact);
   let extra = 0;
-  const cfg = configLines(data, scope, c);
-  extra += cfg.cut;
   const sections: Record<SectionId, string[]> = {
-    config: cfg.lines,
+    config: configLines(data, scope, c),
     routes: routeLines(data, scope, c),
     providers: providerLines(data, c, () => extra++),
     keys: keyLines(data, c),

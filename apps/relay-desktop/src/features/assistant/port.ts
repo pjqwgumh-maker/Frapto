@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { AdminClient } from '@frapto/api-client';
+import { toAssistantSafeKey, type AdminClient, type AssistantSafeKey } from '@frapto/api-client';
 
 /**
  * Everything the assistant may call on the relay: reads, a dry-run simulate, and chat.
  * Writers (put, create, delete, enable, disable, test, validate, diff) are not in the
  * type and not on the object `createAssistantPort` returns, so no assistant code can
- * reach one even by a cast. ESLint (`no-restricted-syntax`) also rejects their names here.
+ * reach one even by a cast. The raw config file is not here either: it can hold
+ * hand-written secrets and the relay says it is never shown to an assistant. The config comes
+ * only as `view=assistant`, which the port pins; a caller cannot ask for another view.
+ * (An ESLint rule also rejects writer names in this folder, but the frozen object is the guarantee.)
  */
 export const ASSISTANT_PORT_METHODS = [
   'getConfig',
-  'getConfigToml',
   'listRoutes',
   'listProviders',
   'listKeys',
@@ -20,7 +22,14 @@ export const ASSISTANT_PORT_METHODS = [
   'chat',
 ] as const;
 
-export type AssistantPort = Pick<AdminClient, (typeof ASSISTANT_PORT_METHODS)[number]>;
+type Plain = Exclude<(typeof ASSISTANT_PORT_METHODS)[number], 'getConfig' | 'listKeys'>;
+
+export interface AssistantPort extends Pick<AdminClient, Plain> {
+  /** Always `GET /config?view=assistant`: there is no way to name a view. */
+  getConfig(o?: { signal?: AbortSignal }): ReturnType<AdminClient['getConfig']>;
+  /** Keys without `masked` and `ref`. */
+  listKeys(o?: { signal?: AbortSignal }): Promise<{ keys: AssistantSafeKey[] }>;
+}
 
 /** A frozen object holding only the allowed methods of `client`. */
 export function createAssistantPort(client: AdminClient): AssistantPort {
@@ -30,5 +39,14 @@ export function createAssistantPort(client: AdminClient): AssistantPort {
     if (typeof fn !== 'function') throw new TypeError(`AdminClient lacks ${name}`);
     port[name] = (fn as (...a: unknown[]) => unknown).bind(client);
   }
-  return Object.freeze(port) as AssistantPort;
+  const signalOf = (o: unknown): { signal?: AbortSignal } => {
+    const s = typeof o === 'object' && o !== null ? (o as { signal?: unknown }).signal : undefined;
+    return s instanceof AbortSignal ? { signal: s } : {};
+  };
+  port.getConfig = (o?: unknown) => client.getConfig({ ...signalOf(o), view: 'assistant' });
+  port.listKeys = async (o?: unknown) => {
+    const r = await client.listKeys(signalOf(o));
+    return { keys: (Array.isArray(r?.keys) ? r.keys : []).map(toAssistantSafeKey) };
+  };
+  return Object.freeze(port) as unknown as AssistantPort;
 }

@@ -64,25 +64,22 @@ export function baseData(): AssistantData {
     providers: [{ provider: 'groq', state: 'ok' }],
   });
   return {
-    configToml: [
-      'version = 1',
-      '',
-      '[server]',
-      'listen = "127.0.0.1:4141"',
-      '',
-      '[[providers]]',
-      'id = "groq"',
-      'type = "openai-compat"',
-      'base_url = "https://api.groq.com/openai/v1"',
-      'keys = ["keychain:groq-main", "env:GROQ_API_KEY"]',
-      '',
-      '[[routes]]',
-      'name = "fast"',
-      '[[routes.targets]]',
-      'provider = "groq"',
-      'model = "llama-3.3-70b"',
-      '',
-    ].join('\n'),
+    config: {
+      version: 1,
+      server: { listen: '127.0.0.1:4141' },
+      providers: [
+        {
+          id: 'groq',
+          type: 'openai-compat',
+          base_url: 'https://api.groq.com/openai/v1',
+          keys: ['keychain:groq-main', 'env:GROQ_API_KEY'],
+        },
+      ],
+      routes: [{ name: 'fast', targets: [{ provider: 'groq', model: 'llama-3.3-70b' }] }],
+      defaults: { chat: 'fast' },
+      aliases: { quick: 'groq/llama-3.3-70b' },
+      policy: { ttft_timeout: '30s', breaker_failures: 5 },
+    },
     routes: [
       {
         name: 'fast',

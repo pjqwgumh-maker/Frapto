@@ -8,8 +8,11 @@ import { createDisplay, type Redactor } from '@frapto/agent-core/browser';
  * adds later, or a body that was put there by mistake, cannot reach the model.
  */
 export interface AssistantData {
-  /** The config file's text, or null when it could not be read. */
-  configToml: string | null;
+  /**
+   * The config document as `GET /config?view=assistant` returns it (`RedactedView`), or null when it
+   * could not be read. The raw file is never an input here: it can hold hand-written secrets.
+   */
+  config: Schemas['Config'] | null;
   routes: Schemas['Route'][];
   providers: Schemas['ProviderView'][];
   /** Keys with or without `masked` / `ref`: the pack drops both either way. */
