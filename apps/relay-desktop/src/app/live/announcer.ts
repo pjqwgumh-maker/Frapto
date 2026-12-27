@@ -20,7 +20,7 @@ export function createAnnouncer(o: { now?: () => number; windowMs?: number } = {
       const t = now();
       const prev = said.get(text);
       if (prev && prev.owner !== owner && t - prev.at < windowMs) return false;
-      said.set(text, { at: prev && prev.owner === owner ? prev.at : t, owner });
+      said.set(text, { at: t, owner });
       if (said.size > 32) for (const [k, v] of said) if (t - v.at >= windowMs) said.delete(k);
       return true;
     },

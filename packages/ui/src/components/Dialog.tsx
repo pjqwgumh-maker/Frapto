@@ -32,6 +32,9 @@ function holdOthers(except: Element): () => void {
   };
 }
 
+/** Open dialogs, oldest first. Only the last one answers the keyboard. */
+const stack: Element[] = [];
+
 const FOCUSABLE =
   'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
@@ -60,10 +63,12 @@ export function Dialog(p: {
     document.body.dataset['frScrollLock'] = 'true';
     const release = scrimRef.current ? holdOthers(scrimRef.current) : undefined;
     const panel = panelRef.current;
+    if (panel) stack.push(panel);
     const items = () => Array.from(panel?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
     (items()[0] ?? panel)?.focus();
 
     function onKey(e: KeyboardEvent) {
+      if (stack[stack.length - 1] !== panel) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -93,6 +98,8 @@ export function Dialog(p: {
     document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('keydown', onKey, true);
+      const at = panel ? stack.indexOf(panel) : -1;
+      if (at >= 0) stack.splice(at, 1);
       release?.();
       delete document.body.dataset['frScrollLock'];
       previous?.focus();

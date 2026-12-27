@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Secret, type AdminClient, type ConnectionInfo, type Schemas } from '@frapto/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,7 +33,14 @@ function MutatingButton() {
   return <button disabled={stale}>Save</button>;
 }
 
-function renderShell(state: ConnState, path = '/providers', client: AdminClient | null = null) {
+function renderShell(
+  state: ConnState,
+  path = '/providers',
+  client: AdminClient | null = null,
+  providers: Schemas['HealthDeep']['providers'] = [
+    { id: 'p', type: 't', category: 'chat', status: 'down', keys: [] },
+  ],
+) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   qc.setQueryData(qk.healthDeep, {
     status: 'ok',
@@ -44,7 +51,7 @@ function renderShell(state: ConnState, path = '/providers', client: AdminClient 
     uptime_seconds: 1,
     mode: 'daemon',
     config: { etag: 'a', active_etag: 'a', in_sync: true },
-    providers: [{ id: 'p', type: 't', category: 'chat', status: 'down', keys: [] }],
+    providers,
     routes: [],
     jobs: { unfinished: 0 },
     events: { subscribers: 1 },
@@ -98,6 +105,58 @@ describe('Shell', () => {
     // the providers item carries the worst provider state, as a word
     const providers = within(nav).getByText('Providers').closest('li')!;
     expect(within(providers).getByText('Unreachable')).toBeInTheDocument();
+  });
+
+  it('a provider waiting on cooling keys reads Paused in the rack, with the half lamp shape', () => {
+    const key = (state: 'cooling' | 'invalid') => ({
+      id: `k_${state}`,
+      name: state,
+      scheme: 'keychain' as const,
+      state,
+      failures: 1,
+      disabled: false,
+    });
+    renderShell(online, '/providers', null, [
+      { id: 'p', type: 't', category: 'chat', status: 'down', keys: [key('cooling')] },
+    ]);
+    const nav = screen.getByRole('navigation', { name: 'Main' });
+    const item = within(nav).getByText('Providers').closest('li')!;
+    expect(within(item).getByText('Paused')).toBeInTheDocument();
+    expect(within(item).queryByText('Unreachable')).toBeNull();
+    expect(item.querySelector('.fr-lamp__shape')?.getAttribute('data-shape')).toBeTruthy();
+  });
+
+  it('with a rejected key beside the cooling one the rack does not say Paused', () => {
+    renderShell(online, '/providers', null, [
+      {
+        id: 'p',
+        type: 't',
+        category: 'chat',
+        status: 'down',
+        keys: [
+          {
+            id: 'a',
+            name: 'a',
+            scheme: 'keychain',
+            state: 'cooling',
+            failures: 1,
+            disabled: false,
+          },
+          {
+            id: 'b',
+            name: 'b',
+            scheme: 'keychain',
+            state: 'invalid',
+            failures: 1,
+            disabled: false,
+          },
+        ],
+      },
+    ]);
+    const nav = screen.getByRole('navigation', { name: 'Main' });
+    const item = within(nav).getByText('Providers').closest('li')!;
+    expect(within(item).queryByText('Paused')).toBeNull();
+    expect(within(item).getByText('Unreachable')).toBeInTheDocument();
   });
 
   it('models and usage are frames only: disabled, not links', () => {
@@ -223,6 +282,43 @@ describe('Shell', () => {
         screen.getAllByRole('button', { name: 'Open the assistant panel' })[1]!,
       );
       expect(container.querySelector('[inert]')).toBeNull();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it('follows the 900px boundary while open, and leaves what was already inert alone', async () => {
+    let matches = true;
+    const listeners = new Set<() => void>();
+    const original = window.matchMedia;
+    window.matchMedia = vi.fn(() => ({
+      get matches() {
+        return matches;
+      },
+      addEventListener: (_: string, l: () => void) => listeners.add(l),
+      removeEventListener: (_: string, l: () => void) => listeners.delete(l),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const { container } = renderShell(online);
+      const app = container.querySelector('.app')!;
+      const kids = () => Array.from(app.children).filter((c) => c.tagName !== 'ASIDE');
+      const first = kids()[0]!;
+      first.setAttribute('inert', ''); // somebody else made it inert before the panel opened
+      await userEvent.click(screen.getByRole('button', { name: 'Open the assistant panel' }));
+      for (const c of kids()) expect(c).toHaveAttribute('inert');
+      // the window grows past 900px: the panel sits beside the screen, nothing of ours is inert
+      matches = false;
+      act(() => listeners.forEach((l) => l()));
+      for (const c of kids().slice(1)) expect(c).not.toHaveAttribute('inert');
+      expect(first).toHaveAttribute('inert');
+      // and shrinks again: inert once, not stacked
+      matches = true;
+      act(() => listeners.forEach((l) => l()));
+      for (const c of kids()) expect(c).toHaveAttribute('inert');
+      await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(first).toHaveAttribute('inert');
+      for (const c of kids().slice(1)) expect(c).not.toHaveAttribute('inert');
+      expect(listeners.size).toBe(0);
     } finally {
       window.matchMedia = original;
     }

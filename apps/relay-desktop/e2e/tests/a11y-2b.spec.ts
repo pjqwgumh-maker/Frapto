@@ -21,9 +21,14 @@ test('behind an open dialog nothing can be reached with Tab and the app root is 
     expect(await dialog.evaluate((d) => d.contains(document.activeElement))).toBe(true);
   }
   expect(await page.locator('#root').getAttribute('inert')).not.toBeNull();
+  // the trap alone would satisfy the loop above: inert is what makes the page behind unfocusable
+  const behind = page.locator('#root button:not([disabled])').first();
+  const takesFocus = () => behind.evaluate((el) => (el.focus(), document.activeElement === el));
+  expect(await takesFocus()).toBe(false);
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
   expect(await page.locator('#root').getAttribute('inert')).toBeNull();
+  expect(await takesFocus()).toBe(true);
 });
 
 test('shots: dashboard with the edited config invalid and a provider that is only paused', async ({

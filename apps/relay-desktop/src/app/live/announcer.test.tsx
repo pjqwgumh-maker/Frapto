@@ -39,3 +39,24 @@ describe('useDedupedLive', () => {
     expect(screen.getByTestId('two')).toBeEmptyDOMElement();
   });
 });
+
+describe('the production announcer', () => {
+  it('uses a real window: the same sentence from a second region is held back', () => {
+    // the default clock and window, as the app runs: nothing injected
+    const real = createAnnouncer();
+    expect(real.claim('Failed 1', 'a')).toBe(true);
+    expect(real.claim('Failed 1', 'b')).toBe(false);
+  });
+
+  it('a region repeating itself does not open a gap for the other region', () => {
+    let t = 0;
+    const a = createAnnouncer({ now: () => t, windowMs: 1000 });
+    expect(a.claim('s', 'A')).toBe(true);
+    t = 500;
+    expect(a.claim('s', 'B')).toBe(false);
+    t = 900;
+    expect(a.claim('s', 'A')).toBe(true);
+    t = 1100; // 200ms after A spoke it again
+    expect(a.claim('s', 'B')).toBe(false);
+  });
+});

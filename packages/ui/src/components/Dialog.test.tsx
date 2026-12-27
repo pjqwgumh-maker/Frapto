@@ -153,6 +153,35 @@ describe('Dialog', () => {
     expect(container).not.toHaveAttribute('inert');
   });
 
+  it('with dialogs on top of each other, Escape and Tab belong to the top one only', async () => {
+    const closed: string[] = [];
+    function Nested() {
+      return (
+        <>
+          <Dialog open title="A" closeLabel="Close A" onClose={() => closed.push('A')}>
+            <button>a1</button>
+          </Dialog>
+          <Dialog open title="B" closeLabel="Close B" onClose={() => closed.push('B')}>
+            <button>b1</button>
+            <button>b2</button>
+          </Dialog>
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Nested />);
+    await user.keyboard('{Escape}');
+    expect(closed).toEqual(['B']);
+    // Tab moves inside B (close button -> b1) instead of being pulled into A
+    const b1 = screen.getByRole('button', { name: 'b1' });
+    const b2 = screen.getByRole('button', { name: 'b2' });
+    b2.focus();
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Close B' })).toHaveFocus();
+    await user.tab();
+    expect(b1).toHaveFocus();
+  });
+
   it('focus returns to the opener', async () => {
     const user = userEvent.setup();
     render(<Host />);
