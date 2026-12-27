@@ -91,7 +91,7 @@ export const ja: Record<keyof typeof en, string> = {
   'warn.home_root':
     '作業ディレクトリがホームディレクトリか、それを含んでいます。秘密を含むファイルがあるかもしれません。プロジェクトのディレクトリで frapto を起動してください。',
   'warn.media_on':
-    '画像・動画の生成が有効です（[media] enabled = true）。generate_image と generate_video は料金がかかります。呼び出しのたびに（full-auto でも）確認し、費用の上限（画像は 1 回 ${image} まで、動画は 1 回 ${video} まで）を表示します。このセッションで使える合計は最大 ${session} で、各呼び出しの上限額で数え、メモリの中だけに持ちます（再起動や再開で 0 に戻ります）。ファイルはプロジェクト内の {dir}/ にだけ保存し、既存のファイルは上書きしません。',
+    '画像・動画の生成が有効です（[media] enabled = true）。generate_image と generate_video は料金がかかります。呼び出しのたびに（full-auto でも）確認し、費用の上限（画像は 1 回 ${image} まで、動画は 1 回 ${video} まで）を表示します。このセッションで使える合計は最大 ${session} で、各呼び出しの上限額で数え、この frapto プロセスのメモリにだけ持ちます（/new・/resume・/trust では保たれ、frapto を終了して起動し直すと 0 に戻ります）。ファイルはプロジェクト内の {dir}/ にだけ保存し、既存のファイルは上書きしません。',
   'warn.sandbox_none':
     'シェルのサンドボックス（[sandbox] mode = "auto"）はここでは使えません（理由: {reason}）。シェルコマンドはサンドボックスなしで実行され、結果にもそう表示されます。',
   'warn.sandbox_required_none':

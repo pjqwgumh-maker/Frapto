@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Approver } from '@frapto/agent-core';
 import type { RelayConnection } from '@frapto/relay-client';
-import { compose, type ComposeOptions, type Runtime } from './compose.ts';
+import { compose, resetMediaSpendForTests, type ComposeOptions, type Runtime } from './compose.ts';
 import { startHarness, type Harness } from './testing.ts';
 
 const approveAll: Approver = { request: () => Promise.resolve('approve') };
@@ -28,6 +28,7 @@ let h: Harness;
 const live: Runtime[] = [];
 const servers: Server[] = [];
 beforeEach(async () => {
+  resetMediaSpendForTests();
   h = await startHarness();
 });
 afterEach(async () => {
@@ -173,5 +174,98 @@ describe('compose: media tools', () => {
     accepts = 'something-else';
     await expect(call(rt2)).rejects.toMatchObject({ status: 401 });
     expect(seen).toHaveLength(2);
+  });
+
+  async function relay(
+    handler: (
+      req: { method: string; url: string },
+      res: import('node:http').ServerResponse,
+    ) => void,
+  ): Promise<{ base: string; seen: string[] }> {
+    const seen: string[] = [];
+    const srv = createServer((req, res) => {
+      seen.push(`${req.method} ${req.url}`);
+      req.resume();
+      req.on('end', () => handler({ method: req.method ?? '', url: req.url ?? '' }, res));
+    });
+    servers.push(srv);
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    return { base: `http://127.0.0.1:${(srv.address() as AddressInfo).port}`, seen };
+  }
+  async function against(base: string): Promise<Runtime> {
+    config('[media]\nenabled = true\n');
+    const rt0 = await build();
+    return build({
+      discover: () => Promise.resolve({ ...rt0.connection, baseUrl: base, warnings: [] }),
+    });
+  }
+  const IMG = { model: 'm', prompt: 'p', maxCostUsd: 1 };
+
+  it('a paid POST is sent exactly once after a 500, a 502 or an unreadable 200', async () => {
+    const answers: ((res: import('node:http').ServerResponse) => void)[] = [
+      (res) => {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { type: 'media_error', message: 'x' } }));
+      },
+      (res) => {
+        res.writeHead(502, { 'content-type': 'application/json' });
+        res.end('{}');
+      },
+      (res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('not json');
+      },
+    ];
+    for (const answer of answers) {
+      const r = await relay((_, res) => answer(res));
+      const rt = await against(r.base);
+      const e = await rt.deps.context
+        .media!.client.generateImage(IMG, new AbortController().signal)
+        .catch((x: unknown) => x);
+      expect(e).toMatchObject({ outcomeUnknown: true });
+      expect(r.seen).toHaveLength(1);
+    }
+  });
+
+  it('a 401 on a paid POST asks once more, and a second 401 is the end', async () => {
+    const r = await relay((_, res) => {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { type: 'unauthorized', message: 'x' } }));
+    });
+    const rt = await against(r.base);
+    await expect(
+      rt.deps.context.media!.client.generateImage(IMG, new AbortController().signal),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(r.seen).toHaveLength(2);
+  });
+
+  it('a download that gets a 401 is not asked again by the port (the tool makes a new empty file)', async () => {
+    const r = await relay((_, res) => {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { type: 'unauthorized', message: 'x' } }));
+    });
+    const rt = await against(r.base);
+    const dest = join(h.workspace, 'empty.bin');
+    writeFileSync(dest, '');
+    await expect(
+      rt.deps.context.media!.client.downloadFile('img_1', {
+        maxBytes: 100,
+        destPath: dest,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(r.seen).toEqual(['GET /frapto/v1/files/img_1']);
+  });
+
+  it('the spending ledger is one per process: a recompose keeps what was spent', async () => {
+    config('[media]\nenabled = true\nsession_max_cost_usd = 3\n');
+    const a = await build();
+    const hold = a.deps.context.media!.spend.reserve(2);
+    expect(hold.ok).toBe(true);
+    if (hold.ok) hold.commit();
+    const b = await build(); // what /trust or a swap does
+    expect(b.deps.context.media!.spend).toBe(a.deps.context.media!.spend);
+    expect(b.deps.context.media!.spend.spent()).toBe(2);
+    expect(b.deps.context.media!.spend.reserve(1.5).ok).toBe(false);
   });
 });

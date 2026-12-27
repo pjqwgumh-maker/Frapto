@@ -152,6 +152,27 @@ allow-list (`PATH`, `HOME`, `USER`, `SHELL`, `LANG`/`LC_*`, `TERM`, `TMPDIR`, `C
 like a secret or that change how programs load code (`LD_PRELOAD`, `NODE_OPTIONS`, ...) are accepted with a warning;
 `FRAPTO_*` is never passed. This setting is read **only** from your own `cli.toml`.
 
+#### `[media]`: image and video generation (off by default)
+
+```toml
+[media]
+enabled = false                 # true adds the tools generate_image and generate_video (only your own cli.toml can)
+output_dir = "generated"        # inside the project; files get a program-chosen name and never replace a file
+image_model = "image"
+video_route = "video"
+image_max_cost_usd = 1.0        # sent with every image request as max_cost_usd
+video_max_cost_usd = 5.0        # a video whose estimate is above it is refused before it is submitted
+session_max_cost_usd = 10.0     # total for this PROCESS, counted at each call's limit (not its real price)
+video_max_wait_ms = 600000
+```
+
+Every call asks you, in every approval mode, and "always allow" is never offered. The session total is kept in memory for
+the running `frapto` process: it survives `/new`, `/resume` and `/trust`, and starts again at 0 when `frapto` is started
+again. A paid request whose answer is lost, or that failed in a way that may come after the provider was called (any 5xx
+except the few the relay raises before it does any work, 408, 52x), is counted and never sent again. The text the
+provider sends back is treated like an MCP result: the session is marked as having read external content. See
+[the relay tool API](tools.md) for what is saved and where.
+
 ### `permissions.toml`
 
 Rules that allow or deny actions without asking. Two places: your own `permissions.toml` in the configuration directory

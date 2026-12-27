@@ -132,11 +132,11 @@ describe('the size budget', () => {
     expect(size, `the bundle is ${size} bytes`).toBeLessThanOrEqual(await budget());
   });
 
-  it('and the budget is not slack: an accidental dependency would still show (within 6 % of the measured size)', async () => {
+  it('and the budget is not slack: an accidental dependency would still show (within 3 % of the measured size)', async () => {
     // A budget far above the real size says nothing. It is raised, with a reason, only when the size needs it
     // (see the comment on MAX_BUNDLE_SIZE); it is not set once and left to grow.
     const size = statSync(bundle).size;
-    expect(await budget()).toBeLessThanOrEqual(Math.ceil(size * 1.06));
+    expect(await budget()).toBeLessThanOrEqual(Math.ceil(size * 1.03));
   });
 });
 

@@ -60,6 +60,7 @@ import {
   type McpServerSpec,
   type McpStartResult,
   type MediaPort,
+  type SessionSpend,
   type ProjectInstructionsOffer,
   type Redactor,
   type SandboxKind,
@@ -289,6 +290,23 @@ export function resolveLocations(
   const extraHomes = pwHome !== undefined && pwHome !== home ? [pwHome] : [];
   const dirs = resolveDirs(env, platform, home);
   return { home, extraHomes, dirs };
+}
+
+/**
+ * The media spending ledger of this PROCESS. A `/trust` recompose resuming the same session, a swap for /new, /resume or a
+ * changed model, all build a new Runtime: a ledger per Runtime would start again at 0 in the middle of a session. A new
+ * process (a restart, `frapto` started again with --resume) starts again at 0: nothing is written to disk.
+ */
+let processSpend: { cap: number; ledger: SessionSpend } | undefined;
+export function mediaSpendFor(cap: number): SessionSpend {
+  if (processSpend === undefined || processSpend.cap !== cap) {
+    processSpend = { cap, ledger: createSessionSpend(cap) };
+  }
+  return processSpend.ledger;
+}
+/** For tests only: a new process, as far as the ledger is concerned. */
+export function resetMediaSpendForTests(): void {
+  processSpend = undefined;
 }
 
 export async function compose(o: ComposeOptions): Promise<Runtime> {
@@ -741,15 +759,31 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
       token: rt.connection.token,
       ...(o.fetch !== undefined ? { fetch: o.fetch } : {}),
     });
+  const rediscover = async (): Promise<void> => {
+    const c = await discover({ env });
+    redact.add(c.token);
+    rt.connection = c;
+  };
+  // Only a 401 (the relay checks the token before it does anything: nothing was billed) finds the relay again and
+  // asks once more. Any other error, a 5xx above all, is the caller's: a paid POST is never sent a second time here.
   const refreshed = async <T>(call: (c: MediaClient) => Promise<T>): Promise<T> => {
     try {
       return await call(mediaClient());
     } catch (e) {
       if (!(e instanceof RelayHttpError) || e.status !== 401) throw e;
-      const c = await discover({ env });
-      redact.add(c.token);
-      rt.connection = c;
+      await rediscover();
       return call(mediaClient());
+    }
+  };
+  // A download is not asked again here: the failed call removed the empty file it was given. After a 401 the relay is
+  // found again and the error goes on; the tool (saveDownload) makes a new empty file and asks once more.
+  const refreshedOnce = async <T>(call: (c: MediaClient) => Promise<T>): Promise<T> => {
+    try {
+      return await call(mediaClient());
+    } catch (e) {
+      if (e instanceof RelayHttpError && e.status === 401)
+        await rediscover().catch(() => undefined);
+      throw e;
     }
   };
   const media: MediaPort | undefined = config.media.enabled
@@ -760,7 +794,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
           submitVideo: (r, s) => refreshed((c) => c.submitVideo(r, s)),
           getJob: (id, s) => refreshed((c) => c.getJob(id, s)),
           cancelJob: (id, s) => refreshed((c) => c.cancelJob(id, s)),
-          downloadFile: (id, d) => refreshed((c) => c.downloadFile(id, d)),
+          downloadFile: (id, d) => refreshedOnce((c) => c.downloadFile(id, d)),
         },
         imageModel: config.media.imageModel,
         videoRoute: config.media.videoRoute,
@@ -769,7 +803,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
         videoMaxCostUsd: config.media.videoMaxCostUsd,
         videoMaxWaitMs: config.media.videoMaxWaitMs,
         sessionMaxCostUsd: config.media.sessionMaxCostUsd,
-        spend: createSessionSpend(config.media.sessionMaxCostUsd),
+        spend: mediaSpendFor(config.media.sessionMaxCostUsd),
         display,
       }
     : undefined;
