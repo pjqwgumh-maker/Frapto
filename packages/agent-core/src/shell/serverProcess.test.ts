@@ -71,7 +71,7 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const PATH = process.env['PATH'] ?? '/usr/bin:/bin';
+const PATH = '/usr/local/bin:/usr/bin:/bin';
 
 function start(mode: string, arg?: string, o: Partial<ServerSpawnOptions> = {}): ServerProcess {
   const s = spawnServer({

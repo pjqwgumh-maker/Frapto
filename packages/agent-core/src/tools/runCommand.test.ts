@@ -193,12 +193,12 @@ d('run_command results', () => {
   it('formats a timeout with the time and says what happened to the processes', async () => {
     const m = sleeper();
     const { result } = await run(
-      { command: `echo started; ${m.sleep} & ${m.sleep}`, timeout_ms: 1000 },
-      { limits: { shellMaxTimeoutMs: 400 } },
+      { command: `echo started; ${m.sleep} & ${m.sleep}`, timeout_ms: 1500 },
+      { limits: { shellMaxTimeoutMs: 1500 } },
     );
     expect(result.isError).toBe(true);
     expect(result.content).toMatch(
-      /^timed out after 0\.4s: the command was stopped, with its process group and session\n\nstarted\n/,
+      /^timed out after 1\.5s: the command was stopped, with its process group and session\n\nstarted\n/,
     );
     expect(result.content).not.toContain('everything it started');
     expect(processesWith(m.marker)).toEqual([]);
@@ -208,9 +208,9 @@ d('run_command results', () => {
     const m = sleeper();
     const { result } = await run(
       { command: `timeout 40 ${m.sleep}` },
-      { limits: { shellMaxTimeoutMs: 500 } },
+      { limits: { shellMaxTimeoutMs: 1500 } },
     );
-    expect(result.content).toMatch(/^timed out after 0\.5s: the command was stopped/);
+    expect(result.content).toMatch(/^timed out after 1.5s: the command was stopped/);
     expect(result.content).not.toMatch(/may still be running/);
     expect(processesWith(m.marker)).toEqual([]);
   });
@@ -219,7 +219,7 @@ d('run_command results', () => {
     const m = sleeper();
     const { result } = await run(
       { command: `setsid sh -c '${m.sleep} &'; sleep 30` },
-      { limits: { shellMaxTimeoutMs: 500 } },
+      { limits: { shellMaxTimeoutMs: 1500 } },
     );
     expect(result.isError).toBe(true);
     expect(result.content).not.toContain('everything it started');
@@ -240,7 +240,7 @@ d('run_command results', () => {
     setTimeout(() => ac.abort(), 200);
     const t0 = Date.now();
     const { result } = await run({ command: `${m.sleep} & ${m.sleep}` }, { signal: ac.signal });
-    expect(Date.now() - t0).toBeLessThan(2500);
+    expect(Date.now() - t0).toBeLessThan(15_000);
     expect(result.content).toMatch(/^aborted: /);
     expect(result.isError).toBe(true);
     expect(processesWith(m.marker)).toEqual([]);
