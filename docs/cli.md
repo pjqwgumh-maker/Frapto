@@ -153,7 +153,8 @@ echoing it. For the same reason a `cli.toml` written for a later version can sto
 allow-list (`PATH`, `HOME`, `USER`, `SHELL`, `LANG`/`LC_*`, `TERM`, `TMPDIR`, `CI`, ...). Proxy variables and
 `SSL_CERT_FILE` are not in the allow-list, so a command behind a corporate proxy needs them listed here. Names that look
 like a secret or that change how programs load code (`LD_PRELOAD`, `NODE_OPTIONS`, ...) are accepted with a warning;
-`FRAPTO_*` is never passed. This setting is read **only** from your own `cli.toml`.
+`FRAPTO_*` is never passed from your environment (the one `FRAPTO_*` a command can see is the cleanup mark
+`FRAPTO_CHILD_MARK`, added by the CLI when a host started `frapto app-server`). This setting is read **only** from your own `cli.toml`.
 
 #### `[media]`: image and video generation (off by default)
 
@@ -404,7 +405,8 @@ question is the same with and without it. Turn it on with `[sandbox] mode = "aut
 `cli.toml` ([`[sandbox]`](#sandbox-the-shell-sandbox-off-by-default)).
 
 - **Detection is a self-test.** At start-up the CLI runs a real command through the same wrapper it will use, writes a
-  file inside the project (must work) and one outside it (must fail), and looks at the network. Only when all of that
+  file in a temporary stand-in for the project (must work) and one in a temporary directory outside it (must fail), so
+  your real project path is never touched by it, and looks at the network. Only when all of that
   holds is the sandbox `active`; otherwise it shows **none** with a reason (no tool installed, the self-test failed, an
   unsupported system) and, in `auto`, commands run without it and say so. The self-test is the only thing that says
   "active": an installed tool is not enough, and the CLI never claims more than the self-test found. `/sandbox`, `/status`
@@ -462,7 +464,7 @@ The CLI can start [Model Context Protocol](https://modelcontextprotocol.io) serv
   directories are hidden from it. **A server runs without the sandbox, with your full rights and your network, whenever
   the sandbox is off or not available** (the start-up warning and `/mcp` say "not sandboxed"); `[mcp] require_sandbox =
   true` refuses to start any server in that case. The server's environment is the small allow-list plus what you list
-  in `env`/`env_passthrough`; `FRAPTO_*` is never passed, and `cli.toml` refuses an argument or value that looks like a
+  in `env`/`env_passthrough`; `FRAPTO_*` is never passed from your environment (only the cleanup mark `FRAPTO_CHILD_MARK` is added by the CLI), and `cli.toml` refuses an argument or value that looks like a
   key.
 - **CPU and memory of a server are not limited** (there are no resource limits for the sandbox either).
 - **After SIGKILL** of the CLI the servers can keep running: the app-server host can ask `sweepOrphans` to clean up (Linux

@@ -451,6 +451,24 @@ d(
       expect(result.content).not.toMatch(/ran inside the (bubblewrap|seatbelt) sandbox/);
     });
 
+    it('a command that was aborted while it ran is not blamed on the sandbox failing to start', async () => {
+      const b = mkBox();
+      const bin = fakeBwrap(b, `echo '{ "child-pid": 7 }' >&3; exec sleep 30`);
+      const plan = planFor(b, 'auto', { status: activeStatus, bin });
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 500);
+      const { result } = await describeAndRun(
+        runCommandTool,
+        { command: 'sleep 30' },
+        await ctxOf(b, sandboxOf(plan, 'auto'), { signal: ac.signal }),
+      );
+      expect(result.isError).toBe(true);
+      expect(result.content).not.toMatch(/did not confirm/);
+      expect(result.content).not.toMatch(/failing to start/);
+      expect(result.content).toMatch(/ended by the abort before the sandbox reported/);
+      expect(result.content).toMatch(/NOT run without the sandbox/);
+    });
+
     it('a "child-pid" line alone is not proof: bwrap says that before its setup is done', async () => {
       const b = mkBox();
       const bin = fakeBwrap(b, `echo '{ "child-pid": 7 }' >&3; echo failed >&2; exit 1`);

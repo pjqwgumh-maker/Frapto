@@ -6,7 +6,7 @@ commits come after it). User guide, security model and the stated limits: [`docs
 
 **State: implementation complete (Tasks 1-16 reviewed with fix rounds, Task 17 is this documentation and three small
 fixes), automatic checks as listed in section 1. The manual acceptance (section 2) has NOT been done, nothing in
-section 4 has been tried, and the whole-branch review is still pending.** Nothing below is a claim that a real terminal,
+section 4 has been tried, and the whole-branch review is done (see 8).** Nothing below is a claim that a real terminal,
 a real provider, a real MCP server, a non-root user, macOS or Windows works with the MCP client, the sandbox or the
 media tools. The only sandbox that was ever run is bubblewrap 0.9.0 on Linux, as root.
 
@@ -140,7 +140,7 @@ The minors of each review that were neither fixed in the fix rounds nor listed a
 `task-89-review.md`, `task-1011a-review.md`, `task-11b12a-review.md`, `task-12b13-review.md`, `task-1415-review.md`).
 Those files are not committed (the folder is not added to git); the table in 5.2 carries every one that mattered.
 Not re-read one by one for this document: a minor that is in a review file and not in 5.2 should be judged when the
-whole-branch review runs.
+whole-branch review runs (it has: see 8).
 
 ## 7. Review Focus against the tests
 
@@ -166,3 +166,20 @@ test exists.
 | 14 | Carry-overs unchanged | `timeoutChain.test.ts` (inequalities), `marker.test.ts` (`never kills its own pid`), `pnpm gen:appserver:check` |
 
 A table cell is a pointer, not a proof: where a row says "documented" the property is not provided.
+
+## 8. Final whole-branch review (3b-2): what was fixed and what is left
+
+Verdict of the review: done, no Critical. Fixed afterwards: the docs test pins are now one sentence each plus the example
+defaults against `defaultConfig()` (the 18 surviving docs mutants are killed); the sandbox e2e prints `SANDBOX NOT
+EXERCISED` when bubblewrap is unusable and fails with `FRAPTO_E2E_REQUIRE_BWRAP=1` (the tautology is gone); a checkout under
+`/tmp` is refused by that e2e with a clear message; `FRAPTO_CHILD_MARK` is documented as the one `FRAPTO_*` a server or
+command can see; `safeText` strips control characters and then redacts again; tests for the abort footer, a pre-existing
+EMPTY output folder, `carriesToken` and the `getJob` result url.
+
+Left:
+
+| Item | Note |
+| --- | --- |
+| `FRAPTO_E2E_REQUIRE_BWRAP=1` is not set in `.github/workflows/cli.yml` | bubblewrap is not installed in that job; installing it and setting the variable is the next step. UNVERIFIED on GitHub. |
+| e2e of an image call that taints the session, then `write_file` in auto-edit asks with "taint:", also after `session.resume` | not written (optional M2); the engine and resume paths have unit tests. |
+| The new tests for the abort footer, the empty folder and `carriesToken` passed on first run (they close coverage gaps; not RED-first) | by design: the code was already right. |

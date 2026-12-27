@@ -254,6 +254,22 @@ describe('getJob', () => {
     await expect(c.getJob('job_1', NEVER)).rejects.toBeInstanceOf(RelayHttpError);
   });
 
+  it('a result url that is the token is refused and not shown', async () => {
+    const TOK = 'job-0123456789abcdefXYZ';
+    const s = await startMediaServer((_, res) =>
+      json(res, 200, {
+        id: 'job_1',
+        state: 'succeeded',
+        result: { url: `/frapto/v1/files/${TOK}` },
+      }),
+    );
+    stops.push(s.stop);
+    const c = createMediaClient({ baseUrl: s.baseUrl, token: new Secret(TOK) });
+    const e = await c.getJob('job_1', NEVER).catch((x) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect(inspect(e, { depth: 6 })).not.toContain(TOK);
+  });
+
   it('an answer for another job is refused', async () => {
     const { c } = await setup((_, res) => json(res, 200, { id: 'job_2', state: 'queued' }));
     await expect(c.getJob('job_1', NEVER)).rejects.toBeInstanceOf(RelayHttpError);

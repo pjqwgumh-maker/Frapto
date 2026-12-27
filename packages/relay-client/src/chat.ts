@@ -154,11 +154,13 @@ const TOKEN_SHAPE = /frl_[A-Za-z0-9]{16,}/g;
  * one) replaced, control characters removed, cut at `max` characters (never in the middle of a surrogate pair).
  */
 export function safeText(s: string, secret: Secret, max: number): string {
-  let out = s;
   const token = secret.reveal();
-  if (token.length >= 8) out = out.split(token).join('[redacted]');
-  out = out.replace(TOKEN_SHAPE, '[redacted]').replace(CONTROL, '');
-  return cut(out, max);
+  const redact = (t: string): string => {
+    const r = token.length >= 8 ? t.split(token).join('[redacted]') : t;
+    return r.replace(TOKEN_SHAPE, '[redacted]');
+  };
+  // before AND after the control characters go: a token they split only shows up once they are stripped
+  return cut(redact(redact(s).replace(CONTROL, '')), max);
 }
 
 /**

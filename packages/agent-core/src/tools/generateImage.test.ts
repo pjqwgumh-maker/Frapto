@@ -655,6 +655,17 @@ describe('generate_image: an answer that may have been billed', () => {
     expect(readdirSync(join(box.proj, 'generated'))).toEqual(['mine.png']);
   });
 
+  it("an unknown outcome keeps an EMPTY directory that was there before (it is not this call's to remove)", async () => {
+    mkdirSync(join(box.proj, 'generated'));
+    const server = await startMediaServer((_, res) =>
+      json(res, 500, { error: { type: 'media_error', message: 'boom' } }),
+    );
+    stops.push(server.stop);
+    const port = makePort(createMediaClient({ baseUrl: server.baseUrl, token: new Secret(TOKEN) }));
+    await go({ ...(await makeCtx(box)), media: port });
+    expect(existsSync(join(box.proj, 'generated'))).toBe(true);
+  });
+
   it('a 503 before any work (shutting_down) is known: released, nothing counted', async () => {
     const server = await startMediaServer((_, res) =>
       json(res, 503, { error: { type: 'shutting_down', message: 'bye' } }),

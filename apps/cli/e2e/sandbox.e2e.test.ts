@@ -16,7 +16,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   collect,
   disposeAppServers,
@@ -28,6 +28,7 @@ import {
 } from './appserver-helpers.ts';
 import {
   BWRAP_USABLE,
+  FAKE_MCP_SERVER,
   call,
   chats,
   fakeMcp,
@@ -48,6 +49,27 @@ import {
 } from './helpers.ts';
 import { spawnPty } from './pty.ts';
 import type { Session } from '@frapto/app-server-client';
+
+// A host that cannot run bubblewrap does not skip these tests (they check the honest "none"), but then the sandbox itself
+// is NOT exercised: say so where it is seen, and let `FRAPTO_E2E_REQUIRE_BWRAP=1` (a host that must have it, e.g. CI
+// with bubblewrap installed) turn that into a failure.
+if (!BWRAP_USABLE) {
+  process.stderr.write(
+    '\nSANDBOX NOT EXERCISED: bubblewrap is not usable on this host; the sandbox e2e only checked the "none" paths.\n',
+  );
+}
+beforeAll(() => {
+  if (process.env['FRAPTO_E2E_REQUIRE_BWRAP'] === '1' && !BWRAP_USABLE) {
+    throw new Error(
+      'SANDBOX NOT EXERCISED: FRAPTO_E2E_REQUIRE_BWRAP=1 but bubblewrap is not usable on this host (needs /usr/bin/bwrap and user namespaces)',
+    );
+  }
+  if (BWRAP_USABLE && /^\/(var\/)?tmp\//.test(FAKE_MCP_SERVER)) {
+    throw new Error(
+      `this checkout is under /tmp (${FAKE_MCP_SERVER}): the sandbox gives a command a private /tmp, so the fake MCP server file is not visible inside it. Run the e2e from a checkout outside /tmp and /var/tmp.`,
+    );
+  }
+});
 
 afterEach(disposeAppServers);
 
@@ -606,7 +628,7 @@ describe.runIf(LINUX)('the sandbox: MCP servers', () => {
     expect(res[10]!.ok).toBe(true);
     expect(readFileSync(join(data, 'mcp', 'a', 'mine.txt'), 'utf8')).toBe('own');
     // host effects hold with or without bubblewrap (a probe that fails for another reason would not prove this, below does)
-    expect(sha(cfg) === cfgBefore || !BWRAP_USABLE).toBe(true);
+    expect(sha(cfg)).toBe(cfgBefore); // the config file is untouched with or without bubblewrap
     if (BWRAP_USABLE) {
       expect(res[2]).toMatchObject({ ok: false, error: 'ENOENT' }); // a cannot read b's private dir
       expect(JSON.stringify(res[2])).not.toContain(secret);
