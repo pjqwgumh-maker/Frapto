@@ -284,6 +284,8 @@ export interface ToolContext {
   toolCallId: string;
   /** Who the shell commands of this session belong to (`killShellGroupsOf`). Set once, by the composition root. */
   shellOwner?: object;
+  /** The mark of this host (`shell/marker.ts`): put in the environment of every shell command. Not a secret. */
+  childMark?: string;
 }
 
 /** `Tool.parse` throws this for arguments it refuses. The message must be short and safe to show the model. */

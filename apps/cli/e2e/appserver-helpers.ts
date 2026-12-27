@@ -51,6 +51,8 @@ export interface Closed {
 export interface AppServerRun {
   /** The pid of the `frapto app-server` process (found through /proc: the transport does not expose it). */
   pid: number;
+  /** The child mark the server was started with (`FRAPTO_CHILD_MARK`; what `sweepOrphans` looks for). */
+  mark: string;
   /** Every byte the server wrote to standard output, since it started. */
   stdoutBytes(): Buffer;
   /** Everything the (sanitised) standard error iterator delivered. */
@@ -166,6 +168,7 @@ export async function startAppServer(o: StartOptions): Promise<AppServerRun> {
 
   const run: AppServerRun = {
     pid,
+    mark: proc.childMark,
     stdoutBytes: () => Buffer.concat(out),
     stderr: () => err,
     closed,

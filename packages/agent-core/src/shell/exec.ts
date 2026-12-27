@@ -52,6 +52,18 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 
+// These two are the same as CHILD_MARK_VAR / isChildMark in marker.ts (this file imports nothing from the package; a
+// test pins that they agree).
+const CHILD_MARK_NAME = 'FRAPTO_CHILD_MARK';
+const CHILD_MARK_SHAPE = /^[0-9a-f]{16,64}$/;
+
+function withChildMark(env: NodeJS.ProcessEnv, mark: string | undefined): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env };
+  delete out[CHILD_MARK_NAME];
+  if (mark !== undefined && CHILD_MARK_SHAPE.test(mark)) out[CHILD_MARK_NAME] = mark;
+  return out;
+}
+
 export interface ExecOptions {
   command: string;
   cwd: string;
@@ -68,6 +80,13 @@ export interface ExecOptions {
    * program with several sessions can end one without ending the shells of the others.
    */
   owner?: object;
+  /**
+   * The mark of the host (`shell/marker.ts`), put in the shell's environment as `FRAPTO_CHILD_MARK` AFTER the
+   * environment given above is taken, so that a host that was killed (SIGKILL) can find what it left behind. Not
+   * a secret. Anything that is not 16-64 lower-case hex digits is ignored (nothing is set), and a
+   * `FRAPTO_CHILD_MARK` already in `env` is dropped: the caller's environment cannot set the mark.
+   */
+  childMark?: string;
 }
 
 export interface ExecResult {
@@ -468,7 +487,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
     try {
       child = spawn(file, argv, {
         cwd: o.cwd,
-        env: o.env,
+        env: withChildMark(o.env, o.childMark),
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: true, // setsid: own session and process group, no controlling terminal
         shell: false,

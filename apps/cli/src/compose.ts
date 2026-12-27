@@ -33,6 +33,7 @@ import {
   loadProjectRules,
   loadSession,
   loadUserRules,
+  markFromEnv,
   openTrustStore,
   readFileTool,
   runCommandTool,
@@ -368,6 +369,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
       }),
   });
   const shellOwner = {};
+  const childMark = markFromEnv(o.env);
   const tools = new ToolRegistry([
     readFileTool,
     listDirTool,
@@ -583,6 +585,8 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
       limits,
       env: { passthrough: [...config.shell.envPassthrough] },
       shellOwner,
+      // set by whoever started this process (`spawnAppServer`), only when it passes the check
+      ...(childMark !== undefined ? { childMark } : {}),
     },
     approvalMode: () => engine.getMode(),
     checkpoint: checkpointer,

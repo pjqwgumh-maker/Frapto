@@ -7,8 +7,13 @@
 //     loses the oldest text, never stalls the child or grows without bound). It is the server's text: the client never
 //     puts it in an error, and a host that shows it shows it as text.
 // The Tauri sidecar of Frapto Desktop is the same `Transport` written in Rust (UNVERIFIED here).
+import { CHILD_MARK_VAR, isChildMark, newChildMark } from '@frapto/agent-core/shell/marker';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { Transport, TransportCloseInfo } from './transport';
+
+// What a host does after it SIGKILLed a server: end what the server left behind (see agent-core `shell/marker.ts`).
+export { sweepOrphans } from '@frapto/agent-core/shell/marker';
+export type { SweepOptions, SweepResult } from '@frapto/agent-core/shell/marker';
 
 export interface SpawnAppServerOptions {
   command: string;
@@ -21,6 +26,12 @@ export interface SpawnAppServerOptions {
    * documents a clean NODE_OPTIONS as a requirement). True passes the environment exactly as given.
    */
   allowUnsafeEnv?: boolean;
+  /**
+   * The mark put in the child's environment as `FRAPTO_CHILD_MARK` (the server hands it to the shell commands it
+   * starts, so that `sweepOrphans(mark)` can end them after a SIGKILL). Default: a fresh random one. A value that is
+   * not 16-64 hex digits is replaced by a fresh one; a `FRAPTO_CHILD_MARK` in `env` is dropped. Not a secret.
+   */
+  childMark?: string;
   /** The timers of the close escalation; tests pass a clock that moves by hand. Default: the real one (unref'd). */
   clock?: {
     setTimeout(cb: () => void, ms: number): unknown;
@@ -33,6 +44,20 @@ export interface AppServerProcess {
   stderr: AsyncIterable<string>;
   /** Ends the child at once (default SIGTERM: the server shuts its sessions down; SIGKILL leaves its shell children). */
   kill(signal?: 'SIGTERM' | 'SIGKILL'): void;
+  /** The child's pid; undefined when it could not be started or has exited. */
+  readonly pid: number | undefined;
+  /** The mark the child (and what it starts) carries: give it to `sweepOrphans` after a SIGKILL of the child. */
+  readonly childMark: string;
+  /**
+   * Closes the child's standard input and waits for it to exit. A child still running after `timeoutMs` (default
+   * 5 000) gets SIGTERM, and SIGKILL 2 000 ms after that. Resolves once it is gone (at once if it already is)
+   * with how it ended and whether the timeout had to be used. Uses the process's clock, so a test can drive it.
+   */
+  closeAndWait(timeoutMs?: number): Promise<{
+    exitCode: number | null;
+    signal: NodeJS.Signals | null;
+    timedOut: boolean;
+  }>;
 }
 
 /** The most stderr text kept for a reader that has not come yet, in characters. */
@@ -43,6 +68,9 @@ const MAX_STDERR_LINE = 4096;
 const CLOSE_GRACE_MS = 5_000;
 /** After the child exited: how long the streams have to end (a grandchild may hold them open). */
 const STREAM_GRACE_MS = 250;
+/** After `closeAndWait`'s SIGTERM: how long before SIGKILL. */
+const WAIT_KILL_GRACE_MS = 2_000;
+const DEFAULT_WAIT_MS = 5_000;
 const UNSAFE_ENV = /^(?:NODE_OPTIONS|NODE_PATH|LD_.*|DYLD_.*)$/;
 
 const REAL_CLOCK = {
@@ -75,22 +103,25 @@ export function sanitizeStderr(line: string): string {
   );
 }
 
-function safeEnv(o: SpawnAppServerOptions): Record<string, string> {
+function safeEnv(o: SpawnAppServerOptions, mark: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(o.env)) {
+    if (k === CHILD_MARK_VAR) continue; // the mark is the one this function sets
     if (o.allowUnsafeEnv !== true && UNSAFE_ENV.test(k)) continue;
     env[k] = v;
   }
+  env[CHILD_MARK_VAR] = mark;
   return env;
 }
 
 export function spawnAppServer(o: SpawnAppServerOptions): AppServerProcess {
+  const childMark = isChildMark(o.childMark) ? o.childMark : newChildMark();
   let child: ChildProcess | undefined;
   let spawnFailed = false;
   try {
     child = spawn(o.command, o.args ?? [], {
       shell: false,
-      env: safeEnv(o),
+      env: safeEnv(o, childMark),
       ...(o.cwd !== undefined ? { cwd: o.cwd } : {}),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
@@ -108,6 +139,8 @@ export function spawnAppServer(o: SpawnAppServerOptions): AppServerProcess {
   let dead = spawnFailed;
   const clock = o.clock ?? REAL_CLOCK;
   let exited = false;
+  let exitInfo: { exitCode: number | null; signal: NodeJS.Signals | null } | undefined;
+  const exitWaiters: (() => void)[] = [];
   let escalation: unknown;
   let streamGrace: unknown;
 
@@ -263,8 +296,10 @@ export function spawnAppServer(o: SpawnAppServerOptions): AppServerProcess {
     };
     // 'close' comes when the child is gone AND its streams ended; a grandchild that inherited stdout delays it for as
     // long as it lives, so after 'exit' the streams get a short grace and the transport closes either way
-    c.on('exit', (code) => {
+    c.on('exit', (code, signal) => {
       exited = true;
+      exitInfo = { exitCode: code, signal };
+      for (const w of exitWaiters.splice(0)) w();
       if (escalation !== undefined) clock.clearTimeout(escalation);
       escalation = undefined;
       streamGrace = clock.setTimeout(() => done(code), STREAM_GRACE_MS);
@@ -332,6 +367,54 @@ export function spawnAppServer(o: SpawnAppServerOptions): AppServerProcess {
   return {
     transport,
     stderr,
+    childMark,
+    get pid(): number | undefined {
+      return exited || spawnFailed ? undefined : child?.pid;
+    },
+    closeAndWait(timeoutMs = DEFAULT_WAIT_MS) {
+      const outcome = (timedOut: boolean) => ({
+        exitCode: exitInfo?.exitCode ?? null,
+        signal: exitInfo?.signal ?? null,
+        timedOut,
+      });
+      if (exited || child === undefined || child.pid === undefined) {
+        return Promise.resolve(outcome(false));
+      }
+      const c = child;
+      return new Promise((resolve) => {
+        let timedOut = false;
+        let timer: unknown;
+        exitWaiters.push(() => {
+          if (timer !== undefined) clock.clearTimeout(timer);
+          resolve(outcome(timedOut));
+        });
+        try {
+          c.stdin?.end();
+        } catch {
+          // already closed
+        }
+        timer = clock.setTimeout(
+          () => {
+            if (exited) return;
+            timedOut = true;
+            try {
+              c.kill('SIGTERM');
+            } catch {
+              // already gone
+            }
+            timer = clock.setTimeout(() => {
+              if (exited) return;
+              try {
+                c.kill('SIGKILL');
+              } catch {
+                // already gone
+              }
+            }, WAIT_KILL_GRACE_MS);
+          },
+          Math.max(0, timeoutMs),
+        );
+      });
+    },
     kill(signal = 'SIGTERM') {
       try {
         child?.kill(signal);

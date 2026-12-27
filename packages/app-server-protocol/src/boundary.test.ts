@@ -290,9 +290,18 @@ describe('the workspaces', () => {
     expect(checkClientMainEntry(join(clientDir, 'src'))).toEqual([]);
   });
 
-  test('the client depends on the protocol package and nothing else', () => {
+  test('the client depends on the protocol package and, for the Node entry only, on the mark file of agent-core', () => {
     const m = manifest(clientDir);
-    expect(m['dependencies']).toEqual({ '@frapto/app-server-protocol': 'workspace:*' });
+    // `src/node.ts` re-exports `sweepOrphans` from `@frapto/agent-core/shell/marker` (a file that imports only `node:`
+    // modules). The browser-safe main entry must never reach agent-core: checked right below.
+    expect(m['dependencies']).toEqual({
+      '@frapto/agent-core': 'workspace:*',
+      '@frapto/app-server-protocol': 'workspace:*',
+    });
+    const offenders = sourceFiles(join(clientDir, 'src'))
+      .filter((f) => !TEST_FILE.test(f) && !f.endsWith('node.ts'))
+      .filter((f) => readFileSync(f, 'utf8').includes('@frapto/agent-core'));
+    expect(offenders).toEqual([]);
     expect(m['private']).toBe(true);
     for (const field of ['peerDependencies', 'optionalDependencies'])
       expect(m[field] ?? {}, field).toEqual({});

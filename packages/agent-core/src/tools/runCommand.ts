@@ -217,6 +217,7 @@ export const runCommandTool: Tool<RunCommandArgs> = {
         env,
         maxCaptureBytes: Math.min(ctx.limits.shellMaxCaptureBytes, MAX_RESULT_BYTES),
         ...(ctx.shellOwner !== undefined ? { owner: ctx.shellOwner } : {}),
+        ...(ctx.childMark !== undefined ? { childMark: ctx.childMark } : {}),
       });
     } catch (e) {
       if (e instanceof ShellSpawnError) {

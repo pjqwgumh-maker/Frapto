@@ -2,7 +2,7 @@
 // The Node transport against REAL child processes (`node -e <script>`): what it spawns, with which environment, what
 // it does when the child dies. Nothing here waits for a wall-clock time: every wait is for an event.
 import { afterEach, describe, expect, it } from 'vitest';
-import { spawnAppServer } from './node';
+import { spawnAppServer, sweepOrphans } from './node';
 import { FakeClock, settle, until } from './testkit';
 import type { Transport, TransportCloseInfo } from './transport';
 
@@ -49,7 +49,10 @@ describe('spawnAppServer', () => {
       // the parent's variables are not inherited (node itself may add none of its own)
       expect(out.env['ONLY_THIS']).toBe('yes');
       expect(out.env['FRAPTO_T15_LEAK']).toBeUndefined();
-      expect(Object.keys(out.env).filter((k) => k !== 'ONLY_THIS')).toEqual([]);
+      // ... except the child mark, which spawnAppServer adds itself (a random identifier, not a secret)
+      expect(Object.keys(out.env).filter((k) => k !== 'ONLY_THIS')).toEqual(['FRAPTO_CHILD_MARK']);
+      expect(out.env['FRAPTO_CHILD_MARK']).toBe(h.childMark);
+      expect(h.childMark).toMatch(/^[0-9a-f]{32}$/);
       // arguments are passed as they are: no shell looked at them
       expect(out.argv).toEqual(['a && echo INJECTED; $(echo INJECTED)', '`id`']);
     } finally {
@@ -143,7 +146,7 @@ describe('spawnAppServer', () => {
     const script = 'process.stdout.write(JSON.stringify(Object.keys(process.env).sort()))';
     const c = collect(start(script, { env }).transport);
     await c.closed;
-    expect(JSON.parse(c.text())).toEqual(['KEEP']);
+    expect(JSON.parse(c.text())).toEqual(['FRAPTO_CHILD_MARK', 'KEEP']);
     const h = spawnAppServer({
       command: process.execPath,
       args: ['-e', script],
@@ -155,6 +158,7 @@ describe('spawnAppServer', () => {
     await c2.closed;
     expect(JSON.parse(c2.text())).toEqual([
       'DYLD_INSERT_LIBRARIES',
+      'FRAPTO_CHILD_MARK',
       'KEEP',
       'LD_PRELOAD',
       'NODE_OPTIONS',
@@ -228,5 +232,109 @@ describe('spawnAppServer', () => {
     await settle(20);
     clock.advance(5_000); // SIGKILL
     expect((await c2.closed).reason).toBe('exit');
+  });
+
+  it('a given childMark is used; a bad one is replaced by a fresh mark', async () => {
+    const ok = 'abcdef0123456789abcdef0123456789';
+    const read = 'process.stdout.write(process.env.FRAPTO_CHILD_MARK)';
+    const a = spawnAppServer({
+      command: process.execPath,
+      args: ['-e', read],
+      env: {},
+      childMark: ok,
+    });
+    expect(a.childMark).toBe(ok);
+    const ca = collect(a.transport);
+    await ca.closed;
+    expect(ca.text()).toBe(ok);
+    const b = spawnAppServer({
+      command: process.execPath,
+      args: ['-e', read],
+      env: { FRAPTO_CHILD_MARK: 'caller-set' },
+      childMark: 'not a mark',
+    });
+    expect(b.childMark).toMatch(/^[0-9a-f]{32}$/);
+    expect(b.childMark).not.toBe('not a mark');
+    const cb = collect(b.transport);
+    await cb.closed;
+    expect(cb.text()).toBe(b.childMark);
+  });
+
+  it("pid is the child's pid and undefined after exit", async () => {
+    const h = start(
+      'process.stdout.write(String(process.pid) + "\\n"); process.stdin.on("end", () => process.exit(0)); process.stdin.resume()',
+    );
+    const c = collect(h.transport);
+    await until(() => c.text().includes('\n'));
+    expect(typeof h.pid).toBe('number');
+    expect(h.pid).toBe(Number(c.text().trim()));
+    h.transport.close();
+    await c.closed;
+    expect(h.pid).toBeUndefined();
+  });
+
+  it('pid is undefined when the command could not be started', async () => {
+    const h = spawnAppServer({ command: '/nonexistent/frapto-t2', env: {} });
+    expect(h.pid).toBeUndefined();
+    expect(await h.closeAndWait()).toEqual({ exitCode: null, signal: null, timedOut: false });
+  });
+
+  it('closeAndWait resolves with the exit code after stdin is closed', async () => {
+    const clock = new FakeClock();
+    const h = spawnAppServer({
+      command: process.execPath,
+      args: ['-e', 'process.stdin.on("end", () => process.exit(3)); process.stdin.resume()'],
+      env: {},
+      clock,
+    });
+    kills.push(() => h.kill('SIGKILL'));
+    expect(await h.closeAndWait()).toEqual({ exitCode: 3, signal: null, timedOut: false });
+    expect(clock.timers).toBe(0); // the escalation timers did not outlive the child
+    // and once it is gone, asking again answers at once with the same outcome
+    expect(await h.closeAndWait()).toEqual({ exitCode: 3, signal: null, timedOut: false });
+  });
+
+  it('closeAndWait escalates to SIGTERM then SIGKILL for a server that ignores EOF', async () => {
+    const clock = new FakeClock();
+    const script =
+      'process.on("SIGTERM", () => { process.stdout.write("term\\n"); process.exit(0) }); process.stdout.write("up\\n"); setInterval(() => {}, 1000)';
+    const h = spawnAppServer({ command: process.execPath, args: ['-e', script], env: {}, clock });
+    kills.push(() => h.kill('SIGKILL'));
+    const c = collect(h.transport);
+    await until(() => c.text().includes('up'));
+    const done = h.closeAndWait(1234);
+    clock.advance(1233); // not yet
+    await settle(20);
+    expect(c.text()).not.toContain('term');
+    clock.advance(1); // SIGTERM, which this server obeys
+    expect(await done).toEqual({ exitCode: 0, signal: null, timedOut: true });
+
+    const h2 = spawnAppServer({
+      command: process.execPath,
+      args: [
+        '-e',
+        'process.on("SIGTERM", () => {}); process.stdout.write("up\\n"); setInterval(() => {}, 1000)',
+      ],
+      env: {},
+      clock,
+    });
+    kills.push(() => h2.kill('SIGKILL'));
+    const c2 = collect(h2.transport);
+    await until(() => c2.text().includes('up'));
+    const done2 = h2.closeAndWait(); // the default: 5 000 ms, then 2 000 ms
+    clock.advance(4_999);
+    clock.advance(1); // SIGTERM: ignored
+    await settle(20);
+    clock.advance(1_999);
+    await settle(20);
+    clock.advance(1); // SIGKILL
+    expect(await done2).toEqual({ exitCode: null, signal: 'SIGKILL', timedOut: true });
+  });
+
+  it('sweepOrphans is re-exported for the host that started the server', () => {
+    expect(typeof sweepOrphans).toBe('function');
+    expect(sweepOrphans('0123456789abcdef', { procDir: '/nonexistent/frapto-t2' }).skipped).toBe(
+      'unsupported',
+    );
   });
 });

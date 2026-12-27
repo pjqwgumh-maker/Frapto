@@ -28,6 +28,14 @@ export { runCommandTool, RUN_COMMAND_MAX_BYTES } from './tools/runCommand.js';
 export type { RunCommandArgs } from './tools/runCommand.js';
 export { buildChildEnv } from './shell/env.js';
 export {
+  CHILD_MARK_VAR,
+  isChildMark,
+  markFromEnv,
+  newChildMark,
+  sweepOrphans,
+} from './shell/marker.js';
+export type { SweepOptions, SweepResult } from './shell/marker.js';
+export {
   execShell,
   killActiveShellGroups,
   killShellGroupsOf,

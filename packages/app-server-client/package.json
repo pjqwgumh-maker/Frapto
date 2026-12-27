@@ -13,6 +13,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@frapto/agent-core": "workspace:*",
     "@frapto/app-server-protocol": "workspace:*"
   },
   "devDependencies": {

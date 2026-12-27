@@ -208,6 +208,9 @@ importers:
 
   packages/app-server-client:
     dependencies:
+      '@frapto/agent-core':
+        specifier: workspace:*
+        version: link:../agent-core
       '@frapto/app-server-protocol':
         specifier: workspace:*
         version: link:../app-server-protocol

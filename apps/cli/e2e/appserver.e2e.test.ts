@@ -3,6 +3,7 @@
 // `frapto app-server` end to end: the BUILT bundle as a child process, the real @frapto/app-server-client Node transport
 // and client, the REAL relay and a fake upstream that plays the model.
 import { AppServerClientError } from '@frapto/app-server-client';
+import { sweepOrphans as sweepByMark } from '@frapto/app-server-client/node';
 import { spawn } from 'node:child_process';
 import {
   appendFileSync,
@@ -684,6 +685,46 @@ describe.runIf(LINUX)('app-server: disconnects', () => {
     expect(historyProblems(messagesOf(chats(s.up).at(-1)!) as never)).toEqual([]);
     c2.close();
   });
+
+  it.skipIf(process.platform !== 'linux')(
+    'SIGKILL of the server: sweepOrphans ends the running command that survived',
+    async () => {
+      const s = await startStack();
+      const cwd = s.workspace();
+      const marker = sleepMarker();
+      s.up.script([call('run_command', { command: `sleep ${marker}` })]);
+      const srv = await startAppServer({ stack: s });
+      srv.allowCutLast = true;
+      const client = await srv.client();
+      const session = await client.startSession({
+        cwd,
+        approvalMode: 'full-auto',
+        confirmFullAuto: true,
+      });
+      const turn = session.send('sleep');
+      const failed = turn.completed.then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      await until('the command to run', 30_000, () => findProcesses(`sleep\0${marker}`).length > 0);
+      srv.kill('SIGKILL');
+      await srv.closed;
+      expect(await failed).toMatchObject({ code: 'closed' });
+      // the documented limit: the command outlived the server (it was started in its own session)
+      expect(findProcesses(`sleep\0${marker}`).length).toBeGreaterThan(0);
+      // the cleanup the host owns: the mark the host gave the server is on the command too
+      const r = sweepByMark(srv.mark);
+      expect(r.skipped).toBeUndefined();
+      expect(r.killed.length).toBeGreaterThan(0);
+      await until(
+        'the command to be gone',
+        30_000,
+        () => findProcesses(`sleep\0${marker}`).length === 0,
+      );
+      // another mark ends nothing
+      expect(sweepByMark('0123456789abcdef0123456789abcdef').killed).toEqual([]);
+    },
+  );
 
   it('EPIPE on stdout (the reader went away) ends the server without a crash report', async () => {
     const s = await startStack();
