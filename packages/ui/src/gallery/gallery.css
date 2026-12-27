@@ -206,3 +206,23 @@
 .gal-gray {
   filter: grayscale(1);
 }
+
+/* Assistant column: 320px like the real panel, so the slips are judged at their real width. */
+.gal-slips {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-inline-size: 320px;
+}
+.gal-slips p {
+  margin: 0;
+}
+.gal-you {
+  align-self: flex-end;
+  max-inline-size: 90%;
+  text-align: end;
+}
+.gal-you__who {
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+}

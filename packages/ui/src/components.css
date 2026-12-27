@@ -426,6 +426,143 @@ button.fr-strip:hover {
   opacity: var(--resting-opacity);
 }
 
+/* Slip -------------------------------------------------------------------- */
+/* The one new shape of Phase 2b: a call slip with a punched left edge. Square
+   right edge, no shadow, no bubble. Operator ink lives here and in Provenance. */
+.fr-provenance {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--operator);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  line-height: 1;
+}
+.fr-provenance__mark {
+  flex: none;
+}
+.fr-slip {
+  position: relative;
+  box-sizing: border-box;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 10px 14px 12px 28px;
+  background: color-mix(in srgb, var(--operator) 5%, var(--panel));
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--operator) 28%, var(--line));
+  border-inline-start: 2px solid var(--slip-edge);
+  border-radius: 0;
+  box-shadow: none;
+  overflow-wrap: anywhere;
+}
+.fr-slip::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 20px;
+  background:
+    radial-gradient(
+        circle at 10px 50%,
+        var(--bg) 0 3.5px,
+        var(--slip-edge) 4px 4.5px,
+        transparent 5px
+      )
+      0 0 / 20px 24px repeat-y,
+    color-mix(in srgb, var(--operator) 9%, var(--panel));
+  border-inline-end: 1px dashed var(--slip-edge);
+  pointer-events: none;
+}
+.fr-slip[data-speaker='proposal'] {
+  border-block-start: 1px dashed var(--slip-edge);
+}
+.fr-slip__head {
+  margin-block-end: 6px;
+}
+.fr-slip__body {
+  min-inline-size: 0;
+  line-height: var(--leading-body);
+}
+.fr-slip__body > :first-child {
+  margin-block-start: 0;
+}
+.fr-slip__body > :last-child {
+  margin-block-end: 0;
+}
+.fr-slip pre,
+.fr-slip code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+.fr-slip pre {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  margin: 8px 0;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (forced-colors: active) {
+  .fr-slip {
+    border: 1px solid CanvasText;
+    border-inline-start: 4px solid CanvasText;
+    background: Canvas;
+  }
+  .fr-slip::before {
+    background: none;
+    border-inline-end: 0;
+  }
+  .fr-slip[data-speaker='proposal'] {
+    border-block-start: 1px dashed CanvasText;
+  }
+  .fr-provenance {
+    color: CanvasText;
+  }
+}
+
+/* Listen line --------------------------------------------------------------- */
+.fr-listen {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: var(--fs-sm);
+  line-height: var(--leading-body);
+}
+.fr-listen__items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fr-listen__items > li {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-inline-size: 0;
+}
+.fr-listen__label {
+  color: var(--ink-muted);
+}
+.fr-listen__value {
+  font-size: var(--fs-xs);
+}
+.fr-listen__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-start: 8px;
+}
+
 /* Motion: only what answers an action, and none of it when asked for less. */
 @media (prefers-reduced-motion: reduce) {
   .fr-dialog,

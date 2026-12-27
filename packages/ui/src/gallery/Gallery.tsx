@@ -7,7 +7,9 @@ import { Dialog } from '../components/Dialog';
 import { EmptyState } from '../components/EmptyState';
 import { Field, controlClass } from '../components/Field';
 import { Lamp, type LampState } from '../components/Lamp';
+import { ListenLine } from '../components/ListenLine';
 import { Mono } from '../components/Mono';
+import { Slip } from '../components/Slip';
 import { Strip } from '../components/Strip';
 import { Tick, type TickKind } from '../components/Tick';
 import { rackIcons, type RackIconName } from '../icons/rack';
@@ -86,6 +88,31 @@ const dict = {
     light: 'Light',
     dark: 'Dark',
     system: 'Follow the OS',
+    slips: 'Assistant slips',
+    slipsNote:
+      "Everything the model wrote sits on a slip with a punched edge, a diamond and the word. Relay's own facts never do.",
+    stamp: 'Assistant',
+    stampProposal: 'Proposal',
+    slipText:
+      'The route fast skips groq because its key is cooling down, so requests go to openai.',
+    slipProposal: 'Change one place in the configuration',
+    slipCode:
+      '[routes.fast]\ntargets = ["groq/llama-3.3-70b-versatile-with-a-very-long-descriptive-model-name-2026", "openai/gpt-4o-mini"]',
+    slipAct: 'Review in the config editor',
+    you: 'You',
+    youText: 'Why does fast go to openai?',
+    listen: 'Line monitor',
+    listenNote: 'Shown before anything is sent. Counts and a sentence, nothing hidden.',
+    listenLabel: 'What will be sent',
+    listenItems: [
+      ['Config lines', '38'],
+      ['Routes', '3'],
+      ['Log entries', '20'],
+      ['Values hidden', '2'],
+      ['About', '1,900 tokens'],
+    ],
+    listenFull: 'See everything',
+    listenSend: 'Send this',
     longKey: 'groq-personal-free-tier-key-with-a-very-long-descriptive-name-2026',
     longModel: 'accounts/fireworks/models/llama-v3p1-405b-instruct-long-context-extended',
   },
@@ -158,6 +185,30 @@ const dict = {
     light: 'ライト',
     dark: 'ダーク',
     system: 'OS に合わせる',
+    slips: 'アシスタントの伝票',
+    slipsNote:
+      'モデルが書いたものは、パンチ穴の縁・菱形・文字のある伝票に入ります。Relay 自身の事実は入りません。',
+    stamp: 'Assistant',
+    stampProposal: '提案',
+    slipText: 'ルート fast は groq のキーが休止中のため、openai に流れています。',
+    slipProposal: '設定を 1 か所変更します',
+    slipCode:
+      '[routes.fast]\ntargets = ["groq/llama-3.3-70b-versatile-とても長い説明的なモデル名-2026", "openai/gpt-4o-mini"]',
+    slipAct: '設定エディタで確認する',
+    you: 'あなた',
+    youText: 'なぜ fast は openai に流れるの？',
+    listen: '回線モニター',
+    listenNote: '送る前に必ず見える内容です。件数と一文だけで、隠しごとはありません。',
+    listenLabel: '送る内容',
+    listenItems: [
+      ['設定', '38 行'],
+      ['ルート', '3'],
+      ['ログ', '20 件'],
+      ['伏せた値', '2'],
+      ['約', '1,900 トークン'],
+    ],
+    listenFull: '全文を見る',
+    listenSend: 'この内容で送る',
     longKey: 'groq-個人用-無料枠-とても長い説明的なキーの名前-2026',
     longModel: 'accounts/fireworks/models/llama-v3p1-405b-instruct-とても長いモデル名-long-context',
   },
@@ -327,6 +378,39 @@ export function Gallery({ lang }: { lang: GalleryLang }) {
                 </div>
               ))}
             </div>
+          </div>
+        </section>
+
+        <section aria-labelledby="gal-slips">
+          <h2 id="gal-slips">{t.slips}</h2>
+          <p className="gal-note">{t.slipsNote}</p>
+          <div className="gal-slips">
+            <Slip speaker="assistant" label={t.stamp}>
+              <p>{t.slipText}</p>
+            </Slip>
+            <Slip speaker="proposal" label={t.stampProposal}>
+              <p>{t.slipProposal}</p>
+              <pre>{t.slipCode}</pre>
+              <Button variant="secondary">{t.slipAct}</Button>
+            </Slip>
+            <div className="gal-you">
+              <span className="gal-you__who">{t.you}</span>
+              <p>{t.youText}</p>
+            </div>
+          </div>
+        </section>
+
+        <section aria-labelledby="gal-listen">
+          <h2 id="gal-listen">{t.listen}</h2>
+          <p className="gal-note">{t.listenNote}</p>
+          <div className="gal-slips">
+            <ListenLine
+              label={t.listenLabel}
+              items={t.listenItems.map(([label, value]) => ({ label, value }))}
+            >
+              <Button variant="quiet">{t.listenFull}</Button>
+              <Button variant="primary">{t.listenSend}</Button>
+            </ListenLine>
           </div>
         </section>
 

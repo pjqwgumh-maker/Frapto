@@ -19,6 +19,7 @@
  * the ground. Brass / lamps / blue are lifted to >= 4.6:1 on Panel (the worst
  * ground), which also clears 3:1 for UI parts with room to spare:
  *   brass #c29a4f, green #4ba882, red #d48172, blue #8397c8.
+ * Operator ink (Phase 2b, the only new colour): light #5b4b8a 6.9:1 on Panel, dark #b7abe3 6.4:1.
  * Muted ink and the control border were chosen the same way (>= 4.5:1 and >= 3:1).
  */
 
@@ -36,6 +37,7 @@
   --on-ink: #f5f7f5;
   --on-lamp-red: #ffffff;
   --scrim: #1d2326; /* modal backdrop base, mixed with transparency */
+  --operator: #5b4b8a; /* Operator ink: what the model wrote, nothing else (Slip, Provenance) */
 
   /* theme-independent */
   --radius: 3px;
@@ -48,6 +50,7 @@
   --leading-tight: 1.25;
   --measure: 72ch;
   --resting-opacity: 0.85; /* resting cord: Cord blue still >= 3:1 on both grounds, see tokens.test.ts */
+  --slip-edge: color-mix(in srgb, var(--operator) 72%, var(--panel)); /* punched edge of a slip */
   --focus-width: 2px;
   --focus-offset: 2px;
   color-scheme: light;
@@ -67,6 +70,7 @@
   --on-ink: #1d2326;
   --on-lamp-red: #1d2326;
   --scrim: #000000;
+  --operator: #b7abe3;
   color-scheme: dark;
 }
 
@@ -86,6 +90,7 @@
     --on-ink: #1d2326;
     --on-lamp-red: #1d2326;
     --scrim: #000000;
+    --operator: #b7abe3;
     color-scheme: dark;
   }
 }

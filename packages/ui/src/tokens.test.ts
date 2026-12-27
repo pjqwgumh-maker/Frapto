@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -44,6 +44,7 @@ const colorTokens = [
   'cord-blue',
   'on-ink',
   'on-lamp-red',
+  'operator',
 ];
 
 // [foreground, background, minimum ratio]: 4.5 for text, 3 for UI parts (shapes, borders, focus).
@@ -64,6 +65,8 @@ const pairs: [string, string, number][] = [
   ['lamp-green', 'panel', 3],
   ['control-border', 'bg', 3],
   ['control-border', 'panel', 3],
+  ['operator', 'panel', 4.5],
+  ['operator', 'bg', 4.5],
 ];
 
 describe('tokens.css', () => {
@@ -135,5 +138,56 @@ describe('tokens.css', () => {
     ] as const)
       expect(light[name]).toBe(px);
     expect(light['leading-body']).toBe('1.6');
+  });
+
+  it('operator ink on panel is at least 4.5:1 in light and dark', () => {
+    expect(contrast(light['operator']!, light['panel']!)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(dark['operator']!, dark['panel']!)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('defines the slip edge once, independent of the theme', () => {
+    expect(light['slip-edge']).toContain('var(--operator)');
+    expect(dark['slip-edge']).toBeUndefined();
+  });
+});
+
+function sources(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    if (name === 'node_modules' || name === '__shots__' || name === 'dist') continue;
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) sources(p, out);
+    else if (/\.(css|tsx?)$/.test(name) && !/\.test\.tsx?$/.test(name) && name !== 'tokens.css')
+      out.push(p);
+  }
+  return out;
+}
+
+describe("operator ink is the model's colour only", () => {
+  const roots = [here, join(here, '..', '..', '..', 'apps', 'relay-desktop', 'src')];
+  const files = roots.flatMap((r) => sources(r));
+
+  it('scans a meaningful set of files', () => {
+    expect(files.length).toBeGreaterThan(20);
+  });
+
+  it('--operator and --slip-edge are referenced only by .fr-slip and .fr-provenance rules', () => {
+    const offenders: string[] = [];
+    for (const f of files) {
+      const text = readFileSync(f, 'utf8');
+      if (!/--(operator|slip-edge)\b/.test(text)) continue;
+      if (!f.endsWith('.css')) {
+        offenders.push(`${f}: not a stylesheet`);
+        continue;
+      }
+      const stripped = text.replace(/\/\*[\s\S]*?\*\//g, '');
+      for (const m of stripped.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (!/--(operator|slip-edge)\b/.test(m[2]!)) continue;
+        const selectors = m[1]!.split(',').map((s) => s.trim());
+        for (const s of selectors)
+          if (!/^(?:\.fr-slip|\.fr-provenance)\b/.test(s.replace(/^@media[^{]*/, '').trim()))
+            offenders.push(`${f}: ${s}`);
+      }
+    }
+    expect(offenders).toEqual([]);
   });
 });

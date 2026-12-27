@@ -130,10 +130,54 @@ test('the dialog opens, traps focus and returns it to the trigger', async ({ pag
   await expect(trigger).toBeFocused();
 });
 
+test('slips: stamp and word present, square right edge, no shadow, no overflow at 320px', async ({
+  page,
+}) => {
+  await openGallery(page, { theme: 'light', lang: 'ja', width: 900 });
+  const slips = page.locator('.fr-slip');
+  await expect(slips).toHaveCount(2);
+  const info = await slips.evaluateAll((els) =>
+    els.map((e) => {
+      const cs = getComputedStyle(e);
+      return {
+        shape: e.querySelector('svg')?.getAttribute('data-shape'),
+        word: e.querySelector('.fr-provenance__word')?.textContent,
+        shadow: cs.boxShadow,
+        radius: cs.borderTopRightRadius,
+        overflow: e.scrollWidth - e.clientWidth,
+        width: e.getBoundingClientRect().width,
+      };
+    }),
+  );
+  for (const i of info) {
+    expect(i.shape).toBe('diamond');
+    expect(i.word?.length).toBeGreaterThan(0);
+    expect(i.shadow).toBe('none');
+    expect(i.radius).toBe('0px');
+    expect(i.overflow).toBeLessThanOrEqual(0);
+    expect(i.width).toBeLessThanOrEqual(321);
+  }
+});
+
+test('forced colors: the slip edge stays visible', async ({ page }) => {
+  await page.emulateMedia({ forcedColors: 'active' });
+  await openGallery(page, { theme: 'light', lang: 'en' });
+  const edge = await page
+    .locator('.fr-slip')
+    .first()
+    .evaluate((e) => {
+      const cs = getComputedStyle(e);
+      return { w: parseFloat(cs.borderInlineStartWidth), style: cs.borderInlineStartStyle };
+    });
+  expect(edge.style).toBe('solid');
+  expect(edge.w).toBeGreaterThanOrEqual(2);
+});
+
 test('screenshots for the critique', async ({ page }) => {
   await gallery(page, 'gallery-light-en-1280', { theme: 'light', lang: 'en' });
   await gallery(page, 'gallery-dark-ja-1280', { theme: 'dark', lang: 'ja' });
   await gallery(page, 'gallery-light-ja-900', { theme: 'light', lang: 'ja', width: 900 });
+  await gallery(page, 'gallery-dark-en-1280-gray', { theme: 'dark', lang: 'en', grayscale: true });
   await gallery(page, 'gallery-dark-en-1600', { theme: 'dark', lang: 'en', width: 1600 });
   await openGallery(page, { theme: 'dark', lang: 'ja' });
   await page.getByRole('button', { name: 'ダイアログを開く' }).click();
