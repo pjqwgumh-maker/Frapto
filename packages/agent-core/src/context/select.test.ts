@@ -340,3 +340,48 @@ describe('property: for every cut point the compacted history is valid', () => {
     expect(planned).toBeGreaterThan(500);
   }, 120_000); // fixed work (generated histories), not a speed check: 5 s failed under load
 });
+
+describe('assembleCompacted refuses a bad cut with the reason', () => {
+  const summary = assistant('summary');
+  const c = call('c1');
+  const SAFE = /not at a safe position/;
+  const SEPARATE = /would separate a tool call from its result/;
+  const plan = (cut: number) => ({ cut, pinned: [] as number[] });
+
+  it('a cut outside the history, not a whole number, or at a tool result is "not at a safe position"', () => {
+    const h = fixture();
+    for (const cut of [0, -1, h.length, h.length + 1, 1.5, Number.NaN, 2, 3, 7]) {
+      expect(() => assembleCompacted(h, plan(cut), summary), String(cut)).toThrow(SAFE);
+    }
+  });
+
+  it('a cut with a call still waiting for its result is "would separate a tool call from its result"', () => {
+    // a call that never got its result: the cut is in range and not at a tool message, yet a call is open
+    const h = [user('q'), assistant('', [c]), user('q2'), assistant('x'), user('q3')];
+    expect(() => assembleCompacted(h, plan(2), summary)).toThrow(SEPARATE);
+    expect(() => assembleCompacted(h, plan(3), summary)).toThrow(SEPARATE);
+    expect(isSafeCut(h, 2)).toBe(false);
+  });
+
+  it('a result with no call before it never makes a cut safe (malformed histories, hand written)', () => {
+    const orphan = [user('q'), result(c, 'r'), user('q2'), assistant('x'), user('q3')];
+    expect(isSafeCut(orphan, 1)).toBe(false); // the first kept message is a tool result
+    expect(isSafeCut(orphan, 2)).toBe(false); // more results than calls before the cut is not "no open call"
+    expect(() => assembleCompacted(orphan, plan(1), summary)).toThrow(SAFE);
+    expect(() => assembleCompacted(orphan, plan(2), summary)).toThrow(SEPARATE);
+  });
+
+  it('the answer of isSafeCut and the assembling agree for every cut of the fixture', () => {
+    const h = fixture();
+    for (let i = -1; i <= h.length + 1; i++) {
+      const ok = isSafeCut(h, i);
+      let threw = false;
+      try {
+        assembleCompacted(h, plan(i), summary);
+      } catch {
+        threw = true;
+      }
+      expect(threw, String(i)).toBe(!ok);
+    }
+  });
+});

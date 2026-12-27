@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The Node transport against REAL child processes (`node -e <script>`): what it spawns, with which environment, what
 // it does when the child dies. Nothing here waits for a wall-clock time: every wait is for an event.
+import { MAX_TIMER_MS } from '@frapto/app-server-protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { spawnAppServer, sweepOrphans } from './node';
 import { FakeClock, settle, until } from './testkit';
@@ -336,5 +337,69 @@ describe('spawnAppServer', () => {
     expect(sweepOrphans('0123456789abcdef', { procDir: '/nonexistent/frapto-t2' }).skipped).toBe(
       'unsupported',
     );
+  });
+
+  describe('closeAndWait validates its timeout', () => {
+    /** A fake clock that records the delay of every timer asked for. */
+    class RecordingClock extends FakeClock {
+      delays: number[] = [];
+      override setTimeout(cb: () => void, ms: number): unknown {
+        this.delays.push(ms);
+        return super.setTimeout(cb, ms);
+      }
+    }
+    const idle = (clock: RecordingClock) => {
+      const h = spawnAppServer({
+        command: process.execPath,
+        args: ['-e', 'setInterval(() => {}, 1000)'],
+        env: {},
+        clock,
+      });
+      kills.push(() => h.kill('SIGKILL'));
+      return h;
+    };
+
+    it.each([Number.POSITIVE_INFINITY, 2 ** 31, 3e9, Number.MAX_SAFE_INTEGER])(
+      'a timeout of %s is clamped to the timer ceiling: the live child is not ended at once',
+      async (ms) => {
+        const clock = new RecordingClock();
+        const h = idle(clock);
+        const done = h.closeAndWait(ms);
+        expect(clock.delays).toEqual([MAX_TIMER_MS]);
+        await settle(30);
+        expect(h.pid).toBeDefined(); // still running: stdin was closed, nothing was signalled
+        clock.advance(MAX_TIMER_MS); // the (very long) wait is over: SIGTERM ends it
+        const r = await done;
+        expect(r).toMatchObject({ signal: 'SIGTERM', timedOut: true });
+      },
+    );
+
+    it.each([Number.NaN, -1, -Number.EPSILON, Number.NEGATIVE_INFINITY, '5' as unknown as number])(
+      'a timeout of %s is refused with a RangeError and nothing is signalled',
+      async (ms) => {
+        const clock = new RecordingClock();
+        const h = idle(clock);
+        await expect(h.closeAndWait(ms)).rejects.toThrow(RangeError);
+        expect(clock.delays).toEqual([]);
+        await settle(30);
+        expect(h.pid).toBeDefined();
+      },
+    );
+
+    it('0 is allowed (end it now) and the default is 5 000 ms', async () => {
+      const clock = new RecordingClock();
+      const h = idle(clock);
+      const d = h.closeAndWait();
+      expect(clock.delays).toEqual([5_000]);
+      clock.advance(5_000);
+      clock.advance(2_000);
+      expect((await d).timedOut).toBe(true);
+      const c2 = new RecordingClock();
+      const h2 = idle(c2);
+      const d2 = h2.closeAndWait(0);
+      expect(c2.delays).toEqual([0]);
+      c2.advance(0);
+      expect((await d2).signal).toBe('SIGTERM');
+    });
   });
 });

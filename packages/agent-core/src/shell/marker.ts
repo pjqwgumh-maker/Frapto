@@ -25,7 +25,7 @@
 // This file imports only `node:` modules on purpose: `@frapto/app-server-client/node` re-exports `sweepOrphans`.
 
 import { randomBytes } from 'node:crypto';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const CHILD_MARK_VAR = 'FRAPTO_CHILD_MARK';
@@ -57,6 +57,8 @@ export interface SweepOptions {
   kill?: (pid: number) => void;
   /** The pid never touched. Default `process.pid`. */
   selfPid?: number;
+  /** A test seam: called with a pid after it was found to carry the mark and before it is checked once more. */
+  betweenChecks?: (pid: number) => void;
 }
 
 export interface SweepResult {
@@ -66,6 +68,49 @@ export interface SweepResult {
 }
 
 const PID_DIR = /^[1-9][0-9]*$/;
+/** The most of one environment that is read (a longer one is cut; an entry beyond the cut is simply not found). */
+const MAX_ENVIRON_BYTES = 1024 * 1024;
+/** How far up the parents of the caller are followed (a damaged table, or a loop, ends the walk). */
+const MAX_ANCESTORS = 64;
+
+/** True when the environment of `pid` holds exactly the wanted entry and belongs to `uid` (when known). */
+function carries(procDir: string, name: string, wanted: string, uid: number | undefined): boolean {
+  const file = join(procDir, name, 'environ');
+  let fd: number | undefined;
+  try {
+    if (uid !== undefined && statSync(file).uid !== uid) return false; // another user's process
+    fd = openSync(file, 'r');
+    const buf = Buffer.alloc(MAX_ENVIRON_BYTES);
+    const n = readSync(fd, buf, 0, MAX_ENVIRON_BYTES, 0);
+    const parts = buf.toString('latin1', 0, n).split('\0');
+    // read up to the cap: the last piece may be the front of a longer entry (which could equal `wanted`): not used
+    if (n === MAX_ENVIRON_BYTES) parts.pop();
+    return parts.includes(wanted);
+  } catch {
+    return false; // gone meanwhile, or not readable by this user
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** The caller and its parents, by the `stat` file of each (field 4 after the parenthesised name). */
+function lineage(procDir: string, selfPid: number): Set<number> {
+  const out = new Set<number>([selfPid]);
+  let pid = selfPid;
+  for (let i = 0; i < MAX_ANCESTORS; i++) {
+    let ppid: number;
+    try {
+      const stat = readFileSync(join(procDir, String(pid), 'stat'), 'latin1');
+      ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+    } catch {
+      break;
+    }
+    if (!Number.isSafeInteger(ppid) || ppid <= 0 || out.has(ppid)) break;
+    out.add(ppid);
+    pid = ppid;
+  }
+  return out;
+}
 
 export function sweepOrphans(mark: string, o: SweepOptions = {}): SweepResult {
   const procDir = o.procDir ?? '/proc';
@@ -81,20 +126,16 @@ export function sweepOrphans(mark: string, o: SweepOptions = {}): SweepResult {
   }
   const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
   const wanted = `${CHILD_MARK_VAR}=${mark}`;
+  const spared = lineage(procDir, selfPid);
   const killed: number[] = [];
   for (const name of names) {
     if (!PID_DIR.test(name)) continue;
     const pid = Number(name);
-    if (!Number.isSafeInteger(pid) || pid === selfPid) continue;
-    let environ: string;
-    try {
-      const file = join(procDir, name, 'environ');
-      if (uid !== undefined && statSync(file).uid !== uid) continue; // another user's process
-      environ = readFileSync(file, 'latin1');
-    } catch {
-      continue; // gone meanwhile, or not readable by this user
-    }
-    if (!environ.split('\0').includes(wanted)) continue;
+    if (!Number.isSafeInteger(pid) || spared.has(pid)) continue;
+    if (!carries(procDir, name, wanted, uid)) continue;
+    o.betweenChecks?.(pid);
+    // once more, right before the kill: a pid that was recycled meanwhile carries something else
+    if (!carries(procDir, name, wanted, uid)) continue;
     try {
       kill(pid);
       killed.push(pid);

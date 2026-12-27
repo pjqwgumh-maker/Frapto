@@ -5,7 +5,7 @@
 // wall-clock time (a process is waited for by its exit event).
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chownSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -232,5 +232,113 @@ describe.skipIf(!linux)('sweepOrphans', () => {
   it('reports unsupported where /proc is missing', () => {
     const r = sweepOrphans(newChildMark(), { procDir: join(tmpdir(), 'frapto-t2-no-such-proc') });
     expect(r).toEqual({ killed: [], skipped: 'unsupported' });
+  });
+
+  // ---- the safety defaults and invariants (review fix round) ----
+  const fake = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'frapto-t2-'));
+    dirs.push(dir);
+    return dir;
+  };
+  const put = (dir: string, name: string, environ: string | Buffer, ppid?: number): void => {
+    mkdirSync(join(dir, name));
+    writeFileSync(join(dir, name, 'environ'), environ);
+    if (ppid !== undefined)
+      writeFileSync(join(dir, name, 'stat'), `${name} (x y) S ${ppid} 1 1 0\n`);
+  };
+
+  it('the default selfPid is this process: a marked entry of our own pid is never killed', () => {
+    // spawnAppServer puts the mark in the SERVER's own environment: a sweep inside it must not end the server
+    const dir = fake();
+    const mark = newChildMark();
+    put(dir, String(process.pid), `${CHILD_MARK_VAR}=${mark}\0`);
+    put(dir, '51', `${CHILD_MARK_VAR}=${mark}\0`);
+    const killed: number[] = [];
+    sweepOrphans(mark, { procDir: dir, kill: (p) => void killed.push(p) });
+    expect(killed).toEqual([51]);
+  });
+
+  it('only plain decimal pids are looked at: 0, leading zeros, signs and exponents are not', () => {
+    const dir = fake();
+    const mark = newChildMark();
+    for (const n of ['0', '00', '010', '+7', '1e3', '-1', '7x', ' 7'])
+      put(dir, n, `${CHILD_MARK_VAR}=${mark}\0`);
+    put(dir, '61', `${CHILD_MARK_VAR}=${mark}\0`);
+    const killed: number[] = [];
+    sweepOrphans(mark, { procDir: dir, kill: (p) => void killed.push(p), selfPid: 1 });
+    expect(killed).toEqual([61]); // kill(0) would signal a whole process group
+  });
+
+  it.skipIf(typeof process.getuid !== 'function' || process.getuid() !== 0)(
+    'a process of another user is never touched, whatever its environment says',
+    () => {
+      const dir = fake();
+      const mark = newChildMark();
+      put(dir, '71', `${CHILD_MARK_VAR}=${mark}\0`);
+      put(dir, '72', `${CHILD_MARK_VAR}=${mark}\0`);
+      chownSync(join(dir, '71', 'environ'), 54321, 54321);
+      const killed: number[] = [];
+      sweepOrphans(mark, { procDir: dir, kill: (p) => void killed.push(p), selfPid: 1 });
+      expect(killed).toEqual([72]);
+    },
+  );
+
+  it('the environment is read again right before the kill: a pid that changed meanwhile is left alone', () => {
+    const dir = fake();
+    const mark = newChildMark();
+    put(dir, '81', `${CHILD_MARK_VAR}=${mark}\0`);
+    put(dir, '82', `${CHILD_MARK_VAR}=${mark}\0`);
+    const killed: number[] = [];
+    sweepOrphans(mark, {
+      procDir: dir,
+      kill: (p) => void killed.push(p),
+      selfPid: 1,
+      // a test seam between the first look and the kill: pid 81 was recycled by an unrelated program
+      betweenChecks: (pid) => {
+        if (pid === 81) writeFileSync(join(dir, '81', 'environ'), 'PATH=/bin\0');
+      },
+    });
+    expect(killed).toEqual([82]);
+  });
+
+  it('the ancestors of the caller are never killed, even when they carry the mark', () => {
+    const dir = fake();
+    const mark = newChildMark();
+    // 92 (self) <- 91 <- 90 <- 1 ; 93 is a child of 92 ; 94 is unrelated
+    put(dir, '90', `${CHILD_MARK_VAR}=${mark}\0`, 1);
+    put(dir, '91', `${CHILD_MARK_VAR}=${mark}\0`, 90);
+    put(dir, '92', `${CHILD_MARK_VAR}=${mark}\0`, 91);
+    put(dir, '93', `${CHILD_MARK_VAR}=${mark}\0`, 92);
+    put(dir, '94', `${CHILD_MARK_VAR}=${mark}\0`, 1);
+    const killed: number[] = [];
+    sweepOrphans(mark, { procDir: dir, kill: (p) => void killed.push(p), selfPid: 92 });
+    expect(killed.sort()).toEqual([93, 94]);
+  });
+
+  it('an ancestor loop in a damaged table ends the walk', () => {
+    const dir = fake();
+    const mark = newChildMark();
+    put(dir, '101', `${CHILD_MARK_VAR}=${mark}\0`, 102);
+    put(dir, '102', `${CHILD_MARK_VAR}=${mark}\0`, 101);
+    put(dir, '103', `${CHILD_MARK_VAR}=${mark}\0`, 1);
+    const killed: number[] = [];
+    sweepOrphans(mark, { procDir: dir, kill: (p) => void killed.push(p), selfPid: 101 });
+    expect(killed).toEqual([103]);
+  });
+
+  it('only the first MiB of an environment is read: a mark entry beyond it is not found, and a cut entry never matches', () => {
+    const dir = fake();
+    const mark = newChildMark();
+    const entry = `${CHILD_MARK_VAR}=${mark}\0`;
+    const cap = 1024 * 1024;
+    const pad = (n: number): string => 'P=' + 'x'.repeat(n - 3) + '\0'; // an entry of n bytes
+    put(dir, '111', pad(cap - entry.length) + entry); // ends exactly at the cap: found
+    put(dir, '112', pad(cap - 10) + entry); // starts inside the first MiB, ends beyond it: not found
+    put(dir, '113', pad(cap + 100) + entry); // starts beyond it: not found
+    // the cap falls exactly after a LONGER value's first characters: the cut text equals the wanted entry
+    put(dir, '114', pad(cap - entry.length + 1) + `${CHILD_MARK_VAR}=${mark}ff\0`);
+    const killed: number[] = [];
+    sweepOrphans(mark, { procDir: dir, kill: (p) => void killed.push(p), selfPid: 1 });
+    expect(killed).toEqual([111]);
   });
 });

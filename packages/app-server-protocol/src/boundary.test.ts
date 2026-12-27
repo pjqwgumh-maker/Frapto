@@ -299,7 +299,7 @@ describe('the workspaces', () => {
       '@frapto/app-server-protocol': 'workspace:*',
     });
     const offenders = sourceFiles(join(clientDir, 'src'))
-      .filter((f) => !TEST_FILE.test(f) && !f.endsWith('node.ts'))
+      .filter((f) => !TEST_FILE.test(f) && relative(clientDir, f) !== join('src', 'node.ts'))
       .filter((f) => readFileSync(f, 'utf8').includes('@frapto/agent-core'));
     expect(offenders).toEqual([]);
     expect(m['private']).toBe(true);

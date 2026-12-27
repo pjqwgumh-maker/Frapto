@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { MAX_WARNING_CHARS } from '@frapto/app-server-protocol';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { guardStdout, type ProcLike } from './hygiene.ts';
@@ -237,5 +239,25 @@ describe('guardStdout in a real process', () => {
     out.writableLength = 5;
     expect(g.pending()).toBe(true);
     g.restore();
+  });
+});
+
+describe('the copy of MAX_WARNING_CHARS in hygiene.ts', () => {
+  it('has the value of the protocol constant (the file cannot import it: it loads first)', () => {
+    const src = readFileSync(fileURLToPath(new URL('./hygiene.ts', import.meta.url)), 'utf8');
+    const m = /^const MAX_WARNING_CHARS = ([\d_]+);/m.exec(src);
+    expect(m, 'the constant is no longer spelled as a plain number').not.toBeNull();
+    expect(Number(m![1]!.replaceAll('_', ''))).toBe(MAX_WARNING_CHARS);
+  });
+
+  it('a warning longer than that is cut to it (plus the fixed prefix)', () => {
+    const { proc } = fakeProc();
+    guardStdout(proc, { console: fakeConsole().console });
+    const w = Object.assign(new Error('x'.repeat(5000)), { name: 'W' });
+    proc.emit('warning', w);
+    const line = proc.stderr.text();
+    expect(line.startsWith('frapto: warning: ')).toBe(true);
+    expect(line.length).toBeLessThanOrEqual('frapto: warning: '.length + MAX_WARNING_CHARS + 1);
+    expect(line).toContain('x'.repeat(100));
   });
 });

@@ -46,7 +46,7 @@ export interface StdoutGuard {
 
 const CONSOLE_METHODS = ['log', 'info', 'debug', 'warn', 'error', 'trace', 'dir'] as const;
 const GUARDED = Symbol.for('frapto.stdoutGuard');
-/** The same value as MAX_WARNING_CHARS of the protocol; this file runs before any other module is loaded (bundle.test.ts), so it cannot import it. The value is pinned by the warning-length tests of server.test.ts and hygiene.test.ts. */
+/** The same value as MAX_WARNING_CHARS of the protocol; this file runs before any other module is loaded (bundle.test.ts), so it cannot import it. `hygiene.test.ts` reads this line and compares the number with the protocol's, and cuts a long warning, so a drift fails there. */
 const MAX_WARNING_CHARS = 500;
 
 /** Escapes and other control characters are not shown (a terminal would act on them); newline and tab stay. */

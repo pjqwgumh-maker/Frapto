@@ -17,9 +17,12 @@ import { parseSummaryMessage } from './message.js';
  * the first kept message is not a tool result, and every tool call before `i` already has its result before `i`.
  */
 export function isSafeCut(history: readonly ChatMessage[], i: number): boolean {
-  if (!Number.isInteger(i) || i <= 0 || i >= history.length) return false;
-  if (history[i]!.role === 'tool') return false;
-  return openCallsBefore(history)[i] === 0;
+  return cutPositionOk(history, i) && openCallsBefore(history)[i] === 0;
+}
+
+/** The part of the rule about WHERE: inside the history, and the first kept message is not a tool result. */
+export function cutPositionOk(history: readonly ChatMessage[], i: number): boolean {
+  return Number.isInteger(i) && i > 0 && i < history.length && history[i]!.role !== 'tool';
 }
 
 /**

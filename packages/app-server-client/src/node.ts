@@ -8,6 +8,7 @@
 //     puts it in an error, and a host that shows it shows it as text.
 // The Tauri sidecar of Frapto Desktop is the same `Transport` written in Rust (UNVERIFIED here).
 import { CHILD_MARK_VAR, isChildMark, newChildMark } from '@frapto/agent-core/shell/marker';
+import { MAX_TIMER_MS } from '@frapto/app-server-protocol';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { Transport, TransportCloseInfo } from './transport';
 
@@ -50,7 +51,7 @@ export interface AppServerProcess {
   readonly childMark: string;
   /**
    * Closes the child's standard input and waits for it to exit. A child still running after `timeoutMs` (default
-   * 5 000) gets SIGTERM, and SIGKILL 2 000 ms after that. Resolves once it is gone (at once if it already is)
+   * 5 000; above the timer ceiling it is the ceiling; NaN or below 0 is a RangeError) gets SIGTERM, and SIGKILL 2 000 ms after that. Resolves once it is gone (at once if it already is)
    * with how it ended and whether the timeout had to be used. Uses the process's clock, so a test can drive it.
    */
   closeAndWait(timeoutMs?: number): Promise<{
@@ -372,6 +373,14 @@ export function spawnAppServer(o: SpawnAppServerOptions): AppServerProcess {
       return exited || spawnFailed ? undefined : child?.pid;
     },
     closeAndWait(timeoutMs = DEFAULT_WAIT_MS) {
+      // a number that is not one, or below 0, is a mistake: it must not end a live child at once. Above the timer
+      // ceiling (Infinity, 2 ** 31 ...) the wait is the ceiling (a timer longer than that fires after 1 ms).
+      if (typeof timeoutMs !== 'number' || Number.isNaN(timeoutMs) || timeoutMs < 0) {
+        return Promise.reject(
+          new RangeError('closeAndWait: timeoutMs must be a number of 0 or more'),
+        );
+      }
+      const waitMs = Math.min(timeoutMs, MAX_TIMER_MS);
       const outcome = (timedOut: boolean) => ({
         exitCode: exitInfo?.exitCode ?? null,
         signal: exitInfo?.signal ?? null,
@@ -393,26 +402,23 @@ export function spawnAppServer(o: SpawnAppServerOptions): AppServerProcess {
         } catch {
           // already closed
         }
-        timer = clock.setTimeout(
-          () => {
+        timer = clock.setTimeout(() => {
+          if (exited) return;
+          timedOut = true;
+          try {
+            c.kill('SIGTERM');
+          } catch {
+            // already gone
+          }
+          timer = clock.setTimeout(() => {
             if (exited) return;
-            timedOut = true;
             try {
-              c.kill('SIGTERM');
+              c.kill('SIGKILL');
             } catch {
               // already gone
             }
-            timer = clock.setTimeout(() => {
-              if (exited) return;
-              try {
-                c.kill('SIGKILL');
-              } catch {
-                // already gone
-              }
-            }, WAIT_KILL_GRACE_MS);
-          },
-          Math.max(0, timeoutMs),
-        );
+          }, WAIT_KILL_GRACE_MS);
+        }, waitMs);
       });
     },
     kill(signal = 'SIGTERM') {
