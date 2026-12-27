@@ -42,6 +42,7 @@
 import { randomBytes } from 'node:crypto';
 import {
   INVALID_TOOL_NAME,
+  MAX_TIMER_MS,
   parseToolArguments,
   type ChatEvent,
   type ChatMessage,
@@ -292,7 +293,6 @@ function awaitTool<T>(p: Promise<T>, signal: AbortSignal, graceMs: number): Prom
   });
 }
 
-const MAX_TIMER_MS = 2_147_483_647;
 /** Longest tool result or action text the loop will even look at; beyond it only head and tail are kept. */
 const HARD_PRECAP_CHARS = 2 * 1024 * 1024;
 const PREVIEW_CHARS = 200;

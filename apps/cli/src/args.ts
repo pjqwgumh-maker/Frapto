@@ -11,6 +11,7 @@ import {
   isApprovalMode,
   type ApprovalMode,
 } from '@frapto/agent-core';
+import { DEFAULT_APPROVAL_TIMEOUT_MS } from '@frapto/app-server-protocol';
 import { en } from './messages/en.ts';
 import { format, type Params } from './messages/index.ts';
 
@@ -30,7 +31,7 @@ export interface AppServerArgs {
 }
 
 export const DEFAULT_MAX_SESSIONS = 8;
-export const DEFAULT_APPROVAL_TIMEOUT_SEC = 600;
+export const DEFAULT_APPROVAL_TIMEOUT_SEC = DEFAULT_APPROVAL_TIMEOUT_MS / 1000;
 
 export interface CliArgs {
   mode: CliMode;

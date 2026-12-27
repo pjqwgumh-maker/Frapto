@@ -111,11 +111,12 @@ const KILL_WAIT_MS = 1_000;
 /** Nothing of the command is left but a process outside it holds the pipe: at most this long, whatever it writes. */
 const DRAIN_MS = 400;
 /** ... and it may stop earlier when the pipe has been quiet this long (and SETTLE_MS have passed). */
+/** The longest delay setTimeout holds. This file imports nothing but node: modules (a test loads it bare, with node), so it keeps its own copy. */
+const MAX_TIMER_MS = 2_147_483_647;
 const QUIET_MS = 100;
 /** The poll interval starts here and grows to POLL_MAX_MS, so a slow /proc scan is not repeated every few ms. */
 const POLL_MIN_MS = 15;
 const POLL_MAX_MS = 100;
-const MAX_TIMER_MS = 2_147_483_647;
 
 const isWin = (): boolean => process.platform === 'win32';
 

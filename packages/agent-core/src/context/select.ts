@@ -19,17 +19,14 @@ import { parseSummaryMessage } from './message.js';
 export function isSafeCut(history: readonly ChatMessage[], i: number): boolean {
   if (!Number.isInteger(i) || i <= 0 || i >= history.length) return false;
   if (history[i]!.role === 'tool') return false;
-  let open = 0;
-  for (let k = 0; k < i; k++) {
-    const m = history[k]!;
-    if (m.role === 'assistant') open += m.toolCalls?.length ?? 0;
-    else if (m.role === 'tool') open--;
-  }
-  return open === 0;
+  return openCallsBefore(history)[i] === 0;
 }
 
-/** Open calls before each index, in one pass (same rule as `isSafeCut`). */
-function openBefore(history: readonly ChatMessage[]): number[] {
+/**
+ * The tool calls that still wait for their result before each index, in one pass. This is the only statement of the
+ * rule "a cut must not separate a call from its result": `isSafeCut`, the cut search and `assembleCompacted` use it.
+ */
+export function openCallsBefore(history: readonly ChatMessage[]): number[] {
   const out: number[] = [];
   let open = 0;
   for (const m of history) {
@@ -125,7 +122,7 @@ export function planCut(
     }
   }
   if (raw === -1) return undefined;
-  const open = openBefore(history);
+  const open = openCallsBefore(history);
   let cut = -1;
   for (let i = raw; i >= 1; i--) {
     const m = history[i]!;

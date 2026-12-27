@@ -5,7 +5,7 @@ import type { ChatMessage } from '../types.js';
 import { assembleCompacted } from './compact.js';
 import { estimateHistoryTokens, estimateMessageTokens } from './meter.js';
 import { makeSummaryMessage } from './message.js';
-import { isSafeCut, isValidHistory, planCut } from './select.js';
+import { isSafeCut, isValidHistory, openCallsBefore, planCut } from './select.js';
 import {
   assistant,
   call,
@@ -241,6 +241,23 @@ describe('isValidHistory', () => {
     expect(isValidHistory([{ role: 'system', content: 's' }, user('a')])).toBe(false);
     const c = call('x');
     expect(isValidHistory([user('a'), assistant('', [c]), result(c), result(c)])).toBe(false);
+  });
+});
+
+describe('one cut rule', () => {
+  it('isSafeCut is openCallsBefore with the two range rules, for every position of 500 generated histories', () => {
+    let safe = 0;
+    forSeeds(0xc07001, 500, (rng) => {
+      const h = genHistory(rng).history;
+      const open = openCallsBefore(h);
+      expect(open).toHaveLength(h.length);
+      for (let i = -1; i <= h.length + 1; i++) {
+        const byRule = i > 0 && i < h.length && h[i]!.role !== 'tool' && open[i] === 0;
+        expect(isSafeCut(h, i), `position ${i} of ${h.length}`).toBe(byRule);
+        if (byRule) safe++;
+      }
+    });
+    expect(safe).toBeGreaterThan(100);
   });
 });
 

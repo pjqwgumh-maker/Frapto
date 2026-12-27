@@ -4,6 +4,8 @@
 // not report per route (3b-1 plan, "Relay requests" 1): the user sets it, and a window that is too large only
 // means compaction comes late (the reactive path in the loop then catches an overflow).
 
+import { MAX_TIMER_MS } from '@frapto/relay-client';
+
 export interface ContextSettings {
   /** The model's context window, in tokens. Default 128_000. */
   windowTokens: number;
@@ -28,7 +30,6 @@ export interface ContextSettings {
 
 export const DEFAULT_WINDOW_TOKENS = 128_000;
 const MAX_WINDOW_TOKENS = 2_000_000;
-const MAX_TIMER_MS = 2_147_483_647;
 /** After a compaction at most this share of the window may be used (compact.ts holds the result to it). */
 export const MAX_AFTER_WINDOW = 0.6;
 

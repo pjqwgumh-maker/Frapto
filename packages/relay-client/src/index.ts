@@ -13,6 +13,7 @@ export {
   DEFAULT_IDLE_TIMEOUT_MS,
   DEFAULT_TOTAL_TIMEOUT_MS,
   INVALID_TOOL_NAME,
+  MAX_TIMER_MS,
   parseToolArguments,
   type ChatBackend,
   type ChatEvent,

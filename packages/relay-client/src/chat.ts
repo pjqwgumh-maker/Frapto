@@ -120,7 +120,7 @@ export const DEFAULT_IDLE_TIMEOUT_MS = 90_000;
 export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 300_000;
 export const DEFAULT_TOTAL_TIMEOUT_MS = 1_200_000;
 /** The longest delay setTimeout holds; a larger one would fire after 1 ms. */
-const MAX_TIMER_MS = 2 ** 31 - 1;
+export const MAX_TIMER_MS = 2 ** 31 - 1;
 /** What a tool call is called when the model gave no usable name; the loop answers it as an unknown tool. */
 export const INVALID_TOOL_NAME = 'invalid_tool_name';
 /** What providers accept back in `tool_calls[].function.name`; one odd name in the history would fail every later turn. */

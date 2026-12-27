@@ -28,6 +28,7 @@ import {
   MAX_LINE_BYTES_IN,
   MAX_LINE_BYTES_OUT,
   MAX_PENDING_SERVER_REQUESTS,
+  MAX_TIMER_MS,
   MAX_QUEUE_BYTES,
   MAX_SESSIONS,
   METHODS,
@@ -188,7 +189,7 @@ export interface ResumedSession extends Session {
  * answer (not a local timeout) is what the host sees.
  */
 export const COMPACT_REQUEST_TIMEOUT_MS = 180_000;
-const UNDO_REQUEST_TIMEOUT_MS = 60_000;
+export const UNDO_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_TURN_IDLE_TIMEOUT_MS = 900_000;
 const DEFAULT_MAX_BUFFERED_EVENTS = 10_000;
 const DEFAULT_MAX_BUFFERED_BYTES = 16_777_216;
@@ -204,7 +205,6 @@ const MAX_RETIRED = 256;
 const MAX_WARNING_BACKLOG = 16;
 /** Server requests being handled at once (approvals wait for a person; MAX_PENDING_SERVER_REQUESTS of them are asked). */
 const MAX_INFLIGHT_SERVER_REQUESTS = MAX_PENDING_SERVER_REQUESTS * 2;
-const MAX_TIMER_MS = 2 ** 31 - 1;
 
 function defaultTimeoutOf(name: MethodName): number {
   if (name === 'session.compact') return COMPACT_REQUEST_TIMEOUT_MS;

@@ -47,6 +47,9 @@ import {
 } from './errors';
 import { parseFrameText, type LineEvent, type SendResult } from './framing';
 import { DEFAULT_REQUEST_TIMEOUT_MS, MAX_ID_LENGTH, MAX_METHOD_NAME_CHARS } from './limits';
+
+/** The longest delay `setTimeout` holds; a larger one would fire after 1 ms. relay-client has the one other copy (this package has no dependencies); apps/cli's timeoutChain.test.ts pins them equal. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
 import { s, validate, type Issue, type Schema } from './schema';
 
 // ---------- public types ----------
@@ -126,7 +129,6 @@ export interface PeerStats {
 
 const ID_PATTERN = /^[A-Za-z0-9_.:-]+$/;
 const METHOD_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
-const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** A request id this protocol accepts: a safe integer >= 0, or a short string of plain characters. */
 export function isValidRequestId(v: unknown): v is RpcId {

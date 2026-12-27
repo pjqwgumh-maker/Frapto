@@ -15,7 +15,7 @@ export {
   UNTRUSTED_SUMMARY_RULE,
 } from './message.js';
 export type { ParsedToolResult, SummaryState } from './message.js';
-export { isSafeCut, isValidHistory, planCut } from './select.js';
+export { isSafeCut, isValidHistory, openCallsBefore, planCut } from './select.js';
 export type { CutPlan } from './select.js';
 export { defaultContextSettings, DEFAULT_WINDOW_TOKENS } from './settings.js';
 export type { ContextSettings } from './settings.js';

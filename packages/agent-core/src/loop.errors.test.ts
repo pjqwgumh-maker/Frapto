@@ -530,7 +530,7 @@ describe('runTurn: error classification', () => {
       .map((s) => s.trim())
       .filter((s) => s !== '' && !s.startsWith('type '));
     // what is left may only be pure functions and constants: a duplicated package does no harm to those
-    expect(values.sort()).toEqual(['INVALID_TOOL_NAME', 'parseToolArguments']);
+    expect(values.sort()).toEqual(['INVALID_TOOL_NAME', 'MAX_TIMER_MS', 'parseToolArguments']);
     expect(src).not.toMatch(/instanceof\s+(RelayHttpError|RelayNetworkError|StreamInterrupted)/);
     expect(src).not.toMatch(/import\s+\*\s+as\s+\w+\s+from\s+'@frapto\/relay-client'/);
   });

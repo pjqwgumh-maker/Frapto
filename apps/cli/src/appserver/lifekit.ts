@@ -8,7 +8,7 @@ import { makeTempDir } from '@frapto/relay-testkit';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import type { CliArgs } from '../args.ts';
+import { DEFAULT_APPROVAL_TIMEOUT_SEC, type CliArgs } from '../args.ts';
 import type { Runtime } from '../compose.ts';
 import { runAppServer, type AppServerIo, type RunAppServerOptions } from './lifecycle.ts';
 import type { ComposeRequest } from './server.ts';
@@ -194,7 +194,7 @@ export function startLife(over: LifeOptions = {}): Life {
     debug: false,
     appServer: {
       maxSessions: over.maxSessions ?? 8,
-      approvalTimeoutSec: over.approvalTimeoutSec ?? 600,
+      approvalTimeoutSec: over.approvalTimeoutSec ?? DEFAULT_APPROVAL_TIMEOUT_SEC,
       ...(over.parentPid !== undefined ? { parentPid: over.parentPid } : {}),
     },
     ...over.args,

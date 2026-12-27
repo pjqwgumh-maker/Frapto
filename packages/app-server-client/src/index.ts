@@ -8,6 +8,7 @@ export {
   AppServerClient,
   AppServerClientError,
   COMPACT_REQUEST_TIMEOUT_MS,
+  UNDO_REQUEST_TIMEOUT_MS,
   type ApprovalDecision,
   type ApprovalMode,
   type ApprovalRequest,

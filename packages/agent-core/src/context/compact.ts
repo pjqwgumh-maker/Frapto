@@ -27,7 +27,7 @@ import {
   MAX_SUMMARY_PATH_CHARS,
   type SummaryState,
 } from './message.js';
-import { isValidHistory, planCut, type CutPlan } from './select.js';
+import { isValidHistory, openCallsBefore, planCut, type CutPlan } from './select.js';
 import { shapeTranscript } from './shape.js';
 import { MAX_AFTER_WINDOW, type ContextSettings } from './settings.js';
 import { buildSummarizerRequest, validateSummary, type SummaryRejection } from './summarizer.js';
@@ -103,7 +103,7 @@ export function assembleCompacted(
   summary: ChatMessage,
 ): ChatMessage[] {
   const { cut, pinned } = plan;
-  // the same rule isSafeCut states, spelled out here so that a bad plan fails loudly
+  // the rule of isSafeCut (select.ts), checked here so that a bad plan fails loudly
   if (
     !Number.isInteger(cut) ||
     cut <= 0 ||
@@ -112,13 +112,7 @@ export function assembleCompacted(
   ) {
     throw new RangeError('compaction: cut is not at a safe position');
   }
-  let open = 0;
-  for (let k = 0; k < cut; k++) {
-    const m = history[k]!;
-    if (m.role === 'assistant') open += m.toolCalls?.length ?? 0;
-    else if (m.role === 'tool') open--;
-  }
-  if (open !== 0)
+  if (openCallsBefore(history)[cut] !== 0)
     throw new RangeError('compaction: cut would separate a tool call from its result');
   let last = -1;
   for (const p of pinned) {
