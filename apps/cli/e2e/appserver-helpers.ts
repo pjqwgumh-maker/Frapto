@@ -462,6 +462,7 @@ const gone = (pid: number): boolean => {
 export async function disposeAppServers(): Promise<void> {
   let left: number[] = [];
   const dirty: string[] = [];
+  let disposeError: unknown;
   try {
     for (const pid of livePids) {
       try {
@@ -478,7 +479,12 @@ export async function disposeAppServers(): Promise<void> {
     for (const k of [...killers]) k();
     killers.clear();
     sweepOrphans();
-    await disposeAll();
+    // a stack that cannot be disposed must not skip the checks below (nor hide behind them)
+    try {
+      await disposeAll();
+    } catch (e) {
+      disposeError = e;
+    }
     try {
       left = await until('every app-server to be gone', 10_000, () =>
         appServerChildren().length === 0 ? [] : undefined,
@@ -498,6 +504,7 @@ export async function disposeAppServers(): Promise<void> {
     livePids.clear();
     bases.clear();
   }
+  if (disposeError !== undefined) throw disposeError;
   if (dirty.length > 0) throw new Error(`standard output was not clean: ${dirty.join('; ')}`);
   if (left.length > 0) throw new Error(`app-server processes were left behind: ${left.join(',')}`);
 }

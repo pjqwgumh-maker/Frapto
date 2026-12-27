@@ -29,6 +29,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const bundlePath = (): string => {
   const p = process.env['FRAPTO_E2E_BUNDLE'];
@@ -465,6 +466,56 @@ export function cliStateScan(s: Stack, needles: string[]): { hits: Hit[]; filesS
     needles,
     (f) => /relay\.db/.test(f) || f === join(s.fraptoHome, 'config', 'config.toml'),
   );
+}
+
+// ---------------------------------------------------------------------------------------------- fake MCP servers
+
+/** The stand-in MCP server (a plain .mjs next to this file, outside every temp tree); its settings are in its header. */
+export const FAKE_MCP_SERVER = fileURLToPath(new URL('./fakeMcpServer.mjs', import.meta.url));
+
+export interface FakeMcp {
+  name: string;
+  /** In the command line of the server and of its grandchild: what /proc is searched for. Unique per call. */
+  tag: string;
+  /** The `[mcp.servers.<name>]` table, for the person's own cli.toml. */
+  toml: string;
+}
+
+/**
+ * A `[mcp.servers.<name>]` table that starts the fake server with `settings`. The tag in its settings is unique
+ * to this call (and to this test process), and the tests' cleanup kills what still carries it, so a test counts and
+ * ends only the processes it started itself.
+ */
+export function fakeMcp(
+  name: string,
+  settings: object = {},
+  extraToml: readonly string[] = [],
+): FakeMcp {
+  const tag = `frapto-e2emcp-${process.pid}-${randomBytes(6).toString('hex')}`;
+  // `grandchild: true` is the tag itself: the grandchild is found by the same text as the server
+  const own = (settings as { grandchild?: unknown }).grandchild === true ? { grandchild: tag } : {};
+  const args = [FAKE_MCP_SERVER, JSON.stringify({ ...settings, ...own, tag })];
+  registerCleanup(() => killMarker(tag));
+  return {
+    name,
+    tag,
+    toml: [
+      `[mcp.servers.${name}]`,
+      `command = ${JSON.stringify(process.execPath)}`,
+      `args = ${JSON.stringify(args)}`,
+      ...extraToml,
+      '',
+    ].join('\n'),
+  };
+}
+
+/** Writes the person's own cli.toml (the only place an MCP server can come from). */
+export function writeUserConfig(s: Stack, ...parts: string[]): string {
+  const dir = join(s.fraptoHome, 'config');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'cli.toml');
+  writeFileSync(file, parts.join('\n'), { mode: 0o600 });
+  return file;
 }
 
 // ---------------------------------------------------------------------------------------------- a cutting proxy
