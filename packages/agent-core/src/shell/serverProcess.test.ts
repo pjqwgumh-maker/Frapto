@@ -14,6 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -29,7 +30,7 @@ import {
   type ServerProcess,
   type ServerSpawnOptions,
 } from './serverProcess.js';
-import { killAllWith, processesWith, uniqueSleep, waitFor } from './testsupport.js';
+import { killAllWith, openFdCount, processesWith, uniqueSleep, waitFor } from './testsupport.js';
 
 const linux = process.platform === 'linux';
 const d = describe.skipIf(!linux);
@@ -673,4 +674,98 @@ d('a start that fails after it began', () => {
     const after = readdirSync(tmpdir()).filter((n) => n.startsWith('frapto-srv-'));
     expect(after).toEqual(before);
   });
+});
+
+d('review round: guards, teardown and process sets', () => {
+  it('entries that cannot be environment entries are dropped, and FRAPTO_ is matched in any case (S2, S5b, S65-S67)', async () => {
+    const env = {
+      PATH,
+      OK: 'fine',
+      'A=B': 'bad-key',
+      frapto_lower: 'x',
+      Frapto_Mixed: 'x',
+      NUL_VALUE: 'a\0b',
+      NOT_TEXT: 5 as unknown as string,
+      'NUL\0KEY': 'x',
+    } as NodeJS.ProcessEnv;
+    const s = start('env', undefined, { env });
+    const got = JSON.parse((await lines(s, 1))[0] ?? '') as { env: Record<string, string> };
+    expect(got.env['OK']).toBe('fine');
+    for (const k of [
+      'A=B',
+      'frapto_lower',
+      'Frapto_Mixed',
+      'NUL_VALUE',
+      'NOT_TEXT',
+      'NUL\0KEY',
+      'A',
+    ])
+      expect(got.env).not.toHaveProperty(k);
+  });
+
+  it('a command or an argument that is not text starts nothing', () => {
+    for (const o of [
+      { command: 5 as unknown as string },
+      { command: 'a\0b' },
+      { args: [5 as unknown as string] },
+      { args: 'x' as unknown as string[] },
+    ]) {
+      try {
+        start('polite', undefined, { name: 'n', ...o });
+        expect.unreachable('it started');
+      } catch (e) {
+        expect(e).toBeInstanceOf(ServerSpawnError);
+      }
+    }
+    expect(activeServerCount()).toBe(0);
+  });
+
+  it('a start that fails after the sandbox made its directory removes the directory (S68)', () => {
+    const count = (): number =>
+      readdirSync(tmpdir()).filter((n) => n.startsWith('frapto-srv-')).length;
+    const before = count();
+    expect(() =>
+      start('polite', undefined, {
+        sandbox: { wrap: () => ({ file: 'bad\0file', argv: [] }) },
+      }),
+    ).toThrow(ServerSpawnError);
+    expect(count()).toBe(before);
+    expect(activeServerCount()).toBe(0);
+  });
+
+  it('a huge grace is clamped to a timer that works: stop is still pending after a moment, then killed (S30)', async () => {
+    const s = start('ignore-eof');
+    await lines(s, 1);
+    const stopped = s.stop({ graceMs: 1e12, termMs: 20 });
+    const early = await Promise.race([
+      stopped.then(() => 'stopped'),
+      new Promise<string>((r) => setTimeout(() => r('waiting'), 400)),
+    ]);
+    expect(early).toBe('waiting');
+    killActiveServerGroups();
+    await stopped;
+  });
+
+  it('no descriptor outlives a stopped server, also one whose output nobody read (S44b, S45)', async () => {
+    const before = openFdCount();
+    const s = start('stderr', String(256 * 1024));
+    await waitFor(() => s.pid !== undefined);
+    await s.stop({ graceMs: 20, termMs: 20 });
+    await s.exited;
+    expect(await waitFor(() => openFdCount() <= before)).toBe(true);
+  });
+
+  it.skipIf(spawnSync('python3', ['-c', '0']).status !== 0)(
+    "a descendant in its own process group but the server's session is ended when the server ends (sid branch)",
+    async () => {
+      const m = unique();
+      const py = `import os,time\nos.setpgid(0,0)\ntime.sleep(${m})`;
+      const s = start('polite', undefined, {
+        command: '/bin/sh',
+        args: ['-c', `python3 -c '${py}' & sleep 0.5`],
+      });
+      await s.exited;
+      expect(await waitFor(() => processesWith(m).length === 0)).toBe(true);
+    },
+  );
 });

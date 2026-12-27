@@ -302,6 +302,21 @@ describe('listTools', () => {
     expect(r2.truncated).toBe(false);
   });
 
+  it('one huge tool is skipped and marked, and the tools after it are kept (review M3)', async () => {
+    const huge: Json = { name: 'huge', description: 'd'.repeat(300_000), inputSchema: {} };
+    for (const tools of [
+      [huge, tool(1), tool(2)],
+      [tool(0), huge, tool(2)],
+    ]) {
+      const t = await ready({ list: () => ({ result: { tools } }) });
+      const r = await t.client.listTools();
+      expect(r.truncated).toBe(true);
+      expect(r.raw.map((x) => (x as Json)['name'])).toEqual(
+        tools.filter((x) => x !== huge).map((x) => (x as Json)['name']),
+      );
+    }
+  });
+
   it('keeps the tools that fit in MAX_DEFINITIONS_BYTES (as JSON) and says so', async () => {
     const big = (i: number): Json => ({
       name: `b${i}`,

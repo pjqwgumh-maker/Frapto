@@ -184,8 +184,11 @@ export class McpClient {
         throw new McpError('protocol', 'the server listed its tools in a shape that is not a list');
       for (const t of tools) {
         const size = Buffer.byteLength(JSON.stringify(t) ?? 'null') + (raw.length > 0 ? 1 : 0);
-        if (raw.length >= MAX_TOOLS_PER_SERVER || bytes + size > MAX_DEFINITIONS_BYTES)
-          return { raw, truncated: true };
+        if (raw.length >= MAX_TOOLS_PER_SERVER) return { raw, truncated: true };
+        if (bytes + size > MAX_DEFINITIONS_BYTES) {
+          truncated = true; // this one does not fit: it is left out, and the ones after it still may
+          continue;
+        }
         bytes += size;
         raw.push(t);
       }

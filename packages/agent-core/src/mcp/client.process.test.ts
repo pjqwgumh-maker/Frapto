@@ -85,6 +85,25 @@ d('McpClient over a real process', () => {
     expect(stats.cancelled).toEqual([]);
   });
 
+  it('the default clock times a call out for real and sends one cancel (no injected clock)', async () => {
+    const { client } = start({}, 100);
+    await client.initialize();
+    const err = await client
+      .callTool('hang', {}, { signal: sig() })
+      .catch((e: unknown) => e as McpError);
+    expect((err as McpError).code).toBe('timeout');
+    const stats = JSON.parse(
+      text(
+        await client
+          .callTool('echo', {}, { signal: sig() })
+          .then(async () => client.callTool('stats', {}, { signal: sig() })),
+      ),
+    ) as {
+      cancelled: number[];
+    };
+    expect(stats.cancelled).toEqual([2]);
+  });
+
   it('an older protocol version is negotiated', async () => {
     const { client } = start({ protocolVersion: '2025-03-26' });
     expect((await client.initialize()).protocolVersion).toBe('2025-03-26');
