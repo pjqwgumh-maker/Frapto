@@ -317,6 +317,13 @@ export interface Tool<A = unknown> {
   kind: ToolKind;
   /** How far the result can be trusted. Taking in an `external` result taints the session. */
   trust: 'local' | 'external';
+  /**
+   * `true`: the permission engine always asks a person, whatever the mode (`full-auto` included), the rules
+   * (an allow rule, a trusted project) and any earlier approval; "always allow" is never offered. Only a deny is
+   * stronger. Any value but the boolean `true` counts as false. For tools whose effect the rules cannot judge
+   * (MCP tools, generated media).
+   */
+  alwaysAsk?: boolean;
   /** Throws ToolArgError for arguments it does not accept. */
   parse(args: unknown): A;
   /** No side effects. The input of the approval screen and of the permission decision. */

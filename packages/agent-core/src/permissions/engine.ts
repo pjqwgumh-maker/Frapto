@@ -17,6 +17,8 @@
 //  4. an allow rule: for a command only when the line has no `unsafe` construct, no segment starts with a
 //     shell / `eval` / `env` / assignment, and EVERY segment matches; for a file tool when the real path of
 //     every path matches                                                                               -> allow
+//     A tool with `alwaysAsk: true` is judged by 1-2 as everyone else (a deny stands), then ALWAYS asks, with the
+//     fixed reason and `canRemember: false`: no allow rule, trust, mode or remembered answer lifts it.
 //  5. the mode's default (the plan's table)
 //     Also asked, in EVERY mode and never remembered: a command that cannot be read (too big, a work budget spent,
 //     a command word built at run time such as `$x -rf /`), a command that mentions a file that makes something
@@ -149,6 +151,7 @@ const ASK_FLAGS = [
   'shell_startup',
 ] as const;
 
+const REASON_ALWAYS_ASK = 'external tool: always asks';
 const REASON_PREVIEW = 'preview: what is shown does not cover everything the action will do';
 const REASON_NETWORK = 'flag: the tool uses the network';
 const REASON_SENSITIVE =
@@ -341,7 +344,13 @@ export class PermissionEngine implements PermissionGate {
         );
       }
     }
-    return kind === 'exec' ? this.assessExec(p) : this.assessFiles(p, kind);
+    const normal = kind === 'exec' ? this.assessExec(p) : this.assessFiles(p, kind);
+    // "always ask": a deny (the rules, the built-in list, a flagged path) is stronger and stands; everything
+    // else (an allow, a mode, a remembered answer, any other ask) becomes one fixed ask that cannot be remembered.
+    if (p.tool.alwaysAsk === true && normal.decision.kind !== 'deny') {
+      return ask(REASON_ALWAYS_ASK, false);
+    }
+    return normal;
   }
 
   private mayRememberBase(p: PlannedCall): boolean {
