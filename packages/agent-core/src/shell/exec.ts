@@ -26,8 +26,9 @@
 //  - What it cannot find: a process that called `setsid` AND was orphaned before the kill (a daemon: the
 //    double fork) belongs to no group, session or live parent of the command. If it keeps the output pipe
 //    open the pipe is given up and `pipesAbandoned` says so; if it closed the pipe nothing here can know it
-//    exists. Where there is no /proc (macOS) only the process group is signalled. A sandbox or cgroup is
-//    Phase 3b.
+//    exists. Where there is no /proc (macOS) only the process group is signalled. With `sandbox` (shell/sandbox.ts)
+//    the command runs in bubblewrap's own pid namespace, which ends whatever it started when it ends; the
+//    steps above are still all taken. A cgroup is not used.
 //  - Memory is bounded for any amount of output: stdout and stderr are decoded as UTF-8 (lossily, per stream,
 //    so a character split over two reads stays whole) and merged in the order the reads arrived. At most
 //    `maxCaptureBytes` are kept, as the first half and the last half, with a marker where the middle was
@@ -49,7 +50,9 @@
 // separate Node process to check the `exit` hook).
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 // These two are the same as CHILD_MARK_VAR / isChildMark in marker.ts (this file imports nothing from the package; a
@@ -62,6 +65,18 @@ function withChildMark(env: NodeJS.ProcessEnv, mark: string | undefined): NodeJS
   delete out[CHILD_MARK_NAME];
   if (mark !== undefined && CHILD_MARK_SHAPE.test(mark)) out[CHILD_MARK_NAME] = mark;
   return out;
+}
+
+/**
+ * What `execShell` needs of a resolved sandbox (`shell/sandbox.ts` `ResolvedSandbox` has exactly this shape; the type
+ * is kept here so this file still imports nothing of the package): turn the command to start into the sandbox
+ * tool's own command, given the call's private temporary directory.
+ */
+export interface SandboxRun {
+  wrap(
+    tmp: string,
+    inner: { file: string; argv: readonly string[]; cwd: string },
+  ): { file: string; argv: string[] };
 }
 
 export interface ExecOptions {
@@ -87,6 +102,14 @@ export interface ExecOptions {
    * `FRAPTO_CHILD_MARK` already in `env` is dropped: the caller's environment cannot set the mark.
    */
   childMark?: string;
+  /**
+   * Run the command inside this sandbox: the shell's argv is wrapped by `sandbox.wrap`, with a temporary directory made
+   * for this call (it appears as /tmp inside) and removed when the call is over, however it ended. The process
+   * group, the stop procedure (SIGTERM, SIGKILL, the /proc walk) and the output limits are exactly the same; the
+   * sandbox tool's own `--die-with-parent` and pid namespace only help them. If the sandbox cannot be set up or
+   * started the call is REJECTED: the command is never run unsandboxed instead. Not set: nothing changes.
+   */
+  sandbox?: SandboxRun;
 }
 
 export interface ExecResult {
@@ -108,6 +131,8 @@ export interface ExecResult {
   pipesAbandoned: boolean;
   /** Pids of processes of the command that were still alive when the call returned (Linux; normally empty). */
   survivors: number[];
+  /** The command was started through a sandbox (`ExecOptions.sandbox`). false: it ran as the user, unwrapped. */
+  sandboxed: boolean;
 }
 
 /** Why a command could not be started at all. */
@@ -146,10 +171,12 @@ interface Proc {
   ppid: number;
   pgrp: number;
   sid: number;
+  /** Its argv holds the call's sandbox mark exactly (see `commandProcesses`). */
+  marked: boolean;
 }
 
 /** Linux: every live process (zombies are dead: their parent may never reap them) with its group and session. */
-function scanProc(): Proc[] | undefined {
+function scanProc(mark: string | undefined): Proc[] | undefined {
   let names: string[];
   try {
     names = readdirSync('/proc');
@@ -170,7 +197,21 @@ function scanProc(): Proc[] | undefined {
     if (close === -1) continue;
     const f = stat.slice(close + 2).split(' '); // state ppid pgrp session ...
     if (f[0] === 'Z' || f[0] === 'X') continue;
-    out.push({ pid: Number(name), ppid: Number(f[1]), pgrp: Number(f[2]), sid: Number(f[3]) });
+    let marked = false;
+    if (mark !== undefined) {
+      try {
+        marked = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0').includes(mark);
+      } catch {
+        /* gone, or not readable */
+      }
+    }
+    out.push({
+      pid: Number(name),
+      ppid: Number(f[1]),
+      pgrp: Number(f[2]),
+      sid: Number(f[3]),
+      marked,
+    });
   }
   return out;
 }
@@ -179,13 +220,19 @@ function scanProc(): Proc[] | undefined {
  * The live processes of the command whose shell is `leader`: the members of its group, of its session (the
  * shell started it with setsid; `setpgid` does not leave it), the shell itself while it is alive, and the
  * descendants of any of these (while their parent lives). `undefined` where /proc cannot be read.
+ *
+ * `mark` is for a sandboxed command: its argument list holds the call's own temporary directory, which is unique.
+ * Processes whose argv has it as one argument are part of the command wherever they are. The reason: bubblewrap's
+ * `--unshare-pid` makes a second bwrap process (init of the new pid namespace, in a session of its own) that ignores
+ * SIGTERM, and if the first one is ended before that one has set its die-with-parent, it is left behind with no
+ * group, session or parent of the command to find it by.
  */
-function commandProcesses(leader: number, shellAlive: boolean): Proc[] | undefined {
-  const all = scanProc();
+function commandProcesses(leader: number, shellAlive: boolean, mark?: string): Proc[] | undefined {
+  const all = scanProc(mark);
   if (all === undefined) return undefined;
   const mine = new Map<number, Proc>();
   for (const p of all) {
-    if (p.pgrp === leader || p.sid === leader || (shellAlive && p.pid === leader))
+    if (p.pgrp === leader || p.sid === leader || p.marked || (shellAlive && p.pid === leader))
       mine.set(p.pid, p);
   }
   if (mine.size === 0) return [];
@@ -207,10 +254,10 @@ function commandProcesses(leader: number, shellAlive: boolean): Proc[] | undefin
 }
 
 /** True while any process of the command may still be running. */
-function commandAlive(leader: number, shellAlive: boolean): boolean {
+function commandAlive(leader: number, shellAlive: boolean, mark?: string): boolean {
   if (isWin()) return false; // the Windows branch kills by tree and does not poll
   if (process.platform === 'linux') {
-    const r = commandProcesses(leader, shellAlive);
+    const r = commandProcesses(leader, shellAlive, mark);
     if (r !== undefined) return r.length > 0;
   }
   try {
@@ -252,13 +299,18 @@ function tryKill(target: number, sig: NodeJS.Signals): boolean {
  * Sends `sig` to the command of `leader`; false when there was nothing to send it to. Nothing is signalled
  * when nothing of the command is alive: the pid may belong to somebody else by now.
  */
-function signalCommand(leader: number, sig: NodeJS.Signals, shellAlive: boolean): boolean {
+function signalCommand(
+  leader: number,
+  sig: NodeJS.Signals,
+  shellAlive: boolean,
+  mark?: string,
+): boolean {
   if (isWin()) {
     winKillTree(leader);
     return true;
   }
   if (process.platform === 'linux') {
-    const procs = commandProcesses(leader, shellAlive);
+    const procs = commandProcesses(leader, shellAlive, mark);
     if (procs !== undefined) {
       let any = false;
       if (procs.some((p) => p.pgrp === leader)) any = tryKill(-leader, sig) || any; // new forks included
@@ -273,6 +325,8 @@ function signalCommand(leader: number, sig: NodeJS.Signals, shellAlive: boolean)
 
 interface Active {
   owner: object | undefined;
+  /** The sandbox mark of the call (its temporary directory), if it runs in a sandbox. */
+  mark: string | undefined;
   /** The shell has been reaped (its pid no longer names it). */
   exited: boolean;
 }
@@ -281,7 +335,7 @@ let exitHookInstalled = false;
 
 /** SIGKILL for every command that is still running. Safe to call from a signal handler. */
 export function killActiveShellGroups(): void {
-  for (const [pid, a] of activeGroups) signalCommand(pid, 'SIGKILL', !a.exited);
+  for (const [pid, a] of activeGroups) signalCommand(pid, 'SIGKILL', !a.exited, a.mark);
   activeGroups.clear();
 }
 
@@ -289,7 +343,7 @@ export function killActiveShellGroups(): void {
 export function killShellGroupsOf(owner: object): void {
   for (const [pid, a] of activeGroups) {
     if (a.owner !== owner) continue;
-    signalCommand(pid, 'SIGKILL', !a.exited);
+    signalCommand(pid, 'SIGKILL', !a.exited, a.mark);
     activeGroups.delete(pid);
   }
 }
@@ -463,6 +517,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
     backgroundKilled: false,
     pipesAbandoned: false,
     survivors: [],
+    sandboxed: o.sandbox !== undefined,
   });
   if (!Number.isFinite(o.timeoutMs) || o.timeoutMs <= 0) {
     return Promise.reject(new RangeError('timeoutMs must be a positive number'));
@@ -482,10 +537,34 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
   const argv = windows ? ['/d', '/s', '/c', `"${o.command}"`] : ['-c', '--', o.command];
   const termGraceMs = o.termGraceMs ?? DEFAULT_TERM_GRACE_MS;
 
+  // The sandbox wraps the shell's argv. Its temporary directory is made here and removed whatever happens.
+  let launchFile = file;
+  let launchArgv = argv;
+  let sandboxTmp: string | undefined;
+  const removeTmp = (): void => {
+    if (sandboxTmp !== undefined) rmSync(sandboxTmp, { recursive: true, force: true });
+    sandboxTmp = undefined;
+  };
+  if (o.sandbox !== undefined) {
+    try {
+      if (windows) throw new Error('no sandbox on this platform');
+      sandboxTmp = realpathSync(mkdtempSync(join(tmpdir(), 'frapto-sbx-')));
+      const w = o.sandbox.wrap(sandboxTmp, { file, argv, cwd: o.cwd });
+      launchFile = w.file;
+      launchArgv = w.argv;
+    } catch {
+      removeTmp();
+      // never the command without the sandbox that was asked for
+      return Promise.reject(
+        new ShellSpawnError('other', 'the sandbox could not be set up, so the command was not run'),
+      );
+    }
+  }
+
   return new Promise<ExecResult>((resolve, reject) => {
     let child: ChildProcess;
     try {
-      child = spawn(file, argv, {
+      child = spawn(launchFile, launchArgv, {
         cwd: o.cwd,
         env: withChildMark(o.env, o.childMark),
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -495,7 +574,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
         windowsVerbatimArguments: windows,
       });
     } catch (e) {
-      reject(spawnFailure(e, o.cwd, file));
+      reject(spawnFailure(e, o.cwd, launchFile));
       return;
     }
     const pid = child.pid;
@@ -527,7 +606,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
       stream?.on('error', () => undefined); // a destroyed or broken pipe is not a reason to crash
     }
 
-    const entry: Active = { exited: false, owner: o.owner };
+    const entry: Active = { exited: false, owner: o.owner, mark: sandboxTmp };
     let exited = false;
     let closed = false;
     let exitCode: number | null = null;
@@ -546,7 +625,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
 
     const signalCommandNow = (sig: NodeJS.Signals): void => {
       if (pid === undefined) return;
-      const sent = signalCommand(pid, sig, !exited);
+      const sent = signalCommand(pid, sig, !exited, entry.mark);
       if (!sent && !exited && !windows) {
         try {
           child.kill(sig); // the group is not ours to signal: at least the shell
@@ -571,7 +650,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
           process.platform === 'linux' &&
           (pipesAbandoned || killedAt !== 0 || !exited)
         ) {
-          survivors = (commandProcesses(pid, !exited) ?? []).map((p) => p.pid);
+          survivors = (commandProcesses(pid, !exited, entry.mark) ?? []).map((p) => p.pid);
         }
       }
       for (const s of streams) s?.destroy();
@@ -593,6 +672,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
         backgroundKilled,
         pipesAbandoned,
         survivors,
+        sandboxed: o.sandbox !== undefined,
       });
     };
 
@@ -603,7 +683,8 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
       signalCommandNow('SIGTERM');
       killTimer = setTimeout(() => {
         // No SIGKILL for a command that is already gone: its pid may have been reused.
-        if (pid !== undefined && (!exited || commandAlive(pid, false))) signalCommandNow('SIGKILL');
+        if (pid !== undefined && (!exited || commandAlive(pid, false, entry.mark)))
+          signalCommandNow('SIGKILL');
         killedAt = Date.now();
         pollMs = POLL_MIN_MS;
         schedulePoll();
@@ -626,7 +707,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
         }
         return;
       }
-      const alive = pid !== undefined && commandAlive(pid, false);
+      const alive = pid !== undefined && commandAlive(pid, false, entry.mark);
       if (!alive && pid !== undefined) activeGroups.delete(pid); // nothing left that the exit hook could signal
       if (closed && !alive) return finish(false);
       if (alive) {
@@ -667,7 +748,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
         clearTimeout(pollTimer);
         o.signal.removeEventListener('abort', onAbort);
         for (const s of streams) s?.destroy();
-        reject(spawnFailure(e, o.cwd, file));
+        reject(spawnFailure(e, o.cwd, launchFile));
       }
     });
     child.on('exit', (code, sig) => {
@@ -691,7 +772,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
 
     if (o.signal.aborted) onAbort();
     else o.signal.addEventListener('abort', onAbort, { once: true });
-  });
+  }).finally(removeTmp);
 }
 
 // ---------------------------------------------------------------- a small look at a program
@@ -709,11 +790,17 @@ export interface ProbeResult {
 }
 
 const PROBE_MAX_BYTES = 64 * 1024;
+/** The probe's PATH: system directories only. Never the caller's PATH, which a project or a variable can steer. */
+const PROBE_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
+/** After the program exited: how long its output pipes get to close (a grandchild may hold them). */
+const PROBE_DRAIN_MS = 200;
 
 /**
  * Runs `file` with `argv` (no shell, no standard input) and reports how it ended. For the sandbox self-test and
- * its tests: a short look at one program, never a command of the model. The environment is only `PATH`, so
- * nothing of the caller's environment (tokens included) reaches the program. It never throws.
+ * its tests: a short look at one program, never a command of the model. The environment is only a fixed `PATH`, so
+ * nothing of the caller's environment (tokens included) reaches the program. The program runs in its own process
+ * group, and a timeout (or too much output) SIGKILLs the WHOLE group: a grandchild does not outlive the call.
+ * It never throws.
  */
 export function runProbe(
   file: string,
@@ -721,40 +808,73 @@ export function runProbe(
   timeoutMs: number,
 ): Promise<ProbeResult> {
   return new Promise((resolve) => {
-    const finish = (err: Error | null, out: unknown, errOut: unknown): void => {
-      const text = (v: unknown): string =>
-        (typeof v === 'string' ? v : Buffer.isBuffer(v) ? v.toString('utf8') : '').slice(
-          0,
-          PROBE_MAX_BYTES,
-        );
-      const e = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
-      const code = e === null ? 0 : typeof e.code === 'number' ? e.code : null;
-      const overflow = e?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
-      resolve({
-        exitCode: code,
-        stdout: text(out),
-        stderr: text(errOut),
-        timedOut: e !== null && e.killed === true && !overflow,
-        spawnFailed: e !== null && typeof e.code === 'string' && !overflow && e.killed !== true,
-      });
-    };
+    const windows = isWin();
+    let child: ChildProcess;
     try {
-      const child = execFile(
-        file,
-        [...argv],
-        {
-          timeout: timeoutMs,
-          killSignal: 'SIGKILL',
-          maxBuffer: PROBE_MAX_BYTES,
-          encoding: 'utf8',
-          env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin' },
-          windowsHide: true,
-        },
-        finish,
-      );
-      child.stdin?.end();
+      child = spawn(file, [...argv], {
+        env: { PATH: PROBE_PATH },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: !windows, // its own group, so that the group can be ended
+        shell: false,
+        windowsHide: true,
+      });
     } catch {
       resolve({ exitCode: null, stdout: '', stderr: '', timedOut: false, spawnFailed: true });
+      return;
     }
+    const pid = child.pid;
+    const chunks: Buffer[][] = [[], []];
+    const sizes = [0, 0];
+    let timedOut = false;
+    let exited = false;
+    let exitCode: number | null = null;
+    let done = false;
+    let drainTimer: NodeJS.Timeout | undefined;
+
+    const killGroup = (): void => {
+      if (pid === undefined || exited) return; // after the exit the pid may name somebody else
+      try {
+        if (windows) child.kill('SIGKILL');
+        else process.kill(-pid, 'SIGKILL');
+      } catch {
+        /* gone */
+      }
+    };
+    const finish = (spawnFailed: boolean): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      clearTimeout(drainTimer);
+      for (const st of [child.stdout, child.stderr]) st?.destroy();
+      const text = (i: number): string =>
+        Buffer.concat(chunks[i] as Buffer[])
+          .subarray(0, PROBE_MAX_BYTES)
+          .toString('utf8');
+      resolve({ exitCode, stdout: text(0), stderr: text(1), timedOut, spawnFailed });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup();
+    }, timeoutMs);
+    [child.stdout, child.stderr].forEach((st, i) => {
+      st?.on('data', (b: Buffer) => {
+        const room = PROBE_MAX_BYTES - (sizes[i] as number);
+        if (room > 0) {
+          (chunks[i] as Buffer[]).push(b.subarray(0, room));
+          sizes[i] = (sizes[i] as number) + Math.min(b.length, room);
+        }
+        if (b.length > room) killGroup(); // more than is ever kept: stop the program (and what it started)
+      });
+      st?.on('error', () => undefined);
+    });
+    child.on('error', () => {
+      if (pid === undefined) finish(true);
+    });
+    child.on('exit', (code) => {
+      exited = true;
+      exitCode = typeof code === 'number' ? code : null;
+      drainTimer = setTimeout(() => finish(false), PROBE_DRAIN_MS);
+    });
+    child.on('close', () => finish(false));
   });
 }

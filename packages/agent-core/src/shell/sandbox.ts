@@ -22,7 +22,17 @@
 // The caller passes REAL paths (symlinks resolved; `Workspace` does that). A `root` that is a symlink to the home
 // directory looks harmless here, so this file checks the spelling it is given and says so in the types.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { posix } from 'node:path';
 import type { SandboxKind, SandboxReason, SandboxStatus } from '../types.js';
@@ -102,8 +112,12 @@ export function bwrapArgv(
   p: SandboxProfile,
   inner: Inner,
   exists: (path: string) => boolean,
+  bin?: string,
 ): { file: string; argv: string[] } {
   refuseOrThrow(p);
+  // `bin` is the absolute path found ONCE at detection and pinned; the bare name is only for tests of the pure argv.
+  if (bin !== undefined && !isAbs(bin))
+    throw new Error('sandbox tool path must be an absolute path');
   const argv: string[] = [
     // Run by root (the usual case here) bubblewrap keeps ALL capabilities, and a read-only mount flag is then
     // only something root can undo (`mount -o remount,rw /`, `umount` of an overlay, a write to /proc/sys).
@@ -136,7 +150,7 @@ export function bwrapArgv(
     if (p.network) argv.push('--ro-bind-try', '/run/systemd/resolve', '/run/systemd/resolve');
   }
   argv.push('--chdir', inner.cwd, '--', inner.file, ...inner.argv);
-  return { file: 'bwrap', argv };
+  return { file: bin ?? 'bwrap', argv };
 }
 
 /**
@@ -205,9 +219,12 @@ export function seatbeltProfile(p: SandboxProfile): string {
 export function seatbeltArgv(
   p: SandboxProfile,
   inner: { file: string; argv: readonly string[] },
+  bin?: string,
 ): { file: string; argv: string[] } {
+  if (bin !== undefined && !isAbs(bin))
+    throw new Error('sandbox tool path must be an absolute path');
   return {
-    file: '/usr/bin/sandbox-exec',
+    file: bin ?? '/usr/bin/sandbox-exec',
     argv: ['-p', seatbeltProfile(p), '--', inner.file, ...inner.argv],
   };
 }
@@ -221,23 +238,77 @@ function toolFor(platform: NodeJS.Platform): { kind: SandboxKind; tool: string }
   return undefined;
 }
 
-export async function detectSandbox(o: {
+/** System directories searched for the sandbox tool. Never PATH: a project or a variable can steer that. */
+export const SANDBOX_TOOL_DIRS: readonly string[] = [
+  '/usr/bin',
+  '/bin',
+  '/usr/local/bin',
+  '/opt/homebrew/bin',
+  '/usr/sbin',
+  '/sbin',
+];
+
+/**
+ * The absolute path of the executable regular file `name` in the first of `dirs` that has one, or undefined. Only
+ * absolute directories count and `name` must be a bare file name. This is the `which` to give `detectSandbox`: the
+ * path it returns is what is pinned and used for every later start.
+ */
+export function findSandboxTool(
+  name: string,
+  o: { dirs?: readonly string[] } = {},
+): string | undefined {
+  if (name === '' || name.includes('/') || name.includes('\0')) return undefined;
+  for (const dir of o.dirs ?? SANDBOX_TOOL_DIRS) {
+    if (!posix.isAbsolute(dir)) continue;
+    const path = posix.join(dir, name);
+    try {
+      if (!statSync(path).isFile()) continue;
+      accessSync(path, constants.X_OK);
+      return path;
+    } catch {
+      /* not here */
+    }
+  }
+  return undefined;
+}
+
+export interface DetectOptions {
   platform: NodeJS.Platform;
+  /** The absolute path of the tool, or undefined. Anything that is not an absolute path counts as not found. */
   which: (name: string) => string | undefined;
-  selfTest: (kind: SandboxKind) => Promise<boolean>;
-}): Promise<SandboxStatus> {
+  /** Gets the kind and the pinned path of the tool; resolves true only when the sandbox really isolates. */
+  selfTest: (kind: SandboxKind, bin: string) => Promise<boolean>;
+}
+
+/**
+ * Detection with the path of the tool that passed (`bin`: set only when the status is `active`). The caller runs it
+ * ONCE at start-up and uses `bin` for every later start, so what was tested is what is started.
+ */
+export async function detectSandboxPinned(
+  o: DetectOptions,
+): Promise<{ status: SandboxStatus; bin: string | undefined }> {
   const t = toolFor(o.platform);
-  if (t === undefined) return { state: 'unavailable', reason: 'unsupported_os' };
-  if (o.which(t.tool) === undefined) return { state: 'unavailable', reason: 'tool_missing' };
+  if (t === undefined)
+    return { status: { state: 'unavailable', reason: 'unsupported_os' }, bin: undefined };
+  const found = o.which(t.tool);
+  if (found === undefined || !isAbs(found))
+    return { status: { state: 'unavailable', reason: 'tool_missing' }, bin: undefined };
   let ok = false;
   try {
-    ok = (await o.selfTest(t.kind)) === true;
+    ok = (await o.selfTest(t.kind, found)) === true;
   } catch {
     ok = false;
   }
-  if (!ok) return { state: 'unavailable', reason: 'self_test_failed' };
+  if (!ok) return { status: { state: 'unavailable', reason: 'self_test_failed' }, bin: undefined };
   // `network`: the self-test SAW the network cut. Only the Linux self-test can look (it reads /proc/net/dev).
-  return { state: 'active', kind: t.kind, network: t.kind === 'bubblewrap', unixSockets: false };
+  return {
+    status: { state: 'active', kind: t.kind, network: t.kind === 'bubblewrap', unixSockets: false },
+    bin: found,
+  };
+}
+
+export async function detectSandbox(o: DetectOptions): Promise<SandboxStatus> {
+  return (await detectSandboxPinned(o)).status;
 }
 
 export interface SelfTestChecks {
@@ -259,6 +330,8 @@ export interface SelfTestChecks {
 }
 
 export interface SelfTestOptions {
+  /** The pinned absolute path of the tool to test (never looked up through PATH here). Default: the bare name. */
+  bin?: string;
   /** Where the self-test makes its directories (a test seam; default: /var/tmp for the outside, the OS tmp for the rest). */
   tmpDir?: string;
   /** Replaces the real wrapper (a test seam: a fake that isolates nothing must make the self-test fail). */
@@ -331,8 +404,8 @@ export async function selfTestChecks(
       o.wrap ??
       ((p: SandboxProfile, i: Inner) =>
         kind === 'bubblewrap'
-          ? bwrapArgv(p, i, existsSync)
-          : seatbeltArgv(p, { file: i.file, argv: i.argv }));
+          ? bwrapArgv(p, i, existsSync, o.bin)
+          : seatbeltArgv(p, { file: i.file, argv: i.argv }, o.bin));
     const run = async (script: string): Promise<boolean> => {
       const w = wrap(profile, {
         file: '/bin/sh',
@@ -385,4 +458,169 @@ export async function selfTestChecks(
 /** True only when every check passed. Not cached: the caller asks once at start-up. */
 export async function selfTest(kind: SandboxKind, o?: SelfTestOptions): Promise<boolean> {
   return (await selfTestChecks(kind, o)).ok;
+}
+
+// ---------------------------------------------------------------- the profile of a session, and what the mode means
+
+/** Places under a home directory that usually hold credentials; hidden (emptied) inside the sandbox when they exist. */
+export const DEFAULT_HIDDEN_HOME_PATHS: readonly string[] = [
+  '.ssh',
+  '.aws',
+  '.gnupg',
+  '.netrc',
+  '.git-credentials',
+  '.npmrc',
+  '.pypirc',
+  '.docker',
+  '.kube',
+  '.azure',
+  '.config/gh',
+  '.config/gcloud',
+  '.config/rclone',
+  '.cargo/credentials',
+  '.cargo/credentials.toml',
+];
+
+/** The subset of the CLI configuration (`[sandbox]` of cli.toml) the sandbox needs. */
+export interface SandboxSettings {
+  network: boolean;
+  hide: readonly string[];
+  writable: readonly string[];
+}
+
+/**
+ * A sandbox that is ready to start commands. `profile` is the snapshot taken when it was resolved (what `/sandbox`
+ * shows); `wrap` builds the argv for ONE call from the file system as it is NOW, so a `.env.local` created since is
+ * protected at the next call, and a writable path that has vanished is left out instead of failing every command.
+ */
+export interface ResolvedSandbox {
+  kind: SandboxKind;
+  profile: Omit<SandboxProfile, 'tmp'>;
+  mode: 'auto' | 'required';
+  /** The absolute path of the sandbox tool, pinned at detection. Started as is, never looked up again. */
+  bin: string;
+  /** The argv that starts `inner` inside the sandbox, with this call's own temporary directory `tmp`. */
+  wrap(tmp: string, inner: Inner): { file: string; argv: string[] };
+}
+
+export interface ResolveInput {
+  kind: SandboxKind;
+  mode: 'auto' | 'required';
+  config: SandboxSettings;
+  /** The workspace root. A REAL path (symlinks resolved): a symlink to the home directory would look harmless. */
+  root: string;
+  home: string;
+  /** More spellings of home directories (the passwd home when $HOME differs); each is checked and hidden like `home`. */
+  extraHomes?: readonly string[];
+  /** Frapto's own directories (config, state): never writable, always hidden. */
+  protectedRoots: readonly string[];
+  /** More paths below the root that are read-only (the workspace's protected paths). */
+  extraProtect?: readonly string[];
+  /** The tool's absolute path from detection. */
+  bin: string;
+  exists: (path: string) => boolean;
+  list: (dir: string) => readonly string[];
+}
+
+function profileNow(o: ResolveInput): Omit<SandboxProfile, 'tmp'> {
+  const root = clean(o.root);
+  const homes = [o.home, ...(o.extraHomes ?? [])].map(clean);
+  const hideCandidates = [
+    ...homes.flatMap((h) => DEFAULT_HIDDEN_HOME_PATHS.map((x) => posix.join(h, x))),
+    ...o.protectedRoots.map(clean),
+    ...o.config.hide.map(clean),
+  ];
+  const seen = new Set<string>();
+  const hide: string[] = [];
+  for (const h of hideCandidates) {
+    if (seen.has(h)) continue;
+    seen.add(h);
+    // hiding the workspace, or a directory that holds it, would hide the work itself
+    if (!isAbs(h) || inside(h, root) || !o.exists(h)) continue;
+    hide.push(h);
+  }
+  return {
+    root,
+    writable: o.config.writable.map(clean).filter((w) => o.exists(w)),
+    hide,
+    protect: protectOverlays(root, {
+      exists: o.exists,
+      list: o.list,
+      ...(o.extraProtect === undefined ? {} : { extra: o.extraProtect }),
+    }),
+    network: o.config.network,
+  };
+}
+
+/**
+ * The sandbox for a workspace, or the reason there is none. `profile_refused` when the root or a writable path is `/`,
+ * a home directory or an ancestor of one (in every spelling given), a Frapto directory or inside one. Pure: the file
+ * system is the injected `exists` / `list`.
+ */
+export function resolveSandbox(
+  o: ResolveInput,
+): { ok: true; resolved: ResolvedSandbox } | { ok: false; reason: SandboxReason } {
+  const snapshot = profileNow(o);
+  const probe: SandboxProfile = { ...snapshot, writable: o.config.writable, tmp: '/var/tmp/x' };
+  for (const home of [o.home, ...(o.extraHomes ?? [])]) {
+    const why = refuseProfile(probe, { home, protectedRoots: o.protectedRoots });
+    if (why !== undefined) return { ok: false, reason: why };
+  }
+  if (!isAbs(o.bin)) return { ok: false, reason: 'tool_missing' };
+  const { kind, bin } = o;
+  return {
+    ok: true,
+    resolved: {
+      kind,
+      mode: o.mode,
+      bin,
+      profile: snapshot,
+      wrap: (tmp, inner) => {
+        const p: SandboxProfile = { ...profileNow(o), tmp };
+        return kind === 'bubblewrap'
+          ? bwrapArgv(p, inner, o.exists, bin)
+          : seatbeltArgv(p, { file: inner.file, argv: inner.argv }, bin);
+      },
+    },
+  };
+}
+
+export type SandboxPlan =
+  | { use: 'sandbox'; sandbox: ResolvedSandbox; status: SandboxStatus }
+  | { use: 'plain'; status: SandboxStatus }
+  | { use: 'refuse'; reason: SandboxReason; status: SandboxStatus };
+
+/**
+ * What `[sandbox] mode` means for a session, decided ONCE from the start-up detection:
+ *  - `off`: commands run as before; the status says `off`.
+ *  - `auto`: sandboxed when the detection found a working sandbox and the profile is acceptable; otherwise commands
+ *    run as before and the status says `unavailable` with the reason (never `active`).
+ *  - `required`: the same, but where `auto` would run plain the plan is `refuse`: no command runs.
+ * The status is the detection's word: `network` is true only when the self-test saw the network cut AND the
+ * configuration does cut it. Whatever the plan, it never changes what a permission decision allows.
+ */
+export function planSandbox(
+  o: Omit<ResolveInput, 'kind' | 'mode' | 'bin'> & {
+    mode: 'off' | 'auto' | 'required';
+    detected: { status: SandboxStatus; bin: string | undefined };
+  },
+): SandboxPlan {
+  if (o.mode === 'off') return { use: 'plain', status: { state: 'off' } };
+  const mode = o.mode;
+  const without = (reason: SandboxReason): SandboxPlan => {
+    const status: SandboxStatus = { state: 'unavailable', reason };
+    return mode === 'required' ? { use: 'refuse', reason, status } : { use: 'plain', status };
+  };
+  const st = o.detected.status;
+  if (st.state !== 'active')
+    return without(st.state === 'unavailable' ? st.reason : 'tool_missing');
+  const bin = o.detected.bin;
+  if (bin === undefined) return without('tool_missing');
+  const r = resolveSandbox({ ...o, kind: st.kind, mode, bin });
+  if (!r.ok) return without(r.reason);
+  return {
+    use: 'sandbox',
+    sandbox: r.resolved,
+    status: { ...st, network: st.network && !o.config.network },
+  };
 }

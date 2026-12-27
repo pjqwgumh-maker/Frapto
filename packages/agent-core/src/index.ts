@@ -41,7 +41,7 @@ export {
   killShellGroupsOf,
   ShellSpawnError,
 } from './shell/exec.js';
-export type { ExecOptions, ExecResult } from './shell/exec.js';
+export type { ExecOptions, ExecResult, SandboxRun } from './shell/exec.js';
 export {
   FsError,
   NotRegularFileError,
@@ -143,15 +143,28 @@ export type {
   UndoResult,
 } from './checkpoint.js';
 export {
+  DEFAULT_HIDDEN_HOME_PATHS,
+  SANDBOX_TOOL_DIRS,
   bwrapArgv,
   detectSandbox,
+  detectSandboxPinned,
+  findSandboxTool,
+  planSandbox,
   protectOverlays,
   refuseProfile,
+  resolveSandbox,
   seatbeltArgv,
   seatbeltProfile,
   selfTest,
 } from './shell/sandbox.js';
-export type { SandboxProfile } from './shell/sandbox.js';
+export type {
+  DetectOptions,
+  ResolveInput,
+  ResolvedSandbox,
+  SandboxPlan,
+  SandboxProfile,
+  SandboxSettings,
+} from './shell/sandbox.js';
 export type { SandboxKind, SandboxReason, SandboxStatus } from './types.js';
 export { runProbe } from './shell/exec.js';
 export type { ProbeResult } from './shell/exec.js';

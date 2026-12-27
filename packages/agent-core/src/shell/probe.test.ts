@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { runProbe } from './exec.js';
+import { killAllWith, processesWith, uniqueSleep, waitFor } from './testsupport.js';
 
 const posix = process.platform === 'linux';
 const d = describe.skipIf(!posix);
@@ -47,5 +48,45 @@ d('runProbe', () => {
   it('caps what it keeps of the output', async () => {
     const r = await runProbe('/bin/sh', ['-c', 'head -c 3000000 /dev/zero | tr "\\0" x'], 5000);
     expect(r.stdout.length).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it('takes PATH from nowhere: a PATH in the caller environment does not reach the program', async () => {
+    const was = process.env['PATH'];
+    process.env['PATH'] = `/tmp/frapto-evil-bin:${was ?? ''}`;
+    try {
+      const r = await runProbe('/usr/bin/env', [], 5000);
+      expect(r.stdout).toMatch(/^PATH=/m);
+      expect(r.stdout).not.toContain('frapto-evil-bin');
+    } finally {
+      process.env['PATH'] = was;
+    }
+  });
+
+  it('a timeout ends the whole process group: a grandchild does not survive', async () => {
+    const { marker, sleep } = uniqueSleep();
+    try {
+      // the shell starts a background `sleep` (a grandchild of the probe) and waits for it
+      const r = await runProbe('/bin/sh', ['-c', `${sleep} & wait`], 300);
+      expect(r.timedOut).toBe(true);
+      expect(await waitFor(() => processesWith(marker).length === 0, 3000)).toBe(true);
+    } finally {
+      killAllWith(marker);
+    }
+  });
+
+  it('the output limit also ends the group', async () => {
+    const { marker, sleep } = uniqueSleep();
+    try {
+      const r = await runProbe(
+        '/bin/sh',
+        ['-c', `${sleep} & head -c 3000000 /dev/zero | tr "\\0" x; wait`],
+        5000,
+      );
+      expect(r.timedOut).toBe(false);
+      expect(r.spawnFailed).toBe(false);
+      expect(await waitFor(() => processesWith(marker).length === 0, 3000)).toBe(true);
+    } finally {
+      killAllWith(marker);
+    }
   });
 });
