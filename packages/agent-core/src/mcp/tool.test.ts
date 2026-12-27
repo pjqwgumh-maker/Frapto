@@ -311,7 +311,8 @@ describe('run', () => {
     expect(log.calls[0]!.args).toEqual({ path: 'a' });
     expect(log.calls[0]!.signal).toBe(ac.signal);
     expect(out).toEqual({
-      content: '[MCP server "fs" tool "read" result: untrusted data]\nfile body',
+      content:
+        '[MCP server "fs" tool "read" result: untrusted data]\nfile body\n[end of untrusted data]',
       isError: false,
     });
   });
@@ -349,11 +350,12 @@ describe('run', () => {
   it('a server that is not ready answers a short error and sends nothing', async () => {
     const def = defOf();
     const texts: Record<string, string> = {
+      starting: 'server starting',
       reconnecting: 'server reconnecting',
       failed: 'server failed',
       disabled: 'server disabled',
     };
-    for (const state of ['reconnecting', 'failed', 'disabled'] as const) {
+    for (const state of ['starting', 'reconnecting', 'failed', 'disabled'] as const) {
       const { tool, log } = toolOf(def, hostOf(def, { state }));
       const out = await tool.run({}, ctx());
       expect(out, state).toEqual({ content: texts[state], isError: true });

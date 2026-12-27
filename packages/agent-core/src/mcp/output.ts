@@ -31,6 +31,9 @@ export interface McpCallResult {
 /** Items of one result that are looked at; the rest are counted and omitted. */
 export const MAX_RENDER_ITEMS = 256;
 /** Raw bytes read beyond the cap, so the redactor sees a secret that straddles it. */
+/** The line that ends every result. A server's own text can never contain it. */
+export const RESULT_END = '[end of untrusted data]';
+const RESULT_END_QUOTED = '[end of untrusted data (quoted)]';
 export const RENDER_LOOKAHEAD_BYTES = 1024;
 /** Bytes dropped from the end of the cleaned text when the raw text was cut (a partial secret). */
 export const RENDER_GUARD_BYTES = 256;
@@ -176,15 +179,25 @@ function render(r: McpCallResult, o: RenderOptions): ToolOutput {
     }
     if (typeof json !== 'string') add('[structuredContent omitted]');
     else {
-      const piece = cutUtf8(json, Math.floor(o.maxBytes / 2));
-      dropped += bytes(json) - bytes(piece);
+      // cut the way the text is: more than needed (the look-ahead), cleaned and redacted, then cut to half of the
+      // budget. What a raw cut leaves of a secret is beyond the final cut (the look-ahead is wider than the part
+      // of a secret the redactor could miss), so no prefix of a registered secret is shown.
+      const half = Math.floor(o.maxBytes / 2);
+      const rawPiece = cutUtf8(json, half + RENDER_LOOKAHEAD_BYTES);
+      let piece = o.redact(sanitizeForTerminal(rawPiece));
+      piece = cutUtf8(piece, half);
+      dropped += Math.max(0, bytes(json) - bytes(piece));
       add(`structuredContent: ${piece}`);
     }
   }
   if (count === 0) add('[no content]');
 
   // 2. Clean, redact, then cut to the cap.
-  const processed = o.redact(sanitizeForTerminal(kept.join('\n')));
+  // The last line of a result is END: a server cannot forge it, because the text it sends is never allowed to
+  // contain it (a quoted copy is put in its place). Everything between the first line and END is data.
+  const processed = o
+    .redact(sanitizeForTerminal(kept.join('\n')))
+    .replaceAll(RESULT_END, RESULT_END_QUOTED);
   const total = bytes(processed);
   const limit = Math.max(0, Math.min(o.maxBytes, full ? total - RENDER_GUARD_BYTES : total));
   const body = cutUtf8(processed, limit);
@@ -192,5 +205,5 @@ function render(r: McpCallResult, o: RenderOptions): ToolOutput {
 
   const header = `[MCP server "${safeName(o.server)}" tool "${safeName(o.tool)}" result: untrusted data]`;
   const tail = dropped > 0 ? `\n[output cut: ${dropped} bytes dropped]` : '';
-  return { content: `${header}\n${body}${tail}`, isError };
+  return { content: `${header}\n${body}${tail}\n${RESULT_END}`, isError };
 }

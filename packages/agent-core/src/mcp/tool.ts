@@ -35,7 +35,7 @@ export interface McpToolHost {
     o: { signal: AbortSignal },
   ): Promise<McpCallResult>;
   pinnedHash(server: string, tool: string): string | undefined;
-  state(server: string): 'ready' | 'reconnecting' | 'failed' | 'disabled';
+  state(server: string): 'starting' | 'ready' | 'reconnecting' | 'failed' | 'disabled';
 }
 
 /** The arguments of one call, as JSON text. */
@@ -44,6 +44,7 @@ export const MAX_MCP_ARGS_BYTES = 65_536;
 export const MAX_MCP_DIFF_CHARS = 4000;
 
 const NOT_READY: Record<string, string> = {
+  starting: 'server starting',
   reconnecting: 'server reconnecting',
   failed: 'server failed',
   disabled: 'server disabled',
