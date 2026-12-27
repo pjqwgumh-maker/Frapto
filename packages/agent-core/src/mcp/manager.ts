@@ -35,12 +35,27 @@
 // start is still going on (it is aborted first and answers when its servers are gone), and is the same promise on
 // every call. After `stop()` nothing starts.
 //
-// SEAMS FOR TASK 11b (reconnect and the definition check, not built here): `#bring(entry)` is the whole way from
-// "nothing" to "a server that has listed its tools" and can be called again for a server that crashed;
-// `#gone(entry)` is the single place that sees an unexpected exit (today it only marks `failed: crashed`);
-// `entry.pins` keeps the pins of a failed server (a reconnect compares the new definitions with them); `host.state`
-// has `reconnecting` for the day a server that was ready is brought back (today `starting` is only the first start).
-
+// RECONNECT AND THE PINS (Task 11b). A server that was ready and ends by itself is `reconnecting`: its process
+// group is stopped at once, and NOTHING restarts until a call needs it (lazy: no caller, no restart; a server that
+// dies in a loop is bounded by its callers). A call that finds it `reconnecting` starts ONE attempt (calls that come
+// meanwhile share it): it waits out the backoff (1 s, 2 s, 4 s: from the failure that made the attempt necessary,
+// so a call long after the crash does not wait again), starts the server again through the same `#bring` as the
+// first start (the same environment, sandbox, mark and directory), lists its tools and compares each definition's
+// SHA-256 with the pin taken at the start. At most three attempts per ten minutes, successful or not (a server that
+// dies after every reconnect is a storm too): the next need after that, or the third failure, makes the server
+// `failed` for the session. A server that cannot be started in its sandbox again is `failed` at once: it is never
+// started without the sandbox it had. A call waits for the attempt at most its own timeout and then answers a short
+// error; the attempt goes on (it is the server's, not the call's) and `stop()` ends it.
+//
+// THE PINS are the definitions the person's session started with (the model was given exactly those tools) and are
+// kept in memory only: they are never replaced. After a reconnect a tool whose definition (description or schema)
+// differs, that no longer passes the definition check, or that is gone is BLOCKED ("definition changed"; counted in
+// `status.blocked`) until a later reconnect lists it again with the pinned definition; a tool that is new is not
+// added. Nothing re-approves a changed definition inside a session: the person starts a new one. `list_changed` is
+// counted and never acted on (nothing is listed again), so a server cannot swap a definition while it keeps
+// running either. A call on a connection that dies fails (`closed`: the outcome is unknown, the server may have
+// done it) and is NEVER sent again by the manager.
+//
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import type { Clock, TimerHandle } from '../clock.js';
@@ -70,6 +85,9 @@ import {
   MCP_FLOOD_MAX_OVERSIZE,
   MCP_FLOOD_WINDOW_MS,
   MCP_LIST_CHANGED_DEBOUNCE_MS,
+  MCP_RECONNECT_BACKOFF_MS,
+  MCP_RECONNECT_MAX_ATTEMPTS,
+  MCP_RECONNECT_WINDOW_MS,
   MCP_STARTUP_STOP_GRACE_MS,
   MCP_STARTUP_STOP_TERM_MS,
   MCP_STOP_GRACE_MS,
@@ -111,6 +129,8 @@ export interface McpServerStatus {
   sandbox: 'active' | 'none' | 'off';
   cwd: 'private' | 'project';
   listChanged: number;
+  /** Tools that cannot be called since a reconnect (their definition changed or they are gone). Omitted when none. */
+  blocked?: number;
   failure?: McpFailure;
 }
 
@@ -207,6 +227,22 @@ interface Entry {
   window: Window;
   tripped: boolean;
   warnings: string[];
+  /** Tools (the server's names) that cannot be called since the last reconnect. Recomputed at every reconnect. */
+  blocked: Set<string>;
+  /** Reconnect attempts that were started, newest last (pruned to the window). */
+  attempts: number[];
+  /** Failed attempts in a row (the backoff step). */
+  fails: number;
+  /** When the failure that makes the next attempt necessary happened. */
+  lastFailAt: number;
+  lastAttemptFailure?: McpFailure;
+  /** The attempt that is going on (or has just ended). */
+  attempt?: { done: boolean; p: Promise<void> };
+  /** True while `#bring` runs for a reconnect: its failures are recorded, not final. */
+  attempting: boolean;
+  attemptFailure?: McpFailure;
+  /** What the new connection listed: the server's tool name to the SHA-256 of its cleaned definition. */
+  fresh?: Map<string, string>;
 }
 
 const w = (code: string, text: string): string => `${code}: ${text}`;
@@ -362,6 +398,11 @@ export class McpManager implements McpToolHost {
       window: { start: 0, lines: 0, chars: 0, oversize: 0, listChanged: 0 },
       tripped: false,
       warnings: [],
+      blocked: new Set(),
+      attempts: [],
+      fails: 0,
+      lastFailAt: 0,
+      attempting: false,
     };
   }
 
@@ -383,6 +424,7 @@ export class McpManager implements McpToolHost {
         cwd: e.spec.cwd,
         listChanged: e.listChanged,
       };
+      if (e.blocked.size > 0) s.blocked = e.blocked.size;
       if (e.failure !== undefined) s.failure = e.failure;
       return s;
     });
@@ -427,20 +469,73 @@ export class McpManager implements McpToolHost {
     o: { signal: AbortSignal },
   ): Promise<McpCallResult> {
     const e = this.#entries.get(server);
+    if (e?.state === 'reconnecting') await this.reconnect(server, o);
     if (e?.state !== 'ready' || e.client === undefined)
       throw new McpError('closed', 'the server is not ready');
+    if (e.blocked.has(tool)) throw new McpError('protocol', 'the definition of the tool changed');
     if (!e.pins.has(tool)) throw new McpError('protocol', "the tool is not one of the server's");
     if (e.inflight >= MAX_CONCURRENT_CALLS_PER_SERVER) return busy();
+    const client = e.client;
     e.inflight++;
     try {
-      return await e.client.callTool(tool, args, { signal: o.signal });
+      return await client.callTool(tool, args, { signal: o.signal });
+    } catch (err) {
+      // the connection ended under this call (its outcome is unknown and it is not sent again); a server whose
+      // transport ended while its process lives is brought back the same way as one that exited
+      if (
+        err instanceof McpError &&
+        err.code === 'closed' &&
+        e.client === client &&
+        client.closed &&
+        !this.#stopped
+      )
+        this.#gone(e);
+      throw err;
     } finally {
       e.inflight--;
     }
   }
 
+  /**
+   * Brings a `reconnecting` server back (one attempt, shared by every caller that comes meanwhile) and answers when
+   * the attempt has ended, or throws `timeout` / `aborted` when the caller's timeout or signal comes first (the
+   * attempt goes on). The state afterwards says what came of it. Nothing to do for a server in another state.
+   */
+  async reconnect(server: string, o: { signal: AbortSignal }): Promise<void> {
+    const e = this.#entries.get(server);
+    if (e === undefined || e.state !== 'reconnecting' || this.#stopped) return;
+    if (e.attempt === undefined || e.attempt.done) {
+      const tok: { done: boolean; p: Promise<void> } = { done: false, p: Promise.resolve() };
+      e.attempt = tok;
+      tok.p = this.#attempt(e, tok);
+    }
+    const attempt = e.attempt;
+    let timer: TimerHandle | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([
+        attempt.p,
+        new Promise<never>((_, reject) => {
+          timer = this.#clock.setTimeout(
+            () => reject(new McpError('timeout', 'the server did not come back in time')),
+            e.spec.timeoutMs,
+          );
+          onAbort = (): void => reject(new McpError('aborted', 'the call was cancelled'));
+          if (o.signal.aborted) onAbort();
+          else o.signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      timer?.cancel();
+      if (onAbort !== undefined) o.signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /** The hash the session started with; none for a tool that is blocked since a reconnect or was never pinned. */
   pinnedHash(server: string, tool: string): string | undefined {
-    return this.#entries.get(server)?.pins.get(tool);
+    const e = this.#entries.get(server);
+    if (e === undefined || e.blocked.has(tool)) return undefined;
+    return e.pins.get(tool);
   }
 
   state(server: string): 'starting' | 'ready' | 'reconnecting' | 'failed' | 'disabled' {
@@ -506,7 +601,8 @@ export class McpManager implements McpToolHost {
       }
       if (resolved === undefined) {
         e.sandbox = 'none';
-        if (this.#required) return this.#give(e, 'sandbox_required');
+        // a server that ran in a sandbox is never brought back without it
+        if (this.#required || e.attempting) return this.#give(e, 'sandbox_required');
       }
     }
 
@@ -533,8 +629,8 @@ export class McpManager implements McpToolHost {
     }
     e.launched = launched;
     void launched.exited.then(
-      () => this.#exitedOf(e),
-      () => this.#exitedOf(e),
+      () => this.#exitedOf(e, launched),
+      () => this.#exitedOf(e, launched),
     );
     const client = new McpClient({
       transport: this.#guard(e, launched.transport),
@@ -561,8 +657,11 @@ export class McpManager implements McpToolHost {
       await client.initialize(signal);
       const allow = spec.toolsAllow === undefined ? undefined : new Set(spec.toolsAllow);
       const list = await client.listTools(signal, { allow });
-      this.#take(e, list.raw);
-      e.truncated = list.truncated;
+      if (e.attempting) e.fresh = this.#hashes(e, list.raw);
+      else {
+        this.#take(e, list.raw);
+        e.truncated = list.truncated;
+      }
       e.listed = true;
     } catch (err) {
       timer.cancel();
@@ -581,6 +680,135 @@ export class McpManager implements McpToolHost {
       if (err.code === 'closed') return 'crashed';
     }
     return 'protocol';
+  }
+
+  /** (A function, so that the narrowing of `e.client` after the reset in `#attemptOnce` does not apply.) */
+  #clientOf(e: Entry): McpClient | undefined {
+    return e.client;
+  }
+
+  /** From now on a stop of this server is an orderly one (it has run). */
+  #orderlyStop(e: Entry): void {
+    const t = this.#o.stopTimings ?? { graceMs: MCP_STOP_GRACE_MS, termMs: MCP_STOP_TERM_MS };
+    e.stopTimings.graceMs = t.graceMs;
+    e.stopTimings.termMs = t.termMs;
+  }
+
+  /** The server is not known to work: a stop of it is a quick one (a start that fails must end within its time). */
+  #quickStop(e: Entry): void {
+    const t = this.#o.stopTimings ?? {
+      graceMs: MCP_STARTUP_STOP_GRACE_MS,
+      termMs: MCP_STARTUP_STOP_TERM_MS,
+    };
+    e.stopTimings.graceMs = t.graceMs;
+    e.stopTimings.termMs = t.termMs;
+  }
+
+  /** What a listing holds, for comparing with the pins: the server's tool name to the hash of its cleaned definition. */
+  #hashes(e: Entry, raw: readonly unknown[]): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const item of raw) {
+      const r = sanitizeDefinition(e.spec.name, item);
+      if (!r.ok) continue;
+      // a name listed twice cannot be told apart: nothing equals '' so it never matches a pin
+      out.set(r.def.toolName, out.has(r.def.toolName) ? '' : r.def.sha256);
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------------ reconnect
+
+  /** One reconnect attempt (never rejects). `tok.done` is set as the last thing it does. */
+  async #attempt(e: Entry, tok: { done: boolean }): Promise<void> {
+    try {
+      await this.#attemptOnce(e);
+    } catch {
+      // a bug must not leave a server running that nobody tracks, nor an attempt that never ends
+      e.attempting = false;
+      try {
+        await this.#reap(e);
+      } catch {
+        // nothing more to do
+      }
+      this.#attemptFailed(e, 'protocol');
+    } finally {
+      e.attempting = false;
+      tok.done = true;
+    }
+  }
+
+  async #attemptOnce(e: Entry): Promise<void> {
+    const now = this.#clock.now();
+    e.attempts = e.attempts.filter((t) => now - t < MCP_RECONNECT_WINDOW_MS);
+    // the storm cap: this many attempts in the window, whether they worked or not, and the server is done
+    if (e.attempts.length >= MCP_RECONNECT_MAX_ATTEMPTS)
+      return this.#give(e, e.lastAttemptFailure ?? 'crashed');
+    const step = Math.min(e.fails, MCP_RECONNECT_BACKOFF_MS.length - 1);
+    const wait = Math.max(0, e.lastFailAt + (MCP_RECONNECT_BACKOFF_MS[step] ?? 0) - now);
+    if (wait > 0) {
+      try {
+        await this.#clock.sleep(wait, e.ctl.signal);
+      } catch {
+        return; // stop(): nothing is started
+      }
+    }
+    if (this.#stopped || e.ctl.signal.aborted || e.state !== 'reconnecting') return;
+
+    e.attempts.push(this.#clock.now());
+    const old = e.client;
+    delete e.client;
+    delete e.launched;
+    e.exited = false;
+    e.listed = false;
+    e.defs = [];
+    delete e.fresh;
+    e.tripped = false;
+    delete e.attemptFailure;
+    this.#quickStop(e);
+    await old?.close(); // the process group of the one that ended is gone before the next starts
+    if (this.#stopped || e.ctl.signal.aborted) return;
+    e.attempting = true;
+    await this.#bring(e);
+    e.attempting = false;
+
+    const failure = e.attemptFailure;
+    if (this.#stopped || e.ctl.signal.aborted || failure === 'aborted') {
+      await this.#reap(e);
+      return; // stop() answers for the state
+    }
+    if (failure === undefined && e.listed && e.fresh !== undefined) {
+      if (e.exited || this.#clientOf(e)?.closed === true) {
+        // it listed and was gone before the attempt ended
+        await this.#reap(e);
+        return this.#attemptFailed(e, 'crashed');
+      }
+      return this.#adopt(e, e.fresh);
+    }
+    await this.#reap(e);
+    if (failure === 'sandbox_required') return this.#give(e, failure);
+    this.#attemptFailed(e, failure ?? 'protocol');
+  }
+
+  /** The new connection is the server: every pin is compared with what it lists now, the pins themselves stay. */
+  #adopt(e: Entry, fresh: ReadonlyMap<string, string>): void {
+    const blocked = new Set<string>();
+    for (const [name, pin] of e.pins) if (fresh.get(name) !== pin) blocked.add(name);
+    e.blocked = blocked;
+    delete e.fresh;
+    e.fails = 0;
+    delete e.failure;
+    e.state = 'ready';
+    this.#orderlyStop(e);
+    this.#emit();
+  }
+
+  /** An attempt that did not work: the next call tries again after a longer backoff, up to the cap. */
+  #attemptFailed(e: Entry, failure: McpFailure): void {
+    e.fails++;
+    e.lastFailAt = this.#clock.now();
+    e.lastAttemptFailure = failure;
+    if (e.state !== 'reconnecting') return;
+    if (e.attempts.length >= MCP_RECONNECT_MAX_ATTEMPTS) this.#give(e, failure);
   }
 
   /** The tools of one listing: the allow list, then the definition check. */
@@ -686,10 +914,7 @@ export class McpManager implements McpToolHost {
           w('not_sandboxed', `server "${e.spec.name}" runs with your full rights (not sandboxed)`),
         );
       e.state = 'ready';
-      // from now on a stop is an orderly one
-      const t = this.#o.stopTimings ?? { graceMs: MCP_STOP_GRACE_MS, termMs: MCP_STOP_TERM_MS };
-      e.stopTimings.graceMs = t.graceMs;
-      e.stopTimings.termMs = t.termMs;
+      this.#orderlyStop(e);
     }
     tools.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     this.#tools = tools;
@@ -712,6 +937,11 @@ export class McpManager implements McpToolHost {
 
   #give(e: Entry, failure: McpFailure): void {
     if (e.state === 'failed' || e.state === 'disabled') return;
+    if (e.attempting) {
+      // a reconnect attempt: what went wrong is for `#attempt` to judge (the first thing that went wrong counts)
+      e.attemptFailure ??= failure;
+      return;
+    }
     e.state = 'failed';
     e.failure = failure;
     this.#emit();
@@ -728,13 +958,21 @@ export class McpManager implements McpToolHost {
     await e.client?.close();
   }
 
-  /** The one place that sees a server end by itself. Task 11b turns this into a reconnect. */
+  /**
+   * The one place that sees a ready server end by itself: it is `reconnecting` (nothing restarts until a call
+   * needs it), its process group is stopped now, and the pins stay.
+   */
   #gone(e: Entry): void {
-    this.#fail(e, 'crashed');
+    if (e.state !== 'ready' || this.#stopped) return;
+    e.state = 'reconnecting';
+    e.lastFailAt = this.#clock.now();
+    void e.client?.close();
+    this.#emit();
   }
 
-  #exitedOf(e: Entry): void {
-    if (this.#stopped) return;
+  #exitedOf(e: Entry, launched: McpLaunched): void {
+    // an earlier process of this server (one that was replaced) says nothing about the current one
+    if (this.#stopped || e.launched !== launched) return;
     e.exited = true;
     if (e.state === 'ready') this.#gone(e);
   }
@@ -881,8 +1119,11 @@ export class McpManager implements McpToolHost {
     for (const e of this.#order) e.ctl.abort();
     // a start that is going on notices the abort, ends its servers and answers
     await this.#startPromise?.then(undefined, () => undefined);
+    // a reconnect that is going on notices the abort too, ends the server it started and answers
+    await Promise.allSettled(this.#order.map((e) => e.attempt?.p));
     await Promise.allSettled(this.#order.map((e) => e.client?.close()));
-    for (const e of this.#order) if (e.state === 'ready') e.state = 'disabled';
+    for (const e of this.#order)
+      if (e.state === 'ready' || e.state === 'reconnecting') e.state = 'disabled';
     killServerGroupsOf(this.#o.owner);
     this.#emit();
   }

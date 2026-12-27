@@ -43,6 +43,20 @@ describe('MCP named limits', () => {
     expect(L.MCP_STARTUP_STOP_GRACE_MS).toBe(250);
     expect(L.MCP_STARTUP_STOP_TERM_MS).toBe(250);
     expect(L.MCP_START_EXTRA_MS).toBe(2000);
+    expect(L.MCP_RECONNECT_BACKOFF_MS).toEqual([1000, 2000, 4000]);
+    expect(L.MCP_RECONNECT_MAX_ATTEMPTS).toBe(3);
+    expect(L.MCP_RECONNECT_WINDOW_MS).toBe(600_000);
+  });
+  it('the reconnect schedule is bounded and ordered', () => {
+    // one attempt per failure, as many backoff steps as attempts, each step at least as long as the one before
+    expect(L.MCP_RECONNECT_BACKOFF_MS).toHaveLength(L.MCP_RECONNECT_MAX_ATTEMPTS);
+    const b = L.MCP_RECONNECT_BACKOFF_MS;
+    for (let i = 1; i < b.length; i++) expect(b[i]).toBeGreaterThanOrEqual(b[i - 1] as number);
+    // the waits of all attempts together are far below a call's default timeout (a call waits for one attempt)
+    const total = b.reduce((x, y) => x + y, 0);
+    expect(total).toBeLessThan(L.DEFAULT_CALL_TIMEOUT_MS);
+    // the window is longer than the whole schedule, so the cap is a cap per window and not per attempt
+    expect(L.MCP_RECONNECT_WINDOW_MS).toBeGreaterThan(total + 3 * L.DEFAULT_STARTUP_TIMEOUT_MS);
   });
   it('are consistent with each other', () => {
     expect(L.MAX_TOOLS_PER_SERVER).toBeLessThanOrEqual(L.MAX_TOOLS_TOTAL);

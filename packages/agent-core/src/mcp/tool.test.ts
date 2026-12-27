@@ -363,6 +363,91 @@ describe('run', () => {
     }
   });
 
+  describe('a server that is reconnecting', () => {
+    type St = ReturnType<McpToolHost['state']>;
+    function reconnecting(
+      def: McpToolDefinition,
+      after: { state: St; pinned?: string | undefined; reject?: boolean },
+    ) {
+      const h = hostOf(def, { state: 'reconnecting' });
+      let current: St = 'reconnecting';
+      const asked: { server: string; signal: AbortSignal }[] = [];
+      h.host.state = () => current;
+      h.host.pinnedHash = () => ('pinned' in after ? after.pinned : def.sha256);
+      h.host.reconnect = (server, o) => {
+        asked.push({ server, signal: o.signal });
+        current = after.state;
+        return after.reject ? Promise.reject(new Error(CANARY)) : Promise.resolve();
+      };
+      return { ...h, asked };
+    }
+
+    it('asks the host to bring it back, and runs the call once it is ready', async () => {
+      const def = defOf();
+      const r = reconnecting(def, { state: 'ready' });
+      const { tool } = toolOf(def, r);
+      const out = await tool.run({ path: 'a' }, ctx());
+      expect(out.isError).toBeFalsy();
+      expect(r.asked).toHaveLength(1);
+      expect(r.asked[0]?.server).toBe('fs');
+      expect(r.log.calls).toHaveLength(1);
+    });
+
+    it('does not ask for a server that is ready, failed, disabled or starting', async () => {
+      const def = defOf();
+      for (const state of ['ready', 'failed', 'disabled', 'starting'] as const) {
+        const r = reconnecting(def, { state });
+        r.host.state = () => state;
+        await toolOf(def, r).tool.run({}, ctx());
+        expect(r.asked, state).toHaveLength(0);
+      }
+    });
+
+    it('a server that does not come back answers a short error, whatever the host threw', async () => {
+      const def = defOf();
+      const r = reconnecting(def, { state: 'reconnecting', reject: true });
+      const out = await toolOf(def, r).tool.run({}, ctx());
+      expect(out).toEqual({ content: 'server reconnecting', isError: true });
+      expect(JSON.stringify(out)).not.toContain(CANARY);
+      expect(r.log.calls).toEqual([]);
+    });
+
+    it('a server that failed while it was brought back answers failed', async () => {
+      const def = defOf();
+      const r = reconnecting(def, { state: 'failed' });
+      expect(await toolOf(def, r).tool.run({}, ctx())).toEqual({
+        content: 'server failed',
+        isError: true,
+      });
+      expect(r.log.calls).toEqual([]);
+    });
+
+    it('a definition that changed while it was away is refused after the reconnect', async () => {
+      const def = defOf();
+      const r = reconnecting(def, { state: 'ready', pinned: undefined });
+      expect(await toolOf(def, r).tool.run({}, ctx())).toEqual({
+        content: 'definition changed',
+        isError: true,
+      });
+      expect(r.log.calls).toEqual([]);
+    });
+
+    it('a caller that aborts while it waits gets call cancelled', async () => {
+      const def = defOf();
+      const r = reconnecting(def, { state: 'reconnecting' });
+      const ac = new AbortController();
+      r.host.reconnect = () => {
+        ac.abort();
+        return Promise.resolve();
+      };
+      expect(await toolOf(def, r).tool.run({}, ctx(ac.signal))).toEqual({
+        content: 'call cancelled',
+        isError: true,
+      });
+      expect(r.log.calls).toEqual([]);
+    });
+  });
+
   it('an unknown state value is treated as not ready', async () => {
     const def = defOf();
     const { tool, log } = toolOf(def, hostOf(def, { state: 'weird' as never }));

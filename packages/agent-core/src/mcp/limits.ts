@@ -72,3 +72,11 @@ export const MCP_STARTUP_STOP_GRACE_MS = 250;
 export const MCP_STARTUP_STOP_TERM_MS = 250;
 /** `start()` answers within the longest startup timeout plus this (cleaning up the servers that failed). */
 export const MCP_START_EXTRA_MS = 2000;
+
+// Reconnecting a server that ended by itself (McpManager; lazy: only a call starts an attempt).
+/** The wait before attempt 1, 2 and 3 (measured from the failure that made the attempt necessary). */
+export const MCP_RECONNECT_BACKOFF_MS: readonly number[] = [1000, 2000, 4000];
+/** Attempts per window, successful or not; past this the server is failed for the rest of the session. */
+export const MCP_RECONNECT_MAX_ATTEMPTS = 3;
+/** The window the attempts are counted in. */
+export const MCP_RECONNECT_WINDOW_MS = 600_000;

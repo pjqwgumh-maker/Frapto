@@ -37,6 +37,11 @@
 //                 `pid` answers process.pid; `writefile` tries to write args.path and answers `wrote` or `failed:<code>`;
 //                 `junk` writes args.lines lines of args.kind (nul, utf8, deep, blank, valid) and then answers.
 //                 `flood` writes args.lines `notifications/tools/list_changed` lines and then answers.
+//                 For reconnect tests, settings by START (the n-th time the same file is started): runFile (a path;
+//                 the server reads how many times it was started, writes the count plus one, and is "run" n),
+//                 toolsByRun (a list of tool lists; run n lists the n-th, the last one for every later run),
+//                 exitRuns (runs that exit 4 at once), noInitRuns (runs that never answer `initialize`), and callLog
+//                 (a path: every `tools/call` appends `<run>:<tool>` before it is handled).
 //
 // The script text spells the module name `child_process` in two pieces: `no-shell-interpolation.test.ts` is a text
 // lint that finds that word, and this file starts nothing itself (it only holds the text of a script).
@@ -68,6 +73,14 @@ const lots = (stream, n, done) => {
 // one write call, so that an answer to a later request cannot land in the middle of the line
 const chunked = (n, tail) => { process.stdout.write(Buffer.alloc(n, 0x79)); if (tail) process.stdout.write(tail); };
 const mcp = (cfg) => {
+  let run = 0;
+  if (cfg.runFile) {
+    const fs = require('fs');
+    try { run = Number(fs.readFileSync(cfg.runFile, 'utf8')) || 0; } catch (e) { run = 0; }
+    fs.writeFileSync(cfg.runFile, String(run + 1));
+  }
+  const inRuns = (k) => Array.isArray(cfg[k]) && cfg[k].includes(run);
+  if (inRuns('exitRuns')) process.exit(4);
   if (cfg.ignoreTerm) process.on('SIGTERM', () => {});
   if (cfg.stderr) process.stderr.write(String(cfg.stderr));
   if (cfg.grandchild) require('child_' + 'process').spawn(process.execPath,
@@ -78,8 +91,11 @@ const mcp = (cfg) => {
   const send = (o) => out(JSON.stringify(o));
   const ok = (m, result) => send({ jsonrpc: '2.0', id: m.id, result });
   const text = (m, t) => ok(m, { content: [{ type: 'text', text: t }] });
-  const tools = cfg.tools || [{ name: 'echo', inputSchema: { type: 'object' } }];
+  const tools = cfg.toolsByRun
+    ? cfg.toolsByRun[Math.min(run, cfg.toolsByRun.length - 1)]
+    : cfg.tools || [{ name: 'echo', inputSchema: { type: 'object' } }];
   const call = (m) => {
+    if (cfg.callLog) require('fs').appendFileSync(cfg.callLog, run + ':' + (m.params && m.params.name) + '\\n');
     const a = (m.params && m.params.arguments) || {};
     switch (m.params && m.params.name) {
       case 'echo': text(m, JSON.stringify(a)); break;
@@ -139,7 +155,7 @@ const mcp = (cfg) => {
     if (m.id === undefined) return;
     switch (m.method) {
       case 'initialize':
-        if (cfg.noInit) break;
+        if (cfg.noInit || inRuns('noInitRuns')) break;
         ok(m, {
           protocolVersion: cfg.protocolVersion || m.params.protocolVersion,
           capabilities: cfg.capabilities || { tools: { listChanged: true } },

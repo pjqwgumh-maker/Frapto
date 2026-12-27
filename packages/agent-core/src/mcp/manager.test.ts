@@ -1033,7 +1033,7 @@ describe('a hostile flood', () => {
 });
 
 describe('a server that dies later', () => {
-  it('goes to failed crashed; its calls fail closed; the others are not touched', async () => {
+  it('goes to reconnecting; its call fails closed; the others are not touched (the reconnect is manager.reconnect.test.ts)', async () => {
     const s = scripted({
       a: {
         tools: [tool('crash')],
@@ -1051,14 +1051,13 @@ describe('a server that dies later', () => {
     const out = await t.run({}, ctx());
     expect(out).toMatchObject({ isError: true, content: 'server connection closed' });
     await settle();
-    expect(byName(m.status(), 'a')).toMatchObject({ state: 'failed', failure: 'crashed' });
-    expect(seen.some((st) => byName(st, 'a').failure === 'crashed')).toBe(true);
+    expect(byName(m.status(), 'a')).toMatchObject({ state: 'reconnecting', tools: 1 });
+    expect(byName(m.status(), 'a').failure).toBeUndefined();
+    expect(seen.some((st) => byName(st, 'a').state === 'reconnecting')).toBe(true);
     expect(byName(m.status(), 'b').state).toBe('ready');
-    const again = await t.run({}, ctx());
-    expect(again).toMatchObject({ isError: true, content: 'server failed' });
-    expect(m.state('a')).toBe('failed');
+    expect(m.state('a')).toBe('reconnecting');
     expect(m.state('b')).toBe('ready');
-    expect(m.pinnedHash('a', 'crash')).toMatch(/^[0-9a-f]{64}$/); // the pin stays: a later reconnect compares with it
+    expect(m.pinnedHash('a', 'crash')).toMatch(/^[0-9a-f]{64}$/); // the pin stays: a reconnect compares with it
   });
 
   it('a server that exits between its listing and the end of the start is failed, not ready', async () => {

@@ -157,7 +157,7 @@ d('McpManager over real processes', () => {
     expect(alive(c.tag)).toBe(0);
   });
 
-  it('a server that crashes mid-call fails the call with crashed and the process is gone', async () => {
+  it('a server that crashes mid-call fails the call, is reconnecting and the process is gone', async () => {
     const c = fresh();
     const m = manager(c, [
       server(c, 'a', { tools: [{ name: 'crash', inputSchema: { type: 'object' } }] }),
@@ -166,8 +166,8 @@ d('McpManager over real processes', () => {
     const r = await go(m);
     const out = await toolOf(r.tools, 'mcp__a__crash').run({}, ctx());
     expect(out).toMatchObject({ isError: true, content: 'server connection closed' });
-    expect(await waitFor(() => stateOf(m, 'a') === 'failed')).toBe(true);
-    expect(m.status().find((s) => s.name === 'a')?.failure).toBe('crashed');
+    expect(await waitFor(() => stateOf(m, 'a') === 'reconnecting')).toBe(true);
+    expect(m.status().find((s) => s.name === 'a')?.failure).toBeUndefined();
     expect(m.status().find((s) => s.name === 'b')?.state).toBe('ready');
     const ok = await toolOf(r.tools, 'mcp__b__echo').run({}, ctx());
     expect(ok.isError).toBeFalsy();
@@ -215,7 +215,9 @@ d('McpManager over real processes', () => {
     const swept = sweepOrphans(mark);
     expect(swept.killed).toHaveLength(1);
     expect(alive(c.tag)).toBe(0);
-    expect(await waitFor(() => stateOf(m, 'a') === 'failed')).toBe(true);
+    // a server that is ended from outside is reconnecting (and nothing restarts until a call needs it)
+    expect(await waitFor(() => stateOf(m, 'a') === 'reconnecting')).toBe(true);
+    expect(alive(c.tag)).toBe(0);
   });
 
   it('no process is left after stop even if start was aborted half way', async () => {

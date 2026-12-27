@@ -34,6 +34,12 @@ export interface McpToolHost {
     args: unknown,
     o: { signal: AbortSignal },
   ): Promise<McpCallResult>;
+  /**
+   * Brings a `reconnecting` server back (the host decides when and how often: one attempt at most, bounded in time) and
+   * answers when it has ended or the caller's signal came; `state` says what came of it. A host without it is asked
+   * nothing and a `reconnecting` server is refused.
+   */
+  reconnect?(server: string, o: { signal: AbortSignal }): Promise<void>;
   pinnedHash(server: string, tool: string): string | undefined;
   state(server: string): 'starting' | 'ready' | 'reconnecting' | 'failed' | 'disabled';
 }
@@ -131,6 +137,19 @@ export function makeMcpTool(
         state = host.state(server);
       } catch {
         state = 'failed';
+      }
+      if (state === 'reconnecting' && host.reconnect !== undefined) {
+        try {
+          await host.reconnect(server, { signal: ctx.signal });
+        } catch {
+          // nothing the host says is shown: the state says what is the matter
+        }
+        if (ctx.signal.aborted) return fail('call cancelled');
+        try {
+          state = host.state(server);
+        } catch {
+          state = 'failed';
+        }
       }
       if (state !== 'ready') return fail(NOT_READY[state] ?? 'server unavailable');
       let pinned: string | undefined;
