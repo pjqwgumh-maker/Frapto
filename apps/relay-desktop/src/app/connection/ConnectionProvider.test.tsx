@@ -283,6 +283,60 @@ describe('ConnectionProvider', () => {
     expect(screen.getByTestId('stale')).toHaveTextContent('true');
   });
 
+  it('consecutive means consecutive: a stream that recovers in between resets the count', async () => {
+    const refresh = vi.fn(() => Promise.reject(new Error('relay_missing')));
+    const { streams } = await lostSetup(refresh);
+    await userEvent.click(screen.getByText('retry'));
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(2));
+    act(() => streams.last().handlers.onStatus({ state: 'open' }));
+    expect(kind()).toBe('online');
+    act(() => streams.last().handlers.onStatus({ state: 'relay_down' }));
+    await userEvent.click(screen.getByText('retry'));
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(3));
+    expect(kind()).toBe('lost');
+  });
+
+  it('a second click while a retry is pending is ignored (it does not count as a miss)', async () => {
+    const pending: ((e: Error) => void)[] = [];
+    const refresh = vi.fn(() => new Promise<never>((_, rej) => pending.push(rej)));
+    const { streams } = await lostSetup(refresh);
+    await userEvent.click(screen.getByText('retry'));
+    await userEvent.click(screen.getByText('retry'));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    pending.forEach((rej) => rej(new Error('relay_missing')));
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(2));
+    expect(kind()).toBe('lost');
+  });
+
+  it('a late rejection does not take down a connection made by hand meanwhile', async () => {
+    const pending: ((e: Error) => void)[] = [];
+    const refresh = vi.fn(() => new Promise<never>((_, rej) => pending.push(rej)));
+    const r = setup({ source: { ...okSource(), refresh } });
+    await waitFor(() => expect(kind()).toBe('online'));
+    await waitFor(() => expect(r.streams.open).toHaveBeenCalledTimes(1));
+    act(() => r.streams.last().handlers.onStatus({ state: 'relay_down' }));
+    await userEvent.click(screen.getByText('retry'));
+    await userEvent.click(screen.getByText('retry'));
+    // the epoch changes (as connectManually does) before the read settles
+    r.rerender(
+      <QueryClientProvider client={r.qc}>
+        <ConnectionProvider
+          source={{ ...okSource('tok-9'), refresh }}
+          fetch={answer(200, { status: 'ok', version: 'x' })}
+          openStream={r.streams.open}
+        >
+          <Probe />
+        </ConnectionProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(kind()).toBe('online'));
+    pending.forEach((rej) => rej(new Error('relay_missing')));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(kind()).toBe('online');
+    expect(screen.getByTestId('client')).toHaveTextContent('yes');
+  });
+
   it('manual connect: rejects a non-loopback URL, accepts loopback, never stores the token', async () => {
     const src = manualSource();
     const { streams } = setup({ source: src });

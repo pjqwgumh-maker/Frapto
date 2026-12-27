@@ -49,10 +49,17 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
   const streamRef = useRef<EventStream | null>(null);
   // Retries in a row where re-reading the source found no relay at all.
   const missedReads = useRef(0);
+  // Bumped whenever the connection is (re)made or given up; a retry that settles after
+  // that belongs to an older connection and must not touch this one.
+  const generation = useRef(0);
+  const retrying = useRef(false);
   const listeners = useRef(new Set<BusListener>());
 
   useEffect(() => {
     let cancelled = false;
+    generation.current += 1;
+    missedReads.current = 0;
+    retrying.current = false;
     setClient(null);
     dispatch({ type: 'discovering' });
     const c = createAdminClient(source, fetchImpl ? { fetch: fetchImpl } : {});
@@ -109,7 +116,10 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
       source,
       {
         onEvent: (e) => listeners.current.forEach((l) => l.onEvent?.(e)),
-        onStatus: (status) => dispatch({ type: 'stream', status, now: Date.now() }),
+        onStatus: (status) => {
+          if (status.state === 'open') missedReads.current = 0; // any good sign breaks the run
+          dispatch({ type: 'stream', status, now: Date.now() });
+        },
         onResync: (r) => listeners.current.forEach((l) => l.onResync?.(r)),
       },
       fetchImpl ? { fetch: fetchImpl } : {},
@@ -126,18 +136,29 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
       // Re-read the connection first: the relay may have restarted on another port or
       // with a new token. Then reopen the stream against whatever the source says now.
       // The data on screen stays (marked stale) until the new stream reports `open`.
+      if (retrying.current) return; // one read at a time: a second click is not a second miss
+      retrying.current = true;
+      const mine = generation.current;
+      const settle = (): boolean => {
+        if (mine !== generation.current) return false; // another connection owns the state now
+        retrying.current = false;
+        return true;
+      };
       void source.refresh().then(
         (info) => {
+          if (!settle()) return;
           missedReads.current = 0;
           dispatch({ type: 'refreshed', info });
           setStreamEpoch((n) => n + 1);
         },
         () => {
+          if (!settle()) return;
           // Two retries in a row that find no relay: stop showing a picture that cannot
           // come back, and go to the gate (which closes the stream with the client).
           missedReads.current += 1;
           if (missedReads.current >= 2) {
             missedReads.current = 0;
+            generation.current += 1;
             setClient(null);
             dispatch({ type: 'missing' });
           } else setStreamEpoch((n) => n + 1);

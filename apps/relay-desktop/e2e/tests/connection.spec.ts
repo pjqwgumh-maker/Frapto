@@ -135,7 +135,7 @@ test.describe('desktop mode (Tauri shim reads the real relay.json)', () => {
     await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
     await expect(page.getByText('Connected', { exact: true }).first()).toBeVisible();
     expect(watch.requests.some((q) => q.auth === `Bearer ${oldToken}`)).toBe(true);
-    expect(watch.requests.at(-1)?.auth).toBe(`Bearer ${relay.token}`);
+    expect(watch.requests.at(-1)?.auth === `Bearer ${relay.token}`).toBe(true);
   });
 
   test('token rotation: the page reads the new token and reconnects without a reload', async ({
