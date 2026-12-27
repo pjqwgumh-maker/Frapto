@@ -243,7 +243,7 @@ describe('the mcp entries', () => {
 describe('the servers start in the background: changes arrive as mcp.status', () => {
   const starting = [status({ name: 'files', state: 'starting', tools: 0 })];
 
-  it('a change is told after the answer, as the whole list, with a rising seq', async () => {
+  it('a change is told after the answer, as the whole list, taking no number of the stream', async () => {
     const mcp = fakeMcp(starting);
     rig = rigWith(() => ({ mcp }));
     const id = await rig.open();
@@ -257,8 +257,12 @@ describe('the servers start in the background: changes arrive as mcp.status', ()
       'ready',
       'reconnecting',
     ]);
-    const seqs = notes(rig, id).map((n) => n['seq'] as number);
-    expect(seqs).toEqual(seqs.map((_, i) => i + 1));
+    // mcp.status takes no number: the notifications that do count still rise by one, with none missing
+    const counted = notes(rig, id)
+      .filter((n) => n['method'] !== 'mcp.status')
+      .map((n) => n['seq'] as number);
+    expect(counted).toEqual(counted.map((_, i) => i + 1));
+    expect(list.map((n) => n['seq'])).toEqual([1, 1]);
     // the answer was written before the first notification
     const answered = rig.out.findIndex(
       (m) => (m['result'] as { sessionId?: string } | undefined)?.sessionId === id,

@@ -97,8 +97,12 @@ export interface McpWatchOptions {
   /** At most this many characters of a warning, and this many warnings in all. */
   maxWarningChars: number;
   maxWarnings: number;
-  /** At most this many `mcp.status` in the life of a session (a server that flaps cannot flood the client). */
+  /**
+   * At most this many `mcp.status` at once (a server that flaps cannot flood the client); after that the latest list
+   * is held and told at most once per `coalesceMs`, so the client is never left with a stale state.
+   */
   maxStatuses: number;
+  coalesceMs: number;
   cut(text: string, max: number): string;
 }
 
@@ -115,14 +119,42 @@ export function watchMcp(o: McpWatchOptions): () => void {
   let seen = o.seenWarnings;
   let told = 0;
 
+  let held: readonly McpReport[] | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const send = (servers: readonly McpReport[], json: string): void => {
+    last = json;
+    o.push('mcp.status', { servers });
+  };
+  const flush = (): void => {
+    timer = undefined;
+    const servers = held;
+    held = undefined;
+    if (stopped || servers === undefined) return;
+    const json = JSON.stringify(servers);
+    if (json !== last) {
+      send(servers, json);
+      // the next one waits a full interval again: a flapping server gets one message per interval, the latest state
+      held = undefined;
+      timer = setTimeout(guarded(flush), o.coalesceMs);
+      timer.unref?.();
+    }
+  };
   const check = (list: readonly McpServerStatus[] | undefined): void => {
-    if (stopped || statuses >= o.maxStatuses || !Array.isArray(list)) return;
+    if (stopped || !Array.isArray(list)) return;
     const servers = mcpReport(list);
     const json = JSON.stringify(servers);
-    if (json === last) return;
-    last = json;
-    statuses++;
-    o.push('mcp.status', { servers });
+    if (timer === undefined && json === last) return;
+    if (timer === undefined && statuses < o.maxStatuses) {
+      statuses++;
+      send(servers, json);
+      return;
+    }
+    // over the burst (or an interval is running): only the latest list is kept, and it is told when the interval ends
+    held = servers;
+    if (timer === undefined) {
+      timer = setTimeout(guarded(flush), o.coalesceMs);
+      timer.unref?.();
+    }
   };
   const late = (): void => {
     if (stopped) return;
@@ -160,6 +192,9 @@ export function watchMcp(o: McpWatchOptions): () => void {
 
   return () => {
     stopped = true;
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    held = undefined;
     for (const off of offs.splice(0)) guarded(off)();
   };
 }

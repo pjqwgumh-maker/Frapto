@@ -22,6 +22,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { compose, type Runtime } from './compose.ts';
 import { main, type Io } from './main.ts';
+import { createDenyAllApprover, runPrint } from './modes/print.ts';
+import { createTranslator } from './messages/index.ts';
 import { startHarness, type Harness } from './testing.ts';
 
 let h: Harness;
@@ -352,5 +354,55 @@ describe('the system prompt of a session with MCP servers', () => {
     rt.setApproval?.('full-auto');
     expect(rt.deps.systemPrompt).toContain('# External tools (MCP)');
     expect(rt.deps.systemPrompt).toContain('full-auto');
+  });
+});
+
+describe('-p waits for the servers and says so when it takes long', () => {
+  async function waiting(lang: 'en' | 'ja', waitMs: number, noticeMs: number) {
+    config(server());
+    h.relay.script([{ kind: 'text', text: 'ok' }]);
+    const rt = await compose({
+      args: h.args({}),
+      env: h.env,
+      cwd: h.workspace,
+      version: '1',
+      approver: createDenyAllApprover(),
+      home: h.userHome,
+    });
+    live.push(rt);
+    await rt.mcpReady;
+    // the servers are up; what -p waits for is a promise that the test holds
+    (rt as unknown as { mcpReady: Promise<string[]> }).mcpReady = new Promise((r) =>
+      setTimeout(() => r([]), waitMs),
+    );
+    let stderr = '';
+    const code = await runPrint(
+      rt,
+      'go',
+      {
+        stdout: { write: () => true },
+        stderr: { write: (x: string) => ((stderr += x), true) },
+        format: 'text',
+        verbose: false,
+        t: createTranslator(lang),
+        mcpNoticeMs: noticeMs,
+      },
+      new AbortController().signal,
+    );
+    return { code, stderr };
+  }
+
+  it('a wait longer than the notice time writes one line on standard error, in the language of the person', async () => {
+    const en = await waiting('en', 250, 40);
+    expect(en.code).toBe(0);
+    expect(en.stderr.match(/waiting for the MCP servers/g)).toHaveLength(1);
+    const ja = await waiting('ja', 250, 40);
+    expect(ja.stderr).toMatch(/MCP サーバーの起動を待っています/);
+    expect(ja.stderr).not.toMatch(/waiting for/);
+  });
+
+  it('a short wait, or no servers, writes nothing', async () => {
+    const quick = await waiting('en', 5, 2000);
+    expect(quick.stderr).not.toMatch(/waiting for the MCP/);
   });
 });

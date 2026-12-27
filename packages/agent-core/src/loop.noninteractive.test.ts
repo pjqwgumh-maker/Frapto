@@ -6,14 +6,14 @@
 import type { ChatBackend, ChatEvent, ToolCall } from '@frapto/relay-client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_LIMITS } from './limits.js';
-import { runTurn } from './loop.js';
+import { NON_INTERACTIVE_REFUSAL, runTurn } from './loop.js';
 import { PermissionEngine, type ApprovalMode } from './permissions/engine.js';
 import { emptyRules } from './permissions/rules.js';
 import { createRedactor } from './redact.js';
 import { ToolRegistry } from './tools/registry.js';
 import { makeBox, makeCtx, recordingCheckpoint, type Box } from './tools/testbox.js';
 import { ApprovalNonInteractiveError, ApprovalUnavailableError } from './types.js';
-import type { AgentDeps, AgentEvent, AgentState, Approver, Tool } from './types.js';
+import type { AgentDeps, AgentEvent, AgentState, Approver, SessionRecord, Tool } from './types.js';
 
 function backendOf(rounds: ToolCall[][]): ChatBackend {
   let n = 0;
@@ -45,6 +45,7 @@ async function play(o: {
   approver: Approver;
 }) {
   const ctx = await makeCtx(box);
+  const saved: SessionRecord[] = [];
   let runs = 0;
   const tool: Tool = {
     name: o.name,
@@ -75,6 +76,7 @@ async function play(o: {
     limits: DEFAULT_LIMITS,
     redact: createRedactor([]),
     systemPrompt: 'SYSTEM',
+    sink: { append: (r) => void saved.push(r) },
     context: {
       workspace: ctx.workspace,
       cwd: box.proj,
@@ -90,6 +92,7 @@ async function play(o: {
   const done = events.find((e) => e.type === 'turn_completed');
   return {
     runs: () => runs,
+    audit: () => saved.flatMap((r) => (r.type === 'approval' ? [r.decision as string] : [])),
     results,
     state,
     denied: done?.type === 'turn_completed' ? done.deniedCount : -1,
@@ -127,6 +130,16 @@ describe('an approver that cannot ask because nobody is there', () => {
     expect(text).not.toContain('RESULT');
     expect(r.resolved).toEqual(['reject']);
     expect(r.denied).toBe(1);
+    // the session file says "nobody was asked", which is not what a person's rejection looks like
+    expect(r.audit()).toEqual(['unavailable']);
+    // the words are pinned whole (nothing is appended to them: no call id, no echo of the arguments)
+    expect(text).toBe(NON_INTERACTIVE_REFUSAL);
+    expect(NON_INTERACTIVE_REFUSAL).toBe(
+      "The action was not run: it needs the user's approval, and this session is non-interactive, so nobody was asked. " +
+        'Nothing is wrong with the tool or with the server it comes from. ' +
+        'Do not retry it unchanged and do not look for another way to do the same thing; tell the user what you wanted to do, ' +
+        'so that they can run it in an interactive session or change the approval settings.',
+    );
   });
 
   it('an ordinary tool that needs approval hears the same true reason', async () => {

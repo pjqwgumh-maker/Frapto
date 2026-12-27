@@ -1056,7 +1056,7 @@ export class AppServerClient {
         path: v.issues[0]?.path ?? '',
       });
       // the broken one still used its number: the next is not a gap
-      if (ids?.seq !== undefined) {
+      if (ids?.seq !== undefined && name !== 'mcp.status') {
         const t = this.#tracker(ids.sessionId);
         if (t !== undefined && ids.seq === t.expected) t.expected++;
       }
@@ -1065,6 +1065,11 @@ export class AppServerClient {
     const p = v.value as { sessionId: string; seq: number };
     const t = this.#tracker(p.sessionId);
     if (t === undefined) return;
+    if (name === 'mcp.status') {
+      // takes no number of the stream (an old client would see a gap): it is not checked and nothing advances
+      this.#routeUnnumbered(t, { method: name, params: p } as unknown as SessionEvent);
+      return;
+    }
     if (p.seq > t.expected)
       this.#report({ code: 'seq_gap', sessionId: p.sessionId, expected: t.expected, got: p.seq });
     if (p.seq !== t.expected) {
@@ -1096,6 +1101,10 @@ export class AppServerClient {
       this.#cancelApproval(ev.params.approvalId, ev.params.sessionId);
       return;
     }
+    this.#routeUnnumbered(t, ev);
+  }
+
+  #routeUnnumbered(t: Tracker, ev: SessionEvent): void {
     if (t.session === undefined) {
       if (t.early.length < MAX_EARLY_EVENTS) t.early.push(ev);
       return;

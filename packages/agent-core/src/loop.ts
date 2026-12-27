@@ -232,7 +232,7 @@ const noop = (): void => {};
 /** What the model hears when a call needs approval and the session cannot ask (see `ApprovalNonInteractiveError`). */
 export const NON_INTERACTIVE_REFUSAL =
   "The action was not run: it needs the user's approval, and this session is non-interactive, so nobody was asked. " +
-  'Nothing is wrong with the tool or with the server it comes from, and the action was not judged unsafe. ' +
+  'Nothing is wrong with the tool or with the server it comes from. ' +
   'Do not retry it unchanged and do not look for another way to do the same thing; tell the user what you wanted to do, ' +
   'so that they can run it in an interactive session or change the approval settings.';
 
@@ -919,13 +919,17 @@ async function executeCall(t: TurnCtx, prepared: PreparedCall): Promise<'ok' | '
     } catch {
       decision = { kind: 'deny', reason: 'the permission check failed' };
     }
-    const record = (d: 'approve' | 'reject' | 'approve_always' | 'denied'): void => {
+    // `file` is what the session file says when it differs from the event: 'unavailable' = nobody was asked
+    const record = (
+      d: 'approve' | 'reject' | 'approve_always' | 'denied',
+      file: 'approve' | 'reject' | 'approve_always' | 'denied' | 'unavailable' = d,
+    ): void => {
       t.emit({ type: 'approval_resolved', id: call.id, decision: d });
       t.record({
         type: 'approval',
         turn: t.turn,
         toolCallId: call.id,
-        decision: d,
+        decision: file,
         mode: deps.approvalMode?.() ?? 'unknown',
       });
     };
@@ -963,13 +967,13 @@ async function executeCall(t: TurnCtx, prepared: PreparedCall): Promise<'ok' | '
       if (nobodyThere) {
         // nobody could be asked (`-p`): the truth, in fixed words. Not "the user rejected it" (nobody was asked), and not
         // a word that reads as a fault of the tool or of the server behind it (the model would blame it or try a way round)
-        record('reject');
+        record('reject', 'unavailable');
         refuseCall(t, call, tool.name, NON_INTERACTIVE_REFUSAL);
         return 'ok';
       }
       if (unavailable) {
         // nobody said no: nobody could be asked (an internal limit). The model is told that, in fixed words.
-        record('reject');
+        record('reject', 'unavailable');
         refuseCall(
           t,
           call,

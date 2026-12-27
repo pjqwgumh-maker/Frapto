@@ -117,7 +117,7 @@ The server asks, the client answers. The answer is closed.
 ## Notifications
 
 Every notification names its `sessionId` and carries `seq`: it starts at 1 for each session and rises by exactly 1 with every notification
-of that session, so a client sees a gap or a repeat. The server sends them in the order the agent loop produced them. An unknown notification (a name
+of that session, so a client sees a gap or a repeat. One exception: `mcp.status` takes no number. It was added after the first clients (which drop a name they do not know, and would see a gap), so it repeats the `seq` of the last notification before it (1 when there is none), and a client that knows it neither checks nor advances the count. The server sends them in the order the agent loop produced them. An unknown notification (a name
 the client does not know) is not an error: the client ignores it, and keeps the members of a known one that it does not know. That is how v1 grows.
 
 | Name | When | Main members |
@@ -192,7 +192,7 @@ client                         server                         agent loop
 
 ## Ordering, `seq` and merging
 
-- `seq` counts the notifications of one session. A server may join consecutive `message.delta` of one session into one (up to `MAX_DELTA_CHUNK_BYTES`) when the client reads slowly. It never drops or joins any other notification.
+- `seq` counts the notifications of one session, `mcp.status` excepted (it carries the last number used and counts for nothing). A server may join consecutive `message.delta` of one session into one (up to `MAX_DELTA_CHUNK_BYTES`) when the client reads slowly. It never drops or joins any other notification.
 - A client that does not read is cut off when the queue of unsent bytes passes `MAX_QUEUE_BYTES`: the server ends every turn, rejects every pending approval and exits.
 - A request's answer and the notifications around it are not ordered against each other, except that `session.send` returns after `turn.started` has been queued.
 

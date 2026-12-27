@@ -157,6 +157,12 @@ export const en = {
   'tui.mcp.dropped': '    not added: {count}',
   'tui.mcp.blocked': '    blocked: {count} (their definition changed since they were approved)',
   'tui.mcp.failure': '    failed: {code}',
+  'tui.mcp.failure.start_failed': 'the server could not be started ({code})',
+  'tui.mcp.failure.startup_timeout': 'the server did not answer in time ({code})',
+  'tui.mcp.failure.protocol': 'the server spoke a protocol that was not understood ({code})',
+  'tui.mcp.failure.crashed': 'the server stopped unexpectedly ({code})',
+  'tui.mcp.failure.sandbox_required': 'the sandbox is required and is not available ({code})',
+  'tui.mcp.failure.aborted': 'the start was cancelled ({code})',
   'tui.mcp.detail': '    sandbox: {sandbox}; working directory: {cwd}',
   'tui.mcp.sandbox.active': 'active',
   'tui.mcp.sandbox.none': 'none',
@@ -218,6 +224,8 @@ export const en = {
   'print.stop.content_filter': 'the answer was withheld by the provider content filter',
   'print.stop.error': 'stopped: the request failed',
   'print.stop.aborted': 'stopped: interrupted',
+  'print.mcp_waiting':
+    'waiting for the MCP servers to start (the run goes on when they are up or have failed)...',
   'print.denied':
     '{count} action(s) were denied because -p cannot ask for approval; use --approval auto-edit or full-auto to allow more.',
 

@@ -200,7 +200,8 @@ export type SessionRecord =
       type: 'approval';
       turn: number;
       toolCallId: string;
-      decision: 'approve' | 'reject' | 'approve_always' | 'denied';
+      /** 'unavailable': nobody could be asked (`-p`, an internal limit): not a person's rejection */
+      decision: 'approve' | 'reject' | 'approve_always' | 'denied' | 'unavailable';
       mode: string;
     }
   | {

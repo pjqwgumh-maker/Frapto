@@ -151,6 +151,8 @@ const ORDERED = new Set([
 ]);
 /** The most `mcp.status` notifications one session sends (a server that keeps changing state cannot flood the client). */
 const MAX_MCP_STATUSES = 100;
+/** After the burst, the latest state of the servers is told at most this often. */
+const MCP_STATUS_COALESCE_MS = 1000;
 
 /** How long shutdown waits for a compose that has not finished before it goes on without it. */
 const SHUTDOWN_GRACE_MS = 10_000;
@@ -1086,6 +1088,7 @@ export class AppServer {
           maxWarningChars: MAX_WARNING_CHARS,
           maxWarnings: MAX_WARNINGS,
           maxStatuses: MAX_MCP_STATUSES,
+          coalesceMs: MCP_STATUS_COALESCE_MS,
         });
         handle.onClose(stop);
       });

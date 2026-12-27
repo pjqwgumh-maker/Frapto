@@ -587,8 +587,9 @@ describe('the sandbox and MCP state of a session (additive, optional)', () => {
 
   test('the new members are the only way in: a wrong state, a long list, a stray member of a client request', () => {
     for (const bad of [
-      { state: 'on' },
-      { state: 'active', kind: 'docker' },
+      { state: 'On' },
+      { state: 'active', kind: 'Docker' },
+      { state: '' },
       { state: 'active', unixSockets: true },
       { state: 'off', network: 'yes' },
       { state: 'unavailable', reason: 'x'.repeat(65) },
@@ -597,8 +598,8 @@ describe('the sandbox and MCP state of a session (additive, optional)', () => {
     ])
       expect(validate(start, { ...old, sandbox: bad }).ok, JSON.stringify(bad)).toBe(false);
     for (const bad of [
-      { ...server, state: 'running' },
-      { ...server, sandbox: 'yes' },
+      { ...server, state: 'Running' },
+      { ...server, sandbox: 'yes please' },
       { ...server, cwd: '/tmp' },
       { ...server, tools: -1 },
       { ...server, name: '' },
@@ -624,7 +625,9 @@ describe('the sandbox and MCP state of a session (additive, optional)', () => {
     for (const state of ['starting', 'ready', 'idle', 'reconnecting', 'failed', 'disabled'])
       expect(validate(n, { ...base, servers: [{ ...server, state }] }).ok, state).toBe(true);
     expect(validate(n, { ...base, servers: [] }).ok).toBe(true);
-    expect(validate(n, { ...base, servers: [{ ...server, state: 'gone' }] }).ok).toBe(false);
+    // a later state is tolerated (a code word); a word that is not one is not
+    expect(validate(n, { ...base, servers: [{ ...server, state: 'gone' }] }).ok).toBe(true);
+    expect(validate(n, { ...base, servers: [{ ...server, state: 'Gone!' }] }).ok).toBe(false);
     expect(validate(n, { sessionId: SID, seq: 4 }).ok).toBe(false);
     expect(validate(n, { ...base, seq: 0 }).ok).toBe(false);
     // a notification is open: a member this version does not know is kept, not an error
@@ -646,13 +649,13 @@ describe('the sandbox and MCP state of a session (additive, optional)', () => {
       'cmd',
     ])
       expect(members.has(bad), bad).toBe(false);
-    // `cwd` of a server is one of two words, never a path
+    // `cwd` of a server is a code word (private | project today), never a path
     const mcp = (json(start)['properties'] as Record<string, Obj>)['mcp'] as Obj;
     const item = mcp['items'] as Obj;
-    expect(((item['properties'] as Record<string, Obj>)['cwd'] as Obj)['enum']).toEqual([
-      'private',
-      'project',
-    ]);
+    const cwd = (item['properties'] as Record<string, Obj>)['cwd'] as Obj;
+    expect(cwd['enum']).toBeUndefined();
+    expect(validate(start, { ...old, mcp: [{ ...server, cwd: '/tmp' }] }).ok).toBe(false);
+    expect(validate(start, { ...old, mcp: [{ ...server, cwd: 'tmpfs' }] }).ok).toBe(true);
   });
 });
 

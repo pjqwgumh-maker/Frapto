@@ -1017,10 +1017,9 @@
                         "type": "integer"
                       },
                       "cwd": {
-                        "enum": [
-                          "private",
-                          "project"
-                        ],
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z0-9_]+$",
                         "type": "string"
                       },
                       "dropped": {
@@ -1041,22 +1040,15 @@
                         "type": "string"
                       },
                       "sandbox": {
-                        "enum": [
-                          "active",
-                          "none",
-                          "off"
-                        ],
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z0-9_]+$",
                         "type": "string"
                       },
                       "state": {
-                        "enum": [
-                          "starting",
-                          "ready",
-                          "idle",
-                          "reconnecting",
-                          "failed",
-                          "disabled"
-                        ],
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z0-9_]+$",
                         "type": "string"
                       },
                       "tools": {
@@ -1087,18 +1079,15 @@
                   "additionalProperties": true,
                   "properties": {
                     "kind": {
-                      "enum": [
-                        "bubblewrap",
-                        "seatbelt"
-                      ],
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "pattern": "^[a-z0-9_]+$",
                       "type": "string"
                     },
                     "mode": {
-                      "enum": [
-                        "off",
-                        "auto",
-                        "required"
-                      ],
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "pattern": "^[a-z0-9_]+$",
                       "type": "string"
                     },
                     "network": {
@@ -1111,11 +1100,9 @@
                       "type": "string"
                     },
                     "state": {
-                      "enum": [
-                        "off",
-                        "active",
-                        "unavailable"
-                      ],
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "pattern": "^[a-z0-9_]+$",
                       "type": "string"
                     },
                     "unixSockets": {
@@ -1500,10 +1487,9 @@
                         "type": "integer"
                       },
                       "cwd": {
-                        "enum": [
-                          "private",
-                          "project"
-                        ],
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z0-9_]+$",
                         "type": "string"
                       },
                       "dropped": {
@@ -1524,22 +1510,15 @@
                         "type": "string"
                       },
                       "sandbox": {
-                        "enum": [
-                          "active",
-                          "none",
-                          "off"
-                        ],
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z0-9_]+$",
                         "type": "string"
                       },
                       "state": {
-                        "enum": [
-                          "starting",
-                          "ready",
-                          "idle",
-                          "reconnecting",
-                          "failed",
-                          "disabled"
-                        ],
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z0-9_]+$",
                         "type": "string"
                       },
                       "tools": {
@@ -1570,18 +1549,15 @@
                   "additionalProperties": true,
                   "properties": {
                     "kind": {
-                      "enum": [
-                        "bubblewrap",
-                        "seatbelt"
-                      ],
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "pattern": "^[a-z0-9_]+$",
                       "type": "string"
                     },
                     "mode": {
-                      "enum": [
-                        "off",
-                        "auto",
-                        "required"
-                      ],
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "pattern": "^[a-z0-9_]+$",
                       "type": "string"
                     },
                     "network": {
@@ -1594,11 +1570,9 @@
                       "type": "string"
                     },
                     "state": {
-                      "enum": [
-                        "off",
-                        "active",
-                        "unavailable"
-                      ],
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "pattern": "^[a-z0-9_]+$",
                       "type": "string"
                     },
                     "unixSockets": {
@@ -2441,10 +2415,9 @@
                         "type": "integer"
                       },
                       "cwd": {
-                        "enum": [
-                          "private",
-                          "project"
-                        ],
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z0-9_]+$",
                         "type": "string"
                       },
                       "dropped": {
@@ -2465,22 +2438,15 @@
                         "type": "string"
                       },
                       "sandbox": {
-                        "enum": [
-                          "active",
-                          "none",
-                          "off"
-                        ],
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z0-9_]+$",
                         "type": "string"
                       },
                       "state": {
-                        "enum": [
-                          "starting",
-                          "ready",
-                          "idle",
-                          "reconnecting",
-                          "failed",
-                          "disabled"
-                        ],
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "pattern": "^[a-z0-9_]+$",
                         "type": "string"
                       },
                       "tools": {

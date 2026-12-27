@@ -80,6 +80,9 @@ function takePrefix(text: string, maxBytes: number): string {
   return text.slice(0, end);
 }
 
+/** Notifications added after v1.0: they do not count in the `seq` of the session (see the protocol spec). */
+const UNNUMBERED: ReadonlySet<string> = new Set(['mcp.status']);
+
 export class Outbox {
   readonly #peer: OutboxPeer;
   readonly #maxQueue: number;
@@ -216,8 +219,14 @@ export class Outbox {
         return;
       }
     }
-    item.seq = (this.#seq.get(item.sessionId) ?? 0) + 1;
-    this.#seq.set(item.sessionId, item.seq);
+    if (UNNUMBERED.has(item.method)) {
+      // takes no number of the stream: a client that does not know the name drops it and would see a gap. It carries
+      // the last number used (1 when none yet), which a client that knows the name does not check
+      item.seq = Math.max(1, this.#seq.get(item.sessionId) ?? 0);
+    } else {
+      item.seq = (this.#seq.get(item.sessionId) ?? 0) + 1;
+      this.#seq.set(item.sessionId, item.seq);
+    }
     item.params['seq'] = item.seq;
     this.#queue.push(item);
     this.#queued += item.bytes;

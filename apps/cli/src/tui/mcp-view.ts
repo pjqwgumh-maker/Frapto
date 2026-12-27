@@ -11,6 +11,14 @@ import { scrubLine } from './safe.ts';
 
 const STATES = ['starting', 'ready', 'idle', 'reconnecting', 'failed', 'disabled'] as const;
 const SANDBOXES = ['active', 'none', 'off'] as const;
+const FAILURES = [
+  'start_failed',
+  'startup_timeout',
+  'protocol',
+  'crashed',
+  'sandbox_required',
+  'aborted',
+] as const;
 const CWDS = ['private', 'project'] as const;
 
 const pick = <T extends string>(list: readonly T[], v: unknown): T | undefined =>
@@ -38,8 +46,15 @@ export function mcpLines(t: Translator, list: readonly McpServerStatus[]): strin
     );
     if (count(s.dropped) > 0) out.push(t('tui.mcp.dropped', { count: count(s.dropped) }));
     if (count(s.blocked) > 0) out.push(t('tui.mcp.blocked', { count: count(s.blocked) }));
-    if (s.failure !== undefined)
-      out.push(t('tui.mcp.failure', { code: scrubLine(String(s.failure)) }));
+    if (s.failure !== undefined) {
+      const known = pick(FAILURES, s.failure);
+      const code = scrubLine(String(s.failure));
+      out.push(
+        t('tui.mcp.failure', {
+          code: known !== undefined ? t(`tui.mcp.failure.${known}` as MessageKey, { code }) : code,
+        }),
+      );
+    }
     const sandbox = pick(SANDBOXES, s.sandbox);
     const cwd = pick(CWDS, s.cwd);
     out.push(

@@ -154,6 +154,12 @@ export const ja: Record<keyof typeof en, string> = {
   'tui.mcp.dropped': '    追加されなかったツール: {count}',
   'tui.mcp.blocked': '    ブロック中: {count}（承認後に定義が変わりました）',
   'tui.mcp.failure': '    失敗の理由: {code}',
+  'tui.mcp.failure.start_failed': 'サーバーを起動できませんでした（{code}）',
+  'tui.mcp.failure.startup_timeout': 'サーバーが時間内に応答しませんでした（{code}）',
+  'tui.mcp.failure.protocol': 'サーバーのプロトコルを解釈できませんでした（{code}）',
+  'tui.mcp.failure.crashed': 'サーバーが予期せず停止しました（{code}）',
+  'tui.mcp.failure.sandbox_required': 'サンドボックスが必須ですが、利用できません（{code}）',
+  'tui.mcp.failure.aborted': '起動が取り消されました（{code}）',
   'tui.mcp.detail': '    サンドボックス: {sandbox}、作業ディレクトリ: {cwd}',
   'tui.mcp.sandbox.active': '有効',
   'tui.mcp.sandbox.none': 'なし',
@@ -223,6 +229,7 @@ export const ja: Record<keyof typeof en, string> = {
   'print.stop.content_filter': '回答はプロバイダーのコンテンツフィルターにより差し止められました',
   'print.stop.error': '停止: リクエストが失敗しました',
   'print.stop.aborted': '停止: 中断されました',
+  'print.mcp_waiting': 'MCP サーバーの起動を待っています（起動するか失敗した時点で続行します）...',
   'print.denied':
     '-p は承認を求められないため、{count} 件の操作を拒否しました。許可するには --approval auto-edit か full-auto を使ってください。',
 

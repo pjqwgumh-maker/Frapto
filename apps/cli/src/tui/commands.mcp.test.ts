@@ -7,7 +7,7 @@ import type { McpServerStatus, SandboxStatus } from '@frapto/agent-core';
 import { describe, expect, it } from 'vitest';
 import { createTranslator } from '../messages/index.ts';
 import { COMMANDS, parseSlash, planCommand } from './commands.ts';
-import { mcpLines, mcpStatusLine, sandboxLines } from './mcp-view.ts';
+import { isExternalTool, mcpLines, mcpShort, mcpStatusLine, sandboxLines } from './mcp-view.ts';
 
 const srv = (over: Partial<McpServerStatus> = {}): McpServerStatus => ({
   name: 'files',
@@ -175,5 +175,78 @@ describe('/status', () => {
     expect(lines[0]).toMatch(/\/mcp/);
     expect(lines.join('\n')).toMatch(/MCP tools blocked: 2/);
     expect(mcpStatusLine(ja, [srv()])[0]).not.toMatch(/MCP servers: 1/);
+  });
+});
+
+describe('/mcp failure codes in words', () => {
+  const codes = [
+    'start_failed',
+    'startup_timeout',
+    'protocol',
+    'crashed',
+    'sandbox_required',
+    'aborted',
+  ] as const;
+  it('a known failure code is said in words in the language of the person, the code stays for support', () => {
+    for (const code of codes) {
+      const e = mcpLines(en, [srv({ state: 'failed', failure: code })]).join('\n');
+      const j = mcpLines(ja, [srv({ state: 'failed', failure: code })]).join('\n');
+      expect(e, code).toContain(`(${code})`);
+      expect(j, code).toContain(`${code}）`);
+      const strip = (x: string) => x.split('\n').find((l) => l.includes(`${code}`))!;
+      expect(strip(j), code).not.toBe(strip(e));
+      expect(strip(j), code).toMatch(/[぀-ヿ一-鿿]/); // Japanese text, not the raw code alone
+    }
+  });
+  it('a code this version does not know is shown as it is, cleaned', () => {
+    const j = mcpLines(ja, [srv({ state: 'failed', failure: 'new_thing' as never })]).join('\n');
+    expect(j).toContain('new_thing');
+  });
+});
+
+describe('what is an external tool', () => {
+  it('only a name that starts with mcp__ is (case-insensitive); a lookalike is not', () => {
+    for (const yes of ['mcp__fake__echo', 'MCP__a__b', 'Mcp__x'])
+      expect(isExternalTool(yes), yes).toBe(true);
+    for (const no of [
+      'mcp_fake_echo',
+      'xmcp__a__b',
+      'run_command',
+      'mcp',
+      'mcp_',
+      '_mcp__a',
+      ' mcp__a',
+      '',
+    ])
+      expect(isExternalTool(no), no).toBe(false);
+  });
+});
+
+describe('the short status says when a server needs attention', () => {
+  const short = (list: McpServerStatus[]) => mcpShort(en, list);
+  it('reconnecting and failed and blocked count as needing attention, disabled and idle do not', () => {
+    const ok = short([srv(), srv({ name: 'b' })]);
+    expect(ok).toBe(en('tui.status.mcp_short', { ready: 2, count: 2 }));
+    for (const bad of [
+      srv({ state: 'reconnecting' }),
+      srv({ state: 'failed' }),
+      srv({ blocked: 2 }),
+    ])
+      expect(short([srv(), bad]), JSON.stringify(bad)).toBe(
+        en('tui.status.mcp_short_bad', { ready: bad.state === 'ready' ? 2 : 1, count: 2, bad: 1 }),
+      );
+    for (const calm of [
+      srv({ state: 'disabled' }),
+      srv({ state: 'idle' }),
+      srv({ state: 'starting' }),
+    ])
+      expect(short([srv(), calm]), calm.state).toBe(
+        en('tui.status.mcp_short', { ready: 1, count: 2 }),
+      );
+  });
+  it('the counts are clamped to counts: a negative or fake number is nothing', () => {
+    expect(short([srv({ blocked: -5 as never, dropped: 'x' as never })])).toBe(
+      en('tui.status.mcp_short', { ready: 1, count: 1 }),
+    );
   });
 });

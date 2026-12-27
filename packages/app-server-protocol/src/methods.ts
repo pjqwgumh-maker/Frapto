@@ -148,9 +148,11 @@ const codeWord = s.string({ min: 1, max: 64, pattern: /^[a-z0-9_]+$/ });
  * when active: path-based unix sockets outside the hidden directories may stay reachable even with the network cut.
  */
 export const sandboxState = open({
-  state: s.enumOf(['off', 'active', 'unavailable'] as const),
-  mode: s.optional(s.enumOf(['off', 'auto', 'required'] as const)),
-  kind: s.optional(s.enumOf(['bubblewrap', 'seatbelt'] as const)),
+  // code words, not closed lists: a later server may say `degraded` or `landlock`, and an old client must not drop it.
+  // Known today: state off | active | unavailable; mode off | auto | required; kind bubblewrap | seatbelt
+  state: codeWord,
+  mode: s.optional(codeWord),
+  kind: s.optional(codeWord),
   network: s.optional(s.bool()),
   unixSockets: s.optional(s.literal(false)),
   reason: s.optional(codeWord),
@@ -162,15 +164,18 @@ export const sandboxState = open({
  */
 export const mcpServerState = open({
   name: s.string({ min: 1, max: 64, pattern: /^[A-Za-z0-9_.-]+$/ }),
-  state: s.enumOf(['starting', 'ready', 'idle', 'reconnecting', 'failed', 'disabled'] as const),
+  /** Known today: starting | ready | idle | reconnecting | failed | disabled (a code word: later ones are tolerated). */
+  state: codeWord,
   /** Tools the model can use from this server now. */
   tools: count,
   /** Tool definitions that were refused when the server was listed. */
   dropped: s.optional(count),
   /** Tools that cannot be called since a reconnect (their definition changed or they are gone). */
   blocked: s.optional(count),
-  sandbox: s.enumOf(['active', 'none', 'off'] as const),
-  cwd: s.enumOf(['private', 'project'] as const),
+  /** Known today: active | none | off. */
+  sandbox: codeWord,
+  /** Known today: private | project. */
+  cwd: codeWord,
   failure: s.optional(codeWord),
 });
 

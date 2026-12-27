@@ -46,7 +46,13 @@ const BOUNDARY_RE = /^[0-9a-f]{16}$/;
 export const SESSION_ID_RE = /^s_[a-z2-7]{16}$/;
 const CALL_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const TOOL_NAME_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
-const APPROVAL_DECISIONS = new Set(['approve', 'reject', 'approve_always', 'denied']);
+const APPROVAL_DECISIONS = new Set([
+  'approve',
+  'reject',
+  'approve_always',
+  'denied',
+  'unavailable',
+]);
 const EVENT_KINDS = new Set(['shell_ran', 'interrupted']);
 
 type Redact = (s: string) => string;

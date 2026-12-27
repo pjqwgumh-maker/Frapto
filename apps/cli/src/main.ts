@@ -310,12 +310,18 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     return failure(e);
   } finally {
     io.setCleanup?.(undefined);
-    rt?.dispose();
-    // the exit code is not reported while an MCP server still runs: `dispose` began the stop (input closed, SIGTERM,
-    // SIGKILL: bounded), and this is the wait for it. It never rejects. A second signal ends the wait (the process
-    // leaves at once and takes the servers with it).
-    await rt?.mcp?.stop().catch(() => undefined);
-    for (const [sig, fn] of handlers) io.proc?.off(sig, fn);
+    try {
+      rt?.dispose();
+    } finally {
+      // the exit code is not reported while an MCP server still runs: `dispose` began the stop (input closed, SIGTERM,
+      // SIGKILL: bounded), and this is the wait for it. It never rejects. A second signal ends the wait (the process
+      // leaves at once and takes the servers with it). It runs even when `dispose` threw.
+      try {
+        await rt?.mcp?.stop().catch(() => undefined);
+      } finally {
+        for (const [sig, fn] of handlers) io.proc?.off(sig, fn);
+      }
+    }
   }
 }
 

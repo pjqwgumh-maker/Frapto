@@ -557,11 +557,23 @@ describe('the sandbox and MCP state of a session', () => {
       'mcp',
       (m) => void seen.push(m.servers.map((x) => `${x.name}:${x.state}`).join(',')),
     );
-    r.server.note(SID_A, 'mcp.status', { servers: [files] });
-    r.server.note(SID_A, 'mcp.status', { servers: [{ ...files, state: 'reconnecting' }] });
+    // mcp.status does not use a number of the session's stream: it repeats the last one (1 when none was used yet)
+    r.server.note(SID_A, 'mcp.status', { servers: [files] }, 1);
+    r.server.note(SID_A, 'mcp.status', { servers: [{ ...files, state: 'reconnecting' }] }, 1);
     await settle();
     expect(seen).toEqual(['files:ready', 'files:reconnecting']);
     expect(session.mcp).toEqual([{ ...files, state: 'reconnecting' }]);
+    expect(r.reported).toEqual([]);
+  });
+
+  it('a state this client does not know is kept as it came (code word); one that is not a code word is dropped', async () => {
+    const r = await rig({
+      script: (s) => s.on('session.start', () => startResult(SID_A, { mcp: [files] })),
+    });
+    const session = await r.client.startSession({ cwd: '/work' });
+    r.server.note(SID_A, 'mcp.status', { servers: [{ ...files, state: 'teleporting' }] }, 1);
+    await settle();
+    expect(session.mcp).toEqual([{ ...files, state: 'teleporting' }]);
     expect(r.reported).toEqual([]);
   });
 
@@ -570,7 +582,7 @@ describe('the sandbox and MCP state of a session', () => {
       script: (s) => s.on('session.start', () => startResult(SID_A, { mcp: [files] })),
     });
     const session = await r.client.startSession({ cwd: '/work' });
-    r.server.note(SID_A, 'mcp.status', { servers: [{ ...files, state: 'teleporting' }] });
+    r.server.note(SID_A, 'mcp.status', { servers: [{ ...files, state: 'Tele Porting' }] }, 1);
     await settle();
     expect(session.mcp).toEqual([files]);
     expect(r.reported.map((e) => e.code)).toEqual(['invalid_notification']);
@@ -582,11 +594,25 @@ describe('the sandbox and MCP state of a session', () => {
     const turn = session.send('go');
     await until(() => r.server.requests('session.send').length === 1);
     r.server.note(SID_A, 'turn.started', { turn: 1 });
-    r.server.note(SID_A, 'mcp.status', { servers: [files] });
-    r.server.note(SID_A, 'turn.completed', completedParams(1));
+    r.server.note(SID_A, 'mcp.status', { servers: [files] }, 1);
+    r.server.note(SID_A, 'turn.completed', completedParams(1), 2);
     const seen = await collect(turn.events);
     expect(seen.map((e) => e.method)).toEqual(['turn.started', 'turn.completed']);
     expect(session.mcp).toEqual([files]);
+    expect(r.reported).toEqual([]);
+  });
+
+  it('mcp.status neither advances nor checks the numbers of the stream (whatever seq it carries)', async () => {
+    const r = await rig({ script: (s) => turnScript(s) });
+    const session = await r.client.startSession({ cwd: '/work' });
+    const turn = session.send('go');
+    await until(() => r.server.requests('session.send').length === 1);
+    r.server.note(SID_A, 'turn.started', { turn: 1 }, 1);
+    r.server.note(SID_A, 'mcp.status', { servers: [files] }, 50);
+    r.server.note(SID_A, 'mcp.status', { servers: [files] }, 1);
+    r.server.note(SID_A, 'turn.completed', completedParams(1), 2);
+    await collect(turn.events);
+    expect(r.reported).toEqual([]);
   });
 });
 

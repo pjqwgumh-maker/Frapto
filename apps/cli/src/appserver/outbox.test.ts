@@ -57,6 +57,26 @@ describe('seq', () => {
   });
 });
 
+describe('mcp.status does not use a number of the stream', () => {
+  it('an old client ignores a name it does not know, so a number it used would be a gap: it takes none', () => {
+    const { outbox, sent } = rig();
+    outbox.push(A, 'mcp.status', { servers: [] });
+    outbox.push(A, 'turn.started', { turn: 1 });
+    outbox.push(A, 'mcp.status', { servers: [] });
+    outbox.push(A, 'message.completed', { turn: 1, text: 'x' });
+    outbox.push(A, 'mcp.status', { servers: [] });
+    outbox.push(A, 'turn.completed', { turn: 1 });
+    expect(sent.map((s) => [s.method, s.params['seq']])).toEqual([
+      ['mcp.status', 1],
+      ['turn.started', 1],
+      ['mcp.status', 1],
+      ['message.completed', 2],
+      ['mcp.status', 2],
+      ['turn.completed', 3],
+    ]);
+  });
+});
+
 describe('coalescing', () => {
   it('deltas that nobody has received yet are joined, and seq counts the joined one once', () => {
     const { outbox, sent, state } = rig();

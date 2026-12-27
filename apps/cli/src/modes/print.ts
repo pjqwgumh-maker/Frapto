@@ -21,6 +21,8 @@ export interface PrintIo {
   format: 'text' | 'json';
   verbose: boolean;
   t?: Translator;
+  /** How long the wait for the MCP servers is silent before a line on standard error says so (default 2000). */
+  mcpNoticeMs?: number;
 }
 
 /**
@@ -48,9 +50,15 @@ export async function runPrint(
   // them (they have their own start limits; `mcpReady` never rejects). A stop signal ends the wait. What went wrong
   // starting them is in `rt.warnings` by then.
   if (!signal.aborted) {
+    // a wait that takes long says so once, on standard error (the person would see nothing for up to the start limit)
+    const notice = setTimeout(
+      () => err(`frapto: ${t('print.mcp_waiting')}`),
+      io.mcpNoticeMs ?? 2000,
+    );
     await new Promise<void>((resolve) => {
       const done = (): void => {
         signal.removeEventListener('abort', done);
+        clearTimeout(notice);
         resolve();
       };
       signal.addEventListener('abort', done, { once: true });
