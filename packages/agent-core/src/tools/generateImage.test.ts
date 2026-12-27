@@ -630,6 +630,31 @@ describe('generate_image: an answer that may have been billed', () => {
     });
   }
 
+  it('an unknown outcome leaves no output directory that this call made (nothing will ever be saved there)', async () => {
+    const server = await startMediaServer((_, res) =>
+      json(res, 500, { error: { type: 'media_error', message: 'boom' } }),
+    );
+    stops.push(server.stop);
+    const port = makePort(createMediaClient({ baseUrl: server.baseUrl, token: new Secret(TOKEN) }));
+    expect(existsSync(join(box.proj, 'generated'))).toBe(false);
+    const { result } = await go({ ...(await makeCtx(box)), media: port });
+    expect(result.content).toMatch(/Outcome unknown/);
+    expect(port.spend.spent()).toBe(1); // still counted
+    expect(existsSync(join(box.proj, 'generated'))).toBe(false);
+  });
+
+  it('an unknown outcome keeps a directory that was there before, with what it holds', async () => {
+    mkdirSync(join(box.proj, 'generated'));
+    writeFileSync(join(box.proj, 'generated', 'mine.png'), 'x');
+    const server = await startMediaServer((_, res) =>
+      json(res, 500, { error: { type: 'media_error', message: 'boom' } }),
+    );
+    stops.push(server.stop);
+    const port = makePort(createMediaClient({ baseUrl: server.baseUrl, token: new Secret(TOKEN) }));
+    await go({ ...(await makeCtx(box)), media: port });
+    expect(readdirSync(join(box.proj, 'generated'))).toEqual(['mine.png']);
+  });
+
   it('a 503 before any work (shutting_down) is known: released, nothing counted', async () => {
     const server = await startMediaServer((_, res) =>
       json(res, 503, { error: { type: 'shutting_down', message: 'bye' } }),

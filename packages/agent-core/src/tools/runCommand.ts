@@ -321,6 +321,12 @@ export const runCommandTool: Tool<RunCommandArgs> = {
         `(ran inside the ${sb.resolved.kind === 'bubblewrap' ? 'bubblewrap' : 'seatbelt'} sandbox: writes outside the workspace and to protected paths are refused, ` +
           `${cut ? `the network is cut, but ${UNIX_SOCKET_CAVEAT}` : 'the network is not blocked'})`,
       );
+    } else if (r.sandboxUnconfirmed && sb?.resolved !== undefined && (r.timedOut || r.aborted)) {
+      // the command was ended from outside before the sandbox could report how it ended: that says nothing against the sandbox
+      parts.push(
+        `(the command was ended by the ${r.timedOut ? 'timeout' : 'abort'} before the sandbox reported how it ended, ` +
+          'so it is not confirmed whether it was started inside the sandbox; the command was NOT run without the sandbox)',
+      );
     } else if (r.sandboxUnconfirmed && sb?.resolved !== undefined) {
       // the sandbox was started but never said the command ran: its own failure looks like the command's exit code
       parts.push(

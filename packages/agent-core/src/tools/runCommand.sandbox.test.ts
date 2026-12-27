@@ -432,6 +432,25 @@ d(
       expect(existsSync(join(b.proj, 'proof'))).toBe(false);
     });
 
+    it('a command that was ended by its timeout is not blamed on the sandbox failing to start', async () => {
+      const b = mkBox();
+      // a wrapper that is still running when the timeout ends it: it never reported an exit code
+      const bin = fakeBwrap(b, `echo '{ "child-pid": 7 }' >&3; exec sleep 30`);
+      const plan = planFor(b, 'auto', { status: activeStatus, bin });
+      const { result } = await describeAndRun(
+        runCommandTool,
+        { command: 'sleep 30', timeout_ms: 1000 },
+        await ctxOf(b, sandboxOf(plan, 'auto')),
+      );
+      expect(result.isError).toBe(true);
+      expect(result.content).toMatch(/timed out/);
+      expect(result.content).not.toMatch(/did not confirm/);
+      expect(result.content).not.toMatch(/failing to start/);
+      expect(result.content).toMatch(/ended by the timeout before the sandbox reported/);
+      expect(result.content).toMatch(/NOT run without the sandbox/);
+      expect(result.content).not.toMatch(/ran inside the (bubblewrap|seatbelt) sandbox/);
+    });
+
     it('a "child-pid" line alone is not proof: bwrap says that before its setup is done', async () => {
       const b = mkBox();
       const bin = fakeBwrap(b, `echo '{ "child-pid": 7 }' >&3; echo failed >&2; exit 1`);

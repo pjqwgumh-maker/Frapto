@@ -17,7 +17,7 @@
 //
 // The limits (documented in docs/cli.md, Task 18): this is TEXT matching, best effort. A command assembled at run
 // time (`$(printf r)m`, `a=r; ${a}m`, a script the model wrote earlier, an alias) cannot be read, and `full-auto`
-// is only as safe as the text it can read: the sandbox of Phase 3b is what really bounds it. What is done about
+// is only as safe as the text it can read: the optional shell sandbox (shell/sandbox.ts, off by default, a deny list) is what narrows it. What is done about
 // text that cannot be read: the splitter reports it `unsafe` (no allow rule applies); the engine asks about it in
 // every mode, `full-auto` included, when it is a `$'..'` string, a complex `${..}`, an unbalanced quote, hidden
 // characters, a command word that is not a plain literal (`$x -rf /`), or too big to analyse (`unreadable`).

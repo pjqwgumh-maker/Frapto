@@ -151,10 +151,9 @@ export const generateImageTool: Tool<ImageArgs> = {
     } catch (e) {
       const f = failureOf(e, port.display);
       if (f.unknown) hold.commit();
-      else {
-        hold.release();
-        await dropNewDir(dir);
-      }
+      else hold.release();
+      // nothing is ever saved after a lost or failed request (an unknown outcome is not sent again): no empty folder
+      await dropNewDir(dir);
       return fail(
         f.aborted
           ? `aborted. ${LOST_ANSWER}`

@@ -322,7 +322,8 @@ const KNOWN_NESTED: Record<string, Set<string>> = {
     'auto_compact',
   ]),
 };
-const KNOWN_PATHS = new Set([
+/** Every key path `cli.toml` accepts (exported for the docs test). */
+export const KNOWN_PATHS = new Set([
   ...KNOWN_TOP,
   ...Object.entries(KNOWN_NESTED).flatMap(([t, ks]) => [...ks].map((k) => `${t}.${k}`)),
 ]);
@@ -579,7 +580,8 @@ type Guards = {
 };
 
 const SERVER_NAME = /^[a-z0-9][a-z0-9_-]{0,23}$/;
-const SERVER_KEYS = new Set([
+/** The keys of one `[mcp.servers.<name>]` table (exported for the docs test). */
+export const SERVER_KEYS = new Set([
   'command',
   'args',
   'env',

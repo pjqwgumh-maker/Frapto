@@ -38,7 +38,7 @@
 //   FIFOs / sockets / devices without blocking, and (Linux) verify through /proc/self/fd that the opened file
 //   is where its path says. Node has no openat2/RESOLVE_NO_SYMLINKS, so on other platforms an intermediate
 //   directory swapped within the last microseconds before the open is not detected. This is a guard rail
-//   against a confused model, not a sandbox against a hostile local process (that is Phase 3b).
+//   against a confused model, not a sandbox against a hostile local process (the optional shell sandbox covers commands, not the file tools).
 //   Hard links: a hard link to a protected FILE is detected by inode. The table of protected inodes is built by a
 //   bounded scan per protected tree (home credential directories, Frapto config and run, `paths.protected`: 5,000
 //   entries each; the Frapto data tree, which only holds transcripts and checkpoints: 3,000 entries, two levels,

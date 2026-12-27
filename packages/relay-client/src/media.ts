@@ -20,7 +20,7 @@
 import { constants as fsc } from 'node:fs';
 import { open, unlink } from 'node:fs/promises';
 import type { Secret } from '@frapto/api-client';
-import { httpError, MAX_TIMER_MS, networkError, safeText } from './chat';
+import { carriesToken, httpError, MAX_TIMER_MS, networkError, safeText } from './chat';
 import { proxyFreeFetch } from './directFetch';
 import { RelayHttpError, RelayNetworkError } from './errors';
 
@@ -138,9 +138,10 @@ function field(o: Record<string, unknown>, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(o, key) ? o[key] : undefined;
 }
 
-function fileIdOfPath(v: unknown): string | undefined {
+function fileIdOfPath(v: unknown, token: Secret): string | undefined {
   if (typeof v !== 'string') return undefined;
-  return FILE_PATH.exec(v)?.[1];
+  const id = FILE_PATH.exec(v)?.[1];
+  return id !== undefined && carriesToken(id, token) ? undefined : id;
 }
 
 function videoBody(r: VideoRequest): Record<string, unknown> {
@@ -308,7 +309,7 @@ export function createMediaClient(o: MediaClientOptions): MediaClient {
       }
       const fileIds: string[] = [];
       for (const d of data) {
-        const id = isObj(d) ? fileIdOfPath(field(d, 'url')) : undefined;
+        const id = isObj(d) ? fileIdOfPath(field(d, 'url'), token) : undefined;
         if (id === undefined) throw badAnswer(200, true);
         fileIds.push(id);
       }
@@ -374,7 +375,8 @@ export function createMediaClient(o: MediaClientOptions): MediaClient {
         paid: true,
       });
       const id = field(a, 'job_id');
-      if (typeof id !== 'string' || !FILE_ID.test(id)) throw badAnswer(202, true);
+      if (typeof id !== 'string' || !FILE_ID.test(id) || carriesToken(id, token))
+        throw badAnswer(202, true);
       return { jobId: id };
     },
 
@@ -390,7 +392,7 @@ export function createMediaClient(o: MediaClientOptions): MediaClient {
       };
       if (state === 'succeeded') {
         const res = field(a, 'result');
-        const fid = isObj(res) ? fileIdOfPath(field(res, 'url')) : undefined;
+        const fid = isObj(res) ? fileIdOfPath(field(res, 'url'), token) : undefined;
         if (fid === undefined) throw badAnswer(200, false);
         out.fileId = fid;
       }

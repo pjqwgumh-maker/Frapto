@@ -3,14 +3,17 @@
 `frapto` is a terminal coding agent. It reads and edits the files of a project, runs commands, and talks to a language
 model **only through your own Frapto relay** (`frapto-relay serve`). It asks before it changes anything unless you tell
 it not to. Read [Security model and limits](#security-model-and-limits) before you use `full-auto`: the CLI is a guard
-rail for a helpful tool, not a sandbox.
+rail for a helpful tool, **not a fortress**. Shell commands can run inside an optional [sandbox](#shell-sandbox)
+(off by default, Linux with bubblewrap is the only platform that has been tried), which narrows what they can reach but is
+not a complete barrier either.
 
 The design of the interactive screen is in [cli-tui-design.md](cli-tui-design.md).
 
-Status: Phase 3a. The code and the automated tests are complete; the manual acceptance on real terminals, real
-providers and other operating systems has **not** been done (see
-`docs/superpowers/plans/2026-12-25-frapto-cli-phase-3a-followups.md`, which lists what is UNVERIFIED). Nothing is
-published to npm.
+Status: Phase 3b-2 (MCP servers, the shell sandbox and image and video generation, on top of Phase 3a and Phase 3b-1).
+The code and the automated tests are complete; the manual acceptance on real terminals, real providers, real MCP
+servers and other operating systems has **not** been done. What is UNVERIFIED, what was found and left, and what the
+automatic checks showed are in `docs/superpowers/plans/2026-12-27-frapto-cli-phase-3b-2-followups.md` (the older
+phases: `2026-12-25-frapto-cli-phase-3a-followups.md` and `2026-12-26-frapto-cli-phase-3b-1-followups.md` in the same folder). Nothing is published to npm.
 
 ## Install and start
 
@@ -172,6 +175,49 @@ again. A paid request whose answer is lost, or that failed in a way that may com
 except the few the relay raises before it does any work, 408, 52x), is counted and never sent again. The text the
 provider sends back is treated like an MCP result: the session is marked as having read external content. See
 [the relay tool API](tools.md) for what is saved and where.
+
+#### `[sandbox]`: the shell sandbox (off by default)
+
+```toml
+[sandbox]                       # only your own cli.toml can set this (a project cannot)
+mode = "off"                    # off | auto | required
+network = false                 # true: commands keep the network
+hide = ["/home/you/private"]    # up to 16 more absolute paths a command cannot see (only existing ones)
+writable = ["/var/cache/build"] # up to 8 more absolute paths a command may write (besides the project and its own /tmp)
+```
+
+`off` (the default): no sandbox, commands run with your rights. `auto`: use a sandbox when this machine has a working
+one, otherwise warn once and run commands as before. `required`: when there is no working sandbox, no command is run
+(and no MCP server is started). What "working" means is decided by a self-test at start-up, see [Shell sandbox](#shell-sandbox).
+`/` itself cannot be listed in `hide` or `writable`. The mode is read once at start-up: changing it needs a restart.
+
+#### `[mcp]`: MCP servers (none by default)
+
+```toml
+[mcp]                           # only your own cli.toml can set this (a project cannot add a server)
+require_sandbox = false         # true: no server is started unless it can run in the sandbox
+
+[mcp.servers.files]             # at most 8; the name is 1..24 of a-z, 0-9, "-" and "_", starting with a letter or digit
+command = "/usr/local/bin/files-mcp"   # absolute, or a bare name found in an absolute directory of PATH
+args = ["--readonly"]           # up to 64
+env = { LOG_LEVEL = "info" }    # literal, non-secret values only (a secret-looking name or value is refused)
+env_passthrough = ["HTTPS_PROXY"]  # more variables copied from your environment, by exact name
+cwd = "private"                 # private (its own directory in the data directory) | project
+enabled = true
+timeout_ms = 60000              # 1..600,000: one tool call
+startup_timeout_ms = 20000      # 1..120,000
+max_result_bytes = 262144       # 1..1,048,576: what is kept of one result (the model sees at most 30,000 characters)
+tools_allow = ["read_file"]     # only these tools are offered (up to 100 names); omit = all the server lists
+sandbox = "inherit"             # inherit (follow [sandbox]) | off (never sandboxed; refused when a sandbox is required)
+network = false                 # true: this server keeps the network (npx and servers that call an HTTP API need it)
+writable = ["/var/cache/files"] # up to 8 more absolute paths this server may write
+```
+
+A server that is not sandboxed (the mode is `off`, the sandbox is not available here, or `sandbox = "off"`) is
+**not sandboxed**: it runs with your rights, your network and your files, and says so in the start-up warning and in
+`/mcp`. A server that needs the network (one started with `npx`, or one that calls an HTTP API) needs `network = true`,
+and then the sandbox no longer cuts its network. The settings combination `sandbox = "off"` on a server with
+`[sandbox] mode = "required"` or `[mcp] require_sandbox = true` is a configuration error (exit 2).
 
 ### `permissions.toml`
 
@@ -350,6 +396,88 @@ and on demand with `/compact`.
   routes), the window is not discovered, and a summary loses detail by nature: what matters to you should be in your
   request or in a file.
 
+## Shell sandbox
+
+The sandbox is an **optional** wrapper around the commands the model runs (`run_command`) and around MCP servers. It is
+**off by default**. It narrows what a command can reach; it never changes what the engine allows or asks: the approval
+question is the same with and without it. Turn it on with `[sandbox] mode = "auto"` or `"required"` in your own
+`cli.toml` ([`[sandbox]`](#sandbox-the-shell-sandbox-off-by-default)).
+
+- **Detection is a self-test.** At start-up the CLI runs a real command through the same wrapper it will use, writes a
+  file inside the project (must work) and one outside it (must fail), and looks at the network. Only when all of that
+  holds is the sandbox `active`; otherwise it shows **none** with a reason (no tool installed, the self-test failed, an
+  unsupported system) and, in `auto`, commands run without it and say so. The self-test is the only thing that says
+  "active": an installed tool is not enough, and the CLI never claims more than the self-test found. `/sandbox`, `/status`
+  and the `sandbox` field of the app-server's `session.start` show that state; they report what **is**, not what the
+  configuration asked for.
+- **What it does on Linux (bubblewrap).** The whole file system is read-only except the project directory and a private
+  `/tmp` of that one command (and the `writable` paths you list); `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`,
+  `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.docker`, `~/.kube`, `~/.azure`, `~/.config/gh`, `~/.config/gcloud`,
+  `~/.config/rclone`, Cargo credential files, Frapto's own configuration, data and run directories, the protected paths
+  of `paths.protected` and what you put in `hide` are not visible; inside the project `.git/hooks`, `.git/config`,
+  `.frapto`, `.envrc` and the `.env*` files at its top level are read-only **when they exist**; the command has its own
+  process namespace (what it started is ended with it); capabilities are dropped; the network is cut unless
+  `network = true`.
+- **The result footer says what happened to that call:** `ran inside the bubblewrap sandbox`, `ran WITHOUT a sandbox
+  (reason)`, or that the sandbox did not confirm that the command ran inside it (the sandbox may have failed to start;
+  the command was **not** run without it). A command that was ended by its timeout or by an abort before the sandbox
+  could report how it ended says so in its own words and is not described as a start-up failure.
+- **`required`** never falls back: with no working sandbox `run_command` refuses and no MCP server is started.
+- **Platforms.** Verified: Linux, as root, with bubblewrap 0.9.0, nothing else. **UNVERIFIED:** a non-root user (needs
+  unprivileged user namespaces, which many systems switch off; the self-test finds out), macOS (`sandbox-exec` is wired
+  and its profile text is pinned by a test, but it has never been run), Windows (no sandbox: `unsupported_os`).
+- **It is a deny list, not an enumeration.** See [Limits of the sandbox, MCP and generated media](#limits-of-the-sandbox-mcp-and-generated-media).
+
+## MCP servers
+
+The CLI can start [Model Context Protocol](https://modelcontextprotocol.io) servers that **you** list in your own
+`cli.toml` ([`[mcp]`](#mcp-mcp-servers-none-by-default)) and offer their tools to the model as `mcp__<server>__<tool>`.
+
+- **Where servers come from.** Only from your own `cli.toml`. **A project file cannot add a server** or change one (the
+  configuration directory must lie outside the project, or the command exits with 2). Servers are **local processes over standard input and
+  output**; HTTP (streamable HTTP, SSE) MCP servers are not supported. Of the protocol only tools are used (no
+  resources, prompts, sampling or roots), and image, audio and resource content in a result is replaced by a note, never
+  decoded or saved. **Image input is not supported** (no tool takes or returns an image to the model).
+- **Every MCP call asks.** The tool is marked `external tool (untrusted)`, "always allow" is never offered, a rule in
+  `permissions.toml` does not skip the question, and the approval stays an ask in `full-auto` too: **MCP tools are
+  always confirmed, and not even `full-auto` makes them automatic.** A deny rule still stops one. With no one to ask (`-p`) a
+  call is refused (the server is started only so that the refusal can name it).
+- **A result is untrusted data.** It is cleaned (escape sequences, invisible and control characters removed, server
+  text never put in an error), cut to the server's `max_result_bytes` and to 30,000 characters, redacted, fenced, and the
+  first line is the CLI's own: everything after it is data. The session is then marked as having read external content,
+  which turns every automatic allow of a write, command or network call into an ask for the rest of the session
+  ([taint](#security-model-and-limits)).
+- **Definitions are checked and pinned.** Names are made safe and unique over all servers together; a tool whose schema
+  is too big, too deep, refers outside itself or is not plain JSON is dropped with a warning (at most 64 tools per
+  server, 128 in all, 256 KiB of definitions per server). The hash of each definition is kept in memory; a reconnect
+  that finds one changed or gone **blocks** that tool for the session (a new session re-approves). There is no
+  allow-list of schema keywords: free text inside a schema (a `description`, an unknown key) reaches the model, bounded
+  in size and cleaned of invisible characters, and a server can lie in it.
+- **Lifecycle.** Servers start in the background (the first prompt does not wait for them, and tools a server offers join
+  the model's list at the next turn boundary, not in the middle of a turn). A server that exits is restarted lazily when
+  a call needs it: at most 3 attempts in 10 minutes with a back-off in real time, then `failed` for the session. They
+  are stopped on every exit path the CLI handles (end of input, `/exit`, SIGINT, SIGTERM, SIGHUP).
+- **Sandbox.** `sandbox = "inherit"` puts a server in the shell sandbox when one is active; its working directory is its
+  own private directory in the data directory (`cwd = "private"`) unless you ask for `project`; Frapto's other
+  directories are hidden from it. **A server runs without the sandbox, with your full rights and your network, whenever
+  the sandbox is off or not available** (the start-up warning and `/mcp` say "not sandboxed"); `[mcp] require_sandbox =
+  true` refuses to start any server in that case. The server's environment is the small allow-list plus what you list
+  in `env`/`env_passthrough`; `FRAPTO_*` is never passed, and `cli.toml` refuses an argument or value that looks like a
+  key.
+- **CPU and memory of a server are not limited** (there are no resource limits for the sandbox either).
+- **After SIGKILL** of the CLI the servers can keep running: the app-server host can ask `sweepOrphans` to clean up (Linux
+  only, by the mark described below).
+
+### Looking at the state
+
+| Where                     | What it shows                                                                                         |
+| ------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `/status` (TUI)           | one line for the shell sandbox and one for the MCP servers (count, ready, blocked tools)             |
+| `/mcp` (TUI)              | every server: state, tools, tools not added or blocked, its sandbox state, its working directory; never its command line. Refreshed when an event arrives, not on a timer |
+| `/sandbox` (TUI)          | whether commands run in a sandbox and why not                                                          |
+| `session.start` (app-server) | the `sandbox` and `mcp` fields; changes of the servers arrive as `mcp.status` notifications ([protocol](../spec/app-server.protocol.md)) |
+| start-up warnings         | `not sandboxed`, a server that did not start, a tool that was dropped or blocked                        |
+
 ## Security model and limits
 
 Read this before you use `full-auto`, before you point the CLI at a repository you did not write, and before you put it
@@ -360,9 +488,12 @@ in a script. What the CLI does and does not protect, stated plainly:
   `~/.git-credentials`, and the relay's `relay.json`. The protected paths above stop the **file tools**; they do not
   stop a command. The engine asks before a command that names a credential file in plain text, but a command that
   builds its target at run time, or a script the model wrote earlier, is not something it can see through.
-- **There is no sandbox.** No container, no seccomp, no network filter, no separate user. A sandbox is planned for Phase
-  3b; until it exists nothing bounds a command that is allowed. A command can open a network connection, send a file
-  anywhere and start a program that outlives it.
+- **The sandbox is off by default, and when it is on it is a deny list.** With `[sandbox] mode = "off"` (the default) there
+  is no container, no seccomp, no network filter and no separate user: nothing bounds a command that is allowed. A
+  command can open a network connection, send a file anywhere and start a program that outlives it. The
+  [sandbox](#shell-sandbox) narrows that on Linux with bubblewrap, and its limits are listed
+  [below](#limits-of-the-sandbox-mcp-and-generated-media). The CLI shows `none` and runs commands plainly (in `auto`) when
+  the self-test finds no working sandbox, and says so; it never claims a sandbox it did not find.
 - **The relay token is full power.** The CLI talks to the relay with the same token as every other client of that relay
   (`relay.json`). The relay has no client keys or scopes yet, so the token is not limited to chat: a command that reads
   `relay.json` can use the relay's admin API, including the provider keys it stores. The CLI never prints or logs the
@@ -414,6 +545,108 @@ in a script. What the CLI does and does not protect, stated plainly:
   provider behind the route you chose, through your relay. The CLI redacts values it knows are secrets (the relay token,
   keys that match known formats) from what it prints and stores, but it cannot recognise every secret in a file you
   asked it to read. Do not let it read what you would not paste into the chat.
+
+### Limits of the sandbox, MCP and generated media
+
+Stated plainly, so that nothing here is a surprise. "UNVERIFIED" means the code or text exists and no test or person has
+run it on that system.
+
+**The sandbox (a deny list, Linux with bubblewrap only)**
+
+- It hides and protects places it knows about; **it does not enumerate what is secret**. A secret in a place that is not
+  on the lists (your own files outside the project, other people's data that you can read, anything under `/etc`) is readable by a
+  sandboxed command. `/etc` stays readable, and so does most of the rest of the file system.
+- A protected path that does **not exist yet** cannot be protected: a command can create it. The new file or directory
+  **inside `.git/`** (a new file or directory next to `hooks` and `config`, such as `mkdir .git/x` or `.git/info/attributes`)
+  and **`FRAPTO.md`** (your project's instructions for the model) are writable in the sandbox; only `.git/hooks`,
+  `.git/config`, `.frapto`, `.envrc` and the `.env*` files that exist when the command starts are read-only. What a
+  command writes into `.git/` can change how git treats the repository later, outside the sandbox, and a changed
+  `FRAPTO.md` is read as instructions by the next session (after you trust the new content). Treat a repository you do
+  not trust with `suggest`, whatever the sandbox says. (Changing the profile is a follow-up, not done.)
+- **Submodule and worktree hooks** (`.git` files that point elsewhere, `.git/modules/*/hooks`, other worktrees' git
+  directories) are **not** protected.
+- **Unix sockets.** With the network cut, a socket **in the file system** that is outside `/run` and `/tmp` (and outside
+  the hidden directories) can still be connected to (a docker or an agent socket in an odd place); and with `network =
+  true` **abstract** unix sockets are not isolated (only a network namespace isolates them). The footer says so:
+  "the network is cut, but ...".
+- **Hidden directories accept writes into a throw-away tmpfs**: a command may write into `~/.ssh` and succeed, and
+  nothing changes on the host. That is by design and can surprise a script.
+- **No limits on CPU, memory, processes or disk** (no rlimits, no cgroups).
+- **Races and file systems.** A directory swapped between a check and its use (TOCTOU) is narrowed, not closed; on a
+  case-insensitive file system a protected name can be written in another case (UNVERIFIED, no such system was tried).
+- **TIOCSTI** (a command pushing keys into your terminal) is **untested**: the probes ran without a terminal, so whether
+  a sandboxed command can inject keys into the terminal you run `frapto` in is unknown.
+- **`/opt/homebrew/bin`**: the bubblewrap or `sandbox-exec` tool is looked up in fixed system directories, including
+  `/usr/local/bin` and `/opt/homebrew/bin`, which a user can write on some systems; any wrapper that passes the
+  self-test is accepted. A program planted there by an attacker who can already write your files is out of scope. The
+  build check of the bundle exempts `/opt/homebrew/bin` paths from its "no build path" scan, which is a bit wider than
+  that one directory.
+- **Under bubblewrap `SIGTERM` never reaches the inner command**: a timeout or an abort ends the whole sandbox at once
+  with SIGKILL, so a program cannot clean up.
+- **Not run as non-root**, and not on macOS or Windows: **UNVERIFIED** (see [Shell sandbox](#shell-sandbox)).
+- The sandbox mode is read at start-up; **a change needs a restart**.
+
+**Stopping and orphans**
+
+- **The mark can be evaded.** `FRAPTO_CHILD_MARK` is in the environment of what the CLI starts. `env -i`, `unset` or
+  `export FRAPTO_CHILD_MARK=x` in a command removes or replaces it, and `sweepOrphans` then does not find that process.
+  A program that double-forks out of its process group and session (a daemon) also survives `stop()` and a timeout.
+- **A server that ignores the end of its standard input survives a SIGKILL of the CLI**; and a SIGKILL of the CLI itself
+  leaves its commands and servers running unless the host set a mark and sweeps (above). (Bubblewrap is started with
+  `--die-with-parent`; its effect on a SIGKILL of the CLI was not tested separately.)
+- **Per-call temporary directories** (`/tmp/frapto-sbx-*`) are removed afterwards but not after a SIGKILL of the CLI;
+  there is no sweep for them, and no sweep for a half-written `.frapto-*.tmp` in the media output folder.
+
+**MCP**
+
+- **A server is trusted code.** Without the sandbox it runs with your rights; with it, it is limited like a command. Its
+  results and definitions are untrusted text and are bounded and cleaned, but what a server says can still mislead the
+  model (that is why every call asks, and why one result taints the session).
+- **There is no allow-list of schema keywords**: an unknown key or a long `description`-like string inside
+  a tool's schema is accepted (bounded to 16 KiB per schema) and reaches the model. Zero-width joiners are removed from
+  descriptions, so a **ZWJ emoji sequence** there falls apart into its parts.
+- **A registered secret longer than about 1 KB that straddles a cut** of a long result can leave a fragment of itself.
+- **A server that sends an oversize line or an endless line without a newline** is not stopped for it; the call it
+  belongs to ends only through its **call timeout** (`timeout_ms`, default 60 s).
+- **Reconnect back-off runs in real time** (a few seconds). A call that was in flight when a server crashed has an unknown
+  outcome (the server may have done it).
+- **Pins are in memory.** The definition hashes are lost with the process; **resuming a session or trusting a project
+  again starts new pins**, so a change that happened in between is not seen as a change.
+- **Taint on resume.** A session is marked as tainted when its history shows a call of an `mcp__` tool or a media tool,
+  **also when the call was rejected** (a rejected call taints a resumed session although nothing was read), and **a
+  session that was compacted is treated as tainted** because a summary may hold a result (a clean compacted session is
+  tainted after a resume). A tainted session is not made clean again.
+- The `mcp__` tools are **not** in the "Tools available" list of the system prompt (the prompt is the same all session);
+  the model gets them through the tool definitions.
+
+**Generated media (`generate_image`, `generate_video`)**
+
+- **The cost limits are estimates.** `max_cost_usd` makes the relay skip any target it **estimates** above the limit; it is
+  not a guarantee from the provider. The price list behind the estimates is rough ([tools.md](tools.md#6-known-limits)). The
+  session ledger counts a call at its limit, not at its real price.
+- **The ledger is in memory, per process.** It survives `/new`, `/resume` and `/trust` and starts at 0 when `frapto` starts
+  again: restarting is a way to get a new session budget. The only running total that outlives the process is Relay's
+  `daily_budget_usd`, which is off by default (0 = unlimited); the CLI's own limit is `session_max_cost_usd`.
+- A paid request with a lost answer is counted and **never sent again**; the output folder it needed is removed again when
+  this call made it and it is empty. A waiting call is bounded by `video_max_wait_ms`, but one slow poll can overrun it by
+  minutes. The image request has a 120 s limit; a slower image that finishes at the relay after that is lost to the CLI.
+- The relay's error text is untrusted (cleaned, redacted, cut). The relay token is removed from it by its **exact value**,
+  also when it has no `frl_` prefix, and an id or type in an answer that is the token is refused.
+- `image_max_cost_usd` above `session_max_cost_usd` is accepted; every call is then refused as passing the session limit.
+
+**Text**
+
+- A relay token and keys of known shapes are redacted from what is printed and stored; a secret of no known shape is only
+  redacted when it is a value the CLI knows (the token, the values you wrote in `env`).
+- The estimate shown for tokens, and the cost text, are estimates; "tokens" are counted from the text where the relay gives
+  no usage.
+
+**Tests and build (for people who work on the CLI)**
+
+- The relay's test kit (`relay-testkit`) has **no media endpoints**: the media tools are tested against a stub and a loopback
+  server, and the real relay's image and video routes were never run against the CLI with a real provider (UNVERIFIED).
+- `runCommand.test.ts` once failed under load; **the cause was never found** (30 of 30 later runs were clean). A flaky
+  failure of that file is a known suspect, not new information.
 
 - **The app-server adds to this model** (details in [Security of the app-server](#security-of-the-app-server)): approval
   is never automatic and every doubt is a rejection; `trust.grant` is disabled by default; after SIGKILL of the server
@@ -626,11 +859,15 @@ to combine it with `-p`, `--resume`, `--cwd`, a prompt or any other option.
 - **Exit codes of a stop.** A stop by signal, EOF or `shutdown` exits **0** for `app-server` (the exit table of the
   [scripting](#exit-codes) section, with 130/143/129 for a signal, is for `-p`); a client cannot tell a graceful stop from
   a hard one by the code alone. A failure of standard input exits 1 with one line on standard error.
-- **SIGKILL of frapto itself** is not handled by anything: the shell commands it started keep running (they belong to
-  their own process groups) until they end by themselves, and the lock files of its sessions stay behind (recognised as
-  stale at the next start). The guarantee above is for EOF, `shutdown`, signals and `--parent-pid`; there is **no
-  working mitigation yet**: the shell tool starts each command detached, in its own session and group ("own session"), so a group kill of
-  the server's group does not reach it (the library has no pid export, no kill escalation and no marker to sweep by).
+- **SIGKILL of frapto itself** is not handled by anything in the process: the shell commands it started keep running
+  (they belong to their own process groups) until they end by themselves, and the lock files of its sessions stay behind
+  (recognised as stale at the next start). The guarantee above is for EOF, `shutdown`, signals and `--parent-pid`. A group kill of
+  the server's group does not reach the commands: the shell tool starts each command detached, in its own session and
+  group ("own session"), so nothing a client can kill by group reaches them. What exists for this case is a **mark**: a host that starts `frapto app-server` through `@frapto/app-server-client` gives it
+  a random mark in `FRAPTO_CHILD_MARK`, every command and every MCP server it starts carries it in its environment, and
+  the host's `sweepOrphans(mark)` (also called by `closeAndWait`) ends the processes that still carry it, **on Linux only**
+  (`/proc`; on macOS and Windows it reports `skipped`, UNVERIFIED). It does not find a program that removed the mark (see
+  [the limits](#limits-of-the-sandbox-mcp-and-generated-media)). Plain `frapto` and `frapto -p` set no mark and have no such sweep.
 - **A truncated last frame.** When the server leaves with output still queued (a client that stopped reading, exit 5 on a
   write overflow, a crash), the stream can end in the middle of a line. A reader must treat an unterminated last line as
   lost (the protocol's line splitter reports it as truncated).

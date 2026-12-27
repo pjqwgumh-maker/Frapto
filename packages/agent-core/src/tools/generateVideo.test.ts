@@ -337,6 +337,16 @@ describe('generate_video: the call', () => {
     expect(unknown.stub.calls.getJob).toHaveLength(0); // there is no job id to ask about
   });
 
+  it('a lost answer leaves no output directory that this call made', async () => {
+    const unknown = await setup(
+      {},
+      { submitVideo: () => Promise.reject(new RelayHttpError(504, 'timeout', 'gateway timeout')) },
+    );
+    await run(unknown.ctx, unknown.port);
+    expect(unknown.port.spend.spent()).toBe(5);
+    expect(existsSync(join(box.proj, 'generated'))).toBe(false);
+  });
+
   it('a timeout after submit does not submit again', async () => {
     const { ctx, port, stub } = await setup(
       { videoMaxWaitMs: 20_000 },

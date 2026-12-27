@@ -30,8 +30,9 @@
 // FULL-AUTO IS A BEST-EFFORT TEXT POLICY. It runs what the engine can read and finds harmless; it asks about
 // what it cannot read (`$'..'` strings, complex `${..}`, unbalanced quotes, hidden characters, a command word
 // built at run time, too much text). It cannot know what a script the model wrote earlier will do, what an alias
-// or a function from a startup file means, or what a program does with its arguments. The sandbox of Phase 3b
-// is the real bound of full-auto; until then it is for people who accept that (docs/cli.md says so).
+// or a function from a startup file means, or what a program does with its arguments. The optional shell sandbox
+// (off by default, a deny list, Linux only so far) narrows what full-auto can reach; it is for people who accept what
+// is left (docs/cli.md says so).
 //
 // WINDOWS is UNVERIFIED: the command splitter reads POSIX `sh` syntax, and `cmd.exe` / PowerShell read other
 // things (`^`, `%VAR%`, backtick escapes). On win32 every command is asked about (never remembered, no allow rule

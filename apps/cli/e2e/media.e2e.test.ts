@@ -489,8 +489,8 @@ describe.runIf(LINUX)('media: a paid request is never sent twice', () => {
       expect(second).toMatch(
         /would pass the session limit; \$1\.00 are already counted of \$1\.50\. Nothing was sent\./,
       );
-      // the directory was made before the request (empty); no file, no temp file
-      expect(readdirSync(join(r.workspace, 'generated'))).toEqual([]);
+      // the directory was made before the request; nothing will ever be saved in it, so it is removed again
+      expect(existsSync(join(r.workspace, 'generated'))).toBe(false);
     },
   );
 

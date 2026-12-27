@@ -349,6 +349,82 @@ describe('the token', () => {
   });
 });
 
+describe('a token that has no frl_ prefix', () => {
+  // only the exact configured value can be recognised: no shape matches it
+  const PLAIN = 'zq-plain.token_0123456789abcdef';
+
+  async function plain(h: Handler): Promise<MediaClient> {
+    const s = await startMediaServer(h);
+    stops.push(s.stop);
+    return createMediaClient({ baseUrl: s.baseUrl, token: new Secret(PLAIN) });
+  }
+  const shown = (e: unknown): string[] => [
+    String(e),
+    inspect(e, { depth: 6 }),
+    JSON.stringify(e),
+    (e as Error).stack ?? '',
+  ];
+
+  it('is scrubbed from the message, the error type and the attempts of an error answer', async () => {
+    const c = await plain((_, res) =>
+      json(res, 400, {
+        error: {
+          type: PLAIN, // fits the shape of a type name, so a shape check alone lets it through
+          message: `bad key ${PLAIN} end`,
+          attempts: [{ target: `t-${PLAIN}`, class: PLAIN.slice(0, 20) + PLAIN.slice(20) }],
+        },
+      }),
+    );
+    const e = await c
+      .generateImage({ model: 'm', prompt: 'p', maxCostUsd: 1 }, NEVER)
+      .catch((x) => x);
+    expect(e).toBeInstanceOf(RelayHttpError);
+    for (const t of shown(e)) expect(t).not.toContain(PLAIN);
+    expect((e as RelayHttpError).message).toContain('[redacted]');
+  });
+
+  it('is scrubbed from the error text of a failed job', async () => {
+    const c = await plain((_, res) =>
+      json(res, 200, {
+        id: 'job_1',
+        state: 'failed',
+        error: { class: PLAIN, message: `provider said ${PLAIN}` },
+      }),
+    );
+    const r = await c.getJob('job_1', NEVER);
+    expect(r.status).toBe('failed');
+    expect(JSON.stringify(r)).not.toContain(PLAIN);
+  });
+});
+
+describe('ids that are the token', () => {
+  // an id fits the id shape and so does this token: the exact value is the only thing that gives it away
+  const TOK = 'job-0123456789abcdefXYZ';
+  const clientFor = async (h: Handler): Promise<MediaClient> => {
+    const s = await startMediaServer(h);
+    stops.push(s.stop);
+    return createMediaClient({ baseUrl: s.baseUrl, token: new Secret(TOK) });
+  };
+
+  it('a file id in an answer is refused and not shown', async () => {
+    const c = await clientFor((_, res) =>
+      json(res, 200, { data: [{ url: `/frapto/v1/files/${TOK}` }] }),
+    );
+    const e = await c
+      .generateImage({ model: 'm', prompt: 'p', maxCostUsd: 1 }, NEVER)
+      .catch((x) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect(inspect(e, { depth: 6 })).not.toContain(TOK);
+  });
+
+  it('a job id in an answer is refused and not shown', async () => {
+    const c = await clientFor((_, res) => json(res, 202, { job_id: TOK }));
+    const e = await c.submitVideo({ prompt: 'p', maxCostUsd: 1 }, NEVER).catch((x) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect(inspect(e, { depth: 6 })).not.toContain(TOK);
+  });
+});
+
 describe('FILE_ID', () => {
   it('accepts plain ids and nothing else', () => {
     expect(FILE_ID.test('job_01ARZ3NDEKTSV4RRFFQ69G5FAV')).toBe(true);

@@ -161,6 +161,16 @@ export function safeText(s: string, secret: Secret, max: number): string {
   return cut(out, max);
 }
 
+/**
+ * True when `s` holds the configured token itself or something shaped like one. For the fields of an answer that are
+ * taken as they are because they look harmless (a type name, an id): a token fits those shapes too, and a token
+ * without the `frl_` prefix has no shape of its own, so only the exact value can be recognised.
+ */
+export function carriesToken(s: string, secret: Secret): boolean {
+  const token = secret.reveal();
+  return (token.length >= 8 && s.includes(token)) || new RegExp(TOKEN_SHAPE.source).test(s);
+}
+
 /** `s` cut at `max` UTF-16 units without leaving half a surrogate pair. */
 function cut(s: string, max: number): string {
   if (s.length <= max) return s;
@@ -255,7 +265,11 @@ export async function httpError(res: Response, token: Secret): Promise<RelayHttp
       const err = (JSON.parse(raw) as { error?: unknown } | null)?.error;
       if (typeof err === 'object' && err !== null) {
         const e = err as Record<string, unknown>;
-        if (typeof e['type'] === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(e['type'])) {
+        if (
+          typeof e['type'] === 'string' &&
+          /^[A-Za-z0-9_.-]{1,64}$/.test(e['type']) &&
+          !carriesToken(e['type'], token)
+        ) {
           type = e['type'];
         }
         if (typeof e['message'] === 'string') {
