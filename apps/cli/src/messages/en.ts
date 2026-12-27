@@ -97,6 +97,16 @@ export const en = {
     'The shell sandbox ([sandbox] mode = "auto") is not available here (reason: {reason}): shell commands run WITHOUT a sandbox, and every result says so.',
   'warn.sandbox_required_none':
     'The shell sandbox is required ([sandbox] mode = "required") but is not available (reason: {reason}): run_command will refuse to run anything.',
+  'warn.mcp_not_sandboxed':
+    'MCP server "{server}" is not sandboxed: it runs with your full user rights (network, ~/.ssh and your other files). Its tool calls are always confirmed, but the server process itself is not confined. Set [sandbox] mode = "auto" or [mcp] require_sandbox = true to change that.',
+  'warn.mcp_server_failed':
+    'MCP server "{server}" did not start ({failure}); the session goes on without it.',
+  'warn.mcp_tool_dropped': 'MCP: {detail}',
+  'warn.mcp_note': 'MCP: {problem}',
+  'warn.mcp_start_failed':
+    'The MCP servers could not be started; the session goes on without them.',
+  'warn.mcp_tool_refused':
+    'MCP tool "{name}" could not be added to the session and is not available.',
   'tui.status.sandbox_off': 'Shell sandbox: off',
   'tui.status.sandbox_on': 'Shell sandbox: {kind}, network not blocked',
   'tui.status.sandbox_on_cut':

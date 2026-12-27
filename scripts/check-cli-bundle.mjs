@@ -49,8 +49,11 @@ const defaultRepoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
  * table) does not. Raise it deliberately, in the commit that explains why.
  * 1_700_000 -> 1_850_000: `frapto app-server` (the server, the protocol package, the process wiring) went from
  * unreferenced to part of the program, about 150 kB of our own code; no new third-party package came with it.
+ * 1_850_000 -> 1_950_000: the MCP client (definition clean-up, the JSON-RPC peer, the manager with its reconnect and
+ * pinning), the server launcher (`shell/serverProcess.ts`) and the sandbox profile code went from unreferenced to part of
+ * the program when `compose` started registering MCP servers (measured 1_888_060 bytes); no new third-party package.
  */
-export const MAX_BUNDLE_SIZE = 1_850_000;
+export const MAX_BUNDLE_SIZE = 1_950_000;
 
 /** What `npm pack` may publish, and must publish: nothing else. */
 export const PACK_FILES = [
@@ -130,6 +133,16 @@ export const CHILD_PROCESS_ALLOWED = [
     module: 'packages/agent-core/src/shell/exec.ts',
     names: ['execFile', 'spawn'],
     why: 'the shell tool starts the model-requested commands (with a scrubbed environment) and kills their process tree',
+  },
+  {
+    module: 'packages/agent-core/src/shell/serverProcess.ts',
+    names: ['execFile', 'spawn'],
+    why: 'the MCP server launcher starts the servers the person configured (an argv, never a shell string; scrubbed environment; optionally inside the sandbox) and kills their process group',
+  },
+  {
+    module: 'packages/agent-core/src/mcp/manager.ts',
+    names: ['spawn'],
+    why: 'the scan is textual: the manager only has the failure code "spawn" as a string; it starts servers through serverProcess.ts and imports nothing from child_process',
   },
 ];
 

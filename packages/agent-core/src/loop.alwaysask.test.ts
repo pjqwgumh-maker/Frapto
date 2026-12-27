@@ -58,8 +58,10 @@ async function play(o: {
 }) {
   const ctx = await makeCtx(box);
   let runs = 0;
+  // an `mcp__` tool without the flag cannot be registered at all, so the control case is an ordinary name
+  const name = o.alwaysAsk ? NAME : 'remote_read_plain';
   const tool: Tool = {
-    name: NAME,
+    name,
     description: 'x',
     parameters: { type: 'object' },
     kind: 'read',
@@ -74,8 +76,8 @@ async function play(o: {
   };
   const user =
     o.deny === true
-      ? parseRules(`[[deny]]\ntool = "${NAME}"\nmatch = ["*"]\n`, 'user').rules
-      : parseRules(`[[allow]]\ntool = "${NAME}"\nmatch = ["*"]\n`, 'user').rules;
+      ? parseRules(`[[deny]]\ntool = "${name}"\nmatch = ["*"]\n`, 'user').rules
+      : parseRules(`[[allow]]\ntool = "${name}"\nmatch = ["*"]\n`, 'user').rules;
   const engine = new PermissionEngine({
     mode: o.mode,
     user,
@@ -98,7 +100,7 @@ async function play(o: {
     },
   };
   const rounds: ToolCall[][] = [];
-  for (let i = 0; i < o.calls; i++) rounds.push([call(`c${i + 1}`)]);
+  for (let i = 0; i < o.calls; i++) rounds.push([{ ...call(`c${i + 1}`), name }]);
   const deps: AgentDeps = {
     backend: backendOf(rounds),
     model: 'frapto/auto',

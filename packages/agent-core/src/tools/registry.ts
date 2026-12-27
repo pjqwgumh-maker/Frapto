@@ -5,6 +5,9 @@ import type { Tool, ToolSpec } from '../types.js';
 import { validateArgs } from './schema.js';
 
 /** What a tool may be called: what providers accept, and not the loop's own placeholder for a bad name. */
+/** The prefix of every tool that comes from an MCP server (see mcp/naming.ts). */
+const MCP_PREFIX = 'mcp__';
+
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** The registry's own, plain-JSON copy of `parameters`: later changes to the tool cannot reach it. */
@@ -46,8 +49,26 @@ export class ToolRegistry {
     if (this.tools.has(tool.name)) {
       throw new TypeError(`A tool named "${tool.name}" is already registered.`);
     }
-    this.schemas.set(tool.name, copyParameters(tool.name, tool.parameters));
-    this.tools.set(tool.name, tool);
+    // The flag is read ONCE, here. What the loop and the engine get later is a view that carries this answer (and the
+    // name, kind and trust of this moment): a tool object that changes afterwards, or a getter that answers
+    // differently the second time, cannot turn the question off. An MCP tool without the flag is never registered.
+    const name = tool.name;
+    const kind = tool.kind;
+    const trust = tool.trust;
+    const alwaysAsk = tool.alwaysAsk === true;
+    if (name.startsWith(MCP_PREFIX) && !alwaysAsk) {
+      throw new TypeError(`The tool "${name}" is an MCP tool and must have alwaysAsk: true.`);
+    }
+    this.schemas.set(name, copyParameters(name, tool.parameters));
+    this.tools.set(
+      name,
+      Object.create(tool, {
+        name: { value: name, enumerable: true },
+        kind: { value: kind, enumerable: true },
+        trust: { value: trust, enumerable: true },
+        alwaysAsk: { value: alwaysAsk, enumerable: true },
+      }) as Tool,
+    );
   }
 
   /**

@@ -8,7 +8,8 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./shell/marker": "./src/shell/marker.ts"
+    "./shell/marker": "./src/shell/marker.ts",
+    "./mcp/testing": "./src/mcp/testing.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

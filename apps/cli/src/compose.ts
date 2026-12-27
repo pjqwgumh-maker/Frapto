@@ -13,6 +13,7 @@
 import {
   NOOP_CHECKPOINT,
   Journal,
+  McpManager,
   PermissionEngine,
   SessionWriter,
   ToolRegistry,
@@ -35,9 +36,11 @@ import {
   loadSession,
   loadUserRules,
   markFromEnv,
+  newChildMark,
   openTrustStore,
   planSandbox,
   readFileTool,
+  resolveSandbox,
   runCommandTool,
   selfTest,
   findSandboxTool,
@@ -50,9 +53,14 @@ import {
   type AuditEntry,
   type Checkpointer,
   type Display,
+  type McpLauncher,
+  type McpServerSpec,
+  type McpStartResult,
   type ProjectInstructionsOffer,
   type Redactor,
+  type SandboxKind,
   type SandboxStatus,
+  type Tool,
   type ToolContext,
   type TrustStore,
 } from '@frapto/agent-core';
@@ -78,6 +86,7 @@ import {
   type CliConfig,
 } from './config.ts';
 import { createTranslator, detectLanguage, type Translator } from './messages/index.ts';
+import { protectedRootsFor } from './mcpSandbox.ts';
 import { relayListsRoute } from './routeCheck.ts';
 
 export type ReloadResult = { ok: false } | { ok: true; warnings: string[] };
@@ -119,6 +128,13 @@ export interface ComposeOptions {
    * system directories and tried once with the self-test. Called at most once per compose, never when the mode is off.
    */
   sandbox?: { detect(): Promise<{ status: SandboxStatus; bin: string | undefined }> };
+  /**
+   * Test seam: more built-in tools, registered after the seven that compose knows. They are `reservedNames` for the MCP
+   * tools like any other built-in (the names are read from the registry). Production passes nothing.
+   */
+  tools?: readonly Tool[];
+  /** Test seam: how an MCP server is started (a test that wants to see the options a server is given). Production passes nothing. */
+  mcp?: { launch?: McpLauncher };
   /** Told the user's settings as soon as they are read (so that an error later on is shown in their language). */
   onConfig?: (config: CliConfig) => void;
 }
@@ -146,6 +162,19 @@ export interface Runtime {
    * (`off`, `active` after the self-test, or `unavailable` with the reason). It does not change while the session runs.
    */
   sandbox: { status: SandboxStatus; mode: 'off' | 'auto' | 'required' };
+  /**
+   * The MCP servers of the user's cli.toml, started in the background by compose (the tools join `deps.tools` as soon
+   * as each start is over). Undefined when no server is configured: nothing was made and nothing runs. `status()`
+   * and `onStatus()` are what the display shows (Task 13); `stop()` ends every server (Task 12b: every exit path).
+   */
+  mcp: McpManager | undefined;
+  /**
+   * Settles (never rejects) when the servers have been started and their tools registered: with the lines that start
+   * told the person (localised, sanitised; they are also in `warnings`). Resolves at once, with none, when there is no
+   * server, and after `dispose()`. A caller that needs the tools (a `-p` run) awaits it; one that must not wait (the
+   * TUI) does not.
+   */
+  mcpReady: Promise<string[]>;
   reservedTokens: number;
   /**
    * Changes the approval mode of the running session: the engine decides by it from the next request on, and the
@@ -354,6 +383,16 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     status: { state: 'off' },
     mode: sandboxMode,
   };
+  // what a server's own profile is made of (set when a sandbox was found and the shell's plan accepted it)
+  let mcpSandbox:
+    | {
+        kind: SandboxKind;
+        bin: string;
+        home: string;
+        extraHomes: string[];
+        roots: string[];
+      }
+    | undefined;
   if (sandboxMode !== 'off') {
     const detected = await (
       o.sandbox?.detect ??
@@ -382,6 +421,19 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     });
     sandboxCtx.status = plan.status;
     if (plan.use === 'sandbox') sandboxCtx.resolved = plan.sandbox;
+    if (
+      plan.use === 'sandbox' &&
+      detected.status.state === 'active' &&
+      detected.bin !== undefined
+    ) {
+      mcpSandbox = {
+        kind: detected.status.kind,
+        bin: detected.bin,
+        home: (await real([home]))[0] as string,
+        extraHomes: await real(extraHomes),
+        roots: await real([dirs.config, dirs.data, dirs.run]),
+      };
+    }
     if (plan.status.state === 'unavailable') {
       warnings.push(
         t(plan.use === 'refuse' ? 'warn.sandbox_required_none' : 'warn.sandbox_none', {
@@ -429,6 +481,8 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
       }),
   });
   const shellOwner = {};
+  const mcpOwner = {};
+  const toldNotSandboxed = new Set<string>();
   const childMark = markFromEnv(o.env);
   const tools = new ToolRegistry([
     readFileTool,
@@ -438,6 +492,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     writeFileTool,
     editFileTool,
     runCommandTool,
+    ...(o.tools ?? []),
   ]);
 
   // 5. what the model is told: the system prompt, with the project's instructions only when trusted
@@ -570,6 +625,8 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     trustStore: store,
     userRuleCount: user.rules.deny.length + user.rules.allow.length,
     sandbox: { status: sandboxCtx.status, mode: sandboxMode },
+    mcp: undefined,
+    mcpReady: Promise.resolve([]),
     reservedTokens,
     setApproval: () => undefined,
     setRoute: () => undefined,
@@ -672,8 +729,130 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     // only this session's commands: the process may hold other sessions (the app-server); the program's own end
     // (main.ts, bin.ts, the exit hook) still ends every command
     killShellGroupsOf(shellOwner);
+    // nothing of the servers outlives the session; `rt.mcp.stop()` is the promise a caller can wait for
+    mcpStop?.();
   };
+
+  // 8. the MCP servers: the user's cli.toml only. Last, so that nothing is started for a compose that fails above.
+  // The start runs in the background: a server that is slow or broken cannot hold the session back, and whatever goes
+  // wrong is a warning.
+  let mcpStop: (() => void) | undefined;
+  if (config.mcp.servers.length > 0) {
+    const mcpDataDir = await realish(dirs.data);
+    const required = config.mcp.requireSandbox || sandboxMode === 'required';
+    const sandboxUsable = sandboxCtx.status.state === 'active';
+    for (const spec of config.mcp.servers) {
+      // a server that will not be started (it needs a sandbox it cannot have) is not "running without one"
+      if (spec.enabled && !(required && (!sandboxUsable || spec.sandbox === 'off'))) {
+        if (!sandboxUsable || spec.sandbox === 'off') {
+          warnings.push(t('warn.mcp_not_sandboxed', { server: spec.name }));
+          toldNotSandboxed.add(spec.name);
+        }
+      }
+    }
+    const mcp = new McpManager({
+      servers: config.mcp.servers as readonly McpServerSpec[],
+      requireSandbox: config.mcp.requireSandbox,
+      env: env as NodeJS.ProcessEnv,
+      dataDir: mcpDataDir,
+      projectRoot: workspace.root,
+      sandbox: {
+        status: sandboxCtx.status,
+        config: { mode: sandboxMode },
+        resolve: (server, { root }) => {
+          if (mcpSandbox === undefined || sandboxMode === 'off') return undefined;
+          // the server's own profile: its directory writable, Frapto's other directories hidden (the data
+          // directory is not protected whole: the server's private directory is inside it)
+          const r = resolveSandbox({
+            kind: mcpSandbox.kind,
+            mode: sandboxMode,
+            config: {
+              network: server.network,
+              hide: config.sandbox.hide,
+              writable: [...server.writable],
+            },
+            root,
+            home: mcpSandbox.home,
+            extraHomes: mcpSandbox.extraHomes,
+            protectedRoots: protectedRootsFor({ roots: mcpSandbox.roots, root, list: readdirSync }),
+            extraProtect: workspace
+              .protectedLocations()
+              .filter((p) => isInside(p, root) && p !== root),
+            bin: mcpSandbox.bin,
+            exists: existsSync,
+            list: (dir) => readdirSync(dir),
+          });
+          return r.ok ? r.resolved : undefined;
+        },
+      },
+      mark: childMark ?? newChildMark(),
+      owner: mcpOwner,
+      ...(o.mcp?.launch !== undefined ? { launch: o.mcp.launch } : {}),
+      redact,
+      // the names the model already has: whatever the registry holds, so a new built-in is protected by being added
+      reservedNames: new Set(tools.names()),
+    });
+    rt.mcp = mcp;
+    const ctl = new AbortController();
+    mcpStop = () => {
+      ctl.abort();
+      void mcp.stop().catch(() => undefined);
+    };
+    rt.mcpReady = (async (): Promise<string[]> => {
+      const said: string[] = [];
+      try {
+        let result: McpStartResult | undefined;
+        try {
+          result = await mcp.start(ctl.signal);
+        } catch {
+          said.push(t('warn.mcp_start_failed'));
+        }
+        if (disposed) return [];
+        if (result !== undefined) {
+          for (const tool of result.tools) {
+            try {
+              tools.register(tool);
+            } catch {
+              said.push(t('warn.mcp_tool_refused', { name: display.render(tool.name) }));
+            }
+          }
+          said.push(...mcpWarnings(result, t, display.render, toldNotSandboxed));
+        }
+      } catch {
+        said.push(t('warn.mcp_start_failed'));
+      }
+      warnings.push(...said);
+      return said;
+    })();
+  }
   return rt;
+}
+
+/** The manager's `<code>: <english>` lines as sentences in the person's language (the codes are fixed, the rest is cleaned). */
+function mcpWarnings(
+  result: McpStartResult,
+  t: Translator,
+  render: (s: string) => string,
+  told: ReadonlySet<string>,
+): string[] {
+  const out: string[] = [];
+  for (const raw of result.warnings) {
+    const m = /^([a-z_]+): ([\s\S]*)$/.exec(raw);
+    const code = m?.[1];
+    const text = m?.[2] ?? raw;
+    const server = /^server "([a-z0-9][a-z0-9_-]{0,23})"/.exec(text)?.[1];
+    if (code === 'not_sandboxed' && server !== undefined) {
+      if (!told.has(server)) out.push(t('warn.mcp_not_sandboxed', { server }));
+    } else if (code === 'server_failed' && server !== undefined) {
+      const failure = /\(([a-z_]+)\)$/.exec(text)?.[1] ?? 'unknown';
+      out.push(t('warn.mcp_server_failed', { server, failure }));
+    } else if (code === 'tool_dropped') {
+      out.push(t('warn.mcp_tool_dropped', { detail: render(text) }));
+    } else {
+      out.push(t('warn.mcp_note', { problem: render(text) }));
+    }
+  }
+  return out;
 }
 
 async function exists(path: string): Promise<boolean> {

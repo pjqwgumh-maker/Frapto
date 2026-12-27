@@ -94,6 +94,14 @@ export const ja: Record<keyof typeof en, string> = {
     'シェルのサンドボックス（[sandbox] mode = "auto"）はここでは使えません（理由: {reason}）。シェルコマンドはサンドボックスなしで実行され、結果にもそう表示されます。',
   'warn.sandbox_required_none':
     'シェルのサンドボックスが必須（[sandbox] mode = "required"）ですが、使えません（理由: {reason}）。run_command は何も実行しません。',
+  'warn.mcp_not_sandboxed':
+    'MCP サーバー "{server}" はサンドボックスなしで動いています: あなたのユーザー権限のまま（ネットワークも ~/.ssh などのファイルも）実行されます。ツールの呼び出しは毎回確認されますが、サーバーのプロセス自体は隔離されていません。変えるには [sandbox] mode = "auto"、または [mcp] require_sandbox = true を設定してください。',
+  'warn.mcp_server_failed':
+    'MCP サーバー "{server}" を起動できませんでした（{failure}）。このサーバーなしで続けます。',
+  'warn.mcp_tool_dropped': 'MCP: {detail}',
+  'warn.mcp_note': 'MCP: {problem}',
+  'warn.mcp_start_failed': 'MCP サーバーを起動できませんでした。サーバーなしで続けます。',
+  'warn.mcp_tool_refused': 'MCP ツール "{name}" をセッションに追加できなかったため、使えません。',
   'tui.status.sandbox_off': 'シェルのサンドボックス: オフ',
   'tui.status.sandbox_on': 'シェルのサンドボックス: {kind}、ネットワークは遮断されていません',
   'tui.status.sandbox_on_cut':
