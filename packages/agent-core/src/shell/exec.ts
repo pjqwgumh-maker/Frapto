@@ -693,3 +693,68 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
     else o.signal.addEventListener('abort', onAbort, { once: true });
   });
 }
+
+// ---------------------------------------------------------------- a small look at a program
+
+export interface ProbeResult {
+  /** The exit code; null when the program was ended by a signal or never started. */
+  exitCode: number | null;
+  /** Kept output, at most PROBE_MAX_BYTES each. */
+  stdout: string;
+  stderr: string;
+  /** The program outlived `timeoutMs` and was killed. */
+  timedOut: boolean;
+  /** The program could not be started (not found, not executable, ...). */
+  spawnFailed: boolean;
+}
+
+const PROBE_MAX_BYTES = 64 * 1024;
+
+/**
+ * Runs `file` with `argv` (no shell, no standard input) and reports how it ended. For the sandbox self-test and
+ * its tests: a short look at one program, never a command of the model. The environment is only `PATH`, so
+ * nothing of the caller's environment (tokens included) reaches the program. It never throws.
+ */
+export function runProbe(
+  file: string,
+  argv: readonly string[],
+  timeoutMs: number,
+): Promise<ProbeResult> {
+  return new Promise((resolve) => {
+    const finish = (err: Error | null, out: unknown, errOut: unknown): void => {
+      const text = (v: unknown): string =>
+        (typeof v === 'string' ? v : Buffer.isBuffer(v) ? v.toString('utf8') : '').slice(
+          0,
+          PROBE_MAX_BYTES,
+        );
+      const e = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
+      const code = e === null ? 0 : typeof e.code === 'number' ? e.code : null;
+      const overflow = e?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+      resolve({
+        exitCode: code,
+        stdout: text(out),
+        stderr: text(errOut),
+        timedOut: e !== null && e.killed === true && !overflow,
+        spawnFailed: e !== null && typeof e.code === 'string' && !overflow && e.killed !== true,
+      });
+    };
+    try {
+      const child = execFile(
+        file,
+        [...argv],
+        {
+          timeout: timeoutMs,
+          killSignal: 'SIGKILL',
+          maxBuffer: PROBE_MAX_BYTES,
+          encoding: 'utf8',
+          env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin' },
+          windowsHide: true,
+        },
+        finish,
+      );
+      child.stdin?.end();
+    } catch {
+      resolve({ exitCode: null, stdout: '', stderr: '', timedOut: false, spawnFailed: true });
+    }
+  });
+}

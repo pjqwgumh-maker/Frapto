@@ -696,3 +696,18 @@ export function classifyBackendError(e: unknown): BackendFailure | undefined {
     return undefined;
   }
 }
+
+// ---------------------------------------------------------------- shell sandbox (shell/sandbox.ts)
+
+export type SandboxKind = 'bubblewrap' | 'seatbelt';
+export type SandboxReason =
+  'unsupported_os' | 'tool_missing' | 'self_test_failed' | 'profile_refused';
+/**
+ * What the sandbox can honestly be said to do. `active` only after the self-test (a canary write outside the
+ * workspace that must fail, one inside that must work) passed on this machine; `network` there says the
+ * self-test also saw the network cut (Linux; on macOS the network cut is not checked and this is false).
+ */
+export type SandboxStatus =
+  | { state: 'off' }
+  | { state: 'active'; kind: SandboxKind; network: boolean }
+  | { state: 'unavailable'; reason: SandboxReason };

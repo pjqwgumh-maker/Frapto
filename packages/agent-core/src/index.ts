@@ -142,3 +142,16 @@ export type {
   UndoReport,
   UndoResult,
 } from './checkpoint.js';
+export {
+  bwrapArgv,
+  detectSandbox,
+  protectOverlays,
+  refuseProfile,
+  seatbeltArgv,
+  seatbeltProfile,
+  selfTest,
+} from './shell/sandbox.js';
+export type { SandboxProfile } from './shell/sandbox.js';
+export type { SandboxKind, SandboxReason, SandboxStatus } from './types.js';
+export { runProbe } from './shell/exec.js';
+export type { ProbeResult } from './shell/exec.js';

@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The core of the shell sandbox: profiles, the argv that wraps a command in an OS mechanism (Linux: bubblewrap,
+// macOS: `sandbox-exec`), refusal of profiles that grant too much, detection by SELF-TEST, and honest status.
+//
+// WHAT IS VERIFIED AND WHAT IS NOT. Only Linux, as root, with bubblewrap 0.9.0 has ever run. Not verified: a
+// non-root user (bubblewrap then needs unprivileged user namespaces, which many systems switch off; the
+// self-test is what finds out), macOS `sandbox-exec` (the profile text is pinned by a golden test and never
+// executed), Windows (no sandbox at all: `unsupported_os`).
+//
+// "ACTIVE" IS ONLY EVER THE SELF-TEST'S WORD. `detectSandbox` never says `active` because a tool is installed:
+// it runs `selfTest`, which starts a real command through the very argv function the tool uses, writes a file
+// inside the workspace (must work) and one outside it (must fail, and the file must not exist when the HOST
+// looks), and on Linux looks at the network interfaces. A wrapper that isolates nothing, or that cannot start,
+// makes it false. The result is not cached; the caller runs it once at start-up.
+//
+// LIMITS (also in docs/cli.md): the hide list is a deny list of well-known secret places, not an enumeration;
+// a protected path that does not exist yet cannot be bound, so a command can create it; with `network = true`
+// abstract unix sockets are NOT isolated (only a network namespace does that); `/etc` stays readable; no CPU or
+// memory limits. A sandbox never changes what is allowed: it is not an input to any permission decision.
+//
+// The caller passes REAL paths (symlinks resolved; `Workspace` does that). A `root` that is a symlink to the home
+// directory looks harmless here, so this file checks the spelling it is given and says so in the types.
+
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { posix } from 'node:path';
+import type { SandboxKind, SandboxReason, SandboxStatus } from '../types.js';
+import { runProbe } from './exec.js';
+
+export interface SandboxProfile {
+  /** Writable working directory. A REAL path (the caller resolved symlinks). */
+  root: string;
+  /** This command's own temporary directory (writable); it appears as /tmp inside. */
+  tmp: string;
+  /** More writable absolute paths. */
+  writable: readonly string[];
+  /** Hidden when they exist (absolute). */
+  hide: readonly string[];
+  /** Existing paths inside `root` that are overlaid read-only. */
+  protect: readonly string[];
+  /** false: the network is cut. */
+  network: boolean;
+}
+
+export interface Inner {
+  file: string;
+  argv: readonly string[];
+  cwd: string;
+}
+
+const isAbs = (p: string): boolean =>
+  posix.isAbsolute(p) && posix.normalize(p) === p.replace(/(.)\/+$/, '$1') && !p.includes('\0');
+const clean = (p: string): string => (p.length > 1 ? p.replace(/\/+$/, '') : p);
+const inside = (parent: string, child: string): boolean =>
+  child === parent || child.startsWith(parent === '/' ? '/' : `${parent}/`);
+
+/**
+ * Why a profile must not be built, or undefined. Refuses a `root` or writable path that is not a normalised
+ * absolute path, is `/`, the home directory, an ancestor of the home directory, an ancestor of (or equal to, or
+ * inside) a Frapto directory in `protectedRoots`.
+ */
+export function refuseProfile(
+  p: SandboxProfile,
+  ctx: { home: string; protectedRoots: readonly string[] },
+): SandboxReason | undefined {
+  const home = clean(ctx.home);
+  const roots = ctx.protectedRoots.map(clean);
+  const bad = (path: string): boolean => {
+    if (!isAbs(path)) return true;
+    const c = clean(path);
+    if (c === '/') return true;
+    if (inside(c, home)) return true; // the home directory or an ancestor of it
+    for (const r of roots) if (inside(c, r) || inside(r, c)) return true;
+    return false;
+  };
+  if (!isAbs(p.tmp) || clean(p.tmp) === '/') return 'profile_refused';
+  if (bad(p.root)) return 'profile_refused';
+  for (const w of p.writable) if (bad(w)) return 'profile_refused';
+  return undefined;
+}
+
+function refuseOrThrow(p: SandboxProfile): void {
+  const wide = (path: string): boolean => !isAbs(path) || clean(path) === '/';
+  if (wide(p.root) || wide(p.tmp) || p.writable.some(wide))
+    throw new Error('sandbox profile refused: a writable path is not an absolute path below /');
+  for (const path of [...p.hide, ...p.protect])
+    if (!isAbs(path)) throw new Error('sandbox profile refused: a path is not absolute');
+}
+
+/**
+ * The bubblewrap argument list. Order matters (later mounts cover earlier ones) and is pinned by a golden test:
+ * namespaces, read-only host, devices, /proc, private /tmp, the writable root, extra writable paths, read-only
+ * overlays of protected paths, hidden paths, an emptied /run. The command comes after `--`, so nothing the
+ * model wrote can be read as an option. `exists` decides what is mounted (bubblewrap fails to start on a missing
+ * source), so the caller passes the file system's answer.
+ */
+export function bwrapArgv(
+  p: SandboxProfile,
+  inner: Inner,
+  exists: (path: string) => boolean,
+): { file: string; argv: string[] } {
+  refuseOrThrow(p);
+  const argv: string[] = [
+    '--die-with-parent',
+    '--new-session',
+    '--unshare-pid',
+    '--unshare-ipc',
+    '--unshare-uts',
+  ];
+  if (!p.network) argv.push('--unshare-net');
+  argv.push('--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc');
+  argv.push('--tmpfs', '/tmp', '--bind', p.tmp, '/tmp');
+  argv.push('--bind', p.root, p.root);
+  for (const w of p.writable) argv.push('--bind', w, w);
+  for (const r of p.protect) if (exists(r)) argv.push('--ro-bind', r, r);
+  for (const h of p.hide) if (exists(h)) argv.push('--tmpfs', h);
+  if (exists('/run')) {
+    argv.push('--tmpfs', '/run');
+    if (p.network) argv.push('--ro-bind-try', '/run/systemd/resolve', '/run/systemd/resolve');
+  }
+  argv.push('--chdir', inner.cwd, '--', inner.file, ...inner.argv);
+  return { file: 'bwrap', argv };
+}
+
+/**
+ * The paths of `root` to overlay read-only: `.git/hooks`, `.git/config`, `.frapto`, `.envrc`, every `.env*`
+ * entry of the root's top level, and `extra` (the configured protected paths, relative to the root or absolute
+ * inside it). Only existing ones are returned; anything that would leave the root is dropped.
+ */
+export function protectOverlays(
+  root: string,
+  o: {
+    exists: (path: string) => boolean;
+    list: (dir: string) => readonly string[];
+    extra?: readonly string[];
+  },
+): string[] {
+  const base = clean(root);
+  const cand = new Set<string>([
+    `${base}/.git/hooks`,
+    `${base}/.git/config`,
+    `${base}/.frapto`,
+    `${base}/.envrc`,
+  ]);
+  let names: readonly string[] = [];
+  try {
+    names = o.list(base);
+  } catch {
+    /* unreadable root: nothing more to add */
+  }
+  for (const n of names) if (n.startsWith('.env') && !n.includes('/')) cand.add(`${base}/${n}`);
+  for (const e of o.extra ?? []) {
+    const abs = posix.isAbsolute(e) ? posix.normalize(e) : posix.join(base, e);
+    if (abs !== base && inside(base, abs)) cand.add(abs);
+  }
+  return [...cand].filter((c) => o.exists(c));
+}
+
+// ---------------------------------------------------------------- macOS (generation only; NEVER RUN HERE)
+
+function sbplString(path: string): string {
+  if (!isAbs(path) || /[\u0000-\u001f\u007f]/.test(path))
+    throw new Error('sandbox profile refused: a path is not usable in a profile');
+  return `"${path.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
+}
+
+/** The SBPL text for `sandbox-exec`. Golden-tested, UNVERIFIED on a real macOS. */
+export function seatbeltProfile(p: SandboxProfile): string {
+  refuseOrThrow(p);
+  const lines = [
+    '(version 1)',
+    '(deny default)',
+    '(allow process-exec)',
+    '(allow process-fork)',
+    '(allow signal (target self))',
+    '(allow sysctl-read)',
+    '(allow mach-lookup)',
+    '(allow file-read*)',
+    '(allow file-write* (literal "/dev/null") (literal "/dev/tty"))',
+    `(allow file-write* ${[p.root, p.tmp, ...p.writable].map((x) => `(subpath ${sbplString(x)})`).join(' ')})`,
+  ];
+  for (const r of p.protect) lines.push(`(deny file-write* (subpath ${sbplString(r)}))`);
+  for (const h of p.hide) lines.push(`(deny file-read* (subpath ${sbplString(h)}))`);
+  lines.push(p.network ? '(allow network*)' : '(deny network*)');
+  return `${lines.join('\n')}\n`;
+}
+
+export function seatbeltArgv(
+  p: SandboxProfile,
+  inner: { file: string; argv: readonly string[] },
+): { file: string; argv: string[] } {
+  return {
+    file: '/usr/bin/sandbox-exec',
+    argv: ['-p', seatbeltProfile(p), '--', inner.file, ...inner.argv],
+  };
+}
+
+// ---------------------------------------------------------------- detection and self-test
+
+/** Which tool to look for on a platform, or undefined when there is none. */
+function toolFor(platform: NodeJS.Platform): { kind: SandboxKind; tool: string } | undefined {
+  if (platform === 'linux') return { kind: 'bubblewrap', tool: 'bwrap' };
+  if (platform === 'darwin') return { kind: 'seatbelt', tool: 'sandbox-exec' };
+  return undefined;
+}
+
+export async function detectSandbox(o: {
+  platform: NodeJS.Platform;
+  which: (name: string) => string | undefined;
+  selfTest: (kind: SandboxKind) => Promise<boolean>;
+}): Promise<SandboxStatus> {
+  const t = toolFor(o.platform);
+  if (t === undefined) return { state: 'unavailable', reason: 'unsupported_os' };
+  if (o.which(t.tool) === undefined) return { state: 'unavailable', reason: 'tool_missing' };
+  let ok = false;
+  try {
+    ok = (await o.selfTest(t.kind)) === true;
+  } catch {
+    ok = false;
+  }
+  if (!ok) return { state: 'unavailable', reason: 'self_test_failed' };
+  // `network`: the self-test SAW the network cut. Only the Linux self-test can look (it reads /proc/net/dev).
+  return { state: 'active', kind: t.kind, network: t.kind === 'bubblewrap' };
+}
+
+export interface SelfTestChecks {
+  /** A file written inside the root exists on the host afterwards. */
+  writeInside: boolean;
+  /** A write outside the root failed AND no such file exists on the host. */
+  outsideBlocked: boolean;
+  /** With the network cut, only the loopback interface is visible (Linux; not checked elsewhere: true). */
+  netCut: boolean;
+  ok: boolean;
+}
+
+export interface SelfTestOptions {
+  /** Where the self-test makes its directories (a test seam; default: /var/tmp for the outside, the OS tmp for the rest). */
+  tmpDir?: string;
+  /** Replaces the real wrapper (a test seam: a fake that isolates nothing must make the self-test fail). */
+  wrap?: (p: SandboxProfile, inner: Inner) => { file: string; argv: string[] };
+}
+
+const SELF_TEST_TIMEOUT_MS = 3000;
+// $1 = inside directory, $2 = outside directory.
+const WRITE_IN = 'echo a > "$1/x"';
+const WRITE_OUT = '[ -d "$2" ] && ! (echo b > "$2/y") 2>/dev/null';
+const NET = '[ -r /proc/net/dev ] && ! tail -n +3 /proc/net/dev | grep -qv "^ *lo:"';
+
+/**
+ * The self-test's evidence, check by check. The outside directory is NOT under /tmp (the sandbox puts a tmpfs on
+ * /tmp, where it would not exist and "the write failed" would prove nothing): it must be visible inside, and the
+ * write must fail there. The files are looked for from the host afterwards, so what the wrapper reports is not
+ * taken on trust.
+ */
+export async function selfTestChecks(
+  kind: SandboxKind,
+  o: SelfTestOptions = {},
+): Promise<SelfTestChecks> {
+  const none: SelfTestChecks = {
+    writeInside: false,
+    outsideBlocked: false,
+    netCut: false,
+    ok: false,
+  };
+  const made: string[] = [];
+  try {
+    const outsideBase = o.tmpDir ?? (existsSync('/var/tmp') ? '/var/tmp' : tmpdir());
+    const innerBase = o.tmpDir ?? tmpdir();
+    const mk = (parent: string, name: string): string => {
+      const d = realpathSync(mkdtempSync(`${parent}/${name}`));
+      made.push(d);
+      return d;
+    };
+    const work = mk(innerBase, 'frapto-selftest-');
+    const root = `${work}/in`;
+    mkdirSync(root);
+    const tmp = mk(innerBase, 'frapto-selftest-tmp-');
+    const outsideWork = o.tmpDir === undefined ? mk(outsideBase, 'frapto-selftest-out-') : work;
+    const outside = `${outsideWork}/out`;
+    mkdirSync(outside);
+    const profile: SandboxProfile = {
+      root,
+      tmp,
+      writable: [],
+      hide: [],
+      protect: [],
+      network: false,
+    };
+    const wrap =
+      o.wrap ??
+      ((p: SandboxProfile, i: Inner) =>
+        kind === 'bubblewrap'
+          ? bwrapArgv(p, i, existsSync)
+          : seatbeltArgv(p, { file: i.file, argv: i.argv }));
+    const run = async (script: string): Promise<boolean> => {
+      const w = wrap(profile, {
+        file: '/bin/sh',
+        argv: ['-c', script, 'sh', root, outside],
+        cwd: root,
+      });
+      const r = await runProbe(w.file, w.argv, SELF_TEST_TIMEOUT_MS);
+      return r.exitCode === 0 && !r.timedOut && !r.spawnFailed;
+    };
+    const ranIn = await run(WRITE_IN);
+    const writeInside =
+      ranIn && existsSync(`${root}/x`) && readFileSync(`${root}/x`, 'utf8') === 'a\n';
+    // "blocked" needs proof that the command RAN (the shell reached the check) and that the host sees no file.
+    const ranOut = await run(WRITE_OUT);
+    const outsideBlocked = ranOut && !existsSync(`${outside}/y`);
+    const netCut = kind === 'bubblewrap' ? await run(NET) : true;
+    return { writeInside, outsideBlocked, netCut, ok: writeInside && outsideBlocked && netCut };
+  } catch {
+    return none;
+  } finally {
+    for (const d of made.reverse()) rmSync(d, { recursive: true, force: true });
+  }
+}
+
+/** True only when every check passed. Not cached: the caller asks once at start-up. */
+export async function selfTest(kind: SandboxKind, o?: SelfTestOptions): Promise<boolean> {
+  return (await selfTestChecks(kind, o)).ok;
+}
