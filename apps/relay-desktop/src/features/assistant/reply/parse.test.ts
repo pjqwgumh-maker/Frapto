@@ -341,3 +341,51 @@ describe('parseReply: size', () => {
     }
   });
 });
+
+describe('parseReply: line ends and fences (review minors)', () => {
+  it('plain CRLF text is not a hazard, a lone CR still is', () => {
+    expect(parseReply('a\r\nb\r\nc', redact).hazards).toBe(0);
+    expect(parseReply('a\r\nb\r\nc', redact).blocks).toEqual([{ kind: 'text', text: 'a\nb\nc' }]);
+    expect(parseReply('a\rb', redact).hazards).toBe(1);
+  });
+
+  it.each(['\u2028', '\u2029', '\u0085'])(
+    '%j is a line break, not glued text, and still counts',
+    (ch) => {
+      const r = parseReply(`Hello${ch}\`\`\`toml${ch}version = 1${ch}\`\`\`${ch}Bye`, redact);
+      expect(r.blocks.map((b) => b.kind)).toEqual(['text', 'code', 'text']);
+      expect(r.proposals).toHaveLength(1);
+      expect(r.hazards).toBe(4);
+      expect(textOf(r.blocks)).not.toContain('Hello```');
+    },
+  );
+
+  it('two backticks are not a fence, and a backtick in a backtick fence info string makes it text', () => {
+    expect(parseReply('``toml\na = 1\n``', redact).blocks.every((b) => b.kind === 'text')).toBe(
+      true,
+    );
+    const r = parseReply('```toml `x`\nversion = 1\n```', redact);
+    expect(r.proposals).toEqual([]);
+    expect(r.blocks[0]).toEqual({ kind: 'text', text: '```toml `x`\nversion = 1' });
+    // the same info string after a tilde fence is allowed
+    expect(parseReply('~~~toml `x`\nversion = 1\n~~~', redact).proposals).toHaveLength(1);
+  });
+
+  it('a language of 20 characters is kept, 21 is dropped', () => {
+    expect(parseReply('```' + 'a'.repeat(20) + '\nx\n```', redact).blocks[0]).toMatchObject({
+      lang: 'a'.repeat(20),
+    });
+    expect(parseReply('```' + 'a'.repeat(21) + '\nx\n```', redact).blocks[0]).toMatchObject({
+      lang: '',
+    });
+  });
+
+  it('blank lines around a text block are not part of it', () => {
+    const r = parseReply('\n\na\n \n\n```sh\nx\n```\n\n  \nb\n\n', redact);
+    expect(r.blocks).toEqual([
+      { kind: 'text', text: 'a' },
+      { kind: 'code', lang: 'sh', text: 'x' },
+      { kind: 'text', text: 'b' },
+    ]);
+  });
+});

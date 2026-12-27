@@ -52,10 +52,12 @@ function langOf(info: string): string {
 export function parseReply(raw: string, redact: Redactor): ParsedReply {
   if (typeof raw !== 'string' || raw === '') return { ...EMPTY };
   const preCut = raw.length > MAX_RAW_CHARS;
-  const input = preCut ? cut(raw, MAX_RAW_CHARS) : raw;
+  // CRLF is an ordinary line end. U+2028, U+2029 and U+0085 are line breaks too (they are hazards, and
+  // would be deleted and glue the words around them), so they become a line feed after they were counted.
+  const input = (preCut ? cut(raw, MAX_RAW_CHARS) : raw).replace(/\r\n/g, '\n');
   const display = createDisplay(redact);
   const hazards = display.approval(input).hazards;
-  let shown = display.render(input);
+  let shown = display.render(input.replace(/[\u2028\u2029\u0085]/g, '\n'));
   if (preCut) shown = cut(shown, Math.max(0, shown.length - CUT_GUARD));
   const truncated = preCut || shown.length > MAX_REPLY_CHARS;
   shown = cut(shown, MAX_REPLY_CHARS);
@@ -75,7 +77,8 @@ export function parseReply(raw: string, redact: Redactor): ParsedReply {
   const lines = shown.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const open = OPEN.exec(lines[i] as string);
-    if (open === null) {
+    // A backtick fence's info string cannot hold a backtick (CommonMark): that line is text.
+    if (open === null || (open[1]!.startsWith('`') && (open[2] as string).includes('`'))) {
       text.push(lines[i] as string);
       continue;
     }
