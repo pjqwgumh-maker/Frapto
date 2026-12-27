@@ -183,18 +183,21 @@ describe('spawnAppServer', () => {
 
   it('the transport closes when the child exits even if a grandchild keeps stdout open', async () => {
     const clock = {
-      setTimeout: (cb: () => void) => void queueMicrotask(cb),
+      // only the short stream grace fires at once; the escalation (5 s, then SIGTERM) must not
+      setTimeout: (cb: () => void, ms: number) => void (ms <= 250 && queueMicrotask(cb)),
       clearTimeout: () => undefined,
     };
     const script =
       'const c = require("child_process").spawn(process.execPath, ["-e", "setTimeout(()=>{},20000)"], {stdio: ["ignore", "inherit", "inherit"]});' +
-      'process.stdout.write(String(c.pid) + "\\n"); setTimeout(() => process.exit(0), 50)';
+      'process.stdout.write(String(c.pid) + "\\n"); process.stdin.on("end", () => process.exit(0)); process.stdin.resume()';
     const h = spawnAppServer({ command: process.execPath, args: ['-e', script], env: {}, clock });
     let pid = 0;
     try {
       const c = collect(h.transport);
-      const info = await c.closed;
+      await until(() => c.text().includes('\n')); // the pid is known before the child is told to end
       pid = Number(c.text().trim());
+      h.transport.close();
+      const info = await c.closed;
       expect(info).toEqual({ reason: 'exit', code: 0 });
       expect(() => process.kill(pid, 0)).not.toThrow(); // the grandchild still lives: the close did not wait for it
     } finally {
@@ -290,7 +293,9 @@ describe('spawnAppServer', () => {
     });
     kills.push(() => h.kill('SIGKILL'));
     expect(await h.closeAndWait()).toEqual({ exitCode: 3, signal: null, timedOut: false });
-    expect(clock.timers).toBe(0); // the escalation timers did not outlive the child
+    // the escalation timers did not outlive the child (the stream-grace timer is armed after 'exit' and cleared on
+    // 'close': wait for that event, not for a time)
+    await until(() => clock.timers === 0);
     // and once it is gone, asking again answers at once with the same outcome
     expect(await h.closeAndWait()).toEqual({ exitCode: 3, signal: null, timedOut: false });
   });
