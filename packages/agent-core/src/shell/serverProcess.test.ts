@@ -721,15 +721,19 @@ d('review round: guards, teardown and process sets', () => {
   });
 
   it('a start that fails after the sandbox made its directory removes the directory (S68)', () => {
-    const count = (): number =>
-      readdirSync(tmpdir()).filter((n) => n.startsWith('frapto-srv-')).length;
-    const before = count();
+    let made = '';
     expect(() =>
       start('polite', undefined, {
-        sandbox: { wrap: () => ({ file: 'bad\0file', argv: [] }) },
+        sandbox: {
+          wrap: (tmp) => {
+            made = tmp;
+            return { file: 'bad\0file', argv: [] };
+          },
+        },
       }),
     ).toThrow(ServerSpawnError);
-    expect(count()).toBe(before);
+    expect(made).not.toBe('');
+    expect(existsSync(made)).toBe(false);
     expect(activeServerCount()).toBe(0);
   });
 
