@@ -93,3 +93,9 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   shellMaxCaptureBytes: SHELL_MAX_CAPTURE_BYTES,
   streamRetryMax: STREAM_RETRY_MAX,
 });
+
+/** A rough token count for a text of `chars` characters (or a string), from `CHARS_PER_TOKEN`. Pure; rounds up. */
+export function estimateChars(text: string | number): number {
+  const n = typeof text === 'string' ? text.length : text;
+  return n <= 0 ? 0 : Math.ceil(n / CHARS_PER_TOKEN);
+}

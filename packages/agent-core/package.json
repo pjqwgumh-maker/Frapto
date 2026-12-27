@@ -8,6 +8,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./browser": "./src/browser.ts",
     "./shell/marker": "./src/shell/marker.ts",
     "./mcp/testing": "./src/mcp/testing.ts"
   },

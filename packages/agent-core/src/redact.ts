@@ -152,14 +152,31 @@ function revealSecret(s: unknown): string {
   );
 }
 
+const utf8 = new TextEncoder();
+
+function toHex(bytes: Uint8Array): string {
+  let out = '';
+  for (const b of bytes) out += b.toString(16).padStart(2, '0');
+  return out;
+}
+
+/** Standard base64 with padding, from bytes (no Buffer: this file is part of the browser entry). */
+function toBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
 /** Base64 (standard and URL-safe) forms of `bytes` that survive being embedded at any alignment. */
-function base64Forms(bytes: Buffer): string[] {
+function base64Forms(bytes: Uint8Array): string[] {
   const forms: string[] = [];
   const skipStart = [0, 2, 3]; // leading characters that depend on the bytes before
   for (let offset = 0; offset < 3; offset++) {
-    const encoded = Buffer.concat([Buffer.alloc(offset), bytes])
-      .toString('base64')
-      .replace(/=+$/, '');
+    const padded = new Uint8Array(offset + bytes.length); // `offset` zero bytes, then `bytes`
+    padded.set(bytes, offset);
+    const encoded = toBase64(padded).replace(/=+$/, '');
     const trailingPartial = (offset + bytes.length) % 3 !== 0; // last character depends on the bytes after
     const body = encoded.slice(skipStart[offset], trailingPartial ? encoded.length - 1 : undefined);
     if (body.length >= MIN_ENCODED_SOURCE_LENGTH) {
@@ -182,8 +199,8 @@ function variantsOf(value: string): string[] {
     forms.add(uri);
     forms.add(uri.replace(/%20/g, '+'));
     if (v.length >= MIN_ENCODED_SOURCE_LENGTH) {
-      const bytes = Buffer.from(v, 'utf8');
-      forms.add(bytes.toString('hex'));
+      const bytes = utf8.encode(v);
+      forms.add(toHex(bytes));
       for (const f of base64Forms(bytes)) forms.add(f);
     }
   }
