@@ -3,9 +3,17 @@
 // The sandbox tool is found ONCE, by an absolute path out of a fixed list of system directories (never PATH, which
 // a project or an environment variable can steer), and that exact path is what every later start uses.
 
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   bwrapArgv,
@@ -81,6 +89,21 @@ describe('the pinned tool path', () => {
     script(a, 'bwrap', 'exit 0');
     expect(findSandboxTool('../bwrap', { dirs: [a] })).toBeUndefined();
     expect(findSandboxTool('a/bwrap', { dirs: [a] })).toBeUndefined();
+  });
+
+  it('findSandboxTool: a name with a slash is refused even when it would exist, a relative directory even when it resolves, a directory named like the tool is not a tool', () => {
+    const a = tmpd();
+    mkdirSync(join(a, 'sub'));
+    script(join(a, 'sub'), 'bwrap', 'exit 0');
+    expect(findSandboxTool('sub/bwrap', { dirs: [a] })).toBeUndefined();
+    const b = tmpd();
+    script(b, 'bwrap', 'exit 0');
+    const rel = relative(process.cwd(), b);
+    expect(isAbsolute(rel)).toBe(false);
+    expect(findSandboxTool('bwrap', { dirs: [rel] })).toBeUndefined();
+    const c = tmpd();
+    mkdirSync(join(c, 'bwrap'), { mode: 0o755 });
+    expect(findSandboxTool('bwrap', { dirs: [c] })).toBeUndefined();
   });
 
   it('detectSandboxPinned reports the path that `which` found, and passes it to the self-test', async () => {

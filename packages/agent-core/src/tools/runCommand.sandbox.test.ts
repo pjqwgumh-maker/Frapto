@@ -234,7 +234,9 @@ d('run_command: the approval line and the footer tell the truth', () => {
     });
     const through = (network: boolean): ToolContext['sandbox'] =>
       sandboxOf(planFor(b, 'auto', { status: active(network), bin: '/usr/bin/bwrap' }), 'auto');
-    expect(await line(through(true))).toBe('sandbox: bubblewrap, network off');
+    expect(await line(through(true))).toBe(
+      'sandbox: bubblewrap, network off, host unix sockets outside /run and /tmp may stay reachable',
+    );
     expect(await line(through(false))).toBe('sandbox: bubblewrap, network not blocked');
     // a claim of `active` with nothing to run through is not repeated as a sandbox
     expect(await line({ status: active(true), mode: 'auto' })).toBe('sandbox: none (not_in_use)');
@@ -304,12 +306,17 @@ d('run_command through the real bubblewrap', () => {
       },
       ctx,
     );
-    expect(summary.summary.split('\n').at(-1)).toBe('sandbox: bubblewrap, network off');
+    expect(summary.summary.split('\n').at(-1)).toMatch(
+      /^sandbox: bubblewrap, network off, host unix sockets outside \/run and \/tmp may stay reachable$/,
+    );
     expect(existsSync(outFile)).toBe(false);
     expect(readFileSync(join(b.proj, 'inside.txt'), 'utf8')).toBe('in\n');
     expect(result.content).toMatch(/exit=[1-9]/);
     expect(result.content).toMatch(/CapEff:\s+0+$/m);
     expect(result.content).toMatch(/ran inside the bubblewrap sandbox/);
+    expect(result.content).toMatch(
+      /network is cut, but host unix sockets outside \/run and \/tmp may stay reachable/,
+    );
     expect(result.content).not.toMatch(/WITHOUT/);
   });
 
@@ -390,3 +397,128 @@ d('run_command through the real bubblewrap', () => {
     expect(result.content).not.toContain('PRIVATE');
   });
 });
+
+d(
+  'run_command: a sandbox that did not start the command is not reported as one that ran it',
+  () => {
+    const activeStatus: SandboxStatus = {
+      state: 'active',
+      kind: 'bubblewrap',
+      network: true,
+      unixSockets: false,
+    };
+    /** An executable that stands in for bwrap: `body` is its shell script. */
+    function fakeBwrap(b: Box, body: string): string {
+      const f = join(b.outside, 'fake-bwrap');
+      writeFileSync(f, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      return f;
+    }
+
+    it('a bwrap that fails at once (exit 1) gives an error that says the command did not run inside it', async () => {
+      const b = mkBox();
+      const bin = fakeBwrap(b, 'echo "bwrap: Can\'t mkdir x: Not a directory" >&2; exit 1');
+      const plan = planFor(b, 'auto', { status: activeStatus, bin });
+      expect(plan.use).toBe('sandbox');
+      const { result } = await describeAndRun(
+        runCommandTool,
+        { command: 'touch proof' },
+        await ctxOf(b, sandboxOf(plan, 'auto')),
+      );
+      expect(result.isError).toBe(true);
+      expect(result.content).toMatch(/did not confirm that the command ran inside it/);
+      expect(result.content).toMatch(/NOT run without the sandbox/);
+      expect(result.content).not.toMatch(/ran inside the (bubblewrap|seatbelt) sandbox/);
+      expect(result.content).not.toMatch(/WITHOUT/);
+      expect(existsSync(join(b.proj, 'proof'))).toBe(false);
+    });
+
+    it('a "child-pid" line alone is not proof: bwrap says that before its setup is done', async () => {
+      const b = mkBox();
+      const bin = fakeBwrap(b, `echo '{ "child-pid": 7 }' >&3; echo failed >&2; exit 1`);
+      const plan = planFor(b, 'required', { status: activeStatus, bin });
+      const { result } = await describeAndRun(
+        runCommandTool,
+        { command: 'true' },
+        await ctxOf(b, sandboxOf(plan, 'required')),
+      );
+      expect(result.isError).toBe(true);
+      expect(result.content).toMatch(/did not confirm/);
+      expect(result.content).not.toMatch(/ran inside the/);
+    });
+
+    it('a bwrap that reports the end of the command is believed (exit code of the command kept)', async () => {
+      const b = mkBox();
+      const bin = fakeBwrap(
+        b,
+        `echo '{ "child-pid": 7 }' >&3; echo hello; echo '{ "exit-code": 0 }' >&3; exit 0`,
+      );
+      const plan = planFor(b, 'auto', { status: activeStatus, bin });
+      const { result } = await describeAndRun(
+        runCommandTool,
+        { command: 'true' },
+        await ctxOf(b, sandboxOf(plan, 'auto')),
+      );
+      expect(result.isError).toBe(false);
+      expect(result.content).toContain('hello');
+      expect(result.content).toMatch(/ran inside the bubblewrap sandbox/);
+    });
+
+    it('an abort before the command starts does not claim a sandbox either way', async () => {
+      const b = mkBox();
+      const plan = planFor(b, 'auto', { status: activeStatus, bin: '/usr/bin/bwrap' });
+      const ac = new AbortController();
+      ac.abort();
+      const { result } = await describeAndRun(
+        runCommandTool,
+        { command: 'true' },
+        await ctxOf(b, sandboxOf(plan, 'auto'), { signal: ac.signal }),
+      );
+      expect(result.isError).toBe(true);
+      expect(result.content).toMatch(/^aborted/);
+      expect(result.content).not.toMatch(/ran inside the/);
+      expect(result.content).not.toMatch(/WITHOUT/);
+    });
+  },
+);
+
+d(
+  'run_command: files that hold credentials are hidden, and hiding them does not break every command',
+  () => {
+    const FILES = ['.netrc', '.git-credentials', '.npmrc', '.pypirc', '.cargo/credentials.toml'];
+
+    it('every default hidden FILE present in the home directory reads empty and the command still runs', async () => {
+      const b = mkBox();
+      for (const f of FILES) {
+        mkdirSync(join(b.home, f, '..'), { recursive: true });
+        writeFileSync(join(b.home, f), 'PRIVATE-TOKEN\n');
+      }
+      mkdirSync(join(b.home, '.ssh'));
+      writeFileSync(join(b.home, '.ssh', 'id'), 'PRIVATE-KEY\n');
+      // the tool is trusted here even if detection said otherwise: this is the RUN, not the detection
+      const bin = findSandboxTool('bwrap');
+      if (bin === undefined) {
+        expect(detected.status.state).toBe('unavailable');
+        return;
+      }
+      const plan = planFor(b, 'required', {
+        status: { state: 'active', kind: 'bubblewrap', network: true, unixSockets: false },
+        bin,
+      });
+      const reads = FILES.map((f) => `cat ${join(b.home, f)}`).join('; ');
+      const { result } = await describeAndRun(
+        runCommandTool,
+        {
+          command: `echo started; ${reads}; cat ${join(b.home, '.ssh', 'id')} 2>&1; echo finished`,
+        },
+        await ctxOf(b, sandboxOf(plan, 'required')),
+      );
+      expect(result.content).toContain('started');
+      expect(result.content).toContain('finished');
+      expect(result.content).not.toContain('PRIVATE');
+      expect(result.content).not.toMatch(/Not a directory/);
+      expect(result.content).toMatch(/ran inside the bubblewrap sandbox/);
+      // the host's copies are untouched
+      for (const f of FILES) expect(readFileSync(join(b.home, f), 'utf8')).toBe('PRIVATE-TOKEN\n');
+    });
+  },
+);

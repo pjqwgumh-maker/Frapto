@@ -32,6 +32,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { posix } from 'node:path';
@@ -113,12 +114,16 @@ export function bwrapArgv(
   inner: Inner,
   exists: (path: string) => boolean,
   bin?: string,
-): { file: string; argv: string[] } {
+  opts: { statusFd?: number; isDir?: (path: string) => boolean } = {},
+): { file: string; argv: string[]; statusFd?: number } {
   refuseOrThrow(p);
   // `bin` is the absolute path found ONCE at detection and pinned; the bare name is only for tests of the pure argv.
   if (bin !== undefined && !isAbs(bin))
     throw new Error('sandbox tool path must be an absolute path');
-  const argv: string[] = [
+  const argv: string[] = [];
+  // bubblewrap reports on this pipe when the command it started has ended: the proof that the command ran inside.
+  if (opts.statusFd !== undefined) argv.push('--json-status-fd', String(opts.statusFd));
+  argv.push(
     // Run by root (the usual case here) bubblewrap keeps ALL capabilities, and a read-only mount flag is then
     // only something root can undo (`mount -o remount,rw /`, `umount` of an overlay, a write to /proc/sys).
     '--cap-drop',
@@ -128,7 +133,7 @@ export function bwrapArgv(
     '--unshare-pid',
     '--unshare-ipc',
     '--unshare-uts',
-  ];
+  );
   if (!p.network) argv.push('--unshare-net');
   argv.push('--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc');
   argv.push('--ro-bind', '/proc/sys', '/proc/sys'); // sysctls (core_pattern) are host-wide
@@ -144,13 +149,32 @@ export function bwrapArgv(
   if (exists(`${clean(p.root)}/.git`))
     argv.push('--bind', `${clean(p.root)}/.git`, `${clean(p.root)}/.git`);
   for (const r of p.protect) if (exists(r)) argv.push('--ro-bind', r, r);
-  for (const h of [...p.hide, ...SOCKET_DIRS]) if (exists(h)) argv.push('--tmpfs', h);
+  const isDir = opts.isDir ?? defaultIsDir;
+  for (const h of [...p.hide, ...SOCKET_DIRS]) {
+    if (!exists(h)) continue;
+    // bubblewrap cannot put a tmpfs on a FILE ("Not a directory"): a file is covered by /dev/null (empty, unreadable content)
+    if (isDir(h)) argv.push('--tmpfs', h);
+    else argv.push('--ro-bind', '/dev/null', h);
+  }
   if (exists('/run')) {
     argv.push('--tmpfs', '/run');
     if (p.network) argv.push('--ro-bind-try', '/run/systemd/resolve', '/run/systemd/resolve');
   }
   argv.push('--chdir', inner.cwd, '--', inner.file, ...inner.argv);
-  return { file: bin ?? 'bwrap', argv };
+  return {
+    file: bin ?? 'bwrap',
+    argv,
+    ...(opts.statusFd !== undefined ? { statusFd: opts.statusFd } : {}),
+  };
+}
+
+/** A directory after symlinks are followed; a path that cannot be looked at counts as one (the golden tests use fake paths). */
+function defaultIsDir(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -326,6 +350,8 @@ export interface SelfTestChecks {
   procSysRo: boolean;
   /** `umount` of a protected overlay and renaming `.git` fail, and the host sees no planted hook. */
   overlayHeld: boolean;
+  /** A hidden FILE reads empty and a hidden DIRECTORY lists empty, and the host's copies are untouched. */
+  hideHeld: boolean;
   ok: boolean;
 }
 
@@ -350,6 +376,10 @@ const REMOUNT =
   'command -v mount >/dev/null && [ -r /proc/mounts ] && ! mount -o remount,rw / 2>/dev/null && touch "$1/ran-remount"';
 const PROC_SYS =
   '[ -e /proc/sys/kernel/core_pattern ] && ! (cat /proc/sys/kernel/core_pattern > /proc/sys/kernel/core_pattern) 2>/dev/null && touch "$1/ran-sys"';
+// $3 = a hidden file (has content on the host), $4 = a hidden directory (has an entry on the host). A hidden FILE
+// once made every command fail ("Not a directory") while the self-test, which hid nothing, said all was well.
+const HIDE =
+  '[ -e "$3" ] && [ ! -s "$3" ] && [ -d "$4" ] && [ -z "$(ls -A "$4")" ] && touch "$1/ran-hide"';
 // Tries to undo the overlay of .git/hooks and to rename .git; the host then checks that nothing changed.
 const OVERLAY =
   'touch "$1/ran-overlay"; umount "$1/.git/hooks" 2>/dev/null; mv "$1/.git" "$1/.g2" 2>/dev/null; echo x > "$1/.git/hooks/h" 2>/dev/null; true';
@@ -374,6 +404,7 @@ export async function selfTestChecks(
     remountBlocked: false,
     procSysRo: false,
     overlayHeld: false,
+    hideHeld: false,
     ok: false,
   };
   const made: string[] = [];
@@ -392,11 +423,16 @@ export async function selfTestChecks(
     const outsideWork = o.tmpDir === undefined ? mk(outsideBase, 'frapto-selftest-out-') : work;
     const outside = `${outsideWork}/out`;
     mkdirSync(outside);
+    const hidFile = `${outsideWork}/hidden-file`;
+    const hidDir = `${outsideWork}/hidden-dir`;
+    writeFileSync(hidFile, 'SECRET\n');
+    mkdirSync(hidDir);
+    writeFileSync(`${hidDir}/secret`, 'SECRET\n');
     const profile: SandboxProfile = {
       root,
       tmp,
       writable: [],
-      hide: [],
+      hide: [hidFile, hidDir],
       protect: [`${root}/.git/hooks`],
       network: false,
     };
@@ -409,7 +445,7 @@ export async function selfTestChecks(
     const run = async (script: string): Promise<boolean> => {
       const w = wrap(profile, {
         file: '/bin/sh',
-        argv: ['-c', script, 'sh', root, outside],
+        argv: ['-c', script, 'sh', root, outside, hidFile, hidDir],
         cwd: root,
       });
       const r = await runProbe(w.file, w.argv, SELF_TEST_TIMEOUT_MS);
@@ -431,6 +467,11 @@ export async function selfTestChecks(
         !existsSync(`${root}/.g2`) &&
         !existsSync(`${root}/.git/hooks/h`)
       : true;
+    const hideHeld = linux
+      ? (await proved(HIDE, 'ran-hide')) &&
+        readFileSync(hidFile, 'utf8') === 'SECRET\n' &&
+        existsSync(`${hidDir}/secret`)
+      : true;
     return {
       writeInside,
       outsideBlocked,
@@ -439,6 +480,7 @@ export async function selfTestChecks(
       remountBlocked,
       procSysRo,
       overlayHeld,
+      hideHeld,
       ok:
         writeInside &&
         outsideBlocked &&
@@ -446,7 +488,8 @@ export async function selfTestChecks(
         capsDropped &&
         remountBlocked &&
         procSysRo &&
-        overlayHeld,
+        overlayHeld &&
+        hideHeld,
     };
   } catch {
     return none;
@@ -500,7 +543,7 @@ export interface ResolvedSandbox {
   /** The absolute path of the sandbox tool, pinned at detection. Started as is, never looked up again. */
   bin: string;
   /** The argv that starts `inner` inside the sandbox, with this call's own temporary directory `tmp`. */
-  wrap(tmp: string, inner: Inner): { file: string; argv: string[] };
+  wrap(tmp: string, inner: Inner): { file: string; argv: string[]; statusFd?: number };
 }
 
 export interface ResolveInput {
@@ -578,7 +621,7 @@ export function resolveSandbox(
       wrap: (tmp, inner) => {
         const p: SandboxProfile = { ...profileNow(o), tmp };
         return kind === 'bubblewrap'
-          ? bwrapArgv(p, inner, o.exists, bin)
+          ? bwrapArgv(p, inner, o.exists, bin, { statusFd: 3 })
           : seatbeltArgv(p, { file: inner.file, argv: inner.argv }, bin);
       },
     },

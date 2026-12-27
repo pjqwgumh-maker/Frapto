@@ -94,7 +94,7 @@ const PATH_PATTERNS = [
   /(?<![\w.])\/root(?:\/|(?=["'`\s]))/,
   // build directories: temporary directories, CI workspaces and agents (`/usr/...` and `/etc/...` are not listed:
   // they name tools of every machine, not this one; nor does `/opt/homebrew/bin`, where the shell sandbox tool is looked for)
-  /(?<![\w.:/])\/(?:tmp|var\/folders|private\/var|opt(?!\/homebrew\/bin\b)|builds?|workspaces?|github\/workspace|__w|runner|srv|mnt|actions-runner|buildkite|jenkins|circleci|drone)\/[A-Za-z0-9._-]+/,
+  /(?<![\w.:/])\/(?:tmp|var\/folders|private\/var|opt(?!\/homebrew\/bin["'`])|builds?|workspaces?|github\/workspace|__w|runner|srv|mnt|actions-runner|buildkite|jenkins|circleci|drone)\/[A-Za-z0-9._-]+/,
   /\b[A-Za-z]:\\{1,2}(?:Users|a|actions-runner|agent|builds?|workspace|work|projects|src|repos?|dev)\\{1,2}[A-Za-z0-9._ -]+\\/,
 ];
 

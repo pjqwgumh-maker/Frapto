@@ -631,6 +631,17 @@ test('paths: the Homebrew bin directory (where the sandbox tool is looked for) i
     scan(makeApp({ bundle: bundleText('const p = "/opt/homebrew-ci/x.ts";') })),
     /absolute path/,
   );
+  // only the bare directory as a whole string is exempt: not a prefix of anything longer
+  for (const p of [
+    '/opt/homebrew/bin/build/x.ts',
+    '/opt/homebrew/bin-ci/x.ts',
+    '/opt/homebrew/bin/',
+    '/opt/homebrew/binx',
+    '/opt/homebrew/bin:/opt/other',
+  ]) {
+    assertProblem(scan(makeApp({ bundle: bundleText(`const p = "${p}";`) })), /absolute path/);
+  }
+  assert.deepEqual(scan(makeApp({ bundle: bundleText("const d = ['/opt/homebrew/bin'];") })), []);
 });
 
 test('paths: the user name, the home directory and the checkout are looked for on their own, not only through /home and /root', () => {

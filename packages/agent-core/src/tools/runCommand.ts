@@ -59,6 +59,11 @@ const DESCRIPTION_MAX_CHARS = 1_000;
  */
 const MAX_RESULT_BYTES = 1_500_000;
 /** Control sequences removed from the output are mentioned when they are at least this many characters. */
+/**
+ * What "network off" does not cover. bubblewrap cuts the network namespace, but a unix socket that is a path outside
+ * /run and /tmp (and the hidden directories) is still reachable from inside: the status says so wherever it says "off".
+ */
+export const UNIX_SOCKET_CAVEAT = 'host unix sockets outside /run and /tmp may stay reachable';
 const CONTROL_NOTE_MIN_CHARS = 500;
 
 /** `timeout_ms` of a call: asked-for or default, whole milliseconds, within [1 s, the limit]. */
@@ -96,7 +101,7 @@ export function sandboxLine(ctx: ToolContext): string | undefined {
   if (sb.mode === 'off') return 'sandbox: off';
   const use = sandboxUse(ctx);
   if (use === 'sandbox' && sb.status.state === 'active') {
-    const net = sb.status.network ? 'network off' : 'network not blocked';
+    const net = sb.status.network ? `network off, ${UNIX_SOCKET_CAVEAT}` : 'network not blocked';
     const kind = sb.status.kind === 'bubblewrap' ? 'bubblewrap' : 'seatbelt';
     return `sandbox: ${kind}, ${net}`;
   }
@@ -314,14 +319,21 @@ export const runCommandTool: Tool<RunCommandArgs> = {
       const cut = sb.status.state === 'active' && sb.status.network;
       parts.push(
         `(ran inside the ${sb.resolved.kind === 'bubblewrap' ? 'bubblewrap' : 'seatbelt'} sandbox: writes outside the workspace and to protected paths are refused, ` +
-          `${cut ? 'the network is cut' : 'the network is not blocked'})`,
+          `${cut ? `the network is cut, but ${UNIX_SOCKET_CAVEAT}` : 'the network is not blocked'})`,
+      );
+    } else if (r.sandboxUnconfirmed && sb?.resolved !== undefined) {
+      // the sandbox was started but never said the command ran: its own failure looks like the command's exit code
+      parts.push(
+        '(the sandbox did not confirm that the command ran inside it: this result may be the sandbox failing to start, ' +
+          'not the command itself; the command was NOT run without the sandbox)',
       );
     } else if (sb !== undefined && sb.mode !== 'off') {
       parts.push(
         `(ran WITHOUT a sandbox (${reasonOf(sb.status)}): nothing limited what it could touch)`,
       );
     }
-    const ok = !r.aborted && !r.timedOut && r.signal === null && r.exitCode === 0;
+    const unconfirmed = r.sandboxUnconfirmed && sb?.resolved !== undefined;
+    const ok = !r.aborted && !r.timedOut && r.signal === null && r.exitCode === 0 && !unconfirmed;
     return { content: parts.join('\n'), isError: !ok };
   },
 };

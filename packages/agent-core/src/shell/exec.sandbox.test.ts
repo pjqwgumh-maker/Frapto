@@ -147,6 +147,7 @@ d('execShell inside the sandbox (real bubblewrap, or an honest refusal)', () => 
     expect(r.output).not.toContain('LEAK');
     expect(existsSync(join(box.outside, 'f'))).toBe(false);
     expect(r.sandboxed).toBe(true);
+    expect(r.sandboxUnconfirmed).toBe(false);
   });
 
   it('a write inside the workspace succeeds', async () => {
@@ -452,6 +453,7 @@ d('execShell inside the sandbox (real bubblewrap, or an honest refusal)', () => 
     const box = mkBox();
     const r = await run(`echo x > '${box.outside}/f'; echo done`, box, { sandbox: null });
     expect(r.sandboxed).toBe(false);
+    expect(r.sandboxUnconfirmed).toBe(false);
     expect(readFileSync(join(box.outside, 'f'), 'utf8')).toBe('x\n');
   });
 });
@@ -503,7 +505,26 @@ describe.skipIf(!linux)('a process of the sandbox that left the command', () => 
       signal: ac.signal,
       termGraceMs: 200,
     });
-    expect(await waitFor(() => processesWith(`sleep ${marker}`).length > 0, 4000)).toBe(true);
+    // Abort only once the background shell has LEFT the wrapper (its parent is no longer the wrapper): while it is
+    // still a child of the wrapper the descendant walk rightly ends it, and the test would race `setsid -f`.
+    const reparented = (): boolean => {
+      const bg = processesWith(marker).find((x) => x.cmdline.startsWith('/bin/sh -c trap'));
+      if (bg === undefined) return false;
+      let ppid: number;
+      try {
+        const stat = readFileSync(`/proc/${bg.pid}/stat`, 'latin1');
+        ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+      } catch {
+        return false;
+      }
+      try {
+        const parent = readFileSync(`/proc/${ppid}/cmdline`, 'utf8').replaceAll('\0', ' ');
+        return !parent.startsWith('/bin/sh -c setsid');
+      } catch {
+        return true; // the parent is gone already: that is "left the wrapper" too
+      }
+    };
+    expect(await waitFor(reparented, 8000)).toBe(true);
     ac.abort();
     await p;
     expect(processesWith(`sleep ${marker}`).length).toBeGreaterThan(0);

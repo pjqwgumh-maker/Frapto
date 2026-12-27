@@ -76,7 +76,7 @@ export interface SandboxRun {
   wrap(
     tmp: string,
     inner: { file: string; argv: readonly string[]; cwd: string },
-  ): { file: string; argv: string[] };
+  ): { file: string; argv: string[]; statusFd?: number };
 }
 
 export interface ExecOptions {
@@ -131,8 +131,15 @@ export interface ExecResult {
   pipesAbandoned: boolean;
   /** Pids of processes of the command that were still alive when the call returned (Linux; normally empty). */
   survivors: number[];
-  /** The command was started through a sandbox (`ExecOptions.sandbox`). false: it ran as the user, unwrapped. */
+  /**
+   * The command ran inside the sandbox AND the sandbox said so: bubblewrap reports `exit-code` on its status pipe only
+   * after the command it started has ended, so a setup failure (a mount that cannot be made, a vanished path) is
+   * never counted. A wrapper without a status pipe (seatbelt) is counted once it was started. false: no sandbox was
+   * asked for, or it did not confirm the command (see `sandboxUnconfirmed`).
+   */
   sandboxed: boolean;
+  /** A sandbox was asked for and did NOT confirm that the command ran inside it: the result may be its own failure. */
+  sandboxUnconfirmed: boolean;
 }
 
 /** Why a command could not be started at all. */
@@ -517,7 +524,8 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
     backgroundKilled: false,
     pipesAbandoned: false,
     survivors: [],
-    sandboxed: o.sandbox !== undefined,
+    sandboxed: false,
+    sandboxUnconfirmed: o.sandbox !== undefined,
   });
   if (!Number.isFinite(o.timeoutMs) || o.timeoutMs <= 0) {
     return Promise.reject(new RangeError('timeoutMs must be a positive number'));
@@ -541,6 +549,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
   let launchFile = file;
   let launchArgv = argv;
   let sandboxTmp: string | undefined;
+  let statusFd: number | undefined;
   const removeTmp = (): void => {
     if (sandboxTmp !== undefined) rmSync(sandboxTmp, { recursive: true, force: true });
     sandboxTmp = undefined;
@@ -552,6 +561,8 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
       const w = o.sandbox.wrap(sandboxTmp, { file, argv, cwd: o.cwd });
       launchFile = w.file;
       launchArgv = w.argv;
+      statusFd = w.statusFd;
+      if (statusFd !== undefined && statusFd !== 3) throw new Error('unsupported status fd');
     } catch {
       removeTmp();
       // never the command without the sandbox that was asked for
@@ -567,7 +578,8 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
       child = spawn(launchFile, launchArgv, {
         cwd: o.cwd,
         env: withChildMark(o.env, o.childMark),
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio:
+          statusFd === undefined ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', 'pipe'],
         detached: true, // setsid: own session and process group, no controlling terminal
         shell: false,
         windowsHide: true,
@@ -605,6 +617,17 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
       });
       stream?.on('error', () => undefined); // a destroyed or broken pipe is not a reason to crash
     }
+
+    // The sandbox's own report (bubblewrap `--json-status-fd`): `exit-code` comes only after the command ended there.
+    let statusText = '';
+    const statusStream =
+      statusFd === undefined ? undefined : (child.stdio[3] as NodeJS.ReadableStream | null);
+    statusStream?.on('data', (b: Buffer) => {
+      if (statusText.length < 4096) statusText += b.toString('utf8');
+    });
+    statusStream?.on('error', () => undefined);
+    const confirmed = (): boolean =>
+      statusFd === undefined ? pid !== undefined : /"exit-code"\s*:\s*\d+/.test(statusText);
 
     const entry: Active = { exited: false, owner: o.owner, mark: sandboxTmp };
     let exited = false;
@@ -654,6 +677,7 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
         }
       }
       for (const s of streams) s?.destroy();
+      (statusStream as { destroy?: () => void } | null | undefined)?.destroy?.();
       for (let i = 0; i < 2; i++) capture.push((decoders[i] as StringDecoder).end());
       // Invalid UTF-8 decodes to more bytes than it came in as: say "about" and scale the count back.
       const approx = capture.total !== rawBytes && capture.total > 0;
@@ -672,7 +696,8 @@ export function execShell(o: ExecOptions): Promise<ExecResult> {
         backgroundKilled,
         pipesAbandoned,
         survivors,
-        sandboxed: o.sandbox !== undefined,
+        sandboxed: o.sandbox !== undefined && confirmed(),
+        sandboxUnconfirmed: o.sandbox !== undefined && !confirmed(),
       });
     };
 
