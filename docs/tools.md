@@ -262,6 +262,28 @@ All of them take `--json`. Saved files are named after the file ID Relay returns
 
 `video` shows the estimate before it submits. On a terminal it then asks `[y/N]`; without a terminal it refuses unless you pass `--yes`, and in that case it sends no billing request at all.
 
+### From the Frapto agent: `generate_image` and `generate_video`
+
+The agent has two tools for these routes. They are **off by default**. Turn them on in your own `cli.toml` (a project file cannot):
+
+```toml
+[media]
+enabled = true
+output_dir = "generated"        # a directory inside the project; one new level is created when missing
+image_model = "image"           # sent as `model` of the image request
+video_route = "video"
+image_max_cost_usd = 1.0        # sent as `max_cost_usd` with EVERY image request
+video_max_cost_usd = 5.0        # sent as `max_cost_usd` with every video job
+session_max_cost_usd = 10.0     # this session's total (see below)
+video_max_wait_ms = 600000      # how long one call waits for a job (at most 30 minutes)
+```
+
+- **Every call asks you**, in every approval mode (`full-auto` included). "Always allow" is never offered and an allow rule does not skip the question; a deny rule for `generate_image` / `generate_video` still stops it. With no one to ask (`-p`, `exec`) nothing is sent. The approval text shows the prompt in full (hidden characters shown as escapes; a prompt too long for the screen is marked as cut and cannot be auto-approved), the folder, the limit of this call and what the session has spent so far. A video also shows the relay's estimate (`videos:estimate`, which is not billed); when no estimate can be had it says "cost unknown".
+- **Money.** Relay's only running total is `daily_budget_usd`, which is off by default, so the CLI keeps its own: a call reserves its own limit in the session ledger before anything is sent and is refused when that would pass `session_max_cost_usd`. The ledger counts a call at its limit, not at its real price, and lives in memory only: a restart or a resumed session starts again at 0. A call that fails before the relay made anything is not counted. A call whose answer was lost (timeout, a dropped connection, 502/504) stays counted and is **never sent again**; the same holds for a video job after it was submitted, whatever happens to the wait. A video whose estimate is above `video_max_cost_usd` is not submitted.
+- **Files.** The agent chooses the prompt and a few options, never the folder or the file name. The name is `image-20261227T101500Z-ab12cd34.png` (kind, UTC time, 8 random hex digits); the extension comes from the first bytes of the file (PNG, JPEG, WebP, MP4, WebM: nothing else is kept), a file that is not what was asked for is deleted. The folder must be inside the project (no symbolic link out, not `.git`, `.env*`, `.frapto/` and the like). A file is written to a hidden temp file, then linked to its name: an existing file is never replaced. Limits: 20 MiB for an image, 200 MiB for a video. Downloads go only to the connected Relay (`/frapto/v1/files/<id>`); a URL in an answer is never fetched.
+- **What the model sees.** The path and some numbers (`saved: generated/image-….png (image/png, 312 KB)`), never the bytes. Error texts from Relay are cleaned (escape sequences removed, secrets redacted, cut) before they are put in a result.
+- A video job that is aborted gets one `jobs/{id}:cancel`; a wait that runs out leaves the job running at Relay and the result gives its id (use `frapto-relay job get`).
+
 ## 5. Cost limits and errors
 
 - `[policy] max_cost_usd_per_job` and the request's `max_cost_usd` (the lower wins) exclude a target whose estimate is above it. `[policy] daily_budget_usd` (all tools together) and a target's `max_daily_usd` exclude targets once today's (UTC) spend plus the estimate would exceed them. A target with no known price is excluded whenever any limit is set. If every target is excluded the answer is `402` with `error.type` `cost_cap_exceeded` or `daily_budget_exceeded`, and nothing was sent to a provider.

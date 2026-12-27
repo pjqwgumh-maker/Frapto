@@ -7,6 +7,9 @@ import { validateArgs } from './schema.js';
 /** The prefix of every tool that comes from an MCP server (see mcp/naming.ts). Compared without regard to case. */
 const MCP_PREFIX = 'mcp__';
 
+/** The tools that spend the person's money. Like an MCP tool, one of these without `alwaysAsk` is never registered. */
+const MEDIA_TOOLS = new Set(['generate_image', 'generate_video']);
+
 /** What a tool may be called: what providers accept, and not the loop's own placeholder for a bad name. */
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -107,6 +110,9 @@ export class ToolRegistry {
     const alwaysAsk = tool.alwaysAsk === true;
     if (name.toLowerCase().startsWith(MCP_PREFIX) && !alwaysAsk) {
       throw new TypeError(`The tool "${name}" is an MCP tool and must have alwaysAsk: true.`);
+    }
+    if (MEDIA_TOOLS.has(name.toLowerCase()) && !alwaysAsk) {
+      throw new TypeError(`The tool "${name}" spends money and must have alwaysAsk: true.`);
     }
     return {
       name,

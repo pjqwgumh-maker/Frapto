@@ -93,6 +93,8 @@ export const en = {
     'cli.toml [context] summarizer_route "{route}" is not in the relay\'s model list (aliases are not listed, so it may still work). If it does not, a compaction fails and the conversation goes on without one.',
   'warn.home_root':
     'The working directory is your home directory or contains it. Files there can include secrets and dotfiles; start frapto in a project directory.',
+  'warn.media_on':
+    "Media generation is ON ([media] enabled = true): generate_image and generate_video cost money. Every call asks you first (even in full-auto) and shows its cost limit (at most ${image} per image, ${video} per video). This session may spend at most ${session} in all, counted at each call's limit and kept in memory only (a restart or a resumed session starts again at 0). Files are saved only in {dir}/ inside the project and never replace a file.",
   'warn.sandbox_none':
     'The shell sandbox ([sandbox] mode = "auto") is not available here (reason: {reason}): shell commands run WITHOUT a sandbox, and every result says so.',
   'warn.sandbox_required_none':

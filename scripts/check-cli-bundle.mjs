@@ -54,10 +54,14 @@ const defaultRepoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
  * the program when `compose` started registering MCP servers (measured 1_888_060 bytes); no new third-party package.
  * 1_950_000 stays (Task 12b): the exit paths, the non-interactive refusal and the system-prompt section for MCP tools added
  * about 4 kB of our own code; measured 1_903_183 bytes with the review fixes of Tasks 11b-12a (1_899_152 before this task),
- * so the budget is 2.5 % above the size. apps/cli/src/bundle.test.ts keeps the size under the budget and the budget
+ * so the budget is 2.5 % above the size.
+ * 1_950_000 -> 2_050_000 (Task 15): the media tools (generate_image / generate_video, the output-directory and download
+ * code, the session ledger, the video wait loop) went from unreferenced to part of the program when `compose` started
+ * registering them: about 62 kB of our own code, no new third-party package; measured 1_964_924 bytes, so the budget is
+ * 4.3 % above the size. apps/cli/src/bundle.test.ts keeps the size under the budget and the budget
  * within 6 % of the size.
  */
-export const MAX_BUNDLE_SIZE = 1_950_000;
+export const MAX_BUNDLE_SIZE = 2_050_000;
 
 /** What `npm pack` may publish, and must publish: nothing else. */
 export const PACK_FILES = [

@@ -25,6 +25,10 @@ export { writeFileTool } from './tools/writeFile.js';
 export { editFileTool } from './tools/editFile.js';
 export { makeDiff } from './tools/diff.js';
 export { runCommandTool, RUN_COMMAND_MAX_BYTES } from './tools/runCommand.js';
+export { generateImageTool } from './tools/generateImage.js';
+export { generateVideoTool } from './tools/generateVideo.js';
+export { createSessionSpend, sniffMedia, mediaFileName } from './tools/mediaCommon.js';
+export type { MediaPort, SessionSpend } from './tools/mediaCommon.js';
 export type { RunCommandArgs } from './tools/runCommand.js';
 export { buildChildEnv } from './shell/env.js';
 export {

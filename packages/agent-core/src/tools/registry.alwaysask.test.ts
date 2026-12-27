@@ -188,3 +188,28 @@ describe('ToolRegistry and alwaysAsk', () => {
     });
   });
 });
+
+describe('ToolRegistry and the tools that spend money', () => {
+  it('refuses generate_image and generate_video whose alwaysAsk is not exactly true, in any case', () => {
+    for (const name of ['generate_image', 'generate_video', 'Generate_Image']) {
+      for (const v of [undefined, false, 1, 'true'] as unknown[]) {
+        const r = new ToolRegistry();
+        expect(() => r.register(tool(name, { alwaysAsk: v as boolean })), name).toThrow(
+          /alwaysAsk/,
+        );
+        expect(r.names()).toEqual([]);
+      }
+    }
+    expect(() => new ToolRegistry([tool('generate_video')])).toThrow(/alwaysAsk/);
+    expect(() => new ToolRegistry().stage(tool('generate_image'), 1)).toThrow(/alwaysAsk/);
+  });
+
+  it('accepts them with the flag, and other tool names stay free', () => {
+    const r = new ToolRegistry([
+      tool('generate_image', { alwaysAsk: true }),
+      tool('generate_video', { alwaysAsk: true }),
+      tool('generate_text'),
+    ]);
+    expect(r.names()).toEqual(['generate_image', 'generate_video', 'generate_text']);
+  });
+});

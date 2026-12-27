@@ -85,6 +85,7 @@ import type { SummaryState } from './context/message.js';
 import type { Limits } from './limits.js';
 import type { Redactor } from './redact.js';
 import type { ResolvedSandbox } from './shell/sandbox.js';
+import type { MediaPort } from './tools/mediaCommon.js';
 import type { ToolRegistry } from './tools/registry.js';
 
 export type { ChatBackend, ChatMessage, RelayMeta, ToolCall, ToolSpec, Usage };
@@ -286,6 +287,11 @@ export interface ToolContext {
   toolCallId: string;
   /** Who the shell commands of this session belong to (`killShellGroupsOf`). Set once, by the composition root. */
   shellOwner?: object;
+  /**
+   * What `generate_image` / `generate_video` need: the relay's media client, the limits and the ledger of money. Set by
+   * the composition root only when `[media] enabled`; the permission engine never reads it.
+   */
+  media?: MediaPort;
   /** The mark of this host (`shell/marker.ts`): put in the environment of every shell command. Not a secret. */
   childMark?: string;
   /**

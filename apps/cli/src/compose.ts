@@ -21,10 +21,13 @@ import {
   buildSystemPrompt,
   createDisplay,
   createRedactor,
+  createSessionSpend,
   detectSandboxPinned,
   editFileTool,
   estimateTokens,
   forgetContextObservation,
+  generateImageTool,
+  generateVideoTool,
   globTool,
   grepTool,
   instructionsTrustKey,
@@ -56,6 +59,7 @@ import {
   type McpLauncher,
   type McpServerSpec,
   type McpStartResult,
+  type MediaPort,
   type ProjectInstructionsOffer,
   type Redactor,
   type SandboxKind,
@@ -65,11 +69,14 @@ import {
   type TrustStore,
 } from '@frapto/agent-core';
 import {
+  RelayHttpError,
+  createMediaClient,
   createRelayBackend,
   discoverRelay,
   dirFile,
   resolveDirs,
   type Dirs,
+  type MediaClient,
   type RelayConnection,
 } from '@frapto/relay-client';
 import { existsSync, readdirSync } from 'node:fs';
@@ -513,8 +520,21 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     writeFileTool,
     editFileTool,
     runCommandTool,
+    // they spend money: only when the person turned them on in their own cli.toml (they always ask, see their files)
+    ...(config.media.enabled ? [generateImageTool, generateVideoTool] : []),
     ...(o.tools ?? []),
   ]);
+
+  if (config.media.enabled) {
+    warnings.push(
+      t('warn.media_on', {
+        dir: display.render(config.media.outputDir),
+        image: config.media.imageMaxCostUsd.toFixed(2),
+        video: config.media.videoMaxCostUsd.toFixed(2),
+        session: config.media.sessionMaxCostUsd.toFixed(2),
+      }),
+    );
+  }
 
   // 5. what the model is told: the system prompt, with the project's instructions only when trusted
   const instructions = await loadInstructions({
@@ -713,6 +733,46 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     userAgent: `frapto-cli/${o.version}`,
     ...(o.fetch !== undefined ? { fetch: o.fetch } : {}),
   });
+  // The media client reads the connection when it is used: a relay that restarted (a new token) is found again
+  // after a 401, which the relay answers before it does anything (so nothing is billed and a second try is safe).
+  const mediaClient = (): MediaClient =>
+    createMediaClient({
+      baseUrl: rt.connection.baseUrl,
+      token: rt.connection.token,
+      ...(o.fetch !== undefined ? { fetch: o.fetch } : {}),
+    });
+  const refreshed = async <T>(call: (c: MediaClient) => Promise<T>): Promise<T> => {
+    try {
+      return await call(mediaClient());
+    } catch (e) {
+      if (!(e instanceof RelayHttpError) || e.status !== 401) throw e;
+      const c = await discover({ env });
+      redact.add(c.token);
+      rt.connection = c;
+      return call(mediaClient());
+    }
+  };
+  const media: MediaPort | undefined = config.media.enabled
+    ? {
+        client: {
+          generateImage: (r, s) => refreshed((c) => c.generateImage(r, s)),
+          estimateVideo: (r, s) => refreshed((c) => c.estimateVideo(r, s)),
+          submitVideo: (r, s) => refreshed((c) => c.submitVideo(r, s)),
+          getJob: (id, s) => refreshed((c) => c.getJob(id, s)),
+          cancelJob: (id, s) => refreshed((c) => c.cancelJob(id, s)),
+          downloadFile: (id, d) => refreshed((c) => c.downloadFile(id, d)),
+        },
+        imageModel: config.media.imageModel,
+        videoRoute: config.media.videoRoute,
+        outputDir: config.media.outputDir,
+        imageMaxCostUsd: config.media.imageMaxCostUsd,
+        videoMaxCostUsd: config.media.videoMaxCostUsd,
+        videoMaxWaitMs: config.media.videoMaxWaitMs,
+        sessionMaxCostUsd: config.media.sessionMaxCostUsd,
+        spend: createSessionSpend(config.media.sessionMaxCostUsd),
+        display,
+      }
+    : undefined;
   rt.deps = {
     backend,
     model: route,
@@ -730,6 +790,7 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
       env: { passthrough: [...config.shell.envPassthrough] },
       shellOwner,
       sandbox: sandboxCtx,
+      ...(media !== undefined ? { media } : {}),
       // set by whoever started this process (`spawnAppServer`), only when it passes the check
       ...(childMark !== undefined ? { childMark } : {}),
     },
