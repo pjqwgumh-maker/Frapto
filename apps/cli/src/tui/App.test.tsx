@@ -1195,7 +1195,15 @@ describe('/compact', () => {
         status: { state: 'active', kind: 'bubblewrap', network: true, unixSockets: false },
         mode: 'auto',
       }),
-    ).toMatch(/Shell sandbox: bubblewrap, network off/);
+    ).toMatch(
+      /Shell sandbox: bubblewrap, network off; host unix sockets outside\s+\/run\s+and\s+\/tmp\s+may\s+stay\s+reachable/,
+    );
+    expect(
+      await say({
+        status: { state: 'active', kind: 'bubblewrap', network: false, unixSockets: false },
+        mode: 'auto',
+      }),
+    ).toMatch(/Shell sandbox: bubblewrap, network not blocked/);
     expect(
       await say({ status: { state: 'unavailable', reason: 'tool_missing' }, mode: 'auto' }),
     ).toMatch(/Shell sandbox: none \(reason: tool_missing\), commands\s+run\s+without\s+one/);

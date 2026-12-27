@@ -446,9 +446,8 @@ export function App({
           if (sb.mode === 'off') lines.push(t('tui.status.sandbox_off'));
           else if (sb.status.state === 'active')
             lines.push(
-              t('tui.status.sandbox_on', {
+              t(sb.status.network ? 'tui.status.sandbox_on_cut' : 'tui.status.sandbox_on', {
                 kind: sb.status.kind,
-                network: sb.status.network ? 'off' : 'not blocked',
               }),
             );
           else

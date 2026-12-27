@@ -95,7 +95,9 @@ export const ja: Record<keyof typeof en, string> = {
   'warn.sandbox_required_none':
     'シェルのサンドボックスが必須（[sandbox] mode = "required"）ですが、使えません（理由: {reason}）。run_command は何も実行しません。',
   'tui.status.sandbox_off': 'シェルのサンドボックス: オフ',
-  'tui.status.sandbox_on': 'シェルのサンドボックス: {kind}、ネットワーク {network}',
+  'tui.status.sandbox_on': 'シェルのサンドボックス: {kind}、ネットワークは遮断されていません',
+  'tui.status.sandbox_on_cut':
+    'シェルのサンドボックス: {kind}、ネットワーク遮断。ただし /run と /tmp の外にあるホストの UNIX ソケットには接続できる場合があります',
   'tui.status.sandbox_none':
     'シェルのサンドボックス: なし（理由: {reason}）。コマンドはサンドボックスなしで実行されます',
   'tui.status.sandbox_refuse':

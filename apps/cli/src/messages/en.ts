@@ -98,7 +98,9 @@ export const en = {
   'warn.sandbox_required_none':
     'The shell sandbox is required ([sandbox] mode = "required") but is not available (reason: {reason}): run_command will refuse to run anything.',
   'tui.status.sandbox_off': 'Shell sandbox: off',
-  'tui.status.sandbox_on': 'Shell sandbox: {kind}, network {network}',
+  'tui.status.sandbox_on': 'Shell sandbox: {kind}, network not blocked',
+  'tui.status.sandbox_on_cut':
+    'Shell sandbox: {kind}, network off; host unix sockets outside /run and /tmp may stay reachable',
   'tui.status.sandbox_none': 'Shell sandbox: none (reason: {reason}), commands run without one',
   'tui.status.sandbox_refuse':
     'Shell sandbox: required but none (reason: {reason}), commands are refused',

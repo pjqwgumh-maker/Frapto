@@ -9,7 +9,17 @@ import {
   type SandboxStatus,
   type ToolContext,
 } from '@frapto/agent-core';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { compose, type ComposeOptions, type Runtime } from './compose.ts';
@@ -154,5 +164,137 @@ describe('compose: the sandbox', () => {
     expect(r.content).toMatch(/o=[1-9]/);
     expect(r.content).toMatch(/e=[1-9]/);
     expect(r.content).toMatch(/ran inside the bubblewrap sandbox/);
+  });
+
+  // ---- what compose feeds the sandbox: dropping any of these inputs must be noticed
+
+  /** A session whose Frapto home, user home and workspace are all under /var/tmp (the sandbox puts a tmpfs on /tmp). */
+  async function realSession(toml: string, extraFiles: (b: string) => void = () => undefined) {
+    const base = realpathSync(mkdtempSync(join('/var/tmp', 'frapto-cmpwire-')));
+    dirs.push(base);
+    const fh = join(base, 'fh');
+    const ws = join(base, 'ws');
+    const home = join(base, 'home');
+    for (const d of [fh, ws, home, join(fh, 'config'), join(fh, 'data')])
+      mkdirSync(d, { recursive: true, mode: 0o700 });
+    h.relay.writeDiscovery(fh);
+    writeFileSync(join(fh, 'config', 'cli.toml'), toml, { mode: 0o600 });
+    writeFileSync(join(fh, 'data', 'marker'), 'DATA-MARK\n');
+    extraFiles(base);
+    const rt = await build({
+      cwd: ws,
+      home,
+      env: { FRAPTO_HOME: fh, LANG: 'en_US.UTF-8' },
+    });
+    return { rt, base, fh, ws, home };
+  }
+
+  it('real: the Frapto config, data and run directories (relay.json) are not readable inside', async () => {
+    const { rt, fh } = await realSession('[sandbox]\nmode = "auto"\n');
+    if (rt.sandbox.status.state !== 'active') return;
+    expect(existsSync(join(fh, 'run', 'relay.json'))).toBe(true);
+    const r = await runIn(
+      rt,
+      `cat ${join(fh, 'run', 'relay.json')} ${join(fh, 'config', 'cli.toml')} ${join(fh, 'data', 'marker')} 2>&1; ls ${fh}/run ${fh}/config ${fh}/data 2>&1; echo end`,
+    );
+    expect(r.content).toContain('end');
+    expect(r.content).not.toMatch(/frl_|baseUrl|DATA-MARK|mode = "auto"/);
+    expect(readFileSync(join(fh, 'data', 'marker'), 'utf8')).toBe('DATA-MARK\n');
+  });
+
+  it('real: [sandbox] hide hides a file, [sandbox] writable can be written', async () => {
+    let hidden = '';
+    let open = '';
+    const { rt } = await realSession('', (b) => {
+      hidden = join(b, 'hidden-file');
+      open = join(b, 'open-dir');
+      writeFileSync(hidden, 'HIDDEN-CONTENT\n');
+      mkdirSync(open);
+    });
+    // the config needs the paths: rewrite and recompose
+    rt.dispose();
+    const base = join(hidden, '..');
+    writeFileSync(
+      join(base, 'fh', 'config', 'cli.toml'),
+      `[sandbox]\nmode = "required"\nhide = [${JSON.stringify(hidden)}]\nwritable = [${JSON.stringify(open)}]\n`,
+      { mode: 0o600 },
+    );
+    const rt2 = await build({
+      cwd: join(base, 'ws'),
+      home: join(base, 'home'),
+      env: { FRAPTO_HOME: join(base, 'fh'), LANG: 'en_US.UTF-8' },
+    });
+    if (rt2.sandbox.status.state !== 'active') return;
+    const r = await runIn(rt2, `cat ${hidden}; echo w > ${join(open, 'f')}; echo "rc=$?"`);
+    expect(r.content).not.toContain('HIDDEN-CONTENT');
+    expect(r.content).toContain('rc=0');
+    expect(readFileSync(join(open, 'f'), 'utf8')).toBe('w\n');
+    expect(readFileSync(hidden, 'utf8')).toBe('HIDDEN-CONTENT\n');
+  });
+
+  it('real: a [paths] protected file of the workspace is read-only inside', async () => {
+    let base = '';
+    const { rt } = await realSession('', (b) => {
+      base = b;
+    });
+    rt.dispose();
+    const prot = join(base, 'ws', 'prot.txt');
+    writeFileSync(prot, 'ORIGINAL\n');
+    writeFileSync(
+      join(base, 'fh', 'config', 'cli.toml'),
+      `[sandbox]\nmode = "required"\n[paths]\nprotected = [${JSON.stringify(prot)}]\n`,
+      { mode: 0o600 },
+    );
+    const rt2 = await build({
+      cwd: join(base, 'ws'),
+      home: join(base, 'home'),
+      env: { FRAPTO_HOME: join(base, 'fh'), LANG: 'en_US.UTF-8' },
+    });
+    if (rt2.sandbox.status.state !== 'active') return;
+    const r = await runIn(
+      rt2,
+      `echo CHANGED > ${prot}; echo "rc=$?"; echo ok > ${join(base, 'ws', 'free.txt')}; echo "free=$?"`,
+    );
+    expect(r.content).toMatch(/rc=[1-9]/);
+    expect(r.content).toContain('free=0');
+    expect(readFileSync(prot, 'utf8')).toBe('ORIGINAL\n');
+  });
+
+  it('real: the credentials of the user home (a directory and files) are hidden', async () => {
+    const { rt, home } = await realSession('[sandbox]\nmode = "auto"\n', (b) => {
+      mkdirSync(join(b, 'home', '.ssh'));
+      writeFileSync(join(b, 'home', '.ssh', 'id'), 'KEY\n');
+      writeFileSync(join(b, 'home', '.netrc'), 'machine x password PW\n');
+    });
+    if (rt.sandbox.status.state !== 'active') return;
+    const r = await runIn(rt, `cat ${home}/.ssh/id ${home}/.netrc 2>&1; echo end`);
+    expect(r.content).toContain('end');
+    expect(r.content).not.toMatch(/KEY|PW/);
+    expect(r.content).toMatch(/ran inside the bubblewrap sandbox/);
+  });
+
+  const activeDetect = counting(
+    { state: 'active', kind: 'bubblewrap', network: true, unixSockets: false },
+    '/usr/bin/bwrap',
+  );
+
+  it('the passwd home directory counts as a home even when $HOME differs', async () => {
+    const passwdHome = userInfo().homedir;
+    if (passwdHome === h.userHome || !existsSync(passwdHome)) return;
+    config('[sandbox]\nmode = "auto"\n');
+    const rt = await build({ ...activeDetect, cwd: passwdHome });
+    expect(rt.sandbox.status).toEqual({ state: 'unavailable', reason: 'profile_refused' });
+  });
+
+  it('a home given as a symlink is compared by its real path', async () => {
+    const base = realpathSync(mkdtempSync(join('/var/tmp', 'frapto-cmplink-')));
+    dirs.push(base);
+    const real = join(base, 'realhome');
+    mkdirSync(real);
+    const link = join(base, 'linkhome');
+    symlinkSync(real, link);
+    config('[sandbox]\nmode = "auto"\n');
+    const rt = await build({ ...activeDetect, cwd: real, home: link });
+    expect(rt.sandbox.status).toEqual({ state: 'unavailable', reason: 'profile_refused' });
   });
 });
