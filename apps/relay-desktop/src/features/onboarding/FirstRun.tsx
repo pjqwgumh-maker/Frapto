@@ -71,6 +71,7 @@ export function FirstRun() {
         body={t('dashboard.error.body')}
         retryLabel={t('dashboard.error.retry')}
         onRetry={retry}
+        divider={false}
       />
     );
   }

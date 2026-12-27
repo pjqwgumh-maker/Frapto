@@ -193,6 +193,41 @@ describe('Shell', () => {
     expect(screen.getByRole('button', { name: 'Open the assistant panel' })).toHaveFocus();
   });
 
+  it('the overlay assistant at 900px makes the rest inert, and only then', async () => {
+    const mm = (matches: boolean) =>
+      vi.fn(() => ({
+        matches,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })) as unknown as typeof window.matchMedia;
+    const original = window.matchMedia;
+    try {
+      window.matchMedia = mm(true);
+      const { container } = renderShell(online);
+      const kids = () =>
+        Array.from(container.querySelector('.app')!.children).filter((c) => c.tagName !== 'ASIDE');
+      await userEvent.click(screen.getByRole('button', { name: 'Open the assistant panel' }));
+      expect(kids().length).toBeGreaterThan(1);
+      for (const c of kids()) expect(c).toHaveAttribute('inert');
+      expect(screen.getByRole('complementary', { name: 'Assistant' })).not.toHaveAttribute('inert');
+      await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+      for (const c of kids()) expect(c).not.toHaveAttribute('inert');
+    } finally {
+      window.matchMedia = original;
+    }
+    // a wide window shows the panel beside the screen: nothing is inert
+    window.matchMedia = mm(false);
+    try {
+      const { container } = renderShell(online);
+      await userEvent.click(
+        screen.getAllByRole('button', { name: 'Open the assistant panel' })[1]!,
+      );
+      expect(container.querySelector('[inert]')).toBeNull();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it('collapses the assistant panel by default and keeps the slot empty', async () => {
     renderShell(online);
     const toggle = screen.getByRole('button', { name: 'Open the assistant panel' });

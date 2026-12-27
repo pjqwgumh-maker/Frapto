@@ -318,6 +318,10 @@ button.fr-strip:hover {
   border-block-start: 1px solid var(--line);
   max-inline-size: var(--measure);
 }
+.fr-empty[data-rule='none'] {
+  border-block-start: 0;
+  padding-block-start: 0;
+}
 .fr-empty__title {
   margin: 8px 0 0;
   font-size: var(--fs-lg);

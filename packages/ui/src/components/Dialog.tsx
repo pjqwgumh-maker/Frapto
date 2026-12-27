@@ -2,6 +2,36 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
+/**
+ * Elements made inert by open dialogs: how many dialogs hold each one, and whether it was
+ * inert before the first of them. The last dialog to close puts the original state back.
+ */
+const held = new Map<Element, { depth: number; wasInert: boolean }>();
+
+function holdOthers(except: Element): () => void {
+  const mine: Element[] = [];
+  for (const el of Array.from(document.body.children)) {
+    if (el === except || el.tagName === 'SCRIPT') continue;
+    // A dialog that sits after this one in the page is on top of it: it stays usable.
+    if (el.classList.contains('fr-dialog__scrim') && except.compareDocumentPosition(el) & 4)
+      continue;
+    const h = held.get(el) ?? { depth: 0, wasInert: el.hasAttribute('inert') };
+    h.depth++;
+    held.set(el, h);
+    el.setAttribute('inert', '');
+    mine.push(el);
+  }
+  return () => {
+    for (const el of mine) {
+      const h = held.get(el);
+      if (!h) continue;
+      if (--h.depth > 0) continue;
+      held.delete(el);
+      if (!h.wasInert) el.removeAttribute('inert');
+    }
+  };
+}
+
 const FOCUSABLE =
   'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
@@ -20,6 +50,7 @@ export function Dialog(p: {
 }) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
+  const scrimRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(p.onClose);
   onCloseRef.current = p.onClose;
 
@@ -27,6 +58,7 @@ export function Dialog(p: {
     if (!p.open) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     document.body.dataset['frScrollLock'] = 'true';
+    const release = scrimRef.current ? holdOthers(scrimRef.current) : undefined;
     const panel = panelRef.current;
     const items = () => Array.from(panel?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
     (items()[0] ?? panel)?.focus();
@@ -61,6 +93,7 @@ export function Dialog(p: {
     document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('keydown', onKey, true);
+      release?.();
       delete document.body.dataset['frScrollLock'];
       previous?.focus();
     };
@@ -69,6 +102,7 @@ export function Dialog(p: {
   if (!p.open) return null;
   return createPortal(
     <div
+      ref={scrimRef}
       className="fr-dialog__scrim"
       onMouseDown={(e) => e.target === e.currentTarget && p.onClose()}
     >

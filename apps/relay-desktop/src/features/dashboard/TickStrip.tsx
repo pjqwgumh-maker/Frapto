@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { useDedupedLive } from '../../app/live/announcer';
 import type { Schemas } from '@frapto/api-client';
 import { Button, EmptyState, Mono, Tick } from '@frapto/ui';
 import type { TFunction } from 'i18next';
@@ -132,6 +133,8 @@ export function TickStrip() {
     ANNOUNCE_MS,
   );
 
+  const spokenOnce = useDedupedLive(announced);
+
   if (query.isPending) {
     return <p className="dash-loading">{t('dashboard.loading')}</p>;
   }
@@ -241,7 +244,7 @@ export function TickStrip() {
         <Detail r={shown} />
       </div>
       <div className="fr-sr" role="status" aria-live="polite" aria-atomic="true">
-        {announced}
+        {spokenOnce}
       </div>
     </div>
   );

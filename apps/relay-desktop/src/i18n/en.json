@@ -71,6 +71,8 @@
   "dashboard.error.title": "Relay's state could not be read",
   "dashboard.error.body": "Check that Relay is running, then read the state again.",
   "dashboard.error.retry": "Read the state again",
+  "dashboard.lamp.paused": "Paused",
+  "dashboard.sync.action": "Open the config editor",
   "dashboard.sync.title": "The edited config file is not valid",
   "dashboard.sync.body": "Relay keeps using the config that was running before the edit. Fix the file to apply your changes.",
   "dashboard.requests.title": "Recent requests",

@@ -19,11 +19,15 @@ export function ReadErrorState(props: {
   body: string;
   retryLabel: string;
   onRetry: () => void;
+  /** False when nothing sits above the message, so a rule there would hang in the air. */
+  divider?: boolean;
 }) {
+  const rule = props.divider !== false;
   const { t } = useTranslation();
   if (isInvalidConfigError(props.error)) {
     return (
       <EmptyState
+        rule={rule}
         title={t('readError.invalidConfig.title')}
         body={t('readError.invalidConfig.body')}
         action={
@@ -41,6 +45,7 @@ export function ReadErrorState(props: {
   }
   return (
     <EmptyState
+      rule={rule}
       title={props.title}
       body={props.body}
       action={

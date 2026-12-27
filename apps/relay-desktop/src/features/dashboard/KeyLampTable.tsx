@@ -14,7 +14,15 @@ import { useHealth } from './useHealth';
 
 type Health = Schemas['HealthDeep'];
 
-function BootLamp({ state, delay }: { state: LampState; delay: number | undefined }) {
+function BootLamp({
+  state,
+  delay,
+  label,
+}: {
+  state: LampState;
+  delay: number | undefined;
+  label?: string;
+}) {
   const { t } = useTranslation();
   return (
     <span
@@ -22,7 +30,7 @@ function BootLamp({ state, delay }: { state: LampState; delay: number | undefine
       data-boot={delay === undefined ? undefined : 'true'}
       style={delay === undefined ? undefined : { ['--boot-delay' as string]: `${delay}ms` }}
     >
-      <Lamp state={state} label={t(`shell.lamp.${state}`)} />
+      <Lamp state={state} label={label ?? t(`shell.lamp.${state}`)} />
     </span>
   );
 }
@@ -70,7 +78,16 @@ function useNowAndRecheck(health: Health): number {
   return now;
 }
 
+/**
+ * A provider whose every key is cooling down reports "down", but it is waiting, not broken:
+ * it is shown as paused (the half lamp) and comes back by itself.
+ */
+function onlyPaused(p: Health['providers'][number]): boolean {
+  return p.status === 'down' && p.keys.length > 0 && p.keys.every((k) => k.state === 'cooling');
+}
+
 function providerState(p: Health['providers'][number]): LampState {
+  if (onlyPaused(p)) return 'cooling';
   return worst([
     p.status,
     ...p.keys.filter((k) => k.state === 'invalid' || k.state === 'cooling').map((k) => k.state),
@@ -100,7 +117,11 @@ function Table({ health }: { health: Health }) {
         <tbody key={p.id}>
           <tr className="dash-keys__provider">
             <th scope="rowgroup" colSpan={5}>
-              <BootLamp state={providerState(p)} delay={plan?.[index++]} />{' '}
+              <BootLamp
+                state={providerState(p)}
+                delay={plan?.[index++]}
+                {...(onlyPaused(p) ? { label: t('dashboard.lamp.paused') } : {})}
+              />{' '}
               <Mono className="dash-keys__pid">{p.id}</Mono>{' '}
               <span className="dash-keys__ptype">{p.type}</span>
             </th>

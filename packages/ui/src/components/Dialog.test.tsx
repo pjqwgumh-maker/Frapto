@@ -104,4 +104,60 @@ describe('Dialog', () => {
     await user.keyboard('{Escape}');
     expect(document.body.dataset['frScrollLock']).toBeUndefined();
   });
+
+  it('marks the app root inert while open and restores it on close', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<Host />);
+    expect(container).not.toHaveAttribute('inert');
+    await user.click(screen.getByText('open'));
+    expect(container).toHaveAttribute('inert');
+    expect(screen.getByRole('dialog').closest('.fr-dialog__scrim')).not.toHaveAttribute('inert');
+    await user.keyboard('{Escape}');
+    expect(container).not.toHaveAttribute('inert');
+  });
+
+  it('leaves an element that was already inert inert after close', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<Host />);
+    container.setAttribute('inert', '');
+    await user.click(screen.getByText('open'));
+    await user.keyboard('{Escape}');
+    expect(container).toHaveAttribute('inert');
+  });
+
+  it('nested dialogs restore the previous inert state', async () => {
+    function Nested() {
+      const [a, setA] = useState(true);
+      const [b, setB] = useState(true);
+      return (
+        <>
+          <Dialog open={a} title="A" closeLabel="Close A" onClose={() => setA(false)}>
+            <p>a</p>
+          </Dialog>
+          <Dialog open={b} title="B" closeLabel="Close B" onClose={() => setB(false)}>
+            <p>b</p>
+          </Dialog>
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    const { container } = render(<Nested />);
+    const [scrimA, scrimB] = Array.from(document.querySelectorAll('.fr-dialog__scrim'));
+    expect(container).toHaveAttribute('inert');
+    expect(scrimA).toHaveAttribute('inert');
+    expect(scrimB).not.toHaveAttribute('inert');
+    await user.click(screen.getByRole('button', { name: 'Close B' }));
+    expect(container).toHaveAttribute('inert');
+    expect(scrimA).not.toHaveAttribute('inert');
+    await user.click(screen.getByRole('button', { name: 'Close A' }));
+    expect(container).not.toHaveAttribute('inert');
+  });
+
+  it('focus returns to the opener', async () => {
+    const user = userEvent.setup();
+    render(<Host />);
+    await user.click(screen.getByText('open'));
+    await user.keyboard('{Escape}');
+    expect(screen.getByText('open')).toHaveFocus();
+  });
 });

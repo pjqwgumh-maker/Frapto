@@ -71,6 +71,8 @@
   "dashboard.error.title": "Relay の状態を読み取れませんでした",
   "dashboard.error.body": "Relay が動いているか確かめてから、もう一度読み込んでください。",
   "dashboard.error.retry": "状態をもう一度読み込む",
+  "dashboard.lamp.paused": "休止中",
+  "dashboard.sync.action": "設定エディタを開く",
   "dashboard.sync.title": "手編集した設定が無効です",
   "dashboard.sync.body": "実行中の設定が使われています。ファイルを直すと変更が反映されます。",
   "dashboard.requests.title": "直近のリクエスト",

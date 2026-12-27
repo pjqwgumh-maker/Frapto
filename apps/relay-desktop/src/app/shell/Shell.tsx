@@ -46,7 +46,33 @@ export function Shell() {
   const mainRef = useRef<HTMLElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const toolsRef = useRef<HTMLDivElement>(null);
+  const appRef = useRef<HTMLDivElement>(null);
   const wasOpen = useRef(false);
+
+  // At 900px and below the open panel covers the screen: everything behind it is inert, so
+  // neither Tab nor a screen reader's cursor can leave it. Whatever was inert stays inert.
+  useEffect(() => {
+    const app = appRef.current;
+    if (!assistantOpen || !app) return undefined;
+    const mq = typeof window.matchMedia === 'function' ? window.matchMedia(OVERLAY_QUERY) : null;
+    let undo: Array<() => void> = [];
+    const apply = () => {
+      for (const f of undo) f();
+      undo = [];
+      if (!isOverlay()) return;
+      for (const el of Array.from(app.children)) {
+        if (el === panelRef.current || el.hasAttribute('inert')) continue;
+        el.setAttribute('inert', '');
+        undo.push(() => el.removeAttribute('inert'));
+      }
+    };
+    apply();
+    mq?.addEventListener('change', apply);
+    return () => {
+      mq?.removeEventListener('change', apply);
+      for (const f of undo) f();
+    };
+  }, [assistantOpen]);
 
   // Focus moves into the panel on open and back to its toggle on close; Escape
   // closes it from anywhere, not only from inside.
@@ -92,6 +118,7 @@ export function Shell() {
 
   return (
     <div
+      ref={appRef}
       className="app"
       data-rack-expanded={rackOpen ? 'true' : 'false'}
       data-assistant={assistantOpen ? 'open' : 'closed'}

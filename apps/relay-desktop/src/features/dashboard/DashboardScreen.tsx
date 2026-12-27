@@ -2,6 +2,7 @@
 import { Banner, Lamp } from '@frapto/ui';
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { useIsStale } from '../../app/connection/useConnectionState';
 import { useHealthDeep } from '../../app/queries/useAdmin';
 import { FirstRun } from '../onboarding/FirstRun';
@@ -43,7 +44,15 @@ function DashboardBody() {
   return (
     <div className="dash" data-stale={stale ? 'true' : undefined}>
       {health.data && !health.data.config.in_sync && (
-        <Banner tone="warn" title={t('dashboard.sync.title')}>
+        <Banner
+          tone="warn"
+          title={t('dashboard.sync.title')}
+          actions={
+            <Link className="read-error-link" to="/settings">
+              {t('dashboard.sync.action')}
+            </Link>
+          }
+        >
           {t('dashboard.sync.body')}
         </Banner>
       )}

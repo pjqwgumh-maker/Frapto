@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import i18n from '../../i18n';
 import { DashboardScreen } from './DashboardScreen';
 import { resetLampBoot } from './lampBoot';
-import { health, log, renderDash } from './testkit';
+import { health, key, log, renderDash } from './testkit';
 
 beforeEach(async () => {
   await i18n.changeLanguage('en');
@@ -43,5 +43,54 @@ describe('DashboardScreen', () => {
     h.client.healthDeep.mockResolvedValue(health());
     await userEvent.click(screen.getByRole('button', { name: 'Read the state again' }));
     await screen.findByText('groq-main');
+  });
+
+  it('says Paused, not Unreachable, when the only key is cooling down', async () => {
+    renderDash(<DashboardScreen />, {
+      health: health({
+        providers: [
+          {
+            id: 'solo',
+            type: 'openai',
+            category: 'chat',
+            status: 'down',
+            keys: [
+              key('k1', 'solo-key', 'cooling', {
+                until: new Date(Date.now() + 60_000).toISOString(),
+              }),
+            ],
+          },
+        ],
+      }),
+    });
+    await screen.findByText('solo-key');
+    expect(screen.queryByText('Unreachable')).toBeNull();
+    expect(screen.getAllByText('Paused').length).toBeGreaterThan(0);
+  });
+
+  it('still says Unreachable when the provider is down for another reason', async () => {
+    renderDash(<DashboardScreen />, {
+      health: health({
+        providers: [
+          {
+            id: 'solo',
+            type: 'openai',
+            category: 'chat',
+            status: 'down',
+            keys: [key('k1', 'solo-key', 'ok')],
+          },
+        ],
+      }),
+    });
+    await screen.findByText('solo-key');
+    expect(screen.getByText('Unreachable')).toBeInTheDocument();
+  });
+
+  it('links the invalid-config banner to the settings editor', async () => {
+    const h = renderDash(<DashboardScreen />, {
+      health: health({ config: { etag: 'b', active_etag: 'a', in_sync: false } }),
+    });
+    await userEvent.click(await screen.findByRole('link', { name: 'Open the config editor' }));
+    expect(h.path()).toBe('/settings');
   });
 });

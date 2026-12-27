@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { useDedupedLive } from '../../app/live/announcer';
 import { Banner, Button, EmptyState, Field, Lamp, controlClass, type LampState } from '@frapto/ui';
 import {
   useCallback,
@@ -102,7 +103,7 @@ export function LogsScreen() {
   useEffect(() => {
     if (kind !== 'reading') setSpokenKind(kind);
   }, [kind]);
-  const spoken = useThrottled(t(`logs.live.${spokenKind}`), ANNOUNCE_MS);
+  const spoken = useDedupedLive(useThrottled(t(`logs.live.${spokenKind}`), ANNOUNCE_MS));
 
   const routes = useMemo(() => {
     const set = new Set<string>();
