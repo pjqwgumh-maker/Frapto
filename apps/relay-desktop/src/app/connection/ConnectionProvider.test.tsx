@@ -235,6 +235,54 @@ describe('ConnectionProvider', () => {
     expect(screen.getByTestId('stale')).toHaveTextContent('false');
   });
 
+  const lostSetup = async (refresh: ConnectionSource['refresh']) => {
+    const source: ConnectionSource = { ...okSource(), refresh };
+    const r = setup({ source });
+    await waitFor(() => expect(kind()).toBe('online'));
+    await waitFor(() => expect(r.streams.open).toHaveBeenCalledTimes(1));
+    act(() => r.streams.last().handlers.onStatus({ state: 'relay_down' }));
+    expect(kind()).toBe('lost');
+    return r;
+  };
+
+  it('moves to relay_missing when retry keeps failing and discovery finds no relay', async () => {
+    const refresh = vi.fn(() => Promise.reject(new Error('relay_missing')));
+    const { streams } = await lostSetup(refresh);
+    const first = streams.last();
+    await userEvent.click(screen.getByText('retry'));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    // one failure is not enough: the old picture stays, marked stale
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(2));
+    expect(kind()).toBe('lost');
+    await userEvent.click(screen.getByText('retry'));
+    await waitFor(() => expect(kind()).toBe('relay_missing'));
+    expect(screen.getByTestId('client')).toHaveTextContent('no');
+    expect(first.closed).toBe(true);
+    expect(streams.last().closed).toBe(true);
+  });
+
+  it('does not move when discovery still finds a live relay', async () => {
+    let fail = true;
+    const refresh = vi.fn(() =>
+      fail
+        ? Promise.reject(new Error('relay_missing'))
+        : Promise.resolve({ baseUrl: 'http://127.0.0.1:4141', token: new Secret('tok-2') }),
+    );
+    const { streams } = await lostSetup(refresh);
+    await userEvent.click(screen.getByText('retry'));
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(2));
+    fail = false;
+    await userEvent.click(screen.getByText('retry'));
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(3));
+    // the success reset the count: one more failure alone does not move either
+    fail = true;
+    await userEvent.click(screen.getByText('retry'));
+    await waitFor(() => expect(streams.open).toHaveBeenCalledTimes(4));
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(kind()).toBe('lost');
+    expect(screen.getByTestId('stale')).toHaveTextContent('true');
+  });
+
   it('manual connect: rejects a non-loopback URL, accepts loopback, never stores the token', async () => {
     const src = manualSource();
     const { streams } = setup({ source: src });

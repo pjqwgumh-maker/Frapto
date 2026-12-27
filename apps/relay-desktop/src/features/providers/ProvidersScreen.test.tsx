@@ -22,8 +22,17 @@ describe('ProvidersScreen', () => {
   it('empty state offers the first provider', async () => {
     renderProviders(<ProvidersScreen />, { providers: [] });
     expect(await screen.findByText('No providers yet')).toBeInTheDocument();
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Add a provider' }));
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Add your first provider' }));
     expect(screen.getByRole('heading', { name: 'Add a provider' })).toBeInTheDocument();
+  });
+
+  it('empty state has exactly one primary action', async () => {
+    const { container } = renderProviders(<ProvidersScreen />, { providers: [] });
+    await screen.findByText('No providers yet');
+    const primary = container.querySelectorAll('button[data-variant="primary"]');
+    expect(primary).toHaveLength(1);
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(primary[0]).toHaveAccessibleName('Add your first provider');
   });
 
   it('status lamp comes from healthDeep and has a label', async () => {

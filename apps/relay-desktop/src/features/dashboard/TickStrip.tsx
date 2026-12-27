@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { ReadErrorState } from '../../app/ReadErrorState';
 import { formatClock, formatMs } from './format';
+import { neighborInWrap, type WrapRect } from './neighborInWrap';
 import { tickKind, useRecentRequests } from './useRecentRequests';
 import { useThrottled } from './useThrottled';
 
@@ -175,7 +176,14 @@ export function TickStrip() {
     else if (e.key === 'ArrowRight') to = index + 1;
     else if (e.key === 'Home') to = 0;
     else if (e.key === 'End') to = ordered.length - 1;
-    else return;
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      // The strip wraps: Up and Down go to the row the eye sees above or below.
+      const rects = ordered.map((r): WrapRect => {
+        const li = refs.current.get(r.id)?.parentElement;
+        return { top: li?.offsetTop ?? 0, left: li?.offsetLeft ?? 0, width: li?.offsetWidth ?? 0 };
+      });
+      to = neighborInWrap(rects, index, e.key === 'ArrowUp' ? 'up' : 'down');
+    } else return;
     e.preventDefault();
     const target = ordered[Math.min(Math.max(to, 0), ordered.length - 1)];
     if (target) refs.current.get(target.id)?.focus();

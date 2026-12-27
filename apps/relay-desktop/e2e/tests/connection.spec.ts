@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { admin, fakeProvider } from '../support/admin';
 import { expect, installTauriShim, manualConnect, test } from '../support/fixtures';
 import { baseConfig, freePort } from '../support/relay';
@@ -24,7 +24,9 @@ test.describe('desktop mode (Tauri shim reads the real relay.json)', () => {
     await expect(page.locator('main')).toHaveAttribute('data-stale', 'true');
     await expect(page.getByText('Disconnected', { exact: true })).toBeVisible();
     // the last values stay on screen, mutations are off
-    await expect(page.getByRole('button', { name: 'Add a provider' }).first()).toBeDisabled();
+    await expect(
+      page.getByRole('button', { name: 'Add your first provider' }).first(),
+    ).toBeDisabled();
 
     // it comes back as another process with a new token: the page re-reads relay.json
     // meanwhile somebody edits the file by hand (events are not replayed after a reconnect)
@@ -73,6 +75,67 @@ test.describe('desktop mode (Tauri shim reads the real relay.json)', () => {
     watch.secret(relay.token, 'token');
     await page.getByRole('button', { name: 'Start Relay' }).click();
     await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
+  });
+
+  test('relay killed and relay.json gone: Try again twice ends at the relay_missing gate', async ({
+    page,
+    context,
+    relay,
+  }) => {
+    await installTauriShim(context, relay);
+    await page.goto('/#/providers');
+    await expect(page.getByText('Connected', { exact: true }).first()).toBeVisible();
+    await relay.kill();
+    rmSync(relay.discoveryPath); // the Rust command now rejects with relay_missing
+    await expect(page.getByText(LOST)).toBeVisible({ timeout: 10_000 });
+    const nav = page.getByRole('navigation', { name: 'Main' });
+    const retry = page.getByRole('button', { name: 'Try again' });
+    await retry.click();
+    // one miss is not enough: the stale picture stays, marked stale
+    await expect(page.locator('main')).toHaveAttribute('data-stale', 'true');
+    await expect(nav).toBeVisible();
+    await expect(async () => {
+      if (await retry.isVisible()) await retry.click();
+      await expect(page.getByRole('heading', { name: 'Relay was not found' })).toBeVisible({
+        timeout: 1500,
+      });
+    }).toPass({ timeout: 15_000 });
+    await expect(nav).toHaveCount(0);
+  });
+
+  test('a real rotated token that the page keeps reading from a stale relay.json: auth_failed gate, then recovery', async ({
+    page,
+    context,
+    relay,
+    watch,
+  }) => {
+    await installTauriShim(context, relay);
+    await page.goto('/#/logs');
+    await expect(page.getByText('Connected', { exact: true }).first()).toBeVisible();
+    const oldFile = readFileSync(relay.discoveryPath, 'utf8');
+    const oldToken = relay.token;
+    watch.secret(oldToken, 'token');
+    // The relay rewrites relay.json when it rotates; right after, a stale copy is put back, so
+    // the page reads the refused token. If the page was quicker and already took the new one,
+    // rotate again: the next rotation makes that token stale too.
+    const head = page.getByRole('heading', { name: 'The token was refused' });
+    let newFile = '';
+    await expect(async () => {
+      await relay.rotateToken(); // the relay now refuses every earlier token (401)
+      watch.secret(relay.token, 'token');
+      newFile = JSON.stringify({ ...JSON.parse(oldFile), token: relay.token });
+      writeFileSync(relay.discoveryPath, oldFile, { mode: 0o600 });
+      await expect(head).toBeVisible({ timeout: 4000 });
+    }).toPass({ timeout: 40_000 });
+    const gate = page.getByRole('button', { name: 'Read the connection details again' });
+    await expect(page.getByRole('navigation', { name: 'Main' })).toHaveCount(0);
+    // the file is fixed again: the gate lets the page read it and the shell comes back
+    writeFileSync(relay.discoveryPath, newFile, { mode: 0o600 });
+    await gate.click();
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
+    await expect(page.getByText('Connected', { exact: true }).first()).toBeVisible();
+    expect(watch.requests.some((q) => q.auth === `Bearer ${oldToken}`)).toBe(true);
+    expect(watch.requests.at(-1)?.auth).toBe(`Bearer ${relay.token}`);
   });
 
   test('token rotation: the page reads the new token and reconnects without a reload', async ({

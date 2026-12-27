@@ -96,6 +96,19 @@ test('shots: empty, and twelve providers in four groups', async ({ page }) => {
   }
 });
 
+test('no providers (ja, 900): one primary action, no overflow', async ({ page }) => {
+  await open(page, { theme: 'light', lang: 'ja', width: 900 }, []);
+  const primary = page.locator('main button[data-variant="primary"]');
+  await expect(primary).toHaveCount(1);
+  await expect(primary).toHaveText('最初のプロバイダーを追加');
+  await expect(page.locator('main').getByRole('button')).toHaveCount(1);
+  const fits = await page.evaluate(
+    () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+  );
+  expect(fits).toBe(true);
+  console.log(await shotAll(page, 'providers-empty-light-ja-900'));
+});
+
 test('shots: the form changes with the type', async ({ page }) => {
   for (const [theme, lang, type] of [
     ['light', 'en', 'openai-compat'],

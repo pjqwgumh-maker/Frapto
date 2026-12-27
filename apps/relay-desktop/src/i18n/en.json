@@ -197,6 +197,7 @@
   "providers.empty.title": "No providers yet",
   "providers.empty.body": "A provider is where requests go. Add one, choose the keys it may use, and Relay checks the connection as soon as it is saved.",
   "providers.add": "Add a provider",
+  "providers.empty.action": "Add your first provider",
   "providers.group.chat": "Chat",
   "providers.group.search": "Search",
   "providers.group.image": "Image",

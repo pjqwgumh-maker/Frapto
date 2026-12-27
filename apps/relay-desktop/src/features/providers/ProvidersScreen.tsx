@@ -201,7 +201,7 @@ export function ProvidersScreen() {
           body={t('providers.empty.body')}
           action={
             <Button variant="primary" disabled={frozen} onClick={openAdd}>
-              {t('providers.add')}
+              {t('providers.empty.action')}
             </Button>
           }
         />

@@ -47,6 +47,8 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
   const [epoch, setEpoch] = useState(0);
   const [streamEpoch, setStreamEpoch] = useState(0);
   const streamRef = useRef<EventStream | null>(null);
+  // Retries in a row where re-reading the source found no relay at all.
+  const missedReads = useRef(0);
   const listeners = useRef(new Set<BusListener>());
 
   useEffect(() => {
@@ -124,11 +126,23 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
       // Re-read the connection first: the relay may have restarted on another port or
       // with a new token. Then reopen the stream against whatever the source says now.
       // The data on screen stays (marked stale) until the new stream reports `open`.
-      void source
-        .refresh()
-        .then((info) => dispatch({ type: 'refreshed', info }))
-        .catch(() => undefined)
-        .then(() => setStreamEpoch((n) => n + 1));
+      void source.refresh().then(
+        (info) => {
+          missedReads.current = 0;
+          dispatch({ type: 'refreshed', info });
+          setStreamEpoch((n) => n + 1);
+        },
+        () => {
+          // Two retries in a row that find no relay: stop showing a picture that cannot
+          // come back, and go to the gate (which closes the stream with the client).
+          missedReads.current += 1;
+          if (missedReads.current >= 2) {
+            missedReads.current = 0;
+            setClient(null);
+            dispatch({ type: 'missing' });
+          } else setStreamEpoch((n) => n + 1);
+        },
+      );
       return;
     }
     if (state.kind === 'discovering') return;

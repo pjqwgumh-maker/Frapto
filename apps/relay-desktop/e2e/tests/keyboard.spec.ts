@@ -105,7 +105,11 @@ test('first run to test chat, keyboard only', async ({ connected: page, watch })
   await tabTo(page, page.getByRole('link', { name: /^Providers/ }), 'rack: Providers');
   await page.keyboard.press('Enter');
   await expect.poll(() => url(page)).toBe('#/providers');
-  await tabTo(page, page.getByRole('button', { name: 'Add a provider' }).first(), 'Add a provider');
+  await tabTo(
+    page,
+    page.getByRole('button', { name: 'Add your first provider' }).first(),
+    'Add your first provider',
+  );
   await page.keyboard.press('Enter');
   await tabTo(page, page.getByLabel('Name', { exact: true }), 'provider name');
   await page.keyboard.type('kb');

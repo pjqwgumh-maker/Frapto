@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
 import { TickStrip } from './TickStrip';
 import { completed, log, renderDash } from './testkit';
@@ -115,6 +115,43 @@ describe('TickStrip', () => {
     expect(screen.getByText('first', { selector: '.fr-mono' })).toBeInTheDocument();
     await userEvent.keyboard('{End}');
     expect(ticks[2]).toHaveFocus();
+  });
+
+  it('ArrowDown and ArrowUp move to the visually adjacent row when the strip wraps', async () => {
+    renderDash(<TickStrip />, {
+      logs: [
+        log('a', { received_at: at(5), route: 'r5' }),
+        log('b', { received_at: at(4), route: 'r4' }),
+        log('c', { received_at: at(3), route: 'r3' }),
+        log('d', { received_at: at(2), route: 'r2' }),
+        log('e', { received_at: at(1), route: 'r1' }),
+      ],
+    });
+    const list = await strip();
+    const ticks = within(list).getAllByRole('button');
+    // lay the five ticks out as 3 + 2 (jsdom has no layout: say where they are)
+    const pos = (i: number) => ({ top: i < 3 ? 0 : 20, left: (i % 3) * 10 });
+    const spies = ticks.flatMap((el, i) => {
+      const li = el.parentElement as HTMLElement;
+      return [
+        vi.spyOn(li, 'offsetTop', 'get').mockReturnValue(pos(i).top),
+        vi.spyOn(li, 'offsetLeft', 'get').mockReturnValue(pos(i).left),
+        vi.spyOn(li, 'offsetWidth', 'get').mockReturnValue(10),
+      ];
+    });
+    ticks[1]!.focus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(ticks[4]).toHaveFocus(); // column 1 of row 2 is index 4
+    await userEvent.keyboard('{ArrowUp}');
+    expect(ticks[1]).toHaveFocus();
+    await userEvent.keyboard('{ArrowUp}');
+    expect(ticks[1]).toHaveFocus(); // first row: stays
+    ticks[2]!.focus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(ticks[4]).toHaveFocus(); // short last row: nearest column
+    await userEvent.keyboard('{ArrowDown}');
+    expect(ticks[4]).toHaveFocus(); // last row: stays
+    spies.forEach((s) => s.mockRestore());
   });
 
   it('opens the request in Logs on Enter', async () => {

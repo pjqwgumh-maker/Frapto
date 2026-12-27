@@ -197,6 +197,7 @@
   "providers.empty.title": "まだプロバイダーがありません",
   "providers.empty.body": "プロバイダーはリクエストの届け先です。追加して、使うキーを選ぶと、保存してすぐに接続を確かめます。",
   "providers.add": "プロバイダーを追加",
+  "providers.empty.action": "最初のプロバイダーを追加",
   "providers.group.chat": "チャット",
   "providers.group.search": "検索",
   "providers.group.image": "画像",
