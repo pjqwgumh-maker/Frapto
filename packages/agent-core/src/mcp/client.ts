@@ -29,6 +29,12 @@ export interface McpTransport {
   onLine(cb: (line: string) => void): void;
   /** A line over the limit was dropped (the server stays up). */
   onOversize(cb: () => void): void;
+  /**
+   * Optional, for a transport that sees raw bytes: called for every chunk read, BEFORE its lines are delivered,
+   * with its size and the number of line ends in it. It counts what `onLine` never shows (blank lines, lines
+   * that were rejected: not UTF-8, a NUL, too deep), so a flood of those is as visible as a flood of valid ones.
+   */
+  onInbound?(cb: (n: { bytes: number; lines: number }) => void): void;
   /** The connection ended: the process exited, its output failed, or a line never ended. */
   onClose(cb: (why: 'eof' | 'error' | 'unterminated_line') => void): void;
   /** Ends the server. Resolves when it is gone; never rejects. */
@@ -166,7 +172,14 @@ export class McpClient {
     }
   }
 
-  async listTools(signal?: AbortSignal): Promise<{ raw: unknown[]; truncated: boolean }> {
+  /**
+   * `allow`: only tools of these names are kept, and only they count toward the caps (the person narrowed the list
+   * on purpose: an allowed tool late in a long listing must still be found).
+   */
+  async listTools(
+    signal?: AbortSignal,
+    o: { allow?: ReadonlySet<string> | undefined } = {},
+  ): Promise<{ raw: unknown[]; truncated: boolean }> {
     this.#requireReady();
     if (!this.#caps.tools)
       throw new McpError('protocol', 'the server did not declare the tools capability');
@@ -183,6 +196,10 @@ export class McpClient {
       if (!Array.isArray(tools))
         throw new McpError('protocol', 'the server listed its tools in a shape that is not a list');
       for (const t of tools) {
+        if (o.allow !== undefined) {
+          const n = isRecord(t) ? own(t, 'name') : undefined;
+          if (typeof n !== 'string' || !o.allow.has(n)) continue;
+        }
         const size = Buffer.byteLength(JSON.stringify(t) ?? 'null') + (raw.length > 0 ? 1 : 0);
         if (raw.length >= MAX_TOOLS_PER_SERVER) return { raw, truncated: true };
         if (bytes + size > MAX_DEFINITIONS_BYTES) {

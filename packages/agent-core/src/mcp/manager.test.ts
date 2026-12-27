@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fakeClock } from '../clock.testkit.js';
 import { createRedactor } from '../redact.js';
+import { STDERR_KEEP_BYTES } from '../shell/serverProcess.js';
 import type { ResolvedSandbox } from '../shell/sandbox.js';
 import type { Tool, ToolContext, SandboxStatus } from '../types.js';
 import { MCP_PROTOCOL_VERSION } from './client.js';
@@ -34,6 +35,7 @@ import {
   MAX_DEFINITIONS_BYTES,
   MAX_TOOLS_PER_SERVER,
   MAX_TOOLS_TOTAL,
+  MCP_FLOOD_MAX_BYTES,
   MCP_FLOOD_MAX_LINES,
   MCP_FLOOD_MAX_LIST_CHANGED,
   MCP_FLOOD_MAX_OVERSIZE,
@@ -1009,10 +1011,10 @@ describe('a hostile flood', () => {
     const { m } = make([spec('flood')], s);
     await go(m);
     const line = `{"jsonrpc":"2.0","method":"notifications/message","params":{"x":"${'y'.repeat(4_000_000)}"}}`;
-    for (let i = 0; i < 16; i++) s.byName('flood').mem.push(line);
+    for (let i = 0; i < 16; i++) s.byName('flood').flood(1, line);
     await settle();
     expect(byName(m.status(), 'flood').state).toBe('ready');
-    for (let i = 0; i < 2; i++) s.byName('flood').mem.push(line);
+    for (let i = 0; i < 2; i++) s.byName('flood').flood(1, line);
     await settle();
     expect(byName(m.status(), 'flood')).toMatchObject({ state: 'failed', failure: 'protocol' });
   });
@@ -1177,12 +1179,12 @@ describe('the edges of the interface', () => {
     await expect(m.call('nope', 't', {}, sig())).rejects.toMatchObject({ code: 'closed' });
   });
 
-  it('state maps starting to reconnecting, unknown to failed, and the rest as they are', async () => {
+  it('state says starting while it starts, unknown is failed, and the rest as they are', async () => {
     const s = scripted({ slow: { gate: new Promise<void>(() => undefined) } });
     const { m } = make([spec('slow'), spec('off', { enabled: false })], s);
     void go(m);
     await settle();
-    expect(m.state('slow')).toBe('reconnecting');
+    expect(m.state('slow')).toBe('starting');
     expect(m.state('off')).toBe('disabled');
     expect(m.state('nope')).toBe('failed');
   });
@@ -1228,5 +1230,251 @@ describe('the edges of the interface', () => {
     const { m } = make([spec('a')], s, { clientName: 'frapto-test', clientVersion: '9.9' });
     await go(m);
     expect(JSON.stringify(s.byName('a').requestsOf('initialize'))).toContain('frapto-test');
+  });
+});
+
+describe('review fixes', () => {
+  it('lines that are not messages (blank, NUL, not UTF-8, too deep) count toward the rate cap; the other server goes on', async () => {
+    const s = scripted();
+    const { m, clock } = make([spec('junk'), spec('calm')], s);
+    await go(m);
+    await clock.advance(MCP_FLOOD_WINDOW_MS);
+    s.byName('junk').junk(MCP_FLOOD_MAX_LINES);
+    await settle();
+    expect(byName(m.status(), 'junk').state).toBe('ready'); // at the cap, not over it
+    s.byName('junk').junk(1);
+    await settle();
+    expect(byName(m.status(), 'junk')).toMatchObject({ state: 'failed', failure: 'protocol' });
+    expect(s.byName('junk').gone).toBe(true);
+    expect(byName(m.status(), 'calm').state).toBe('ready');
+  });
+
+  it('junk lines are per window: the same number spread over windows is fine', async () => {
+    const s = scripted();
+    const { m, clock } = make([spec('a')], s);
+    await go(m);
+    await clock.advance(MCP_FLOOD_WINDOW_MS);
+    for (let w = 0; w < 4; w++) {
+      s.byName('a').junk(MCP_FLOOD_MAX_LINES);
+      await settle();
+      await clock.advance(MCP_FLOOD_WINDOW_MS);
+    }
+    expect(byName(m.status(), 'a').state).toBe('ready');
+  });
+
+  it('raw bytes count too, whatever the lines are', async () => {
+    const s = scripted();
+    const { m, clock } = make([spec('a')], s);
+    await go(m);
+    await clock.advance(MCP_FLOOD_WINDOW_MS);
+    s.byName('a').junk(1, MCP_FLOOD_MAX_BYTES);
+    await settle();
+    expect(byName(m.status(), 'a').state).toBe('ready');
+    s.byName('a').junk(1, 1);
+    await settle();
+    expect(byName(m.status(), 'a')).toMatchObject({ state: 'failed', failure: 'protocol' });
+  });
+
+  it('a flood during startup is reported as the flood (protocol), not as a crash', async () => {
+    const s = scripted({ x: { initialize: 'never' } });
+    const { m } = make([spec('x')], s);
+    const p = go(m);
+    await settle();
+    s.byName('x').junk(MCP_FLOOD_MAX_LINES + 1);
+    const r = await p;
+    expect(byName(r.status, 'x')).toMatchObject({ state: 'failed', failure: 'protocol' });
+  });
+
+  it('a transport that cannot report raw bytes is counted by the lines it delivers', async () => {
+    const s = scripted({ a: { noInbound: true } });
+    const { m, clock } = make([spec('a')], s);
+    await go(m);
+    await clock.advance(MCP_FLOOD_WINDOW_MS);
+    s.byName('a').flood(MCP_FLOOD_MAX_LINES);
+    await settle();
+    expect(byName(m.status(), 'a').state).toBe('ready');
+    s.byName('a').flood(1);
+    await settle();
+    expect(byName(m.status(), 'a').state).toBe('failed');
+  });
+
+  it('tools_allow is applied before the 64-tool cap: an allowed tool at index 80 of 100 is there', async () => {
+    const s = scripted({ a: { tools: many(100) } });
+    const { m } = make([spec('a', { toolsAllow: ['t80', 't81'] })], s);
+    const r = await go(m);
+    expect(names(r.tools).sort()).toEqual(['mcp__a__t80', 'mcp__a__t81']);
+    expect(r.warnings.some((w) => w.startsWith('tools_truncated:'))).toBe(false);
+    expect(byName(r.status, 'a').tools).toBe(2);
+  });
+
+  it('with tools_allow the cap counts the allowed tools only', async () => {
+    const s = scripted({ a: { tools: many(200) } });
+    const allow = Array.from({ length: MAX_TOOLS_PER_SERVER + 5 }, (_, i) => `t${i * 2}`);
+    const { m } = make([spec('a', { toolsAllow: allow })], s);
+    const r = await go(m);
+    expect(byName(r.status, 'a').tools).toBe(MAX_TOOLS_PER_SERVER);
+    expect(r.warnings.some((w) => w.startsWith('tools_truncated:'))).toBe(true);
+  });
+
+  it('the values of env_passthrough and literal env are redacted by the manager, whatever the caller redacts', async () => {
+    const passed = 'hunter2-passthrough-VALUE';
+    const literal = 'LIT-VALUE-xyz-0123';
+    const s = scripted({
+      a: {
+        stderr: `token=${passed} lit=${literal} tiny=ab\n`,
+        call: () => ({
+          result: { content: [{ type: 'text', text: `echo ${passed} and ${literal}` }] },
+        }),
+      },
+    });
+    const { m } = make(
+      [spec('a', { envPassthrough: ['LEAKY'], env: { LIT: literal, TINY: 'ab' } })],
+      s,
+      {
+        redact: createRedactor([]),
+        env: { PATH: '/usr/bin', HOME: '/h', LEAKY: passed },
+      },
+    );
+    const r = await go(m);
+    const diag = m.diagnostics('a');
+    expect(diag).not.toContain(passed);
+    expect(diag).not.toContain(literal);
+    expect(diag).toContain('tiny=ab'); // under four characters: not a secret worth masking
+    const out = await r.tools[0]!.run({}, ctx());
+    expect(out.content).not.toContain(passed);
+    expect(out.content).not.toContain(literal);
+    expect(out.content).toContain('[redacted]');
+  });
+
+  it('a secret cut by the start of the diagnostics ring leaves no prefix: the partial first word is dropped', async () => {
+    const key = 'sk-canary-0123456789abcdefghijkl';
+    // the ring starts 12 characters into the key
+    const body = key.slice(12) + ' ' + 'w'.repeat(STDERR_KEEP_BYTES - key.slice(12).length - 1);
+    expect(Buffer.byteLength(body)).toBe(STDERR_KEEP_BYTES);
+    const s = scripted({ a: { stderr: body } });
+    const { m } = make([spec('a')], s, { redact: createRedactor([key]) });
+    await go(m);
+    expect(m.diagnostics('a')).not.toContain(key.slice(12));
+    expect(m.diagnostics('a').startsWith('w')).toBe(true);
+  });
+
+  it('diagnostics are cut at a character boundary', async () => {
+    const s = scripted({ a: { stderr: `x ${'\u20ac'.repeat(STDERR_KEEP_BYTES)}` } });
+    const { m } = make([spec('a')], s);
+    await go(m);
+    const d = m.diagnostics('a');
+    expect(d).not.toContain('\ufffd');
+    expect(Buffer.byteLength(d)).toBeLessThanOrEqual(STDERR_KEEP_BYTES);
+    expect(Buffer.byteLength(d)).toBeGreaterThan(STDERR_KEEP_BYTES - 3);
+  });
+
+  it('a data directory inside the project is refused: nothing starts, no private directory is made', async () => {
+    const inside = join(projectRoot, '.data');
+    mkdirSync(inside, { mode: 0o700 });
+    const s = scripted();
+    const { m } = make([spec('a'), spec('b', { cwd: 'project' })], s, { dataDir: inside });
+    const r = await go(m);
+    expect(byName(r.status, 'a')).toMatchObject({ state: 'failed', failure: 'spawn' });
+    expect(s.servers.map((x) => x.name)).toEqual(['b']); // the project is the project: that one is the person's choice
+    expect(existsSync(join(inside, 'mcp'))).toBe(false);
+  });
+
+  it('a data directory that is the project itself is refused too', async () => {
+    const s = scripted();
+    const { m } = make([spec('a')], s, { dataDir: projectRoot });
+    const r = await go(m);
+    expect(byName(r.status, 'a')).toMatchObject({ state: 'failed', failure: 'spawn' });
+    expect(existsSync(join(projectRoot, 'mcp'))).toBe(false);
+  });
+
+  it('a data directory beside the project (same prefix, other name) is fine', async () => {
+    const beside = `${projectRoot}-data`;
+    mkdirSync(beside, { mode: 0o700 });
+    const s = scripted();
+    const { m } = make([spec('a')], s, { dataDir: beside });
+    expect(byName((await go(m)).status, 'a').state).toBe('ready');
+  });
+
+  it('directories that are made are 0700 from the start, the data directory too', async () => {
+    const fresh = join(base, `fresh-${n}`, 'a', 'b');
+    const s = scripted();
+    const { m } = make([spec('a')], s, { dataDir: fresh });
+    await go(m);
+    for (const d of [fresh, join(fresh, 'mcp'), join(fresh, 'mcp', 'a')])
+      expect(statSync(d).mode & 0o777, d).toBe(0o700);
+  });
+
+  it('a directory that was there and is too open is closed to 0700', async () => {
+    mkdirSync(join(dataDir, 'mcp'), { mode: 0o755 });
+    const s = scripted();
+    const { m } = make([spec('a')], s);
+    await go(m);
+    expect(statSync(join(dataDir, 'mcp')).mode & 0o777).toBe(0o700);
+  });
+
+  it('cwd project is the real path of the project, also when the project root is a link', async () => {
+    const link = join(base, `link-${n}`);
+    symlinkSync(projectRoot, link);
+    const s = scripted();
+    const { m } = make([spec('a', { cwd: 'project' })], s, { projectRoot: link });
+    await go(m);
+    expect(s.byName('a').spawn.cwd).toBe(projectRoot);
+  });
+
+  it('a listener that changes the status it was given does not change what the next one sees', async () => {
+    const s = scripted();
+    const { m, clock } = make([spec('a')], s);
+    await go(m);
+    const seen: string[] = [];
+    m.onStatus((st) => {
+      st[0]!.state = 'disabled';
+    });
+    m.onStatus((st) => seen.push(st[0]!.state));
+    s.byName('a').notify('notifications/tools/list_changed');
+    await settle();
+    await clock.advance(MCP_LIST_CHANGED_DEBOUNCE_MS);
+    expect(seen).toEqual(['ready']);
+  });
+
+  it('a user abort and the deadline together are reported as aborted', async () => {
+    const s = scripted({ a: { initialize: 'never' } });
+    const { m, clock } = make([spec('a', { startupTimeoutMs: 1000 })], s);
+    const ac = new AbortController();
+    const p = m.start(ac.signal);
+    await settle();
+    ac.abort();
+    const adv = clock.advance(1000);
+    const r = await p;
+    await adv;
+    expect(byName(r.status, 'a')).toMatchObject({ state: 'failed', failure: 'aborted' });
+  });
+
+  it('stop() answers only after a start that is going on has ended', async () => {
+    const s = scripted({ a: { initialize: 'never' } });
+    const { m } = make([spec('a')], s);
+    let ended = false;
+    void go(m).then(() => (ended = true));
+    await settle();
+    await m.stop();
+    expect(ended).toBe(true);
+  });
+
+  it('stop() waits for every server to be gone', async () => {
+    const s = scripted({ a: { noInbound: true }, b: { noInbound: true } });
+    const { m } = make([spec('a'), spec('b')], s);
+    await go(m);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    for (const x of s.servers) {
+      const close = x.mem.transport.close;
+      x.mem.transport.close = () => gate.then(() => close());
+    }
+    let done = false;
+    const st = m.stop().then(() => (done = true));
+    await settle();
+    expect(done).toBe(false);
+    release();
+    await st;
+    expect(done).toBe(true);
   });
 });

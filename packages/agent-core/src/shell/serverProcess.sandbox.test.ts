@@ -25,6 +25,23 @@ import {
 } from './serverProcess.js';
 import { killAllWith, processesWith, uniqueSleep, waitFor } from './testsupport.js';
 
+// The tests below count the `frapto-srv-*` directories of THIS file's servers in the temporary directory; other test
+// files start servers at the same time. Each file therefore gets a temporary directory of its own (not /tmp: a
+// sandbox puts a tmpfs there).
+const ownTmp = process.platform === 'linux' ? '/var/tmp' : tmpdir();
+let tmpRoot: string | undefined;
+let savedTmp: string | undefined;
+beforeAll(() => {
+  tmpRoot = realpathSync(mkdtempSync(join(ownTmp, 'frapto-srvtmp-')));
+  savedTmp = process.env['TMPDIR'];
+  process.env['TMPDIR'] = tmpRoot;
+});
+afterAll(() => {
+  if (savedTmp === undefined) delete process.env['TMPDIR'];
+  else process.env['TMPDIR'] = savedTmp;
+  if (tmpRoot !== undefined) rmSync(tmpRoot, { recursive: true, force: true });
+});
+
 const d = describe.skipIf(process.platform !== 'linux');
 
 let base: string;
@@ -141,6 +158,9 @@ d('a server in a sandbox', () => {
 
   it('a sandbox that cannot wrap refuses the start: the server is never run without it', () => {
     const cwd = privateDir();
+    // other test files start servers at the same time: only directories made by THIS call count
+    const tmps = (): string[] => readdirSync(tmpdir()).filter((n) => n.startsWith('frapto-srv-'));
+    const before = new Set(tmps());
     const broken = {
       wrap: (): never => {
         throw new Error('no way');
@@ -158,6 +178,6 @@ d('a server in a sandbox', () => {
       }),
     ).toThrow(/sandbox/);
     expect(activeServerCount()).toBe(0);
-    expect(readdirSync(tmpdir()).filter((n) => n.startsWith('frapto-srv-'))).toEqual([]);
+    expect(tmps().filter((n) => !before.has(n))).toEqual([]);
   });
 });

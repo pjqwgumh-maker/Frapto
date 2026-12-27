@@ -19,6 +19,8 @@ export interface ScriptedConfig {
   capabilities?: unknown;
   /** `never`: no answer. `exit`: the process dies instead of answering. */
   initialize?: 'answer' | 'never' | 'exit';
+  /** The transport has no `onInbound` (only what it delivers is counted). */
+  noInbound?: boolean;
   /** `never`: `tools/list` is not answered. */
   list?: 'answer' | 'never';
   /** The launcher throws this (the program could not be started). */
@@ -44,6 +46,8 @@ export class ScriptedServer {
     this.#exit = r;
   });
   gone = false;
+  /** What a transport that sees raw bytes reports: every chunk, before its lines. */
+  inbound: (n: { bytes: number; lines: number }) => void = () => {};
   constructor(
     readonly name: string,
     readonly cfg: ScriptedConfig,
@@ -68,11 +72,20 @@ export class ScriptedServer {
     queueMicrotask(() => this.mem.pushClose('eof'));
   }
   notify(method: string): void {
-    this.mem.push({ jsonrpc: '2.0', method });
+    this.#push({ jsonrpc: '2.0', method });
+  }
+  #push(msg: Json | string): void {
+    const text = typeof msg === 'string' ? msg : JSON.stringify(msg);
+    this.inbound({ bytes: Buffer.byteLength(text) + 1, lines: 1 });
+    this.mem.push(msg);
+  }
+  /** `n` lines of `bytesEach` bytes that are not messages (blank, NUL, not UTF-8, too deep): the transport sees them, the client never does. */
+  junk(n: number, bytesEach = 1): void {
+    this.inbound({ bytes: n * bytesEach, lines: n });
   }
   /** Lines that count (a hostile flood): any text the client reads. */
   flood(n: number, line = '{"jsonrpc":"2.0","method":"notifications/message"}'): void {
-    for (let i = 0; i < n; i++) this.mem.push(line);
+    for (let i = 0; i < n; i++) this.#push(line);
   }
   requestsOf(method: string): Json[] {
     return this.requests.filter((r) => r['method'] === method);
@@ -80,7 +93,7 @@ export class ScriptedServer {
 
   #reply(m: Json, out: Json): void {
     queueMicrotask(() => {
-      if (!this.gone) this.mem.push({ jsonrpc: '2.0', id: m['id'], ...out });
+      if (!this.gone) this.#push({ jsonrpc: '2.0', id: m['id'], ...out });
     });
   }
   #serve(m: Json): void {
@@ -154,7 +167,14 @@ export function scripted(configs: Record<string, ScriptedConfig> = {}): Scripted
       const s = new ScriptedServer(o.name, cfg, o);
       servers.push(s);
       return {
-        transport: s.mem.transport,
+        transport: cfg.noInbound
+          ? s.mem.transport
+          : {
+              ...s.mem.transport,
+              onInbound: (cb) => {
+                s.inbound = cb;
+              },
+            },
         exited: s.exited,
         stderrTail: () => cfg.stderr ?? '',
         sandboxed: cfg.sandboxed ?? o.sandbox !== undefined,

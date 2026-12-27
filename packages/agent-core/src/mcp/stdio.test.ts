@@ -64,6 +64,60 @@ function wire(o: { maxLineBytes?: number; maxUnterminatedBytes?: number } = {}) 
   return { f, t, lines, events, feed };
 }
 
+describe('onInbound: what the lines never show', () => {
+  const kinds: Record<string, Uint8Array> = {
+    blank: Buffer.from('\n\n\n'),
+    nul: Buffer.from('a\u0000b\n'),
+    utf8: Buffer.from([0xff, 0xfe, 0x0a]),
+    deep: Buffer.from(`${'['.repeat(200)}\n`),
+  };
+  for (const [kind, bytes] of Object.entries(kinds)) {
+    it(`a chunk of ${kind} lines is reported with its size and its line ends, and delivers no line`, async () => {
+      const w = wire();
+      const seen: { bytes: number; lines: number }[] = [];
+      w.t.onInbound?.((n) => seen.push(n));
+      await w.feed(bytes);
+      expect(seen).toEqual([
+        { bytes: bytes.length, lines: bytes.filter((b) => b === 0x0a).length },
+      ]);
+      expect(w.lines).toEqual([]);
+    });
+  }
+
+  it('is reported before the lines of the same chunk, and a listener that closes stops their delivery', async () => {
+    const w = wire();
+    const order: string[] = [];
+    w.t.onInbound?.(() => {
+      order.push('inbound');
+      void w.t.close();
+    });
+    w.t.onLine(() => order.push('line'));
+    await w.feed('{"a":1}\n');
+    expect(order).toEqual(['inbound']);
+  });
+
+  it('a listener that throws does not stop the reading', async () => {
+    const w = wire();
+    w.t.onInbound?.(() => {
+      throw new Error('bug');
+    });
+    await w.feed('{"a":1}\n');
+    expect(w.lines).toEqual(['{"a":1}']);
+  });
+
+  it('bytes that arrive without a line end count as bytes, not as lines', async () => {
+    const w = wire();
+    const seen: { bytes: number; lines: number }[] = [];
+    w.t.onInbound?.((n) => seen.push(n));
+    await w.feed('abc');
+    await w.feed('def\nghi');
+    expect(seen).toEqual([
+      { bytes: 3, lines: 0 },
+      { bytes: 7, lines: 1 },
+    ]);
+  });
+});
+
 describe('lines', () => {
   it('splits on newlines whatever the chunking, and accepts CRLF', async () => {
     const w = wire();

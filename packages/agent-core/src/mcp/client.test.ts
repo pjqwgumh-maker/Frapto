@@ -247,6 +247,15 @@ describe('listTools', () => {
     expect((t.mem.sentOf('tools/list')[1] as Json)['params']).toEqual({ cursor: 'c2' });
   });
 
+  it('with an allow list only the allowed tools are kept and counted, however late they are listed', async () => {
+    const t = await ready({
+      list: () => ({ result: { tools: Array.from({ length: 100 }, (_, i) => tool(i)) } }),
+    });
+    const r = await t.client.listTools(undefined, { allow: new Set(['t80', 't99', 'nope']) });
+    expect(r.raw.map((x) => (x as Json)['name'])).toEqual(['t80', 't99']);
+    expect(r.truncated).toBe(false);
+  });
+
   it('stops after 10 pages with truncated=true, and exactly 10 pages is not truncated', async () => {
     let n = 0;
     const t = await ready({

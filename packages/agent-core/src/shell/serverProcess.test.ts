@@ -17,7 +17,7 @@ import {
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { writeFakeServer } from '../mcp/fakeServer.js';
 import { buildChildEnv } from './env.js';
 import { newChildMark } from './marker.js';
@@ -31,6 +31,23 @@ import {
   type ServerSpawnOptions,
 } from './serverProcess.js';
 import { killAllWith, openFdCount, processesWith, uniqueSleep, waitFor } from './testsupport.js';
+
+// The tests below count the `frapto-srv-*` directories of THIS file's servers in the temporary directory; other test
+// files start servers at the same time. Each file therefore gets a temporary directory of its own (not /tmp: a
+// sandbox puts a tmpfs there).
+const ownTmp = process.platform === 'linux' ? '/var/tmp' : tmpdir();
+let tmpRoot: string | undefined;
+let savedTmp: string | undefined;
+beforeAll(() => {
+  tmpRoot = realpathSync(mkdtempSync(join(ownTmp, 'frapto-srvtmp-')));
+  savedTmp = process.env['TMPDIR'];
+  process.env['TMPDIR'] = tmpRoot;
+});
+afterAll(() => {
+  if (savedTmp === undefined) delete process.env['TMPDIR'];
+  else process.env['TMPDIR'] = savedTmp;
+  if (tmpRoot !== undefined) rmSync(tmpRoot, { recursive: true, force: true });
+});
 
 const linux = process.platform === 'linux';
 const d = describe.skipIf(!linux);

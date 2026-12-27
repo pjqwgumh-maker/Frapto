@@ -149,6 +149,9 @@ const DEFAULT_TERM_MS = 2_000;
 const KILL_WAIT_MS = 1_000;
 /** After the process ended: how long its pipes get to deliver what is in them. */
 const DRAIN_MS = 200;
+/** After the leader is gone, how long `stop` waits for the rest of its group (the kernel finishes a SIGKILL a moment later), and how often it looks. */
+const GROUP_WAIT_MS = 500;
+const GROUP_POLL_MS = 5;
 /** The longest delay setTimeout holds (this file imports nothing of the package, so it has its own copy). */
 const MAX_TIMER_MS = 2_147_483_647;
 
@@ -658,6 +661,21 @@ export function spawnServer(o: ServerSpawnOptions): ServerProcess {
       });
     });
 
+  /** Something of the server is still alive (a zombie is not). */
+  const groupAlive = (): boolean => {
+    if (pid === undefined) return false;
+    if (process.platform === 'linux') {
+      const procs = serverProcesses(pid, leaderAlive, sandboxMark);
+      if (procs !== undefined) return procs.length > 0;
+    }
+    try {
+      process.kill(-pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const doStop = async (grace: number, term: number): Promise<void> => {
     if (!finished) {
       try {
@@ -673,6 +691,14 @@ export function spawnServer(o: ServerSpawnOptions): ServerProcess {
       if (!done && pid !== undefined) {
         signalServer(pid, 'SIGKILL', leaderAlive, sandboxMark);
         await waitFor(KILL_WAIT_MS);
+      }
+    }
+    // the leader is gone, its group may still be dying: `stop` answers when nothing of it is left (bounded)
+    if (pid !== undefined && !isWin()) {
+      const until = Date.now() + GROUP_WAIT_MS;
+      while (groupAlive() && Date.now() < until) {
+        signalServer(pid, 'SIGKILL', leaderAlive, sandboxMark);
+        await new Promise<void>((r) => setTimeout(r, GROUP_POLL_MS));
       }
     }
     // the process is gone (or given up on): nothing may stay registered or on disk

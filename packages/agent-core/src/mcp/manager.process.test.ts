@@ -25,7 +25,7 @@ import {
   resolveSandbox,
   selfTest,
 } from '../shell/sandbox.js';
-import { killActiveServerGroups } from '../shell/serverProcess.js';
+import { killActiveServerGroups, spawnServer } from '../shell/serverProcess.js';
 import { killAllWith, processesWith, waitFor } from '../shell/testsupport.js';
 import type { SandboxStatus, Tool, ToolContext } from '../types.js';
 import { writeFakeServer } from './fakeServer.js';
@@ -131,7 +131,8 @@ const toolOf = (tools: Tool[], name: string): Tool => {
   return t;
 };
 /** What the server said, without the header the host puts on a result. */
-const said = (o: { content: string }): string => o.content.replace(/^\[MCP server [^\n]*\n/, '');
+const said = (o: { content: string }): string =>
+  o.content.replace(/^\[MCP server [^\n]*\n/, '').replace(/\n\[end of untrusted data\]$/, '');
 const alive = (tag: string): number => processesWith(tag).length;
 const stateOf = (m: McpManager, name: string): string | undefined =>
   m.status().find((s) => s.name === name)?.state;
@@ -153,7 +154,7 @@ d('McpManager over real processes', () => {
     expect(out.content).toContain('{"x":1}');
     expect(alive(c.tag)).toBeGreaterThan(0);
     await m.stop();
-    expect(await waitFor(() => alive(c.tag) === 0)).toBe(true);
+    expect(alive(c.tag)).toBe(0);
   });
 
   it('a server that crashes mid-call fails the call with crashed and the process is gone', async () => {
@@ -178,7 +179,7 @@ d('McpManager over real processes', () => {
     await go(m);
     expect(alive(c.tag)).toBe(1);
     await m.stop();
-    expect(await waitFor(() => alive(c.tag) === 0)).toBe(true);
+    expect(alive(c.tag)).toBe(0);
   });
 
   it('a server that ignores stdin EOF but obeys SIGTERM is terminated', async () => {
@@ -186,7 +187,7 @@ d('McpManager over real processes', () => {
     const m = manager(c, [server(c, 'stubborn', { ignoreEof: true })]);
     await go(m);
     await m.stop();
-    expect(await waitFor(() => alive(c.tag) === 0)).toBe(true);
+    expect(alive(c.tag)).toBe(0);
   });
 
   it('a server that leaves a grandchild leaves nothing after stop', async () => {
@@ -195,7 +196,7 @@ d('McpManager over real processes', () => {
     await go(m);
     expect(await waitFor(() => alive(c.tag) >= 2)).toBe(true); // the server and its grandchild
     await m.stop();
-    expect(await waitFor(() => alive(c.tag) === 0)).toBe(true);
+    expect(alive(c.tag)).toBe(0);
   });
 
   it("the mark is in the server's environment and sweepOrphans ends it", async () => {
@@ -213,7 +214,7 @@ d('McpManager over real processes', () => {
     expect(alive(c.tag)).toBe(1);
     const swept = sweepOrphans(mark);
     expect(swept.killed).toHaveLength(1);
-    expect(await waitFor(() => alive(c.tag) === 0)).toBe(true);
+    expect(alive(c.tag)).toBe(0);
     expect(await waitFor(() => stateOf(m, 'a') === 'failed')).toBe(true);
   });
 
@@ -230,7 +231,7 @@ d('McpManager over real processes', () => {
     ac.abort();
     const r = await p;
     expect(r.tools).toEqual([]);
-    expect(await waitFor(() => alive(c.tag) === 0)).toBe(true); // the start does not answer before they are gone
+    expect(alive(c.tag)).toBe(0); // the start does not answer before they are gone
     expect(r.status.every((s) => s.state === 'failed' && s.failure === 'aborted')).toBe(true);
   });
 
@@ -241,7 +242,7 @@ d('McpManager over real processes', () => {
     expect(await waitFor(() => alive(c.tag) >= 2)).toBe(true);
     await m.stop();
     await p;
-    expect(await waitFor(() => alive(c.tag) === 0)).toBe(true);
+    expect(alive(c.tag)).toBe(0);
   });
 
   it('a server that never answers initialize fails with startup_timeout on the real clock and is gone', async () => {
@@ -257,7 +258,7 @@ d('McpManager over real processes', () => {
     });
     expect(r.status.find((s) => s.name === 'good')?.state).toBe('ready');
     await m.stop();
-    expect(await waitFor(() => alive(c.tag) === 0)).toBe(true);
+    expect(alive(c.tag)).toBe(0);
   });
 
   it('a program that is not there fails with spawn and the others run', async () => {
@@ -291,7 +292,7 @@ d('McpManager over real processes', () => {
     });
     const r = await go(m);
     expect(r.status[0]).toMatchObject({ state: 'failed', failure: 'spawn' });
-    expect(await waitFor(() => alive(c.tag) === 0)).toBe(true);
+    expect(alive(c.tag)).toBe(0);
   });
 
   it('the private directory is created with mode 0700, is the working directory, and a symlink in its place is refused', async () => {
@@ -360,7 +361,7 @@ d('McpManager over real processes', () => {
       string,
       string
     >;
-    expect(env['PASSED']).toBe('passed-value');
+    expect(env['PASSED']).toBe('[redacted]'); // it is there (its value is a registered secret: the host redacts it in the result)
     expect(env['LIT']).toBe('lit');
     for (const bad of [
       'RELAY_SECRET_THING',
@@ -407,6 +408,85 @@ d('McpManager over real processes', () => {
     expect((await toolOf(r.tools, 'mcp__calm__echo').run({}, ctx())).isError).toBeFalsy();
     expect(await waitFor(() => alive(c.tag) === 1)).toBe(true); // only calm is left
     expect(MCP_FLOOD_MAX_LINES).toBeLessThan(400_000);
+  });
+
+  for (const kind of ['nul', 'utf8', 'deep', 'blank'] as const) {
+    it(`a flood of ${kind} lines (none of them a message) stops that server; the other keeps working`, async () => {
+      const c = fresh();
+      const m = manager(c, [
+        server(c, 'junk', { tools: [{ name: 'junk', inputSchema: { type: 'object' } }] }),
+        server(c, 'calm'),
+      ]);
+      const r = await go(m);
+      await toolOf(r.tools, 'mcp__junk__junk').run({ kind, lines: 300_000 }, ctx());
+      expect(await waitFor(() => stateOf(m, 'junk') === 'failed', 20_000)).toBe(true);
+      expect(m.status().find((s) => s.name === 'junk')?.failure).toBe('protocol');
+      expect(m.status().find((s) => s.name === 'calm')?.state).toBe('ready');
+      expect(await waitFor(() => alive(c.tag) === 1)).toBe(true);
+    });
+  }
+
+  it('the values of env_passthrough and literal env are redacted from diagnostics and results by the manager itself', async () => {
+    const c = fresh();
+    const passed = 'hunter2-passthrough-VALUE';
+    const literal = 'LIT-VALUE-xyz-0123';
+    const m = manager(
+      c,
+      [
+        server(
+          c,
+          'a',
+          {
+            tools: [{ name: 'env', inputSchema: { type: 'object' } }],
+            stderr: `token=${passed} lit=${literal}\n`,
+          },
+          { envPassthrough: ['LEAKY'], env: { LIT: literal } },
+        ),
+      ],
+      { env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: '/h', LEAKY: passed } },
+    );
+    const r = await go(m);
+    expect(await waitFor(() => m.diagnostics('a').includes('token='))).toBe(true);
+    const diag = m.diagnostics('a');
+    expect(diag).not.toContain(passed);
+    expect(diag).not.toContain(literal);
+    const result = (await toolOf(r.tools, 'mcp__a__env').run({}, ctx())).content;
+    expect(result).not.toContain(passed);
+    expect(result).not.toContain(literal);
+    expect(result).toContain('[redacted]');
+  });
+
+  it('stop also ends a server group of its owner that the manager lost track of', async () => {
+    const c = fresh();
+    const owner = {};
+    const m = manager(c, [server(c, 'a')], { owner });
+    await go(m);
+    const lost = spawnServer({
+      name: 'lost',
+      command: process.execPath,
+      args: [script, 'mcp', JSON.stringify({ tag: `${c.tag}-lost` })],
+      cwd: c.dataDir,
+      env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: '/h' },
+      mark: markOf.get(m) as string,
+      sandbox: undefined,
+      owner,
+    });
+    marks.push(`${c.tag}-lost`);
+    expect(await waitFor(() => alive(`${c.tag}-lost`) === 1)).toBe(true);
+    await m.stop();
+    expect(await waitFor(() => alive(`${c.tag}-lost`) === 0)).toBe(true);
+    void lost;
+  });
+
+  it('stop answers only when nothing of the server is left, also under load (grandchild)', async () => {
+    for (let i = 0; i < 5; i++) {
+      const c = fresh();
+      const m = manager(c, [server(c, 'a', { grandchild: c.tag })]);
+      await go(m);
+      expect(await waitFor(() => alive(c.tag) >= 2)).toBe(true);
+      await m.stop();
+      expect(alive(c.tag)).toBe(0); // no waiting: stop() is the wait
+    }
   });
 
   it('the stderr tail is available as diagnostics, redacted', async () => {
@@ -477,7 +557,7 @@ d('McpManager with the real sandbox', () => {
     expect(said(await w.run({ path: outside }, ctx()))).toMatch(/^failed:/);
     expect(existsSync(outside)).toBe(false);
     await m.stop();
-    expect(await waitFor(() => alive(c.tag) === 0)).toBe(true);
+    expect(alive(c.tag)).toBe(0);
   });
 
   it('sandbox = "off" for one server runs it plainly and says off', async (t) => {
@@ -515,6 +595,6 @@ d('McpManager with the real sandbox', () => {
     });
     const r = await go(m);
     expect(r.status.map((s) => s.failure)).toEqual(['sandbox_required', 'sandbox_required']);
-    expect(await waitFor(() => alive(c.tag) === 0)).toBe(true);
+    expect(alive(c.tag)).toBe(0);
   });
 });

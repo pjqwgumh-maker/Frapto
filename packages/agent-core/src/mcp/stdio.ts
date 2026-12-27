@@ -44,6 +44,7 @@ export function stdioTransport(server: StdioServer, o: StdioOptions = {}): Stdio
   });
   let onLine: (l: string) => void = () => {};
   let onOversize: () => void = () => {};
+  let onInbound: (n: { bytes: number; lines: number }) => void = () => {};
   let onClose: (why: 'eof' | 'error' | 'unterminated_line') => void = () => {};
   let started = false;
   /** Set once: the connection ended (it reported why) or `close()` ran. Nothing is delivered after. */
@@ -78,6 +79,14 @@ export function stdioTransport(server: StdioServer, o: StdioOptions = {}): Stdio
     started = true;
     server.stdout.on('data', (chunk: Uint8Array) => {
       if (dead) return; // read and thrown away: the server must not block on a full pipe while it is being stopped
+      let lines = 0;
+      for (let i = chunk.indexOf(LF); i >= 0; i = chunk.indexOf(LF, i + 1)) lines++;
+      try {
+        onInbound({ bytes: chunk.length, lines });
+      } catch {
+        // a listener's bug
+      }
+      if (dead) return; // the listener ended the connection: nothing of this chunk is delivered
       deliver(splitter.push(chunk));
       const lastNl = chunk.lastIndexOf(LF);
       unterminated = lastNl >= 0 ? chunk.length - lastNl - 1 : unterminated + chunk.length;
@@ -113,6 +122,9 @@ export function stdioTransport(server: StdioServer, o: StdioOptions = {}): Stdio
     },
     onOversize(cb) {
       onOversize = cb;
+    },
+    onInbound(cb) {
+      onInbound = cb;
     },
     onClose(cb) {
       onClose = cb;

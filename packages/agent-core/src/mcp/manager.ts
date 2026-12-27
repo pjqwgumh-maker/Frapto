@@ -39,12 +39,13 @@
 // "nothing" to "a server that has listed its tools" and can be called again for a server that crashed;
 // `#gone(entry)` is the single place that sees an unexpected exit (today it only marks `failed: crashed`);
 // `entry.pins` keeps the pins of a failed server (a reconnect compares the new definitions with them); `host.state`
-// already has `reconnecting`.
+// has `reconnecting` for the day a server that was ready is brought back (today `starting` is only the first start).
 
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import type { Clock, TimerHandle } from '../clock.js';
 import { systemClock } from '../clock.js';
+import { createRedactor } from '../redact.js';
 import { buildChildEnv } from '../shell/env.js';
 import type { ResolvedSandbox } from '../shell/sandbox.js';
 import {
@@ -209,8 +210,6 @@ interface Entry {
 }
 
 const w = (code: string, text: string): string => `${code}: ${text}`;
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 const busy = (): McpCallResult => ({
   content: [
@@ -264,11 +263,27 @@ export class McpManager implements McpToolHost {
   #announce: TimerHandle | undefined;
   #globalWarnings: string[] = [];
   #tools: Tool[] = [];
+  /** The caller's redactor, plus the values of every environment variable this manager hands to a server. */
+  readonly #redact: (s: string) => string;
 
   constructor(o: McpManagerOptions) {
     this.#o = o;
     this.#clock = o.clock ?? systemClock;
     this.#launch = o.launch ?? defaultLaunch;
+    // The manager is the only party that holds the env_passthrough values (taken from the host environment) and
+    // the literal env values: it registers them itself, so a server that prints its own secret to stderr or into
+    // a tool result gets it redacted whatever the caller's redactor knows. Values under four characters are not
+    // redacted (the redactor ignores them: they would mangle ordinary text).
+    const own = createRedactor([]);
+    for (const spec of o.servers) {
+      if (spec === undefined || spec === null || !spec.enabled) continue;
+      for (const k of spec.envPassthrough ?? []) {
+        const v = o.env[k];
+        if (typeof v === 'string') own.add(v);
+      }
+      for (const v of Object.values(spec.env ?? {})) if (typeof v === 'string') own.add(v);
+    }
+    this.#redact = (text) => own(o.redact(text));
     this.#required = o.requireSandbox || o.sandbox.config.mode === 'required';
     const seen = new Set<string>();
     let running = 0;
@@ -384,8 +399,15 @@ export class McpManager implements McpToolHost {
     const e = this.#entries.get(name);
     if (e?.launched === undefined) return '';
     try {
-      const cleaned = sanitizeForTerminal(tailUtf8(e.launched.stderrTail(), STDERR_KEEP_BYTES));
-      return tailUtf8(this.#o.redact(cleaned), STDERR_KEEP_BYTES);
+      let tail = e.launched.stderrTail();
+      if (Buffer.byteLength(tail, 'utf8') >= STDERR_KEEP_BYTES) {
+        // the ring cut it anywhere: a secret may start before the cut, and its rest would not be recognised.
+        // Everything up to the first white space is dropped.
+        const ws = tail.search(/\s/);
+        tail = ws < 0 ? '' : tail.slice(ws + 1);
+      }
+      const cleaned = sanitizeForTerminal(tail);
+      return tailUtf8(this.#redact(cleaned), STDERR_KEEP_BYTES);
     } catch {
       return '';
     }
@@ -421,10 +443,10 @@ export class McpManager implements McpToolHost {
     return this.#entries.get(server)?.pins.get(tool);
   }
 
-  state(server: string): 'ready' | 'reconnecting' | 'failed' | 'disabled' {
+  state(server: string): 'starting' | 'ready' | 'reconnecting' | 'failed' | 'disabled' {
     const s = this.#entries.get(server)?.state;
     if (s === undefined) return 'failed';
-    return s === 'starting' ? 'reconnecting' : s;
+    return s;
   }
 
   // ------------------------------------------------------------------ start
@@ -537,7 +559,8 @@ export class McpManager implements McpToolHost {
     try {
       const signal = AbortSignal.any([e.ctl.signal, deadline.signal]);
       await client.initialize(signal);
-      const list = await client.listTools(signal);
+      const allow = spec.toolsAllow === undefined ? undefined : new Set(spec.toolsAllow);
+      const list = await client.listTools(signal, { allow });
       this.#take(e, list.raw);
       e.truncated = list.truncated;
       e.listed = true;
@@ -562,12 +585,8 @@ export class McpManager implements McpToolHost {
 
   /** The tools of one listing: the allow list, then the definition check. */
   #take(e: Entry, raw: readonly unknown[]): void {
-    const allow = e.spec.toolsAllow === undefined ? undefined : new Set(e.spec.toolsAllow);
+    // the allow list was applied by the client, before its caps: nothing to filter here
     for (const item of raw) {
-      if (allow !== undefined) {
-        const name = isRecord(item) && Object.hasOwn(item, 'name') ? item['name'] : undefined;
-        if (typeof name !== 'string' || !allow.has(name)) continue; // the person's own choice: no count, no warning
-      }
       const r = sanitizeDefinition(e.spec.name, item);
       if (r.ok) {
         e.defs.push(r.def);
@@ -635,7 +654,7 @@ export class McpManager implements McpToolHost {
         e.tools++;
         tools.push(
           makeMcpTool(def, name, this, {
-            redact: this.#o.redact,
+            redact: this.#redact,
             maxResultBytes: e.spec.maxResultBytes,
           }),
         );
@@ -743,16 +762,29 @@ export class McpManager implements McpToolHost {
   /** The transport, counted: past the limits of a window the server is stopped and nothing more is read. */
   #guard(e: Entry, t: McpTransport): McpTransport {
     e.window.start = this.#clock.now();
+    // A transport that sees raw bytes reports EVERY line end and byte (blank lines, NULs, invalid UTF-8 and too deep
+    // lines never reach `onLine`); one that does not is counted by what it delivers.
+    const raw = t.onInbound !== undefined;
+    t.onInbound?.((n) => {
+      if (e.tripped) return;
+      this.#roll(e);
+      e.window.lines += n.lines;
+      e.window.chars += n.bytes;
+      if (e.window.lines > MCP_FLOOD_MAX_LINES || e.window.chars > MCP_FLOOD_MAX_BYTES)
+        this.#trip(e);
+    });
     return {
       write: (line) => t.write(line),
       onLine: (cb) =>
         t.onLine((line) => {
           if (e.tripped) return;
-          this.#roll(e);
-          e.window.lines++;
-          e.window.chars += line.length;
-          if (e.window.lines > MCP_FLOOD_MAX_LINES || e.window.chars > MCP_FLOOD_MAX_BYTES)
-            return this.#trip(e);
+          if (!raw) {
+            this.#roll(e);
+            e.window.lines++;
+            e.window.chars += line.length;
+            if (e.window.lines > MCP_FLOOD_MAX_LINES || e.window.chars > MCP_FLOOD_MAX_BYTES)
+              return this.#trip(e);
+          }
           cb(line);
         }),
       onOversize: (cb) =>
@@ -778,19 +810,25 @@ export class McpManager implements McpToolHost {
   #privateDir(name: string): string {
     mkdirSync(this.#o.dataDir, { recursive: true, mode: 0o700 });
     const data = realpathSync(this.#o.dataDir);
+    const project = this.#projectReal();
+    // the directory a server is given (and may write in) is never part of the project
+    if (data === project || data.startsWith(project + sep))
+      throw new Error('data is in the project');
     const mcp = join(data, 'mcp');
     const dir = join(mcp, name);
     for (const p of [mcp, dir]) {
+      let existed = false;
       try {
-        mkdirSync(p, { mode: 0o700 });
+        mkdirSync(p, { mode: 0o700 }); // 0700 from the first instant: no window in which it is wider
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        existed = true;
       }
       const st = lstatSync(p);
       if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('not a plain directory');
       if (typeof process.getuid === 'function' && st.uid !== process.getuid())
         throw new Error('not ours');
-      if ((st.mode & 0o077) !== 0) chmodSync(p, 0o700);
+      if (existed && (st.mode & 0o077) !== 0) chmodSync(p, 0o700); // one that was there before, made wider by somebody
     }
     if (realpathSync(dir) !== dir) throw new Error('not a plain directory');
     return dir;

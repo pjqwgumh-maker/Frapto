@@ -35,6 +35,7 @@
 //                 args.method (id `s1`) and then answers; `crash` exits 7; `garbage` writes a broken line and
 //                 invalid UTF-8, then answers; `cwd` answers process.cwd(); `env` answers the environment as JSON;
 //                 `pid` answers process.pid; `writefile` tries to write args.path and answers `wrote` or `failed:<code>`;
+//                 `junk` writes args.lines lines of args.kind (nul, utf8, deep, blank, valid) and then answers.
 //                 `flood` writes args.lines `notifications/tools/list_changed` lines and then answers.
 //
 // The script text spells the module name `child_process` in two pieces: `no-shell-interpolation.test.ts` is a text
@@ -104,6 +105,21 @@ const mcp = (cfg) => {
             if (!process.stdout.write(chunk)) { process.stdout.once('drain', step); return; }
           }
           text(m, 'flooded');
+        };
+        step();
+        break;
+      }
+      case 'junk': {
+        // lines of one kind the host cannot use (or that carry nothing), in chunks, as fast as the pipe takes them
+        const unit = { nul: 'a\\0b\\n', utf8: '\\xff\\xfe\\n', deep: '['.repeat(200) + '\\n', blank: '\\n', valid: '{"jsonrpc":"2.0","id":"nobody","result":{}}\\n' }[a.kind];
+        const chunk = Buffer.from(unit.repeat(1000), 'latin1');
+        let left = Math.ceil(a.lines / 1000);
+        const step = () => {
+          while (left > 0) {
+            left--;
+            if (!process.stdout.write(chunk)) { process.stdout.once('drain', step); return; }
+          }
+          text(m, 'junked');
         };
         step();
         break;
