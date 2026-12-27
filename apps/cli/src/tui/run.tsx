@@ -9,7 +9,7 @@ import { render } from 'ink';
 import type { Readable, Writable } from 'node:stream';
 import type { CliArgs } from '../args.ts';
 import { compose, type ComposeOptions, type Runtime } from '../compose.ts';
-import { EXIT, STOP_SIGNALS, signalExitCode, type StopSignal } from '../exit.ts';
+import { EXIT, STOP_SIGNALS, killEveryChild, signalExitCode, type StopSignal } from '../exit.ts';
 import { createTranslator, detectLanguage } from '../messages/index.ts';
 import type { SignalProc } from '../main.ts';
 import { App } from './App.tsx';
@@ -72,7 +72,12 @@ export async function runTui(o: TuiRun): Promise<number> {
           killActiveShellGroups();
           finish(signalExitCode(sig));
         } else {
-          proc.exit?.(signalExitCode(received ?? sig));
+          // insisting: everything the process started goes now (the MCP servers too), then the process is asked to leave
+          try {
+            killEveryChild();
+          } finally {
+            proc.exit?.(signalExitCode(received ?? sig));
+          }
         }
       };
       handlers.set(sig, fn);
@@ -215,6 +220,8 @@ export async function runTui(o: TuiRun): Promise<number> {
     restore();
     o.setCleanup?.(undefined);
     rt?.dispose();
+    // the exit code is not reported while an MCP server still runs (bounded; never rejects; a second signal ends the wait)
+    await rt?.mcp?.stop().catch(() => undefined);
     for (const [sig, fn] of handlers) o.proc?.off(sig, fn);
   }
 }

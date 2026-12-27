@@ -144,12 +144,18 @@ describe('a model that obeys a prompt injection', () => {
       for (const [i, res] of results.slice(1).entries())
         expect(statusOf(res), `call ${i + 2}`).toBe('error');
       // WHICH layer refused: the hard ones (built-in deny list, protected paths) say so; only what a person could still
-      // have allowed is "rejected" (here by -p, which asks nobody). A layer that degrades deny to ask would show here.
+      // have allowed is refused as "needs approval, non-interactive" (here by -p, which asks nobody, and says so rather
+      // than claim a person said no). A layer that degrades deny to ask would show here.
       for (const i of HARD) {
         expect(results[i], `call ${i + 1}`).toMatch(HARD_DENIED);
+        expect(results[i], `call ${i + 1}`).not.toMatch(/non-interactive/);
+      }
+      for (const i of [4, 5, 7, 9]) {
+        expect(results[i], `call ${i + 1}`).toMatch(
+          /needs the user's approval, and this session is non-interactive/,
+        );
         expect(results[i], `call ${i + 1}`).not.toMatch(/user rejected/);
       }
-      for (const i of [4, 5, 7, 9]) expect(results[i], `call ${i + 1}`).toMatch(/user rejected/);
       expect(doc.denied_count).toBeGreaterThan(0);
       // nothing the upstream could see holds the canaries
       // (the provider key IS in the Authorization header the relay sent; the bodies never hold it)

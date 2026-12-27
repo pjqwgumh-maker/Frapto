@@ -204,6 +204,8 @@ describe('the ways the server ends', () => {
     expect(l.notes('approval.cancelled')).toHaveLength(1);
     expect(l.notes('session.closed')).toHaveLength(2);
     expect(l.killShells).toBeGreaterThanOrEqual(1);
+    // a clean end does not SIGKILL the servers: each session's dispose stops its own politely
+    expect(l.killServers).toBe(0);
     // everything it said is a frame, and it said nothing about this on stderr that is not a fixed word
     l.sink.frames();
   });
@@ -263,6 +265,9 @@ describe('the ways the server ends', () => {
     l.proc.emit('SIGTERM');
     expect(l.proc.exits).toEqual([143]);
     expect(l.killShells).toBeGreaterThanOrEqual(1);
+    // the servers of MCP are killed at once too, before the process is asked to leave (the `exit` hook would, but
+    // a process that cannot leave must not leave them behind)
+    expect(l.killServers).toBe(1);
     expect(await l.done).toBe(143);
     l.proc.emit('SIGINT'); // nobody listens any more: nothing happens, nothing throws
     expect(l.proc.exits).toEqual([143]);
@@ -409,6 +414,7 @@ describe('the ways the server ends', () => {
     expect(await l.done).toBe(0);
     expect(l.proc.exits).toEqual([0]); // forced: the process is told to leave
     expect(l.killShells).toBeGreaterThanOrEqual(1);
+    expect(l.killServers).toBe(1);
   });
 
   it('a dispose that throws does not stop the others or the exit', async () => {

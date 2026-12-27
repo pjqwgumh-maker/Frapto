@@ -13,7 +13,12 @@
 // Exit codes: 0 the client went away (EOF, a broken pipe, a signal, a parent that died) or asked for the shutdown;
 // 5 the connection was ended on purpose (the client broke the protocol over and over, stopped reading, or the server's
 // own notifications failed their checks); 1 an internal error (standard input or output failed in another way).
-import { createDisplay, killActiveShellGroups, type Redactor } from '@frapto/agent-core';
+import {
+  createDisplay,
+  killActiveServerGroups,
+  killActiveShellGroups,
+  type Redactor,
+} from '@frapto/agent-core';
 import {
   FrameWriter,
   LineSplitter,
@@ -69,6 +74,11 @@ export interface AppServerIo {
   parentAlive?(pid: number): boolean;
   /** Kills the shell command groups of the whole process. Default: killActiveShellGroups. */
   killShells?(): void;
+  /**
+   * Kills the MCP server groups of the whole process at once. Default: killActiveServerGroups. Only the forced ends use
+   * it (a second signal, the shutdown deadline); a clean end lets each session stop its own servers politely.
+   */
+  killServers?(): void;
   /**
    * Called when the server gave up on a client that does not read (its output is lost anyway): the process must leave
    * now, because the writes waiting in standard output would keep it alive. Not called after a normal end.
@@ -135,6 +145,15 @@ export function runAppServer(o: RunAppServerOptions): Promise<number> {
   const { io } = o;
   const clock = io.clock ?? realClock;
   const killShells = io.killShells ?? killActiveShellGroups;
+  const killServers = io.killServers ?? killActiveServerGroups;
+  /** The forced ends: everything the process started goes at once. */
+  const killAll = (): void => {
+    try {
+      killShells();
+    } finally {
+      killServers();
+    }
+  };
   const settings = o.args.appServer;
   if (settings === undefined) throw new TypeError('runAppServer needs the app-server arguments');
   const debug = o.args.debug || o.env['FRAPTO_DEBUG'] === '1';
@@ -359,7 +378,7 @@ export function runAppServer(o: RunAppServerOptions): Promise<number> {
         // the same signal again: do not wait for the clean stop (another one, SIGTERM then SIGHUP from a process
         // manager, is the same request and changes nothing)
         try {
-          killShells();
+          killAll();
         } finally {
           io.proc.exit(signalExitCode(sig));
           finish(signalExitCode(sig));
@@ -429,7 +448,7 @@ export function runAppServer(o: RunAppServerOptions): Promise<number> {
     deadlineTimer = clock.setTimeout(() => {
       deadlineTimer = undefined;
       try {
-        killShells();
+        killAll();
       } finally {
         // something is still going on (a turn that does not end, a dispose that hangs): the process leaves
         io.proc.exit(exitCode);

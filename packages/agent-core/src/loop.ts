@@ -64,6 +64,7 @@ import { CHARS_PER_TOKEN, TOKENS_PER_ASTRAL_CHAR, TOKENS_PER_CJK_CHAR } from './
 import { capText } from './terminal.js';
 import { brokenLogs, busyStates } from './turnstate.js';
 import {
+  ApprovalNonInteractiveError,
   ApprovalUnavailableError,
   backendErrorMessage,
   classifyBackendError,
@@ -227,6 +228,13 @@ class Aborted extends Error {
 }
 
 const noop = (): void => {};
+
+/** What the model hears when a call needs approval and the session cannot ask (see `ApprovalNonInteractiveError`). */
+export const NON_INTERACTIVE_REFUSAL =
+  "The action was not run: it needs the user's approval, and this session is non-interactive, so nobody was asked. " +
+  'Nothing is wrong with the tool or with the server it comes from, and the action was not judged unsafe. ' +
+  'Do not retry it unchanged and do not look for another way to do the same thing; tell the user what you wanted to do, ' +
+  'so that they can run it in an interactive session or change the approval settings.';
 
 /** `p`, or a rejection with `Aborted` the moment `signal` aborts (whatever `p` does afterwards is ignored). */
 function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -941,6 +949,7 @@ async function executeCall(t: TurnCtx, prepared: PreparedCall): Promise<'ok' | '
       t.emit({ type: 'approval_requested', ...asked });
       let answer: ApprovalDecision | undefined;
       let unavailable = false;
+      let nobodyThere = false;
       approvalPending = true;
       try {
         const given = await guard(t.signal, () => deps.approver.request({ ...asked }, t.signal));
@@ -948,8 +957,16 @@ async function executeCall(t: TurnCtx, prepared: PreparedCall): Promise<'ok' | '
       } catch (e) {
         if (e instanceof Aborted) throw e;
         unavailable = e instanceof ApprovalUnavailableError;
+        nobodyThere = e instanceof ApprovalNonInteractiveError;
       }
       approvalPending = false;
+      if (nobodyThere) {
+        // nobody could be asked (`-p`): the truth, in fixed words. Not "the user rejected it" (nobody was asked), and not
+        // a word that reads as a fault of the tool or of the server behind it (the model would blame it or try a way round)
+        record('reject');
+        refuseCall(t, call, tool.name, NON_INTERACTIVE_REFUSAL);
+        return 'ok';
+      }
       if (unavailable) {
         // nobody said no: nobody could be asked (an internal limit). The model is told that, in fixed words.
         record('reject');

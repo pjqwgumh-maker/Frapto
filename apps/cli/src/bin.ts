@@ -15,7 +15,8 @@ import { guardStdout } from './appserver/hygiene.ts';
 const appServer = process.argv[2] === 'app-server';
 const guard = appServer ? guardStdout(process as never) : undefined;
 
-const { createRedactor, killActiveShellGroups } = await import('@frapto/agent-core');
+const { createRedactor } = await import('@frapto/agent-core');
+const { killEveryChild } = await import('./exit.ts');
 const { installCrashHandlers } = await import('./crash.ts');
 const { main } = await import('./main.ts');
 
@@ -38,7 +39,9 @@ installCrashHandlers({
     try {
       cleanup?.();
     } finally {
-      killActiveShellGroups();
+      // shell commands and MCP servers: SIGKILL of every group (what the `exit` hooks would do a moment later, said here
+      // so that this path does not depend on them)
+      killEveryChild();
     }
   },
 });

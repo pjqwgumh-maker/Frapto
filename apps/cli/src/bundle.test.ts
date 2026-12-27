@@ -118,6 +118,28 @@ describe('dist/frapto.mjs', () => {
   });
 });
 
+describe('the size budget', () => {
+  // the budget of scripts/check-cli-bundle.mjs, read from the script itself (a copy here could drift from it)
+  async function budget(): Promise<number> {
+    const m = (await import(
+      pathToFileURL(join(root, '..', '..', 'scripts', 'check-cli-bundle.mjs')).href
+    )) as { MAX_BUNDLE_SIZE: number };
+    return m.MAX_BUNDLE_SIZE;
+  }
+
+  it('the bundle stays within MAX_BUNDLE_SIZE', async () => {
+    const size = statSync(bundle).size;
+    expect(size, `the bundle is ${size} bytes`).toBeLessThanOrEqual(await budget());
+  });
+
+  it('and the budget is not slack: an accidental dependency would still show (within 6 % of the measured size)', async () => {
+    // A budget far above the real size says nothing. It is raised, with a reason, only when the size needs it
+    // (see the comment on MAX_BUNDLE_SIZE); it is not set once and left to grow.
+    const size = statSync(bundle).size;
+    expect(await budget()).toBeLessThanOrEqual(Math.ceil(size * 1.06));
+  });
+});
+
 describe('dist/frapto.mjs as an artifact', () => {
   const posix = process.platform !== 'win32';
 

@@ -12,7 +12,7 @@ import { version } from '../package.json';
 import { MAX_PROMPT_BYTES, UsageError, parseArgs, usageKey, type CliArgs } from './args.ts';
 import { compose } from './compose.ts';
 import { ConfigError, configKey } from './config.ts';
-import { EXIT, STOP_SIGNALS, signalExitCode, type StopSignal } from './exit.ts';
+import { EXIT, STOP_SIGNALS, killEveryChild, signalExitCode, type StopSignal } from './exit.ts';
 import {
   createTranslator,
   detectLanguage,
@@ -242,8 +242,13 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           ac.abort();
           killActiveShellGroups();
         } else {
-          // the person is insisting: do not wait for the clean stop
-          proc.exit?.(signalExitCode(received ?? sig));
+          // the person is insisting: do not wait for the clean stop; whatever the process started goes now, before the
+          // process is even asked to leave (its own `exit` hook would end the MCP servers too, but not a stand-in)
+          try {
+            killEveryChild();
+          } finally {
+            proc.exit?.(signalExitCode(received ?? sig));
+          }
         }
       };
       handlers.set(sig, fn);
@@ -306,6 +311,10 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
   } finally {
     io.setCleanup?.(undefined);
     rt?.dispose();
+    // the exit code is not reported while an MCP server still runs: `dispose` began the stop (input closed, SIGTERM,
+    // SIGKILL: bounded), and this is the wait for it. It never rejects. A second signal ends the wait (the process
+    // leaves at once and takes the servers with it).
+    await rt?.mcp?.stop().catch(() => undefined);
     for (const [sig, fn] of handlers) io.proc?.off(sig, fn);
   }
 }

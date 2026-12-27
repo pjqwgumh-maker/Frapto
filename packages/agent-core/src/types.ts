@@ -366,6 +366,18 @@ export class ApprovalUnavailableError extends Error {
   }
 }
 
+/**
+ * An approver throws this when nobody is there to be asked (`-p`, `exec`: no terminal, no client). Nothing was decided
+ * by a person and nothing is wrong with the tool, so the model is told exactly that, in fixed words (not "the user
+ * rejected it", which would be false, and not a fault of the tool or of an MCP server behind it).
+ */
+export class ApprovalNonInteractiveError extends ApprovalUnavailableError {
+  constructor(message = 'nobody can be asked: the session is non-interactive') {
+    super(message);
+    this.name = 'ApprovalNonInteractiveError';
+  }
+}
+
 export interface Approver {
   request(
     req: {

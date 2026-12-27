@@ -52,6 +52,10 @@ const defaultRepoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
  * 1_850_000 -> 1_950_000: the MCP client (definition clean-up, the JSON-RPC peer, the manager with its reconnect and
  * pinning), the server launcher (`shell/serverProcess.ts`) and the sandbox profile code went from unreferenced to part of
  * the program when `compose` started registering MCP servers (measured 1_888_060 bytes); no new third-party package.
+ * 1_950_000 stays (Task 12b): the exit paths, the non-interactive refusal and the system-prompt section for MCP tools added
+ * about 4 kB of our own code; measured 1_903_183 bytes with the review fixes of Tasks 11b-12a (1_899_152 before this task),
+ * so the budget is 2.5 % above the size. apps/cli/src/bundle.test.ts keeps the size under the budget and the budget
+ * within 6 % of the size.
  */
 export const MAX_BUNDLE_SIZE = 1_950_000;
 

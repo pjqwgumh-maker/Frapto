@@ -558,6 +558,9 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
     date: new Date().toISOString().slice(0, 10),
     tools: tools.specs(),
     instructions: { text: instructions.text, sources: instructions.sources },
+    // the servers' tools join after this text is made (and the text stays the same all session): when the user
+    // configured servers, the prompt says what their tools and results are, whichever of them start
+    mcp: config.mcp.servers.some((x) => x.enabled),
   };
   const systemPrompt = buildSystemPrompt({ ...promptParts, approval: mode });
   // a resumed history is trimmed to fit the WHOLE request: what is sent besides it counts too

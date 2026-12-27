@@ -10,7 +10,7 @@
 //    before a retry or before a tool call is not the answer.
 //  - everything written passes the display (redaction + terminal sanitising), whoever produced it.
 import type { AgentEvent, Approver, DetailCode } from '@frapto/agent-core';
-import { runTurn } from '@frapto/agent-core';
+import { ApprovalNonInteractiveError, runTurn } from '@frapto/agent-core';
 import { EXIT } from '../exit.ts';
 import { createTranslator, type Translator } from '../messages/index.ts';
 import type { Runtime } from '../compose.ts';
@@ -23,9 +23,12 @@ export interface PrintIo {
   t?: Translator;
 }
 
-/** The approver of -p: no. */
+/**
+ * The approver of -p: nobody can be asked, so nothing that needs approval runs. It says so (the model is told that
+ * nobody was asked, in fixed words), instead of answering "no" as if a person had been asked and refused.
+ */
 export function createDenyAllApprover(): Approver {
-  return { request: () => Promise.resolve('reject') };
+  return { request: () => Promise.reject(new ApprovalNonInteractiveError()) };
 }
 
 const MAX_TOOL_NAMES = 100;
@@ -41,6 +44,19 @@ export async function runPrint(
   const show = rt.display.render;
   const err = (line: string): void => void io.stderr.write(`${show(line)}\n`);
 
+  // The MCP servers start in the background; a -p run has one turn and cannot offer their tools later, so it waits for
+  // them (they have their own start limits; `mcpReady` never rejects). A stop signal ends the wait. What went wrong
+  // starting them is in `rt.warnings` by then.
+  if (!signal.aborted) {
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        signal.removeEventListener('abort', done);
+        resolve();
+      };
+      signal.addEventListener('abort', done, { once: true });
+      rt.mcpReady.then(done, done);
+    });
+  }
   for (const w of rt.warnings) err(`frapto: warning: ${w}`);
 
   let answer = '';

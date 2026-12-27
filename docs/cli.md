@@ -561,8 +561,12 @@ anything else, `stop_detail`, `compactions`, `elisions` and `summarizer_usage`).
 
 ### Scripting notes
 
-- In `-p` mode an action that needs approval is **denied**, and the model is told "The user rejected this action." Its
-  count is `denied_count` in the JSON (it counts every call the agent loop did not run: a refusal by the permission
+- In `-p` mode an action that needs approval is **denied**, and the model is told that the action was not run because
+  it needs the user's approval and the session is non-interactive, so nobody was asked (and that nothing is wrong with
+  the tool): not "the user rejected it", which would be false. This holds for MCP tools in every approval mode, `full-auto`
+  included: they always ask, so under `-p` they are never run. A `-p` run still starts the configured MCP servers and waits
+  for them before its first request (their warnings are on standard error), so the model sees their tools and is refused
+  honestly when it calls one. Its count is `denied_count` in the JSON (it counts every call the agent loop did not run: a refusal by the permission
   rules, a rejected approval, a call with invalid arguments or an unknown tool name). A script that needs the agent to run commands must pass `--approval
   auto-edit` or `--approval full-auto` and accept what the [security model](#security-model-and-limits) says.
 - `-p` never takes `full-auto` from `cli.toml`; only the flag turns it on.

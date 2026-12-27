@@ -71,6 +71,7 @@ export { Workspace } from './workspace.js';
 export type { WorkspaceOptions } from './workspace.js';
 export { validateArgs } from './tools/schema.js';
 export {
+  ApprovalNonInteractiveError,
   ApprovalUnavailableError,
   classifyBackendError,
   DETAIL_CODES,

@@ -101,6 +101,8 @@ export interface Life {
   done: Promise<number>;
   code: () => number | undefined;
   killShells: number;
+  /** How often the MCP server groups were killed at once (the forced ends only: a clean end stops them politely). */
+  killServers: number;
   /** How often the process was told to let go of its output. */
   released: number;
   parentAlive: Set<number>;
@@ -151,7 +153,11 @@ export function startLife(over: LifeOptions = {}): Life {
   const locks = new Set<string>();
   let serial = 0;
   let exitCode: number | undefined;
-  const life = { killShells: 0, released: 0 } as { killShells: number; released: number };
+  const life = { killShells: 0, killServers: 0, released: 0 } as {
+    killShells: number;
+    killServers: number;
+    released: number;
+  };
 
   const buildFor = (req: ComposeRequest) => (): FakeRuntime => {
     const id = sid(++serial);
@@ -184,6 +190,7 @@ export function startLife(over: LifeOptions = {}): Life {
     clock,
     parentAlive: (pid) => parentAlive.has(pid),
     killShells: () => void life.killShells++,
+    killServers: () => void life.killServers++,
     abandon: () => void life.released++,
   };
   const args: CliArgs = {
@@ -217,6 +224,9 @@ export function startLife(over: LifeOptions = {}): Life {
     },
     get killShells() {
       return life.killShells;
+    },
+    get killServers() {
+      return life.killServers;
     },
     code: () => exitCode,
     done: undefined as unknown as Promise<number>,
