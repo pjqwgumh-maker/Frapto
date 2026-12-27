@@ -16,10 +16,12 @@ import { describe, expect, it } from 'vitest';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const ALLOWED = join('packages', 'agent-core', 'src', 'shell', 'exec.ts');
+// The MCP server process (stdio) is the second place in agent-core: an argv, no shell, the same rules.
+const ALLOWED_SERVER = join('packages', 'agent-core', 'src', 'shell', 'serverProcess.ts');
 // The app-server client's Node entry starts `frapto app-server` with an argv (never a shell string); like exec.ts it still
 // may not ask for a shell, and nothing else may import child_process.
 const ALLOWED_SPAWN = join('packages', 'app-server-client', 'src', 'node.ts');
-const allowedSet = [ALLOWED, ALLOWED_SPAWN].map((a) => a.split(sep).join('/'));
+const allowedSet = [ALLOWED, ALLOWED_SERVER, ALLOWED_SPAWN].map((a) => a.split(sep).join('/'));
 
 const RULES: readonly { name: string; re: RegExp }[] = [
   { name: 'imports child_process', re: /child_process/ },
@@ -97,7 +99,7 @@ function existsDir(p: string): boolean {
 }
 
 describe('no shell interpolation', () => {
-  it('child_process is imported only by shell/exec.ts, and no source file uses shell: true, exec( or execSync(', () => {
+  it('spawn is only called from exec.ts and serverProcess.ts: child_process is imported only there (and by the app-server client), and no source file uses shell: true, exec( or execSync(', () => {
     const files = scannedFiles();
     expect(files.length).toBeGreaterThan(20); // the scan really looked at the code base
     const bad: string[] = [];

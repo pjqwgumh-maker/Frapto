@@ -43,6 +43,21 @@ export {
 } from './shell/exec.js';
 export type { ExecOptions, ExecResult, SandboxRun } from './shell/exec.js';
 export {
+  spawnServer,
+  killServerGroupsOf,
+  killActiveServerGroups,
+  activeServerCount,
+  ServerSpawnError,
+  STDERR_KEEP_BYTES,
+} from './shell/serverProcess.js';
+export type {
+  ServerSandbox,
+  ServerSpawnCode,
+  ServerSpawnOptions,
+  ServerProcess,
+  ServerExit,
+} from './shell/serverProcess.js';
+export {
   FsError,
   NotRegularFileError,
   PathChangedError,
