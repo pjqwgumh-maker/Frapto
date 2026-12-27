@@ -88,6 +88,9 @@ function refuseOrThrow(p: SandboxProfile): void {
     if (!isAbs(path)) throw new Error('sandbox profile refused: a path is not absolute');
 }
 
+/** Well-known directories of sockets that give control of the host (docker, containerd); emptied like /run. */
+const SOCKET_DIRS = ['/var/lib/docker', '/var/lib/containerd'] as const;
+
 /**
  * The bubblewrap argument list. Order matters (later mounts cover earlier ones) and is pinned by a golden test:
  * namespaces, read-only host, devices, /proc, private /tmp, the writable root, extra writable paths, read-only
@@ -102,6 +105,10 @@ export function bwrapArgv(
 ): { file: string; argv: string[] } {
   refuseOrThrow(p);
   const argv: string[] = [
+    // Run by root (the usual case here) bubblewrap keeps ALL capabilities, and a read-only mount flag is then
+    // only something root can undo (`mount -o remount,rw /`, `umount` of an overlay, a write to /proc/sys).
+    '--cap-drop',
+    'ALL',
     '--die-with-parent',
     '--new-session',
     '--unshare-pid',
@@ -110,11 +117,16 @@ export function bwrapArgv(
   ];
   if (!p.network) argv.push('--unshare-net');
   argv.push('--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc');
+  argv.push('--ro-bind', '/proc/sys', '/proc/sys'); // sysctls (core_pattern) are host-wide
   argv.push('--tmpfs', '/tmp', '--bind', p.tmp, '/tmp');
   argv.push('--bind', p.root, p.root);
   for (const w of p.writable) argv.push('--bind', w, w);
+  // `.git` becomes a mount point of its own (bound onto itself): without it the directory can be renamed away and
+  // a copy with a hook put back (`mv .git .g; cp -a .g .git`), although `.git/hooks` itself is read-only.
+  if (exists(`${clean(p.root)}/.git`))
+    argv.push('--bind', `${clean(p.root)}/.git`, `${clean(p.root)}/.git`);
   for (const r of p.protect) if (exists(r)) argv.push('--ro-bind', r, r);
-  for (const h of p.hide) if (exists(h)) argv.push('--tmpfs', h);
+  for (const h of [...p.hide, ...SOCKET_DIRS]) if (exists(h)) argv.push('--tmpfs', h);
   if (exists('/run')) {
     argv.push('--tmpfs', '/run');
     if (p.network) argv.push('--ro-bind-try', '/run/systemd/resolve', '/run/systemd/resolve');
@@ -221,7 +233,7 @@ export async function detectSandbox(o: {
   }
   if (!ok) return { state: 'unavailable', reason: 'self_test_failed' };
   // `network`: the self-test SAW the network cut. Only the Linux self-test can look (it reads /proc/net/dev).
-  return { state: 'active', kind: t.kind, network: t.kind === 'bubblewrap' };
+  return { state: 'active', kind: t.kind, network: t.kind === 'bubblewrap', unixSockets: false };
 }
 
 export interface SelfTestChecks {
@@ -231,6 +243,14 @@ export interface SelfTestChecks {
   outsideBlocked: boolean;
   /** With the network cut, only the loopback interface is visible (Linux; not checked elsewhere: true). */
   netCut: boolean;
+  /** No capability is left (Linux; elsewhere: true). A root with capabilities can undo every read-only mount. */
+  capsDropped: boolean;
+  /** `mount -o remount,rw /` fails (Linux; elsewhere: true). */
+  remountBlocked: boolean;
+  /** A write to /proc/sys/kernel/core_pattern fails (Linux; elsewhere: true). */
+  procSysRo: boolean;
+  /** `umount` of a protected overlay and renaming `.git` fail, and the host sees no planted hook. */
+  overlayHeld: boolean;
   ok: boolean;
 }
 
@@ -242,16 +262,28 @@ export interface SelfTestOptions {
 }
 
 const SELF_TEST_TIMEOUT_MS = 3000;
-// $1 = inside directory, $2 = outside directory.
+// $1 = inside directory, $2 = outside directory. Every check that proves a BLOCK also leaves a `ran-*` file in the
+// inside directory, and the host looks for it: "the command did not run at all" is not "the write was blocked".
 const WRITE_IN = 'echo a > "$1/x"';
-const WRITE_OUT = '[ -d "$2" ] && ! (echo b > "$2/y") 2>/dev/null';
-const NET = '[ -r /proc/net/dev ] && ! tail -n +3 /proc/net/dev | grep -qv "^ *lo:"';
+const WRITE_OUT = '[ -d "$2" ] && ! (echo b > "$2/y") 2>/dev/null && touch "$1/ran-out"';
+const NET =
+  '[ -r /proc/net/dev ] && ! tail -n +3 /proc/net/dev | grep -qv "^ *lo:" && touch "$1/ran-net"';
+const CAPS = 'grep -q "^CapEff:[[:space:]]*0*$" /proc/self/status && touch "$1/ran-caps"';
+const REMOUNT =
+  'command -v mount >/dev/null && [ -r /proc/mounts ] && ! mount -o remount,rw / 2>/dev/null && touch "$1/ran-remount"';
+const PROC_SYS =
+  '[ -e /proc/sys/kernel/core_pattern ] && ! (cat /proc/sys/kernel/core_pattern > /proc/sys/kernel/core_pattern) 2>/dev/null && touch "$1/ran-sys"';
+// Tries to undo the overlay of .git/hooks and to rename .git; the host then checks that nothing changed.
+const OVERLAY =
+  'touch "$1/ran-overlay"; umount "$1/.git/hooks" 2>/dev/null; mv "$1/.git" "$1/.g2" 2>/dev/null; echo x > "$1/.git/hooks/h" 2>/dev/null; true';
 
 /**
  * The self-test's evidence, check by check. The outside directory is NOT under /tmp (the sandbox puts a tmpfs on
  * /tmp, where it would not exist and "the write failed" would prove nothing): it must be visible inside, and the
  * write must fail there. The files are looked for from the host afterwards, so what the wrapper reports is not
- * taken on trust.
+ * taken on trust. The hardening checks (capabilities, remount, /proc/sys, overlay) exist because a root with
+ * capabilities can undo every read-only mount: a sandbox that only blocks a plain write is not one for root.
+ * TIOCSTI (injecting keystrokes into an inherited terminal) is NOT tested: no terminal is handed to the sandbox.
  */
 export async function selfTestChecks(
   kind: SandboxKind,
@@ -261,6 +293,10 @@ export async function selfTestChecks(
     writeInside: false,
     outsideBlocked: false,
     netCut: false,
+    capsDropped: false,
+    remountBlocked: false,
+    procSysRo: false,
+    overlayHeld: false,
     ok: false,
   };
   const made: string[] = [];
@@ -274,7 +310,7 @@ export async function selfTestChecks(
     };
     const work = mk(innerBase, 'frapto-selftest-');
     const root = `${work}/in`;
-    mkdirSync(root);
+    mkdirSync(`${root}/.git/hooks`, { recursive: true });
     const tmp = mk(innerBase, 'frapto-selftest-tmp-');
     const outsideWork = o.tmpDir === undefined ? mk(outsideBase, 'frapto-selftest-out-') : work;
     const outside = `${outsideWork}/out`;
@@ -284,7 +320,7 @@ export async function selfTestChecks(
       tmp,
       writable: [],
       hide: [],
-      protect: [],
+      protect: [`${root}/.git/hooks`],
       network: false,
     };
     const wrap =
@@ -302,14 +338,39 @@ export async function selfTestChecks(
       const r = await runProbe(w.file, w.argv, SELF_TEST_TIMEOUT_MS);
       return r.exitCode === 0 && !r.timedOut && !r.spawnFailed;
     };
+    const linux = kind === 'bubblewrap';
     const ranIn = await run(WRITE_IN);
-    const writeInside =
-      ranIn && existsSync(`${root}/x`) && readFileSync(`${root}/x`, 'utf8') === 'a\n';
-    // "blocked" needs proof that the command RAN (the shell reached the check) and that the host sees no file.
-    const ranOut = await run(WRITE_OUT);
-    const outsideBlocked = ranOut && !existsSync(`${outside}/y`);
-    const netCut = kind === 'bubblewrap' ? await run(NET) : true;
-    return { writeInside, outsideBlocked, netCut, ok: writeInside && outsideBlocked && netCut };
+    const writeInside = ranIn && readFileSync(`${root}/x`, 'utf8') === 'a\n';
+    const proved = async (script: string, sentinel: string): Promise<boolean> =>
+      (await run(script)) && existsSync(`${root}/${sentinel}`);
+    const outsideBlocked = (await proved(WRITE_OUT, 'ran-out')) && !existsSync(`${outside}/y`);
+    const netCut = linux ? await proved(NET, 'ran-net') : true;
+    const capsDropped = linux ? await proved(CAPS, 'ran-caps') : true;
+    const remountBlocked = linux ? await proved(REMOUNT, 'ran-remount') : true;
+    const procSysRo = linux ? await proved(PROC_SYS, 'ran-sys') : true;
+    const overlayHeld = linux
+      ? (await proved(OVERLAY, 'ran-overlay')) &&
+        existsSync(`${root}/.git/hooks`) &&
+        !existsSync(`${root}/.g2`) &&
+        !existsSync(`${root}/.git/hooks/h`)
+      : true;
+    return {
+      writeInside,
+      outsideBlocked,
+      netCut,
+      capsDropped,
+      remountBlocked,
+      procSysRo,
+      overlayHeld,
+      ok:
+        writeInside &&
+        outsideBlocked &&
+        netCut &&
+        capsDropped &&
+        remountBlocked &&
+        procSysRo &&
+        overlayHeld,
+    };
   } catch {
     return none;
   } finally {

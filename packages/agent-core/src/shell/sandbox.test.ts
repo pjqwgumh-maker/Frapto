@@ -45,6 +45,8 @@ describe('bwrapArgv', () => {
     );
     expect(r.file).toBe('bwrap');
     expect(r.argv).toEqual([
+      '--cap-drop',
+      'ALL',
       '--die-with-parent',
       '--new-session',
       '--unshare-pid',
@@ -58,6 +60,9 @@ describe('bwrapArgv', () => {
       '/dev',
       '--proc',
       '/proc',
+      '--ro-bind',
+      '/proc/sys',
+      '/proc/sys',
       '--tmpfs',
       '/tmp',
       '--bind',
@@ -69,11 +74,18 @@ describe('bwrapArgv', () => {
       '--bind',
       '/cache/x',
       '/cache/x',
+      '--bind',
+      '/work/proj/.git',
+      '/work/proj/.git',
       '--ro-bind',
       '/work/proj/.git/hooks',
       '/work/proj/.git/hooks',
       '--tmpfs',
       '/home/u/.ssh',
+      '--tmpfs',
+      '/var/lib/docker',
+      '--tmpfs',
+      '/var/lib/containerd',
       '--tmpfs',
       '/run',
       '--chdir',
@@ -83,6 +95,23 @@ describe('bwrapArgv', () => {
       '-c',
       'echo hi',
     ]);
+  });
+
+  it('the .git directory is a mount point (bound onto itself) so that it cannot be renamed, before its ro overlays', () => {
+    const r = bwrapArgv(profile({ protect: ['/work/proj/.git/hooks'] }), inner, all).argv.join(' ');
+    expect(r).toContain('--bind /work/proj/.git /work/proj/.git --ro-bind /work/proj/.git/hooks');
+    const none = bwrapArgv(
+      profile({ protect: ['/work/proj/.git/hooks'] }),
+      inner,
+      (p) => p !== '/work/proj/.git',
+    );
+    expect(none.argv.join(' ')).not.toContain('--bind /work/proj/.git ');
+  });
+
+  it('drops every capability first and makes /proc/sys read-only', () => {
+    const a = bwrapArgv(profile(), inner, all).argv;
+    expect(a.slice(0, 2)).toEqual(['--cap-drop', 'ALL']);
+    expect(a.join(' ')).toContain('--proc /proc --ro-bind /proc/sys /proc/sys');
   });
 
   it('hide paths that do not exist are not mounted', () => {
@@ -341,13 +370,13 @@ describe('detectSandbox', () => {
       which: () => '/usr/bin/bwrap',
       selfTest: async (k) => (kinds.push(k), true),
     });
-    expect(lin).toEqual({ state: 'active', kind: 'bubblewrap', network: true }); // the cut was seen
+    expect(lin).toEqual({ state: 'active', kind: 'bubblewrap', network: true, unixSockets: false }); // the cut was seen
     const mac = await detectSandbox({
       platform: 'darwin',
       which: () => '/usr/bin/sandbox-exec',
       selfTest: async (k) => (kinds.push(k), true),
     });
-    expect(mac).toEqual({ state: 'active', kind: 'seatbelt', network: false }); // not checked there
+    expect(mac).toEqual({ state: 'active', kind: 'seatbelt', network: false, unixSockets: false }); // not checked there
     expect(kinds).toEqual(['bubblewrap', 'seatbelt']);
   });
 });
@@ -393,6 +422,36 @@ describe('selfTestChecks', () => {
       wrap: () => ({ file: '/bin/false', argv: [] }),
     });
     expect(c.ok).toBe(false);
+  });
+
+  const passthrough = (_p: SandboxProfile, i: { file: string; argv: readonly string[] }) => ({
+    file: i.file,
+    argv: [...i.argv],
+  });
+
+  it('a wrapper that runs the script, ignores its failure and exits 0 is still caught by the host-side check', async () => {
+    const b = base();
+    const c = await selfTestChecks('bubblewrap', {
+      tmpDir: b,
+      wrap: (_p, i) => ({ file: '/bin/sh', argv: ['-c', '"$@"; exit 0', 'sh', i.file, ...i.argv] }),
+    });
+    expect(c.outsideBlocked).toBe(false); // the file is on the host
+    expect(c.ok).toBe(false);
+  });
+
+  it('a wrapper that swallows the script proves nothing: no check passes', async () => {
+    const b = base();
+    const c = await selfTestChecks('bubblewrap', {
+      tmpDir: b,
+      wrap: () => ({ file: '/bin/sh', argv: ['-c', 'true'] }),
+    });
+    expect(c).toMatchObject({
+      writeInside: false,
+      outsideBlocked: false,
+      netCut: false,
+      overlayHeld: false,
+      ok: false,
+    });
   });
 
   it('cleans up its directories', async () => {

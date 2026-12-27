@@ -706,8 +706,10 @@ export type SandboxReason =
  * What the sandbox can honestly be said to do. `active` only after the self-test (a canary write outside the
  * workspace that must fail, one inside that must work) passed on this machine; `network` there says the
  * self-test also saw the network cut (Linux; on macOS the network cut is not checked and this is false).
+ * `unixSockets` is always false: path-based unix sockets outside the hidden directories (/run, /tmp, the docker
+ * and containerd directories, the configured hide list) stay reachable even with the network cut.
  */
 export type SandboxStatus =
   | { state: 'off' }
-  | { state: 'active'; kind: SandboxKind; network: boolean }
+  | { state: 'active'; kind: SandboxKind; network: boolean; unixSockets: false }
   | { state: 'unavailable'; reason: SandboxReason };

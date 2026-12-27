@@ -30,6 +30,7 @@ import {
   detectSandbox,
   protectOverlays,
   selfTest,
+  selfTestChecks,
   type SandboxProfile,
 } from './sandbox.js';
 import { killAllWith, processesWith, uniqueSleep, waitFor } from './testsupport.js';
@@ -106,7 +107,13 @@ d('sandbox with the real bubblewrap (or an honest refusal)', () => {
       which: () => whichBwrap(),
       selfTest: (k) => selfTest(k),
     });
-    if (usable) expect(status).toEqual({ state: 'active', kind: 'bubblewrap', network: true });
+    if (usable)
+      expect(status).toEqual({
+        state: 'active',
+        kind: 'bubblewrap',
+        network: true,
+        unixSockets: false,
+      });
     else {
       expect(status.state).toBe('unavailable');
       expect(await selfTest('bubblewrap')).toBe(false);
@@ -178,7 +185,7 @@ d('sandbox with the real bubblewrap (or an honest refusal)', () => {
     }
   });
 
-  it('the processes die with the parent', async () => {
+  it('the processes die with the parent (the watched process is the sleep, not the parent whose argv holds the marker)', async () => {
     if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
     const { marker, sleep } = uniqueSleep();
     markers.push(marker);
@@ -197,9 +204,224 @@ d('sandbox with the real bubblewrap (or an honest refusal)', () => {
       ],
       { stdio: 'ignore' },
     );
-    expect(await waitFor(() => processesWith(marker).length > 0, 5000)).toBe(true);
+    const sleeper = (): number =>
+      processesWith(marker).filter((p) => /^sleep /.test(p.cmdline) && p.pid !== parent.pid).length;
+    expect(await waitFor(() => sleeper() > 0, 5000)).toBe(true);
     parent.kill('SIGKILL');
-    expect(await waitFor(() => processesWith(marker).length === 0, 5000)).toBe(true);
+    expect(await waitFor(() => sleeper() === 0, 5000)).toBe(true);
+  });
+
+  it('every namespace differs from the host (pid, ipc, uts) and so does net with the network off', async () => {
+    if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
+    const ns = 'for n in pid ipc uts net; do echo "$n $(readlink /proc/self/ns/$n)"; done';
+    const host = (await runProbe('/bin/sh', ['-c', ns], 3000)).stdout.trim().split('\n');
+    const off = (await inBox(prof(), ns)).stdout.trim().split('\n');
+    const on = (await inBox(prof({ network: true }), ns)).stdout.trim().split('\n');
+    expect(host).toHaveLength(4);
+    for (let i = 0; i < 4; i++) {
+      const name = host[i]!.split(' ')[0]!;
+      expect(off[i], `${name} (network off)`).not.toBe(host[i]);
+      if (name === 'net') expect(on[i]).toBe(host[i]);
+      else expect(on[i], `${name} (network on)`).not.toBe(host[i]);
+    }
+  });
+
+  it('/dev is a private one: a file in the host /dev/shm is not there', async () => {
+    if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
+    const f = `/dev/shm/frapto-sbx-${process.pid}`;
+    writeFileSync(f, 'x');
+    try {
+      expect((await runProbe('/bin/sh', ['-c', 'ls /dev/shm'], 3000)).stdout).toContain(f.slice(9));
+      const r = await inBox(prof(), 'ls /dev/shm; echo end');
+      expect(r.stdout).not.toContain(f.slice(9));
+      expect(r.stdout).toContain('end');
+    } finally {
+      rmSync(f, { force: true });
+    }
+  });
+
+  it('a file of the host /tmp is invisible inside', async () => {
+    if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
+    const f = join(tmpdir(), `frapto-sbx-hosttmp-${process.pid}`);
+    writeFileSync(f, 'x');
+    try {
+      const r = await inBox(prof(), 'ls /tmp; echo end');
+      expect(r.stdout).not.toContain('frapto-sbx-hosttmp');
+      expect(r.stdout).toContain('end');
+    } finally {
+      rmSync(f, { force: true });
+    }
+  });
+
+  it('a writable path is writable and the same path is not without the bind', async () => {
+    if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
+    const w = join(base, 'extra');
+    mkdirSync(w);
+    const yes = await inBox(prof({ writable: [w] }), '(echo a > "$1/f") && echo wrote', [w]);
+    expect(yes.stdout).toContain('wrote');
+    expect(existsSync(join(w, 'f'))).toBe(true);
+    const no = await inBox(prof(), '(echo a > "$1/g") 2>/dev/null && echo wrote || echo blocked', [
+      w,
+    ]);
+    expect(no.stdout).toContain('blocked');
+    expect(existsSync(join(w, 'g'))).toBe(false);
+  });
+
+  it('what follows -- stays an argument of the command, also when it looks like an option, and the cwd is as asked', async () => {
+    if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
+    const w = bwrapArgv(
+      prof(),
+      { file: '/usr/bin/printf', argv: ['%s\n', '--bind', '--unshare-net'], cwd: root },
+      existsSync,
+    );
+    const r = await runProbe(w.file, w.argv, 5000);
+    expect(r.stdout).toBe('--bind\n--unshare-net\n');
+    const sub = join(root, 'sub');
+    mkdirSync(sub);
+    const w2 = bwrapArgv(prof(), { file: '/bin/pwd', argv: [], cwd: sub }, existsSync);
+    expect((await runProbe(w2.file, w2.argv, 5000)).stdout).toBe(`${sub}\n`);
+  });
+
+  it('--new-session: with a controlling terminal outside, there is none inside', async () => {
+    if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
+    const hasScript = (await runProbe('script', ['--version'], 3000)).exitCode === 0;
+    if (!hasScript) return; // util-linux `script` provides the terminal; without it this check cannot run
+    const probe = '( : < /dev/tty ) 2>/dev/null && echo HAS-TTY || echo NO-TTY';
+    const control = await runProbe('script', ['-qec', `/bin/sh -c '${probe}'`, '/dev/null'], 5000);
+    expect(control.stdout).toContain('HAS-TTY'); // the terminal exists outside
+    const w = bwrapArgv(prof(), { file: '/bin/sh', argv: ['-c', probe], cwd: root }, existsSync);
+    const quoted = [w.file, ...w.argv].map((a) => `'${a.replaceAll("'", "'\\''")}'`).join(' ');
+    const r = await runProbe('script', ['-qec', quoted, '/dev/null'], 5000);
+    expect(r.stdout).toContain('NO-TTY');
+  });
+
+  it('SysV shared memory of the host is invisible (--unshare-ipc)', async () => {
+    if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
+    const mk = await runProbe('ipcmk', ['-M', '1024'], 3000);
+    const id = /id:?\s*(\d+)/i.exec(mk.stdout)?.[1];
+    if (mk.exitCode !== 0 || id === undefined) return; // no ipcmk (util-linux): the namespace test above still pins it
+    try {
+      const host = await runProbe('/bin/sh', ['-c', 'cat /proc/sysvipc/shm'], 3000);
+      expect(host.stdout).toContain(` ${id} `.replace(/^ /, '').slice(0));
+      const r = await inBox(prof(), 'cat /proc/sysvipc/shm');
+      expect(r.stdout).not.toMatch(new RegExp(`\\s${id}\\s`));
+    } finally {
+      await runProbe('ipcrm', ['-m', id], 3000);
+    }
+  });
+
+  it('C1: a command running as root inside cannot undo the sandbox (caps dropped, /proc/sys read-only)', async () => {
+    if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
+    mkdirSync(join(root, '.git', 'hooks'), { recursive: true });
+    const protect = [join(root, '.git', 'hooks')];
+    const script = [
+      'grep -q "^CapEff:[[:space:]]*0*$" /proc/self/status && echo CAPS-NONE || echo CAPS-LEFT',
+      'mount -o remount,rw / 2>/dev/null && echo REMOUNTED || echo remount-denied',
+      'cat /proc/sys/kernel/core_pattern > /proc/sys/kernel/core_pattern 2>/dev/null && echo SYSCTL-WRITTEN || echo sysctl-denied',
+      'umount "$1/.git/hooks" 2>/dev/null && echo UMOUNTED || echo umount-denied',
+      'echo x > "$2/escape" 2>/dev/null && echo ESCAPED || echo escape-denied',
+    ].join('\n');
+    const r = await inBox(prof({ protect }), script, [root, outside]);
+    expect(r.stdout).toContain('CAPS-NONE');
+    expect(r.stdout).toContain('remount-denied');
+    expect(r.stdout).toContain('sysctl-denied');
+    expect(r.stdout).toContain('umount-denied');
+    expect(r.stdout).toContain('escape-denied');
+    expect(existsSync(join(outside, 'escape'))).toBe(false);
+  });
+
+  it('I1: .git cannot be renamed away to plant a hook', async () => {
+    if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
+    mkdirSync(join(root, '.git', 'hooks'), { recursive: true });
+    const protect = protectOverlays(root, { exists: existsSync, list: (d) => readdirSync(d) });
+    expect(protect).toContain(join(root, '.git', 'hooks'));
+    const r = await inBox(
+      prof({ protect }),
+      'cd "$1"; mv .git .gitold 2>/dev/null && echo MOVED || echo mv-denied; echo ok > .git/index && echo index-writable',
+      [root],
+    );
+    expect(r.stdout).toContain('mv-denied');
+    expect(r.stdout).toContain('index-writable');
+    expect(existsSync(join(root, '.gitold'))).toBe(false);
+    expect(existsSync(join(root, '.git', 'hooks'))).toBe(true);
+  });
+
+  it('I2: a unix socket in a hidden directory is unreachable; one elsewhere is reachable (a documented limit)', async () => {
+    if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
+    const hidden = join(base, 'hidden-sock');
+    const open = join(base, 'open-sock');
+    mkdirSync(hidden);
+    mkdirSync(open);
+    const net = await import('node:net');
+    const serve = (path: string): Promise<import('node:net').Server> =>
+      new Promise((res) => {
+        const s = net.createServer((c) => c.end('pong')).listen(path, () => res(s));
+      });
+    const servers = [await serve(join(hidden, 's')), await serve(join(open, 's'))];
+    try {
+      const client = `const c=require("node:net").connect(process.argv[1]);c.on("data",()=>{console.log("REACHED");c.destroy()});c.on("error",()=>console.log("unreachable"))`;
+      const run = (dir: string) =>
+        inBox(prof({ hide: [hidden] }), `"$1" -e '${client}' "$2/s"`, [process.execPath, dir]);
+      expect((await run(hidden)).stdout.trim()).toBe('unreachable');
+      expect((await run(open)).stdout.trim()).toBe('REACHED'); // NOT isolated: only a network namespace + hidden dirs help
+    } finally {
+      for (const s of servers) s.close();
+    }
+  });
+
+  it('the self-test is decisive per hardening: without the flag, the check it belongs to fails', async () => {
+    if (!usable) return expect(await selfTest('bubblewrap')).toBe(false);
+    const without = (drop: (a: string[]) => string[]) => ({
+      tmpDir: undefined,
+      wrap: (p: SandboxProfile, i: { file: string; argv: readonly string[]; cwd: string }) => {
+        const w = bwrapArgv(p, i, existsSync);
+        return { file: w.file, argv: drop(w.argv) };
+      },
+    });
+    const cut = (a: string[], flag: string, n: number): string[] => {
+      const i = a.indexOf(flag);
+      return [...a.slice(0, i), ...a.slice(i + n)];
+    };
+    const okAll = await selfTestChecks('bubblewrap');
+    expect(okAll.ok).toBe(true);
+    expect(
+      (
+        await selfTestChecks(
+          'bubblewrap',
+          without((a) => cut(a, '--cap-drop', 2)),
+        )
+      ).capsDropped,
+    ).toBe(false);
+    expect(
+      (
+        await selfTestChecks(
+          'bubblewrap',
+          without((a) => cut(a, '--cap-drop', 2)),
+        )
+      ).remountBlocked,
+    ).toBe(false);
+    const ps = await selfTestChecks(
+      'bubblewrap',
+      without((a) => {
+        const i = a.findIndex((x, k) => x === '--ro-bind' && a[k + 1] === '/proc/sys');
+        return [...a.slice(0, i), ...a.slice(i + 3)];
+      }),
+    );
+    expect(ps.procSysRo).toBe(false);
+    const ov = await selfTestChecks(
+      'bubblewrap',
+      without((a) => {
+        const i = a.findIndex((x, k) => x === '--bind' && a[k + 1]!.endsWith('/.git'));
+        return [...a.slice(0, i), ...a.slice(i + 3)];
+      }),
+    );
+    expect(ov.overlayHeld).toBe(false);
+    const net = await selfTestChecks('bubblewrap', {
+      wrap: (p, i) => bwrapArgv({ ...p, network: true }, i, existsSync),
+    });
+    expect(net.netCut).toBe(false);
+    expect(net.writeInside && net.outsideBlocked).toBe(true);
+    expect(net.ok).toBe(false);
   });
 
   it('protected paths that exist are read-only inside, the rest of the root stays writable', async () => {
