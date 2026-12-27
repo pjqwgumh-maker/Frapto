@@ -642,7 +642,8 @@ export interface LoadedSession {
   tainted: boolean;
 }
 
-const EXTERNAL_TOOL_NAME = /^mcp__/i;
+// MCP tools, and the media tools (a provider's text and files come back through them)
+const EXTERNAL_TOOL_NAME = /^(mcp__|generate_image$|generate_video$)/i;
 function mayBeTainted(l: { history: ChatMessage[]; summary?: SummaryState }): boolean {
   if (l.summary !== undefined) return true;
   return l.history.some(

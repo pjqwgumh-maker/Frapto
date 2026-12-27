@@ -129,6 +129,23 @@ async function play(o: {
   return { stub, port, requests, results, state };
 }
 
+describe('the media tools in the loop: provider text taints the session', () => {
+  it('a result (even an error) taints the session, as an MCP result does', async () => {
+    const ok = await play({ mode: 'full-auto', answer: 'approve' });
+    expect(ok.state.tainted).toBe(true);
+    const failed = await play({
+      mode: 'full-auto',
+      answer: 'approve',
+      stub: { generateImage: () => Promise.reject(new RelayHttpError(400, 'bad_request', 'x')) },
+    });
+    expect(failed.state.tainted).toBe(true);
+  });
+  it('a refused call (no) leaves the session clean: no provider text came back', async () => {
+    const r = await play({ mode: 'full-auto', answer: 'reject' });
+    expect(r.state.tainted).toBe(false);
+  });
+});
+
 describe('the media tools in the loop', () => {
   it('asks in every mode, even with an allow rule, and never offers "always"', async () => {
     for (const mode of APPROVAL_MODES) {

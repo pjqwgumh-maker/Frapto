@@ -116,20 +116,12 @@ async function estimateOf(
 const hashOf = (args: VideoArgs, port: MediaPort, dir: string): string =>
   sha256(JSON.stringify(['generate_video', args, port.videoRoute, port.videoMaxCostUsd, dir]));
 
-/** `<hash>:<estimate or u>`: what was approved. The estimate is part of it, so a higher one is noticed. */
-const fingerprintOf = (
-  args: VideoArgs,
-  port: MediaPort,
-  dir: string,
-  est: number | undefined,
-): string => `${hashOf(args, port, dir)}:${est === undefined ? 'u' : String(est)}`;
-
 export const generateVideoTool: Tool<VideoArgs> = {
   name: 'generate_video',
   description:
     "Generate a short video from a text prompt through the user's relay and save it as a new file in the " +
     'project (the directory and the file name are chosen by the program, not by you). It costs money and can ' +
-    'take minutes: the user is asked before EVERY call and sees the estimated cost and the limit; a call whose ' +
+    'take minutes: the user is asked before EVERY call and sees the cost limit; a call whose ' +
     'estimate is above the limit, or that would pass the session limit, is refused. The result is the path of the ' +
     'saved file and the job id; you cannot see the video. A job is never submitted twice: if the wait ends or ' +
     'fails, the result says so and you must not call this again for the same video without asking the user.',
@@ -153,7 +145,7 @@ export const generateVideoTool: Tool<VideoArgs> = {
     additionalProperties: false,
   },
   kind: 'write',
-  trust: 'local',
+  trust: 'external',
   alwaysAsk: true,
   parse(args: unknown): VideoArgs {
     const o = argsObject(args, ['prompt', 'duration_sec', 'aspect_ratio', 'resolution']);
@@ -185,13 +177,11 @@ export const generateVideoTool: Tool<VideoArgs> = {
       };
     }
     const dir = await planOutputDir(ctx, port);
-    const est = dir.ok ? await estimateOf(args, ctx, port) : undefined;
+    // No request is made here: this text is built before the permission decision (also under -p and for a deny rule),
+    // and the prompt must not leave the machine before the person said yes. The relay's estimate is asked for after
+    // the approval, in run(), and a call whose estimate is above the limit is refused there.
     const cap = port.videoMaxCostUsd;
-    const cost =
-      est === undefined
-        ? `Cost: unknown (cost unknown: the relay gave no estimate). This call is limited to ${usd(cap)}.`
-        : `Cost: estimated ${usd(est)} by the relay (the estimate itself is not billed). This call is limited to ${usd(cap)}.` +
-          (est > cap + 1e-9 ? ' The estimate is above the limit: the call will be refused.' : '');
+    const cost = `Cost: unknown before the call (cost unknown). This call is limited to ${usd(cap)}: after you approve, the relay is asked for an estimate and a call estimated above the limit is refused without submitting anything.`;
     const opts = [
       args.duration_sec !== undefined ? `${args.duration_sec} s` : 'default length',
       args.aspect_ratio ?? 'default aspect ratio',
@@ -212,8 +202,8 @@ export const generateVideoTool: Tool<VideoArgs> = {
     return {
       summary: body.text,
       paths: dir.ok ? [dir.real] : [],
-      fingerprint: fingerprintOf(args, port, dir.ok ? dir.real : '', est),
-      ...(body.cut || !dir.ok || est === undefined ? { previewIncomplete: true } : {}),
+      fingerprint: hashOf(args, port, dir.ok ? dir.real : ''),
+      ...(body.cut || !dir.ok ? { previewIncomplete: true } : {}),
     };
   },
 
@@ -223,20 +213,11 @@ export const generateVideoTool: Tool<VideoArgs> = {
       return fail('media generation is not set up in this session; nothing was done.');
     const dir = await planOutputDir(ctx, port);
     if (!dir.ok) return fail(`${dir.error}. Nothing was submitted.`);
-    const fp = ctx.fingerprint ?? '';
-    const cut = fp.lastIndexOf(':');
-    const approvedTag = cut < 0 ? undefined : fp.slice(cut + 1);
-    if (
-      cut < 0 ||
-      fp.slice(0, cut) !== hashOf(args, port, dir.real) ||
-      approvedTag === undefined ||
-      !/^(u|\d+(\.\d+)?(e[+-]?\d+)?)$/.test(approvedTag)
-    ) {
+    if (ctx.fingerprint !== hashOf(args, port, dir.real)) {
       return fail(
         'This call is not the one that was approved (the arguments or the output directory changed). Nothing was submitted.',
       );
     }
-    const approved = approvedTag === 'u' ? undefined : Number(approvedTag);
     if (ctx.signal.aborted)
       return fail('aborted before the video was requested; nothing was submitted.');
 
@@ -245,11 +226,6 @@ export const generateVideoTool: Tool<VideoArgs> = {
     if (est !== undefined && est > cap + 1e-9) {
       return fail(
         `Refused: the relay estimates ${usd(est)} for this video, above this call's limit of ${usd(cap)}. Nothing was submitted.`,
-      );
-    }
-    if (est !== undefined && approved !== undefined && est > approved + 1e-9) {
-      return fail(
-        `Refused: the estimate rose from ${usd(approved)} (what was shown for approval) to ${usd(est)}. Nothing was submitted; ask again.`,
       );
     }
     const hold = port.spend.reserve(cap);
@@ -296,7 +272,7 @@ export const generateVideoTool: Tool<VideoArgs> = {
     const aborted = async (): Promise<ToolOutput> => {
       await cancelOnce(port, jobId);
       return fail(
-        `aborted. Job ${jobId} was submitted; a cancel was requested once (best effort). It is counted at its limit ${usd(cap)}: ${spentLine(port)}. It was not submitted again.`,
+        `aborted. Job ${jobId} was submitted; a cancel was requested once (best effort). It is counted at its limit ${usd(cap)}: ${spentLine(port)}. It was not submitted again; the file is still stored at the relay under that id and can be fetched again with the relay's own tools.`,
       );
     };
     const t0 = mono(clock);
@@ -339,7 +315,7 @@ export const generateVideoTool: Tool<VideoArgs> = {
           });
           if (!saved.ok) {
             return fail(
-              `Job ${jobId} succeeded (file id ${job.fileId}) but the video was not saved: ${saved.error}. Counted at its limit ${usd(cap)}: ${spentLine(port)}. It was not submitted again.`,
+              `Job ${jobId} succeeded (file id ${job.fileId}) but the video was not saved: ${saved.error}. Counted at its limit ${usd(cap)}: ${spentLine(port)}. It was not submitted again; the file is still stored at the relay under that id and can be fetched again with the relay's own tools.`,
             );
           }
           return {

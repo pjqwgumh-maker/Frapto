@@ -1563,6 +1563,16 @@ describe('loadSession: tainted (an external tool was called somewhere in the fil
     expect(
       (await loadSession({ dataDir: data, root, id: await session('MCP__X__Y') })).tainted,
     ).toBe(true);
+    // the media tools bring provider text back: a resumed session that called one is tainted too
+    expect(
+      (await loadSession({ dataDir: data, root, id: await session('generate_image') })).tainted,
+    ).toBe(true);
+    expect(
+      (await loadSession({ dataDir: data, root, id: await session('Generate_Video') })).tainted,
+    ).toBe(true);
+    expect(
+      (await loadSession({ dataDir: data, root, id: await session('generate_image2') })).tainted,
+    ).toBe(false);
     // a name that merely contains it, or has one underscore, is not external
     expect(
       (await loadSession({ dataDir: data, root, id: await session('mcp_fake_echo') })).tainted,

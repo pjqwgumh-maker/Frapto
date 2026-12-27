@@ -90,11 +90,11 @@ const dirOf = (): string[] => {
 };
 
 describe('generate_video: what the tool is', () => {
-  it('is alwaysAsk, kind write, local, and the schema has nothing the model could aim with', () => {
+  it('is alwaysAsk, kind write, external, and the schema has nothing the model could aim with', () => {
     expect(generateVideoTool.name).toBe('generate_video');
     expect(generateVideoTool.alwaysAsk).toBe(true);
     expect(generateVideoTool.kind).toBe('write');
-    expect(generateVideoTool.trust).toBe('local');
+    expect(generateVideoTool.trust).toBe('external');
     const p = generateVideoTool.parameters as {
       properties: Record<string, unknown>;
       additionalProperties: unknown;
@@ -139,8 +139,8 @@ describe('generate_video: what the tool is', () => {
   });
 });
 
-describe('generate_video: the estimate', () => {
-  it('the estimate is shown on the approval screen', async () => {
+describe('generate_video: the approval text', () => {
+  it('shows the limit and the session, and asks the relay for nothing before the decision', async () => {
     const { ctx, port, stub } = await setup(
       {},
       { estimateVideo: () => Promise.resolve({ estCostUsd: 0.4321, known: true }) },
@@ -149,77 +149,17 @@ describe('generate_video: the estimate', () => {
       generateVideoTool.describe({ prompt: 'waves', duration_sec: 8 }, ctx),
       port.clock,
     );
-    expect(s.summary).toContain('$0.43');
     expect(s.summary).toContain('$5.00'); // the cap
-    expect(s.summary).toContain('$0 of $10.00'.replace('$0', '$0.00'));
+    expect(s.summary).toContain('$0.00 of $10.00');
     expect(s.summary).toContain('waves');
+    expect(s.summary).toMatch(/cost unknown/i);
+    expect(s.summary).not.toContain('$0.43');
     expect(s.previewIncomplete).toBeUndefined();
     expect(s.paths).toEqual([join(box.proj, 'generated')]);
-    expect(stub.calls.estimateVideo).toHaveLength(1);
-    expect(stub.calls.estimateVideo[0]).toMatchObject({
-      prompt: 'waves',
-      route: 'video',
-      durationSec: 8,
-    });
-    expect(stub.calls.submitVideo).toHaveLength(0); // describe never submits
-  });
-
-  it('an estimate above the cap says so on the approval screen', async () => {
-    const { ctx, port } = await setup(
-      {},
-      { estimateVideo: () => Promise.resolve({ estCostUsd: 6, known: true }) },
-    );
-    const s = await drive(generateVideoTool.describe({ prompt: 'x' }, ctx), port.clock);
-    expect(s.summary).toMatch(/above the limit|refused/i);
-  });
-
-  it('a failed estimate says cost unknown and is previewIncomplete', async () => {
-    const { ctx, port } = await setup(
-      {},
-      {
-        estimateVideo: () => Promise.reject(new RelayHttpError(500, 'x', 'boom', undefined, false)),
-      },
-    );
-    const s = await drive(generateVideoTool.describe({ prompt: 'x' }, ctx), port.clock);
-    expect(s.previewIncomplete).toBe(true);
-    expect(s.summary).toMatch(/cost unknown/i);
-  });
-
-  it('an estimate the relay says it cannot give is cost unknown too', async () => {
-    const { ctx, port } = await setup(
-      {},
-      { estimateVideo: () => Promise.resolve({ estCostUsd: undefined, known: false }) },
-    );
-    const s = await drive(generateVideoTool.describe({ prompt: 'x' }, ctx), port.clock);
-    expect(s.previewIncomplete).toBe(true);
-    expect(s.summary).toMatch(/cost unknown/i);
-  });
-
-  it('an estimate that does not answer in time is cost unknown (the approval goes on)', async () => {
-    const { ctx, port } = await setup(
-      { estimateTimeoutMs: 5000 },
-      {
-        estimateVideo: (_r, signal) =>
-          new Promise((_, reject) =>
-            signal.addEventListener('abort', () => reject(new Error('aborted'))),
-          ),
-      },
-    );
-    const s = await drive(generateVideoTool.describe({ prompt: 'x' }, ctx), port.clock);
-    expect(s.previewIncomplete).toBe(true);
-    expect(s.summary).toMatch(/cost unknown/i);
-    expect(port.clock.now()).toBe(5000); // the clock is the fake one: exactly the limit, no more
-  });
-
-  it('a negative or non-finite estimate is not believed', async () => {
-    for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
-      const { ctx, port } = await setup(
-        {},
-        { estimateVideo: () => Promise.resolve({ estCostUsd: bad, known: true }) },
-      );
-      const s = await drive(generateVideoTool.describe({ prompt: 'x' }, ctx), port.clock);
-      expect(s.previewIncomplete, String(bad)).toBe(true);
-    }
+    // the prompt must not leave the machine before the person said yes (describe also runs under -p and for a deny rule)
+    expect(stub.calls.estimateVideo).toHaveLength(0);
+    expect(stub.calls.submitVideo).toHaveLength(0);
+    expect(stub.calls.generateImage).toHaveLength(0);
   });
 
   it('a prompt that is cut says so, and the cost lines survive', async () => {
@@ -228,7 +168,52 @@ describe('generate_video: the estimate', () => {
     const s = await drive(generateVideoTool.describe({ prompt: long }, ctx), port.clock);
     expect(s.previewIncomplete).toBe(true);
     expect(escapeForDisplay(s.summary).text.length).toBeLessThanOrEqual(1990);
-    expect(s.summary).toContain('$0.50');
+    expect(s.summary).toContain('$5.00');
+  });
+});
+
+describe('generate_video: the estimate, after the approval', () => {
+  it('is asked for once in run, with the same request', async () => {
+    const { ctx, port, stub } = await setup(
+      {},
+      { estimateVideo: () => Promise.resolve({ estCostUsd: 0.5, known: true }) },
+    );
+    await run(ctx, port, { prompt: 'waves', duration_sec: 8 });
+    expect(stub.calls.estimateVideo).toHaveLength(1);
+    expect(stub.calls.estimateVideo[0]).toMatchObject({
+      prompt: 'waves',
+      route: 'video',
+      durationSec: 8,
+    });
+  });
+
+  it('an estimate that cannot be had does not block the call (the cap still applies)', async () => {
+    for (const est of [
+      () => Promise.reject(new RelayHttpError(500, 'x', 'boom', undefined, false)),
+      () => Promise.resolve({ estCostUsd: undefined, known: false }),
+      () => Promise.resolve({ estCostUsd: -1, known: true }),
+      () => Promise.resolve({ estCostUsd: Number.NaN, known: true }),
+    ]) {
+      const { ctx, port, stub } = await setup({}, { estimateVideo: est });
+      const { result } = await run(ctx, port);
+      expect(result.isError).toBeUndefined();
+      expect(stub.calls.submitVideo).toHaveLength(1);
+    }
+  });
+
+  it('an estimate that does not answer in time does not block the call', async () => {
+    const { ctx, port, stub } = await setup(
+      { estimateTimeoutMs: 5000 },
+      {
+        estimateVideo: (_r, signal) =>
+          new Promise((_, reject) =>
+            signal.addEventListener('abort', () => reject(new Error('aborted'))),
+          ),
+      },
+    );
+    const { result } = await run(ctx, port);
+    expect(result.isError).toBeUndefined();
+    expect(stub.calls.submitVideo).toHaveLength(1);
   });
 });
 
@@ -285,59 +270,6 @@ describe('generate_video: the call', () => {
     const { result } = await run(ctx, port);
     expect(result.isError).toBeUndefined();
     expect(stub.calls.submitVideo).toHaveLength(1);
-  });
-
-  it('an estimate that rose after the approval is refused', async () => {
-    let est = 1;
-    const { ctx, port, stub } = await setup(
-      {},
-      { estimateVideo: () => Promise.resolve({ estCostUsd: est, known: true }) },
-    );
-    const parsed = generateVideoTool.parse({ prompt: 'x' });
-    const s = await drive(generateVideoTool.describe(parsed, ctx), port.clock);
-    est = 2;
-    const r = await drive(
-      generateVideoTool.run(parsed, { ...ctx, fingerprint: s.fingerprint as string }),
-      port.clock,
-    );
-    expect(r.isError).toBe(true);
-    expect(r.content).toMatch(/rose|higher|changed/i);
-    expect(stub.calls.submitVideo).toHaveLength(0);
-  });
-
-  it('an estimate that fell, or was unknown at approval, does not block', async () => {
-    let est: number | undefined = 2;
-    const { ctx, port, stub } = await setup(
-      {},
-      {
-        estimateVideo: () =>
-          est === undefined
-            ? Promise.reject(new Error('x'))
-            : Promise.resolve({ estCostUsd: est, known: true }),
-      },
-    );
-    const parsed = generateVideoTool.parse({ prompt: 'x' });
-    const s = await drive(generateVideoTool.describe(parsed, ctx), port.clock);
-    est = 1;
-    const r = await drive(
-      generateVideoTool.run(parsed, { ...ctx, fingerprint: s.fingerprint as string }),
-      port.clock,
-    );
-    expect(r.isError).toBeUndefined();
-    expect(stub.calls.submitVideo).toHaveLength(1);
-    // unknown at approval, known and under the cap now
-    est = undefined;
-    const s2 = await drive(generateVideoTool.describe(parsed, ctx), port.clock);
-    expect(s2.previewIncomplete).toBe(true);
-    const next = await setup(
-      {},
-      { estimateVideo: () => Promise.resolve({ estCostUsd: 4, known: true }) },
-    );
-    const r2 = await drive(
-      generateVideoTool.run(parsed, { ...next.ctx, fingerprint: s2.fingerprint as string }),
-      next.port.clock,
-    );
-    expect(r2.isError).toBeUndefined();
   });
 
   it('a run without the fingerprint of an approval, or with another call, is refused', async () => {
@@ -637,5 +569,33 @@ describe('generate_video: the call', () => {
     const { ctx, port } = await setup();
     await drive(generateVideoTool.describe({ prompt: 'x' }, ctx), port.clock);
     expect(existsSync(join(box.proj, 'generated'))).toBe(false);
+  });
+});
+
+describe('generate_video: an answer that may have been billed', () => {
+  it('a 500 job_store_error on submit is unknown: counted, never submitted again', async () => {
+    const { ctx, port, stub } = await setup(
+      {},
+      {
+        submitVideo: () =>
+          Promise.reject(new RelayHttpError(500, 'job_store_error', 'x', undefined, true)),
+      },
+    );
+    const { result } = await run(ctx, port);
+    expect(result.isError).toBe(true);
+    expect(result.content).toMatch(/Outcome unknown/);
+    expect(result.content).not.toMatch(/Nothing was submitted/);
+    expect(stub.calls.submitVideo).toHaveLength(1);
+    expect(port.spend.spent()).toBe(5);
+  });
+
+  it('a canceled job stops the wait at once', async () => {
+    const { ctx, port, stub } = await setup(
+      {},
+      { getJob: () => Promise.resolve({ status: 'canceled' as const }) },
+    );
+    const { result } = await run(ctx, port);
+    expect(result.isError).toBe(true);
+    expect(stub.calls.getJob).toHaveLength(1);
   });
 });

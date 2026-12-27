@@ -327,29 +327,36 @@ export async function saveDownload(
   const dir = o.dir.real;
   if (!(await dirIsStill(dir)))
     return bad('the output directory changed while the file was being made');
-  const tmp = join(dir, `.frapto-${randomBytes(8).toString('hex')}.tmp`);
+  let tmp = '';
   const drop = (): Promise<void> => unlink(tmp).catch(() => undefined);
-  try {
-    const fh = await open(
-      tmp,
-      fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | (fsc.O_NOFOLLOW ?? 0),
-      0o600,
-    );
-    await fh.close();
-  } catch {
-    return bad('a temporary file could not be created in the output directory');
-  }
-  let got: { bytes: number; head: Uint8Array };
-  try {
-    got = await port.client.downloadFile(o.fileId, {
-      maxBytes: o.maxBytes,
-      destPath: tmp,
-      signal: ctx.signal,
-    });
-  } catch (e) {
-    await drop();
-    const f = failureOf(e, port.display);
-    return bad(`the file could not be downloaded: ${f.text}`, f.aborted);
+  let got: { bytes: number; head: Uint8Array } | undefined;
+  // A 401 means the relay restarted with a new token (the port has found it again by now): the download is tried once
+  // more, into a NEW empty temp file (the client removes the one it was given when it fails).
+  for (let attempt = 0; got === undefined; attempt++) {
+    tmp = join(dir, `.frapto-${randomBytes(8).toString('hex')}.tmp`);
+    try {
+      const fh = await open(
+        tmp,
+        fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | (fsc.O_NOFOLLOW ?? 0),
+        0o600,
+      );
+      await fh.close();
+    } catch {
+      return bad('a temporary file could not be created in the output directory');
+    }
+    try {
+      got = await port.client.downloadFile(o.fileId, {
+        maxBytes: o.maxBytes,
+        destPath: tmp,
+        signal: ctx.signal,
+      });
+    } catch (e) {
+      await drop();
+      if (attempt === 0 && e instanceof RelayHttpError && e.status === 401 && !ctx.signal.aborted)
+        continue;
+      const f = failureOf(e, port.display);
+      return bad(`the file could not be downloaded: ${f.text}`, f.aborted);
+    }
   }
   const sniffed = sniffMedia(got.head);
   if (sniffed === undefined || sniffed.kind !== o.kind) {

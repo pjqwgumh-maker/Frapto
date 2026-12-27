@@ -62,11 +62,11 @@ const dirOf = (): string[] => {
 };
 
 describe('generate_image: what the tool is', () => {
-  it('an image tool is alwaysAsk and kind write, local, and its schema has nothing the model could aim with', () => {
+  it('an image tool is alwaysAsk and kind write, external, and its schema has nothing the model could aim with', () => {
     expect(generateImageTool.name).toBe('generate_image');
     expect(generateImageTool.alwaysAsk).toBe(true);
     expect(generateImageTool.kind).toBe('write');
-    expect(generateImageTool.trust).toBe('local');
+    expect(generateImageTool.trust).toBe('external');
     const p = generateImageTool.parameters as {
       properties: Record<string, unknown>;
       additionalProperties: unknown;
@@ -597,5 +597,85 @@ describe('generate_image through the real media client', () => {
     const { result } = await go(ctx);
     expect(result.isError).toBe(true);
     expect(dirOf()).toEqual([]); // no image and no temp file
+  });
+});
+
+describe('generate_image: an answer that may have been billed', () => {
+  const TOKEN = 'frl_0123456789abcdefABCDEF0123456789';
+  const stops: (() => Promise<void>)[] = [];
+  afterEach(async () => {
+    for (const s of stops.splice(0)) await s();
+  });
+  for (const [status, type] of [
+    [500, 'media_error'],
+    [503, 'upstream_error'],
+    [408, 'x'],
+    [524, 'x'],
+  ] as const) {
+    it(`${status} ${type}: counted, said to be unknown, never sent again`, async () => {
+      const server = await startMediaServer((_, res) =>
+        json(res, status, { error: { type, message: 'boom' } }),
+      );
+      stops.push(server.stop);
+      const port = makePort(
+        createMediaClient({ baseUrl: server.baseUrl, token: new Secret(TOKEN) }),
+      );
+      const ctx = { ...(await makeCtx(box)), media: port };
+      const { result } = await go(ctx);
+      expect(result.isError).toBe(true);
+      expect(result.content).toMatch(/Outcome unknown/);
+      expect(result.content).not.toMatch(/Nothing was made/);
+      expect(server.seen.filter((s) => s.method === 'POST')).toHaveLength(1);
+      expect(port.spend.spent()).toBe(1);
+    });
+  }
+
+  it('a 503 before any work (shutting_down) is known: released, nothing counted', async () => {
+    const server = await startMediaServer((_, res) =>
+      json(res, 503, { error: { type: 'shutting_down', message: 'bye' } }),
+    );
+    stops.push(server.stop);
+    const port = makePort(createMediaClient({ baseUrl: server.baseUrl, token: new Secret(TOKEN) }));
+    const { result } = await go({ ...(await makeCtx(box)), media: port });
+    expect(result.content).toMatch(/Nothing was made/);
+    expect(port.spend.spent()).toBe(0);
+  });
+
+  it('an image saved after a 401 on the download: a new temp file, one more try, one POST', async () => {
+    let gets = 0;
+    const server = await startMediaServer((req, res) => {
+      if (req.method === 'POST')
+        return json(res, 200, { data: [{ url: '/frapto/v1/files/img_ok' }] });
+      gets++;
+      if (gets === 1) return json(res, 401, { error: { type: 'unauthorized', message: 'no' } });
+      res.writeHead(200, { 'content-type': 'image/png' });
+      res.end(PNG);
+    });
+    stops.push(server.stop);
+    const port = makePort(createMediaClient({ baseUrl: server.baseUrl, token: new Secret(TOKEN) }));
+    const { result } = await go({ ...(await makeCtx(box)), media: port });
+    expect(result.isError).toBeUndefined();
+    expect(gets).toBe(2);
+    expect(server.seen.filter((s) => s.method === 'POST')).toHaveLength(1);
+    expect(dirOf()).toEqual([FIRST]);
+  });
+
+  it('a download that keeps failing with 401 stops after one more try and says where the file is', async () => {
+    let gets = 0;
+    const server = await startMediaServer((req, res) => {
+      if (req.method === 'POST')
+        return json(res, 200, { data: [{ url: '/frapto/v1/files/img_ok' }] });
+      gets++;
+      return json(res, 401, { error: { type: 'unauthorized', message: 'no' } });
+    });
+    stops.push(server.stop);
+    const port = makePort(createMediaClient({ baseUrl: server.baseUrl, token: new Secret(TOKEN) }));
+    const { result } = await go({ ...(await makeCtx(box)), media: port });
+    expect(result.isError).toBe(true);
+    expect(gets).toBe(2);
+    expect(result.content).toContain('img_ok');
+    expect(result.content).toMatch(/still stored at the relay/);
+    expect(dirOf()).toEqual([]);
+    expect(port.spend.spent()).toBe(1);
   });
 });

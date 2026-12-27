@@ -63,7 +63,7 @@ export const generateImageTool: Tool<ImageArgs> = {
     additionalProperties: false,
   },
   kind: 'write',
-  trust: 'local',
+  trust: 'external',
   alwaysAsk: true,
   parse(args: unknown): ImageArgs {
     const o = argsObject(args, ['prompt', 'size', 'quality']);
@@ -91,7 +91,7 @@ export const generateImageTool: Tool<ImageArgs> = {
     const lines = [
       `Generate an image with the model "${port.imageModel}" and save it as a NEW file in ${dir.ok ? `${dir.shown}/` : 'the output directory'} (a file is never replaced).`,
       `Options: ${[args.size !== undefined ? `size ${args.size}` : 'default size', args.quality !== undefined ? `quality ${args.quality}` : 'default quality'].join(', ')}.`,
-      `Cost: unknown before the call (the relay will not charge more than ${usd(port.imageMaxCostUsd)} for this image).`,
+      `Cost: unknown before the call (the limit sent with the call is ${usd(port.imageMaxCostUsd)}: the relay leaves out any target it estimates above it; this is not a guarantee from the provider).`,
       `Session: ${spentLine(port)} spent (a call counts at its limit, not at its real price).` +
         (port.spend.spent() + port.imageMaxCostUsd > port.sessionMaxCostUsd + 1e-9
           ? ' This call would pass the session limit and will be refused.'
@@ -178,7 +178,7 @@ export const generateImageTool: Tool<ImageArgs> = {
     });
     if (!saved.ok) {
       return fail(
-        `The image was made (file id ${fileId}) but not saved: ${saved.error}. It is counted: ${spentLine(port)}. It was not requested again.`,
+        `The image was made (file id ${fileId}) but not saved: ${saved.error}. It is counted: ${spentLine(port)}. It is still stored at the relay under that id and was not requested again; it can be fetched again with the relay's own tools.`,
       );
     }
     return {
