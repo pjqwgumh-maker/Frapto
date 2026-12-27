@@ -267,6 +267,18 @@ One list, in `packages/app-server-protocol/src/limits.ts`; the client and the se
 | `MAX_WARNINGS` | 16 | Warnings `session.start` / `session.resume` return. |
 | `MAX_WARNING_CHARS` | 500 | A warning of a session, a fixed sentence, in characters; and how many `session.start` may return. |
 
+## Notes for client developers
+
+These are not new rules; they are what the sections above mean for someone who writes a client.
+
+- **Implement a `Transport`** (the TypeScript client's interface: write a line, read lines, close) for your pipe. The Node transport that starts `frapto app-server` as a child process is `@frapto/app-server-client/node`; a WebView or Tauri shell supplies its own. Nothing but lines of JSON may cross it.
+- **An approval handler is required.** The client library has no default that approves; without a handler every `approval.request` is rejected. The server never approves by itself either: no answer, a late answer, an answer from another session, a duplicate, a disconnect and a shutdown are all a rejection. The client library has per-method timeouts: 30 s by default, 60 s for `session.undo`, 180 s for `session.compact` (a compaction may wait for the summariser; the server cuts a handler after 150 s).
+- **`session.send` answers first.** Its response means "the turn started"; every notification of the turn (`turn.started` to `turn.completed`) is written after it. Wait for `turn.completed`, not for the response.
+- **Warnings are text in the language of the CLI** (`session.start` `warnings`, chosen by the person's `language` setting), not translated or structured. A GUI that must act on a trust state reads `trust`, not the warnings.
+- **Start the server with a clean `NODE_OPTIONS`.** A `--require` or `--import` preload runs before the server can guard standard output.
+- **SIGKILL of the server can leave its shell commands running** (and stale lock files). Start the server in a process group of its own and kill the group if you must survive that, or pass `--parent-pid`.
+- **The single-file `bun` binary is UNVERIFIED for `app-server`.** The protocol was exercised against the Node bundle only.
+
 ## Security and secret hygiene
 
 - There is no token, key, password, environment variable or configuration path in any message, in either direction. No field of the protocol could carry one:

@@ -38,3 +38,5 @@ Frapto Relay は、ローカルで動く単一バイナリの OpenAI 互換 LLM 
 設計と計画: [docs/superpowers/specs](docs/superpowers/specs) / [docs/superpowers/plans](docs/superpowers/plans)
 
 ターミナルのコーディングエージェント（Frapto CLI、Phase 3a、未公開）: [docs/cli.md](docs/cli.md)（セキュリティモデルと制限を必ず読んでください）
+
+`frapto app-server`（Desktop などから使う stdio の JSON-RPC、草案）とコンテキスト圧縮: [docs/cli.md](docs/cli.md#app-server-process)、プロトコル仕様 [spec/app-server.protocol.md](spec/app-server.protocol.md)

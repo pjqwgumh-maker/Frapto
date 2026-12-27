@@ -2,7 +2,7 @@
 // spec/app-server.protocol.md is the contract people read, so it is tested against the definitions the code runs on:
 // every method, notification, error code and limit is in it and nothing in it is missing from the code, and every JSON
 // example in it validates against the schema it illustrates.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import { RPC_ERRORS } from './errors';
@@ -241,5 +241,179 @@ describe('what the document promises', () => {
       /UTF-8 bytes/,
     ])
       expect(flat).toMatch(rule);
+  });
+});
+
+// ---- Task 17: the user guide, the follow-ups document, CLAUDE.md and the README --------------------------------------
+
+const REPO = fileURLToPath(new URL('../../../', import.meta.url));
+const read = (rel: string): string => readFileSync(`${REPO}${rel}`, 'utf8');
+const squash = (t: string): string => t.replace(/\s+/g, ' ');
+/** The text under the heading `title` (any level) up to the next heading of the same or a higher level. */
+function section(text: string, title: string): string {
+  const ls = text.split(/\r?\n/);
+  let level = 0;
+  const out: string[] = [];
+  let fenced = false;
+  for (const line of ls) {
+    if (line.startsWith('```')) fenced = !fenced;
+    const h = fenced ? null : /^(#{1,6}) (.*)$/.exec(line);
+    if (h) {
+      if (level === 0 && h[2]!.trim() === title) {
+        level = h[1]!.length;
+        continue;
+      }
+      if (level !== 0 && h[1]!.length <= level) break;
+    }
+    if (level !== 0) out.push(line);
+  }
+  return out.join('\n');
+}
+
+describe('docs/cli.md says how to run app-server, how to build a client, and where it stops', () => {
+  const cli = read('docs/cli.md');
+  const app = squash(section(cli, 'App-server process'));
+  const security = squash(section(cli, 'Security model and limits'));
+
+  test('the section has the entries a Desktop developer looks for', () => {
+    expect(app.length).toBeGreaterThan(500);
+    for (const h of ['Starting it', 'Writing a client', 'Security of the app-server'])
+      expect(section(cli, 'App-server process'), `heading "${h}"`).toContain(`### ${h}`);
+  });
+
+  test('it points to the protocol specification and the generated schema', () => {
+    expect(app).toContain('spec/app-server.protocol.md');
+    expect(app).toContain('spec/app-server.schema.json');
+    expect(app).toContain('pnpm gen:appserver');
+  });
+
+  test('it tells a client developer: implement a Transport, an approval handler is required, warnings are in the CLI language, session.send answers before the notifications', () => {
+    expect(app).toMatch(/implement(s)? a `Transport`/);
+    expect(app).toMatch(/approval handler is required/i);
+    expect(app).toMatch(/warnings? .{0,60}in the language of the CLI/i);
+    expect(app).toMatch(/`session\.send` .{0,80}answers? (first|before)/i);
+  });
+
+  test('it states the limits instead of hiding them', () => {
+    // approval is never automatic
+    expect(app).toMatch(/approval is never automatic/i);
+    // SIGKILL can leave child processes
+    expect(app).toMatch(/SIGKILL.{0,200}(keep running|can stay|may stay|survive)/i);
+    // the bun binary is not verified
+    expect(app).toMatch(/`bun` (single-file )?binary.{0,80}UNVERIFIED/i);
+    // clean NODE_OPTIONS
+    expect(app).toMatch(/clean `NODE_OPTIONS`/);
+    // per-method timeouts of the client
+    expect(app).toMatch(/per-method timeouts?/i);
+    expect(app).toMatch(/`session\.compact`.{0,200}180 s/);
+    // trust.grant is off unless the person switches it on
+    expect(app).toMatch(/`trust\.grant` is disabled by default/);
+    expect(app).toContain('allow_trust_grant');
+  });
+
+  test('the security model lists what an app-server adds', () => {
+    expect(security).toMatch(/app-server/i);
+    expect(security).toMatch(/approval is never automatic/i);
+    expect(security).toMatch(/SIGKILL/);
+    expect(security).toMatch(/`trust\.grant` is disabled by default/);
+    expect(security).toMatch(/bun.{0,60}UNVERIFIED/i);
+  });
+});
+
+describe('the follow-ups document of Phase 3b-1', () => {
+  const REL = 'docs/superpowers/plans/2026-12-26-frapto-cli-phase-3b-1-followups.md';
+  const exists = existsSync(`${REPO}${REL}`);
+  const fu = exists ? read(REL) : '';
+
+  test('it exists and has its seven parts', () => {
+    expect(exists, `${REL} exists`).toBe(true);
+    for (const h of [
+      '1. Automatic verification',
+      '2. Manual acceptance',
+      '3. Relay findings',
+      '4. UNVERIFIED',
+      '5. Carried over',
+      '6. Open minors of the reviews',
+      '7. Review Focus to tests',
+    ])
+      expect(fu, `heading "${h}"`).toMatch(new RegExp(`^## ${h.replace('.', '\\.')}`, 'm'));
+  });
+
+  test('the manual acceptance list is for the person: every box is empty', () => {
+    const boxes = section(fu, '2. Manual acceptance (for the person; nothing here has been done)')
+      .split('\n')
+      .filter((l) => /^- \[[ xX]\]/.test(l));
+    expect(boxes.length).toBeGreaterThanOrEqual(10);
+    expect(boxes.filter((l) => !l.startsWith('- [ ]'))).toEqual([]);
+    const all = boxes.join(' ');
+    for (const need of [
+      /ja.*NO_COLOR/s,
+      /IME.*tmux/s,
+      /keychain/i,
+      /compaction quality|quality of the compaction/i,
+      /Windows/,
+      /macOS/,
+      /Tauri/,
+      /bun/,
+    ])
+      expect(all).toMatch(need);
+  });
+
+  test('the UNVERIFIED part names what was never run', () => {
+    const u = squash(section(fu, '4. UNVERIFIED (never run here)'));
+    for (const need of [/Windows/, /macOS/, /Tauri/, /real provider/i, /`bun`/, /cli\.yml/])
+      expect(u).toMatch(need);
+  });
+
+  test('the Relay findings are carried over from the plan', () => {
+    const r = squash(section(fu, '3. Relay findings'));
+    for (const need of [/context window/i, /`usage`/, /client keys/i, /`pid`/])
+      expect(r).toMatch(need);
+  });
+
+  test('every Review Focus item (1-13) maps to tests that exist: the file exists and the title is in it', () => {
+    const rows = section(fu, '7. Review Focus to tests')
+      .split('\n')
+      .filter((l) => l.startsWith('|'))
+      .map((l) =>
+        l
+          .split('|')
+          .slice(1, -1)
+          .map((c) => c.trim()),
+      )
+      .filter((c) => /^\d+$/.test(c[0] ?? ''));
+    const covered = new Set<number>();
+    for (const [n, file, title] of rows) {
+      const f = /^`([^`]+)`$/.exec(file ?? '')?.[1];
+      const t = /^`([^`]+)`$/.exec(title ?? '')?.[1];
+      expect(f, `row ${n}: file in backticks`).toBeDefined();
+      expect(t, `row ${n}: title in backticks`).toBeDefined();
+      expect(existsSync(`${REPO}${f!}`), `row ${n}: ${f} exists`).toBe(true);
+      expect(read(f!), `row ${n}: "${t}" is in ${f}`).toContain(t!);
+      covered.add(Number(n));
+    }
+    for (let i = 1; i <= 13; i++) expect(covered.has(i), `Review Focus ${i} has a test`).toBe(true);
+  });
+
+  test('it does not call anything verified that was not run: the verdict words are tied to a command result', () => {
+    expect(fu).toMatch(/not run|NOT run|UNVERIFIED/);
+    expect(fu).not.toMatch(/\bverified on (Windows|macOS)\b/i);
+  });
+});
+
+describe('CLAUDE.md and the README know about app-server', () => {
+  test('CLAUDE.md: commands, layout and the current plan', () => {
+    const c = read('CLAUDE.md');
+    expect(c).toContain('pnpm gen:appserver:check');
+    expect(c).toContain('packages/app-server-protocol');
+    expect(c).toContain('packages/app-server-client');
+    expect(c).toContain('2026-12-26-frapto-cli-phase-3b-1.md');
+    expect(c).toContain('2026-12-26-frapto-cli-phase-3b-1-followups.md');
+    expect(c).toContain('spec/app-server.protocol.md');
+  });
+  test('README: one line that links the guide and the protocol', () => {
+    const r = read('README.md');
+    expect(r).toMatch(/app-server/);
+    expect(r).toContain('spec/app-server.protocol.md');
   });
 });
