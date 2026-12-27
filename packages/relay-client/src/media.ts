@@ -109,6 +109,26 @@ function badAnswer(status: number, paid: boolean): RelayHttpError {
   );
 }
 
+/**
+ * Error types the Go relay raises BEFORE it does any work (nothing is billed): only these 5xx answers to a paid POST
+ * are a known outcome. Every other 5xx, and 408/499/52x, may come after the provider was called (images.go
+ * `upstream_error` and `media_error`, videos.go `job_store_error`), so the outcome is unknown. 502/504 always are.
+ */
+const KNOWN_BEFORE_WORK = new Set([
+  'media_not_configured',
+  'tools_not_configured',
+  'shutting_down',
+  'all_targets_failed',
+  'not_available',
+]);
+
+function paidOutcomeUnknown(e: RelayHttpError): boolean {
+  if (e.outcomeUnknown) return true;
+  const s = e.status;
+  if (s === 408 || s === 499 || (s >= 520 && s <= 529)) return true;
+  return s >= 500 && !KNOWN_BEFORE_WORK.has(e.type);
+}
+
 function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -214,7 +234,11 @@ export function createMediaClient(o: MediaClientOptions): MediaClient {
   }
 
   async function readJson(res: Response, paid: boolean): Promise<Record<string, unknown>> {
-    if (!res.ok) throw await httpError(res, token);
+    if (!res.ok) {
+      const e = await httpError(res, token);
+      if (!paid || e.outcomeUnknown || !paidOutcomeUnknown(e)) throw e;
+      throw new RelayHttpError(e.status, e.type, e.message, e.attempts, true);
+    }
     const reader = res.body?.getReader();
     if (reader === undefined) throw badAnswer(res.status, paid);
     const parts: Uint8Array[] = [];
