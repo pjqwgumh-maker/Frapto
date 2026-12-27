@@ -634,6 +634,21 @@ export interface LoadedSession {
   trace: HistoryTrace;
   /** The summary `history` starts with, when the session was compacted. */
   summary?: SummaryState;
+  /**
+   * Whether untrusted (external, MCP) tool output may be in the conversation: an `mcp__` call in the whole file
+   * (read before any cut to fit the context), or a summary, which may have swallowed one. Fails closed: when it
+   * cannot be known it is true. The permission engine's taint rule needs this after a resume.
+   */
+  tainted: boolean;
+}
+
+const EXTERNAL_TOOL_NAME = /^mcp__/i;
+function mayBeTainted(l: { history: ChatMessage[]; summary?: SummaryState }): boolean {
+  if (l.summary !== undefined) return true;
+  return l.history.some(
+    (m) =>
+      m.role === 'assistant' && (m.toolCalls ?? []).some((c) => EXTERNAL_TOOL_NAME.test(c.name)),
+  );
 }
 
 /** Lines of `buf` as [start, end) offsets; the last one may lack its newline. */
@@ -653,7 +668,7 @@ function replay(
   realRoot: string,
   redact: Redact | undefined,
   summaryMaxTokens: number,
-): Omit<LoadedSession, 'warnings'> & { warnings: string[] } {
+): Omit<LoadedSession, 'warnings' | 'tainted'> & { warnings: string[] } {
   const header = headerOf(buf, id, realRoot, true);
   // messages in order, with the compaction and undo records applied as they come (see ReplayLog)
   const log = new ReplayLog({ summaryMaxTokens });
@@ -887,13 +902,14 @@ export async function loadSession(o: {
   const { data } = await readFileChecked(join(pd.dir, `${id}.jsonl`), MAX_SESSION_FILE_BYTES, {
     whole: true,
   });
-  const loaded = replay(
+  const replayed = replay(
     data,
     id,
     pd.realRoot,
     o.redact,
     o.summaryMaxTokens ?? defaultContextSettings().summaryMaxTokens,
   );
+  const loaded: LoadedSession = { ...replayed, tainted: mayBeTainted(replayed) };
   if (o.keepFromSeq !== undefined) {
     // the caller already holds a history that starts at this message (an earlier load cut it to fit): what the file
     // has from before it stays out, without another word about it. A leading summary is never cut.

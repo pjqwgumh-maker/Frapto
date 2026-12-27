@@ -595,7 +595,8 @@ export async function compose(o: ComposeOptions): Promise<Runtime> {
         history: prior.history,
         turn: prior.turn,
         totalTokens: prior.totalTokens,
-        tainted: false,
+        // the taint of the old conversation comes back with it (an mcp result may be in it): never "clean" on resume
+        tainted: prior.tainted,
         // where the messages came from and what the history starts with: what a later compaction record needs
         trace: prior.trace,
         ...(prior.summary !== undefined ? { summary: prior.summary } : {}),

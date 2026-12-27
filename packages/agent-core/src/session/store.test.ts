@@ -1536,3 +1536,53 @@ describe('fix round: locks and budgets through the store', () => {
     );
   });
 });
+
+describe('loadSession: tainted (an external tool was called somewhere in the file)', () => {
+  async function session(name: string | undefined): Promise<string> {
+    const w = await open();
+    w.append(user(1, 'q'));
+    if (name !== undefined) {
+      w.append(assistant(1, null, [call('c1', {}, name)]));
+      w.append(toolMsg(1, 'c1'));
+    }
+    w.append(assistant(1, 'done'));
+    await w.flush();
+    w.close();
+    return w.id;
+  }
+  it('is false for a session of built-in tools only, and true for an mcp__ call', async () => {
+    expect((await loadSession({ dataDir: data, root, id: await session(undefined) })).tainted).toBe(
+      false,
+    );
+    expect(
+      (await loadSession({ dataDir: data, root, id: await session('read_file') })).tainted,
+    ).toBe(false);
+    expect(
+      (await loadSession({ dataDir: data, root, id: await session('mcp__fake__echo') })).tainted,
+    ).toBe(true);
+    expect(
+      (await loadSession({ dataDir: data, root, id: await session('MCP__X__Y') })).tainted,
+    ).toBe(true);
+    // a name that merely contains it, or has one underscore, is not external
+    expect(
+      (await loadSession({ dataDir: data, root, id: await session('mcp_fake_echo') })).tainted,
+    ).toBe(false);
+  });
+  it('is still true when the history is cut to fit the context and the call was cut with it', async () => {
+    const w = await open();
+    w.append(user(1, 'q1'));
+    w.append(assistant(1, null, [call('c1', {}, 'mcp__fake__echo')]));
+    w.append(toolMsg(1, 'c1'));
+    w.append(assistant(1, 'a1'));
+    for (let t = 2; t < 8; t++) {
+      w.append(user(t, `question ${t} ${'x'.repeat(400)}`));
+      w.append(assistant(t, `answer ${t} ${'y'.repeat(400)}`));
+    }
+    await w.flush();
+    w.close();
+    const l = await loadSession({ dataDir: data, root, id: w.id, maxHistoryTokens: 700 });
+    expect(l.warnings.join(' ')).toMatch(/left out/);
+    expect(JSON.stringify(l.history)).not.toContain('mcp__fake__echo');
+    expect(l.tainted).toBe(true);
+  });
+});

@@ -357,12 +357,13 @@ in a script. What the CLI does and does not protect, stated plainly:
   so text inside it cannot close the block. The screen never shows a control character from the model or from a file
   (see [What the screen never does](#what-the-screen-never-does)). The permission engine has a **taint** mechanism: a
   session that has taken in output of a tool marked `external` downgrades every automatic allow of a write, a command
-  or a network call to an ask. **In this version it never engages:** none of the seven built-in tools
-  (`read_file`, `list_dir`, `glob`, `grep`, `write_file`, `edit_file`, `run_command`) is marked `external`, so reading
-  a poisoned file does not switch automatic approval off. The mechanism is plumbing for tools that come with Phase 3b
-  (relay-provided tools). Until then the protection against a poisoned file is the permission decision itself (what
-  asks in every mode, above) and your choice of mode; in `-p` mode (where nothing can ask) what would have asked is
-  denied.
+  or a network call to an ask. **It engages once a result of an MCP tool (an `external` tool) is in the session:** the
+  seven built-in tools are not `external`, so reading a poisoned file does not switch automatic approval off, but a
+  result from an MCP server does, for the rest of the session. A resumed session (`--resume`, `/resume`, the
+  app-server's `session.resume`) starts tainted when its history shows a call of an `mcp__` tool, and also when it was
+  compacted (a summary may have swallowed such a result: it fails closed); an old session file is judged the same way.
+  Besides that, the protection against a poisoned file is the permission decision itself (what asks in every mode,
+  above) and your choice of mode; in `-p` mode (where nothing can ask) what would have asked is denied.
 - **Destructive or surprising actions are asked about or denied, as far as the text shows it.** `rm -rf`, `git push
   --force`, `sudo`, `curl | sh`, a redirection or `tee` outside the workspace and the like ask (or are denied) in
   every mode, and no project file can turn that off. The list of what the engine cannot see is in
