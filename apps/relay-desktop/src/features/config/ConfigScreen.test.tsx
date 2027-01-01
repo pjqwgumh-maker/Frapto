@@ -278,6 +278,45 @@ describe('ConfigScreen: a draft the assistant proposed', () => {
     expect(screen.queryByText(en['config.format.tomlNote'])).toBeNull();
   });
 
+  it('says the comments are lost even when nothing else needs a look', async () => {
+    mountProposed({ flags: [], dropsComments: true });
+    const notice = await screen.findByTestId('proposal-notice');
+    expect(notice.textContent).toContain('comments are not kept');
+    expect(notice.textContent).toContain(en['config.proposal.check']);
+  });
+
+  it('tells the person that a proposal cannot remove a provider or a route', async () => {
+    mountProposed();
+    const notice = await screen.findByTestId('proposal-notice');
+    expect(notice.textContent).toContain(en['config.proposal.nodelete']);
+  });
+
+  it('takes focus once: coming back to Settings while the draft is still the proposal does not', async () => {
+    function Toggle() {
+      const [show, setShow] = useState(true);
+      return (
+        <>
+          <button onClick={() => setShow((v) => !v)}>toggle</button>
+          {show && <ConfigScreen />}
+        </>
+      );
+    }
+    renderConfig(
+      <ConfigStoreProvider>
+        <Seed flags={[HOST]} />
+        <Toggle />
+      </ConfigStoreProvider>,
+    );
+    const first = await screen.findByTestId('proposal-notice');
+    await waitFor(() => expect(first).toHaveFocus());
+    await userEvent.click(screen.getByRole('button', { name: 'toggle' })); // leave
+    expect(screen.queryByTestId('proposal-notice')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'toggle' })); // come back
+    const again = await screen.findByTestId('proposal-notice');
+    await act(async () => undefined);
+    expect(again).not.toHaveFocus();
+  });
+
   it('moves focus to the notice when it appears, so reading starts there', async () => {
     mountProposed({ flags: [HOST] });
     const notice = await screen.findByTestId('proposal-notice');

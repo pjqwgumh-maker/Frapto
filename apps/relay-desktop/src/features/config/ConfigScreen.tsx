@@ -14,6 +14,9 @@ import { ProposalNotice } from './ProposalNotice';
 import { useConfigEditor } from './useConfigEditor';
 import './config.css';
 
+/** The proposals whose notice has already taken focus (by identity; gone with the proposal). */
+const focused = new WeakSet<object>();
+
 /** Settings: the relay's config file as text, with checks and a diff before anything is written. */
 export function ConfigScreen() {
   const { t, i18n } = useTranslation();
@@ -31,11 +34,14 @@ export function ConfigScreen() {
     if (ed.dirty) setSaved(false);
   }, [ed.dirty]);
 
-  // A proposal has just been put here: reading starts at the notice, not wherever focus was.
-  const proposed = ed.source !== null;
+  // A proposal has just been put here: reading starts at the notice, not wherever focus was. Only
+  // once per proposal: coming back to Settings while the draft is still it does not pull focus again.
+  const proposal = ed.source;
   useEffect(() => {
-    if (proposed) noticeRef.current?.focus();
-  }, [proposed]);
+    if (proposal === null || focused.has(proposal)) return;
+    focused.add(proposal);
+    noticeRef.current?.focus();
+  }, [proposal]);
 
   // Leaving with unsaved text asks first.
   const blocker = useBlocker(

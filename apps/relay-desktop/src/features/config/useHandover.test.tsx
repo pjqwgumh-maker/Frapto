@@ -354,3 +354,70 @@ describe('useHandover', () => {
     await waitFor(() => expect(val('source')).toBe('assistant'));
   });
 });
+
+describe('useHandover: a read belongs to the connection it started on', () => {
+  it('a file read that was started on an earlier connection is dropped when it arrives', async () => {
+    let release: (v: { text: string; etag: string; hasLiterals: boolean }) => void = () =>
+      undefined;
+    const oldClient = {
+      getConfigToml: vi.fn(
+        () =>
+          new Promise<{ text: string; etag: string; hasLiterals: boolean }>((r) => (release = r)),
+      ),
+    };
+    const newClient = {
+      getConfigToml: vi.fn(async () => ({ text: SAVED, etag: '"n1"', hasLiterals: false })),
+    };
+    const conn = (c: unknown): ConnectionApi => ({
+      state: online,
+      client: c as unknown as AdminClient,
+      kind: 'manual',
+      retry: vi.fn(),
+      connectManually: vi.fn(() => ({ ok: true as const })),
+      subscribe: () => () => undefined,
+    });
+    const placed = vi.fn();
+    function Probe() {
+      const h = useHandover({ onPlaced: placed });
+      const [d] = useConfigDraft();
+      const loc = useLocation();
+      return (
+        <div>
+          <output data-testid="path">{loc.pathname}</output>
+          <output data-testid="phase">{h.phase.kind}</output>
+          <output data-testid="draft">{d.toml ?? ''}</output>
+          <button onClick={() => h.start(POLICY)}>start</button>
+        </div>
+      );
+    }
+    const tree = (c: unknown) => (
+      <ConnectionContext.Provider value={conn(c)}>
+        <ConfigStoreProvider>
+          <MemoryRouter initialEntries={['/routes']}>
+            <Routes>
+              <Route path="*" element={<Probe />} />
+            </Routes>
+          </MemoryRouter>
+        </ConfigStoreProvider>
+      </ConnectionContext.Provider>
+    );
+    const view = render(tree(oldClient));
+    await userEvent.click(screen.getByRole('button', { name: 'start' }));
+    expect(val('phase')).toBe('reading');
+    // the token rotated (or another relay was chosen): a new client, same screen
+    view.rerender(tree(newClient));
+    await waitFor(() => expect(val('phase')).toBe('idle'));
+    await act(async () => {
+      release({ text: SAVED, etag: '"old"', hasLiterals: false });
+      await Promise.resolve();
+    });
+    expect(val('phase')).toBe('idle');
+    expect(val('draft')).toBe('');
+    expect(val('path')).toBe('/routes');
+    expect(placed).not.toHaveBeenCalled();
+    // and a new start uses the new connection
+    await userEvent.click(screen.getByRole('button', { name: 'start' }));
+    await waitFor(() => expect(val('path')).toBe('/settings'));
+    expect(newClient.getConfigToml).toHaveBeenCalledTimes(1);
+  });
+});

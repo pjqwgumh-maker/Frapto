@@ -34,7 +34,35 @@ export type HandoverFlag =
       ref: string;
       change: 'new' | 'changed';
       host: string | null;
-    };
+    }
+  /**
+   * A provider that is new, or is another kind (`type`: the saved keys go to that vendor's default
+   * host even when no address is written) or serves another category. `refs` are the secrets it
+   * holds after the change, `host` the address it reaches (null: the type's own default).
+   */
+  | {
+      kind: 'provider';
+      provider: string;
+      change: 'new' | 'type' | 'category';
+      from: string | null;
+      to: string | null;
+      refs: string[];
+      host: string | null;
+    }
+  /** Key references the provider had and no longer has (`left`: how many it keeps). */
+  | { kind: 'keys'; provider: string; removed: string[]; left: number }
+  /** A route that is new, or sends to other targets (in order) or in another category. */
+  | {
+      kind: 'route';
+      route: string;
+      change: 'new' | 'targets' | 'category';
+      from: string[];
+      to: string[];
+    }
+  /** The route a request without a route name goes to. */
+  | { kind: 'default'; slot: string; from: string | null; to: string | null }
+  /** A name that now points somewhere else (or is new). */
+  | { kind: 'alias'; name: string; from: string | null; to: string | null };
 
 export interface HandoverPlan {
   ok: true;
@@ -126,12 +154,32 @@ function onlyAdds(cur: Obj, frag: Obj): boolean {
   });
 }
 
-/** A `#` outside a quoted string on some line. */
+/** A `#` that starts a comment: outside every kind of TOML string (multi-line ones included). */
 export function hasComments(text: string): boolean {
-  return text.split('\n').some((line) => {
-    const bare = line.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '');
-    return bare.includes('#');
-  });
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '#') return true;
+    if (c === '"' || c === "'") {
+      const triple = text.startsWith(c.repeat(3), i);
+      const close = triple ? c.repeat(3) : c;
+      i += close.length;
+      while (i < text.length) {
+        if (c === '"' && text[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (text.startsWith(close, i)) break;
+        // a single-line string ends at the end of its line (invalid TOML otherwise)
+        if (!triple && text[i] === '\n') break;
+        i++;
+      }
+      i += close.length;
+      continue;
+    }
+    i++;
+  }
+  return false;
 }
 
 /** The destination of an address: scheme, host and port. Null for "no address" (the provider's default). */
@@ -157,6 +205,26 @@ const refsOf = (p: Obj | undefined): string[] => {
   return [...keys, ...hdr];
 };
 
+const text = (v: Json): string | null => (typeof v === 'string' && v !== '' ? v : null);
+const strings = (v: Json): string[] =>
+  Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : [];
+
+function targetLabel(t: Json): string {
+  if (!isObj(t)) return '?';
+  const model = text(t['model']) ?? '?';
+  const provider = text(t['provider']);
+  const max = typeof t['max_daily_usd'] === 'number' ? ` (max $${t['max_daily_usd']}/day)` : '';
+  return `${model}${provider ? ` @${provider}` : ''}${max}`;
+}
+const targetsOf = (r: Obj | undefined): string[] => list(r?.['targets']).map(targetLabel);
+
+/**
+ * What to look at, from the merged config against the saved one, for everything that can send a
+ * saved key or a request somewhere else: a provider that is new or another type, its address, its
+ * keys (taken away, or new references) and header references; a route that is new or has other
+ * targets; the default routes and the aliases. Things that change neither (timeouts, budgets) are
+ * not listed: the diff next to the editor shows them.
+ */
 function flagsOf(before: Obj, after: Obj): HandoverFlag[] {
   const old = list(before['providers']);
   const out: HandoverFlag[] = [];
@@ -165,10 +233,50 @@ function flagsOf(before: Obj, after: Obj): HandoverFlag[] {
     const was = old.find((o) => o['id'] === p['id']);
     const to = originOf(p['base_url']);
     const from = was ? originOf(was['base_url']) : null;
+    const type = text(p['type']);
+    if (!was) {
+      out.push({
+        kind: 'provider',
+        provider: id,
+        change: 'new',
+        from: null,
+        to: type,
+        refs: refsOf(p),
+        host: to,
+      });
+    } else {
+      if (type !== text(was['type'])) {
+        out.push({
+          kind: 'provider',
+          provider: id,
+          change: 'type',
+          from: text(was['type']),
+          to: type,
+          refs: refsOf(p),
+          host: to,
+        });
+      }
+      if (text(p['category']) !== text(was['category'])) {
+        out.push({
+          kind: 'provider',
+          provider: id,
+          change: 'category',
+          from: text(was['category']),
+          to: text(p['category']),
+          refs: refsOf(p),
+          host: to,
+        });
+      }
+    }
     if (to !== from) out.push({ kind: 'host', provider: id, refs: refsOf(p), from, to });
-    const hadKeys = new Set(Array.isArray(was?.['keys']) ? (was['keys'] as Json[]) : []);
-    for (const k of Array.isArray(p['keys']) ? p['keys'] : []) {
-      if (typeof k === 'string' && !hadKeys.has(k)) {
+    const hadKeys = strings(was?.['keys']);
+    const nowKeys = strings(p['keys']);
+    const removed = hadKeys.filter((k) => !nowKeys.includes(k));
+    if (removed.length > 0) {
+      out.push({ kind: 'keys', provider: id, removed, left: nowKeys.length });
+    }
+    for (const k of nowKeys) {
+      if (!hadKeys.includes(k)) {
         out.push({ kind: 'ref', provider: id, where: 'keys', ref: k, change: 'new', host: to });
       }
     }
@@ -186,6 +294,49 @@ function flagsOf(before: Obj, after: Obj): HandoverFlag[] {
         change: name in hdrWas ? 'changed' : 'new',
         host: to,
       });
+    }
+  }
+  const oldRoutes = list(before['routes']);
+  for (const r of list(after['routes'])) {
+    const name = String(r['name']);
+    const was = oldRoutes.find((o) => o['name'] === r['name']);
+    if (!was) {
+      out.push({ kind: 'route', route: name, change: 'new', from: [], to: targetsOf(r) });
+      continue;
+    }
+    if (canon(r['targets']) !== canon(was['targets'])) {
+      out.push({
+        kind: 'route',
+        route: name,
+        change: 'targets',
+        from: targetsOf(was),
+        to: targetsOf(r),
+      });
+    }
+    const [cFrom, cTo] = [text(was['category']), text(r['category'])];
+    if (cFrom !== cTo) {
+      out.push({
+        kind: 'route',
+        route: name,
+        change: 'category',
+        from: cFrom === null ? [] : [cFrom],
+        to: cTo === null ? [] : [cTo],
+      });
+    }
+  }
+  const pairs = (key: string): [string, Obj, Obj][] => {
+    const a = isObj(after[key]) ? after[key] : {};
+    const b = isObj(before[key]) ? before[key] : {};
+    return Object.keys(a).map((k) => [k, a, b]);
+  };
+  for (const [slot, a, b] of pairs('defaults')) {
+    if (text(a[slot]) !== text(b[slot])) {
+      out.push({ kind: 'default', slot, from: text(b[slot]), to: text(a[slot]) });
+    }
+  }
+  for (const [name, a, b] of pairs('aliases')) {
+    if (text(a[name]) !== text(b[name])) {
+      out.push({ kind: 'alias', name, from: text(b[name]), to: text(a[name]) });
     }
   }
   return out;

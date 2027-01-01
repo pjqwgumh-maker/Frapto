@@ -93,6 +93,15 @@ describe('HandoverDialog', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 
+  it('marks only what the draft has and the saved file does not (the saved side is really the saved file)', () => {
+    mount(confirming({ replacing: true }));
+    const dlg = screen.getByRole('dialog');
+    const marked = [...dlg.querySelectorAll('[data-differs="true"]')].map((e) => e.textContent);
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toContain('# my own note');
+    expect(dlg.textContent).toContain('version = 1');
+  });
+
   it('says when comments are not kept', () => {
     mount(confirming({ dropsComments: true }));
     expect(screen.getByRole('dialog').textContent).toContain(en['config.proposal.comments']);

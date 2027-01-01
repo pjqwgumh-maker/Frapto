@@ -20,7 +20,7 @@ export const ProposalNotice = forwardRef<HTMLDivElement, { source: DraftSource }
           <span className="cfg-proposal__stamp">
             <Provenance label={t('assistant.stamp')} />
           </span>
-          {t('config.proposal.body')}
+          {t('config.proposal.body')} {t('config.proposal.nodelete')}
         </Banner>
         {check && (
           <Banner tone="warn" title={t('config.proposal.check')}>

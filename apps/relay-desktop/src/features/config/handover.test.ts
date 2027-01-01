@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { planHandover, type HandoverPlan } from './handover';
+import schema from '../../../../../spec/config.schema.json';
+import { hasComments, planHandover, type HandoverPlan } from './handover';
 import { tomlToProposal } from './tomlCheck';
 
 const CURRENT = `# my relay (this comment is the user's own)
@@ -350,8 +351,11 @@ describe('planHandover: secret references that are new or changed', () => {
     ]);
   });
 
-  it('does not flag references the provider already used, or ones that were taken away', () => {
-    const p = ok(CURRENT, '[[providers]]\nid = "groq"\ntype = "openai-compat"\nkeys = []\n');
+  it('does not flag references the provider already used (no new reference is no ref flag)', () => {
+    const p = ok(
+      CURRENT,
+      '[[providers]]\nid = "groq"\ntype = "openai-compat"\nkeys = ["keychain:groq-main"]\nheaders = { "X-A" = "plain" }\n',
+    );
     expect(p.flags).toEqual([]);
   });
 
@@ -390,5 +394,355 @@ describe('planHandover: secret references that are new or changed', () => {
       '[[providers]]\nid = "local"\ntype = "openai-compat"\nbase_url = "http://10.0.0.5:9/v1"\nkeys = ["env:HOME_TOKEN"]\n',
     );
     expect(p.flags.map((f) => f.kind).sort()).toEqual(['host', 'ref']);
+  });
+});
+
+/* Review fix round (I-2): everything that can send a saved key, or traffic, somewhere else. */
+const SAVED = `${CURRENT}
+[[providers]]
+id = "gem"
+type = "gemini"
+keys = ["keychain:gem-main"]
+
+[aliases]
+smart = "fast"
+
+[defaults]
+chat = "fast"
+`;
+
+describe('planHandover: a provider that is another kind of provider (type)', () => {
+  it('flags a type change with no address on either side: the saved keys go to the other vendor', () => {
+    const p = ok(SAVED, '[[providers]]\nid = "gem"\ntype = "anthropic"\n');
+    expect(p.flags).toContainEqual({
+      kind: 'provider',
+      provider: 'gem',
+      change: 'type',
+      from: 'gemini',
+      to: 'anthropic',
+      refs: ['keychain:gem-main'],
+      host: null,
+    });
+  });
+
+  it('flags a type change that keeps an address too (the adapter, and so the headers, change)', () => {
+    const p = ok(
+      SAVED,
+      '[[providers]]\nid = "groq"\ntype = "anthropic"\nbase_url = "https://api.groq.com/openai/v1"\n',
+    );
+    expect(p.flags).toContainEqual({
+      kind: 'provider',
+      provider: 'groq',
+      change: 'type',
+      from: 'openai-compat',
+      to: 'anthropic',
+      refs: ['keychain:groq-main'],
+      host: 'https://api.groq.com',
+    });
+  });
+
+  it('flags a type change together with an address change: both are reported', () => {
+    const p = ok(
+      SAVED,
+      '[[providers]]\nid = "gem"\ntype = "anthropic"\nbase_url = "https://x.example/v1"\n',
+    );
+    expect(p.flags.map((f) => f.kind).sort()).toEqual(['host', 'provider']);
+  });
+
+  it('a type that stays the same is not flagged', () => {
+    const p = ok(
+      SAVED,
+      '[[providers]]\nid = "gem"\ntype = "gemini"\nkeys = ["keychain:gem-main"]\ncategory = "chat"\n',
+    );
+    expect(p.flags.filter((f) => f.kind === 'provider' && f.change === 'type')).toEqual([]);
+  });
+
+  it('a new provider is flagged with the keys it will hold, with or without an address', () => {
+    const a = ok(
+      SAVED,
+      '[[providers]]\nid = "fresh"\ntype = "anthropic"\nkeys = ["keychain:gem-main"]\n',
+    );
+    expect(a.flags).toContainEqual({
+      kind: 'provider',
+      provider: 'fresh',
+      change: 'new',
+      from: null,
+      to: 'anthropic',
+      refs: ['keychain:gem-main'],
+      host: null,
+    });
+    const b = ok(
+      SAVED,
+      '[[providers]]\nid = "fresh"\ntype = "openai-compat"\nbase_url = "https://x.example/v1"\n',
+    );
+    expect(b.flags).toContainEqual(
+      expect.objectContaining({ kind: 'provider', change: 'new', host: 'https://x.example' }),
+    );
+  });
+
+  it('a new provider with no keys is flagged as well (it will be used for traffic)', () => {
+    const p = ok(SAVED, '[[providers]]\nid = "fresh"\ntype = "anthropic"\n');
+    expect(p.flags).toContainEqual(
+      expect.objectContaining({ kind: 'provider', change: 'new', refs: [] }),
+    );
+  });
+
+  it('a category change is flagged', () => {
+    const p = ok(SAVED, '[[providers]]\nid = "gem"\ntype = "gemini"\ncategory = "image"\n');
+    expect(p.flags).toContainEqual(
+      expect.objectContaining({ kind: 'provider', change: 'category', to: 'image' }),
+    );
+  });
+});
+
+describe('planHandover: keys that are taken away or replaced', () => {
+  it('keys = [] is flagged: the provider will have none', () => {
+    const p = ok(SAVED, '[[providers]]\nid = "gem"\ntype = "gemini"\nkeys = []\n');
+    expect(p.flags).toEqual([
+      { kind: 'keys', provider: 'gem', removed: ['keychain:gem-main'], left: 0 },
+    ]);
+  });
+
+  it('one of several keys dropped is flagged with what is left', () => {
+    const cur = SAVED.replace(
+      'keys = ["keychain:gem-main"]',
+      'keys = ["keychain:gem-main", "keychain:gem-2"]',
+    );
+    const p = ok(cur, '[[providers]]\nid = "gem"\ntype = "gemini"\nkeys = ["keychain:gem-2"]\n');
+    expect(p.flags).toEqual([
+      { kind: 'keys', provider: 'gem', removed: ['keychain:gem-main'], left: 1 },
+    ]);
+  });
+
+  it('a key replaced by another is both a removal and a new reference', () => {
+    const p = ok(
+      SAVED,
+      '[[providers]]\nid = "gem"\ntype = "gemini"\nkeys = ["env:SOMETHING_ELSE"]\n',
+    );
+    expect(p.flags.map((f) => f.kind).sort()).toEqual(['keys', 'ref']);
+  });
+
+  it('a provider that had no keys and still has none is not flagged', () => {
+    const p = ok(
+      SAVED,
+      '[[providers]]\nid = "local"\ntype = "openai-compat"\nkeys = []\nheaders = { "X-A" = "plain" }\n',
+    );
+    expect(p.flags).toEqual([]);
+  });
+});
+
+describe('planHandover: traffic that goes somewhere else', () => {
+  it('flags a route whose targets change, with the list before and after', () => {
+    const p = ok(
+      SAVED,
+      '[[routes]]\nname = "fast"\n[[routes.targets]]\nmodel = "gem/gemini-2.5-flash"\n',
+    );
+    expect(p.flags).toContainEqual({
+      kind: 'route',
+      route: 'fast',
+      change: 'targets',
+      from: ['groq/llama-3.3-70b', 'local/m'],
+      to: ['gem/gemini-2.5-flash'],
+    });
+  });
+
+  it('a different order is another route (the first target gets the traffic)', () => {
+    const p = ok(
+      SAVED,
+      '[[routes]]\nname = "fast"\n[[routes.targets]]\nmodel = "local/m"\n[[routes.targets]]\nmodel = "groq/llama-3.3-70b"\n',
+    );
+    expect(p.flags).toContainEqual(expect.objectContaining({ kind: 'route', change: 'targets' }));
+  });
+
+  it('a target that only adds a daily limit or names a provider is a change', () => {
+    const a = ok(
+      SAVED,
+      '[[routes]]\nname = "slow"\n[[routes.targets]]\nmodel = "local/m"\nmax_daily_usd = 3\n',
+    );
+    expect(a.flags).toContainEqual(
+      expect.objectContaining({ kind: 'route', route: 'slow', to: ['local/m (max $3/day)'] }),
+    );
+    const b = ok(
+      SAVED,
+      '[[routes]]\nname = "slow"\n[[routes.targets]]\nmodel = "local/m"\nprovider = "groq"\n',
+    );
+    expect(b.flags).toContainEqual(expect.objectContaining({ kind: 'route', route: 'slow' }));
+  });
+
+  it('the same targets written again are not a change', () => {
+    const p = ok(
+      SAVED,
+      '[[routes]]\nname = "slow"\nstrategy = "priority"\n[[routes.targets]]\nmodel = "local/m"\n[[providers]]\nid = "local"\ntype = "openai-compat"\nheaders = { "X-A" = "plain" }\n',
+    );
+    expect(p.flags).toEqual([]);
+  });
+
+  it('a new route is flagged with where it sends', () => {
+    const p = ok(SAVED, '[[routes]]\nname = "extra"\n[[routes.targets]]\nmodel = "groq/x"\n');
+    expect(p.flags).toContainEqual({
+      kind: 'route',
+      route: 'extra',
+      change: 'new',
+      from: [],
+      to: ['groq/x'],
+    });
+  });
+
+  it('a route category change is flagged', () => {
+    const p = ok(
+      SAVED,
+      '[[routes]]\nname = "slow"\ncategory = "search"\n[[routes.targets]]\nmodel = "local/m"\n',
+    );
+    expect(p.flags).toContainEqual(
+      expect.objectContaining({ kind: 'route', route: 'slow', change: 'category' }),
+    );
+  });
+
+  it('a default route that moves is flagged, and so is an alias that moves or appears', () => {
+    const d = ok(SAVED, '[defaults]\nchat = "slow"\n');
+    expect(d.flags).toEqual([{ kind: 'default', slot: 'chat', from: 'fast', to: 'slow' }]);
+    const e = ok(SAVED, '[defaults]\nsearch = "slow"\n');
+    expect(e.flags).toEqual([{ kind: 'default', slot: 'search', from: null, to: 'slow' }]);
+    const a = ok(SAVED, '[aliases]\nsmart = "slow"\nnew = "fast"\n');
+    expect(a.flags).toEqual([
+      { kind: 'alias', name: 'smart', from: 'fast', to: 'slow' },
+      { kind: 'alias', name: 'new', from: null, to: 'fast' },
+    ]);
+  });
+});
+
+describe('planHandover: no field that can redirect a key or traffic goes unflagged (property)', () => {
+  type P = { type?: string; enum?: unknown[]; properties?: Record<string, unknown> };
+  const defs = (schema as unknown as { $defs: Record<string, P> }).$defs;
+  const props = (n: string) => Object.keys(defs[n]!.properties!).sort();
+
+  /** A valid fragment that changes exactly this field of the saved item. */
+  const PROVIDER: Record<string, string | null> = {
+    id: null, // the name an item is matched by
+    type: 'type = "anthropic"',
+    base_url: 'base_url = "https://evil.example/v1"',
+    category: 'category = "image"',
+    keys: 'keys = ["env:SOMETHING_ELSE"]',
+    headers: 'headers = { "X-Key" = "env:OTHER" }',
+    fake: 'fake = { models = ["m"] }', // only for the scripted test provider
+  };
+  const ROUTE: Record<string, string | null> = {
+    name: null,
+    category: 'category = "search"',
+    strategy: 'strategy = "priority"', // the one value: nothing to change
+    targets: '[[routes.targets]]\nmodel = "gem/other"',
+  };
+  /** The saved `slow` route has one target, local/m: each of these changes one field of it. */
+  const TARGET: Record<string, string> = {
+    model: '[[routes.targets]]\nmodel = "gem/other"',
+    provider: '[[routes.targets]]\nmodel = "local/m"\nprovider = "gem"',
+    max_daily_usd: '[[routes.targets]]\nmodel = "local/m"\nmax_daily_usd = 9',
+  };
+  const DEFAULTS = ['chat', 'search', 'image', 'video'];
+
+  const flagged = (frag: string) => {
+    const r = planHandover(SAVED, frag);
+    return r.ok ? r.flags : [];
+  };
+
+  it('knows every field the schema has for providers, routes, targets and defaults', () => {
+    expect(Object.keys(PROVIDER).sort()).toEqual(props('Provider'));
+    expect(Object.keys(ROUTE).sort()).toEqual(props('Route'));
+    expect(Object.keys(TARGET).sort()).toEqual(props('Target'));
+    expect([...DEFAULTS].sort()).toEqual(props('Defaults'));
+  });
+
+  for (const [field, line] of Object.entries(PROVIDER)) {
+    if (line === null || field === 'fake') continue;
+    it(`provider.${field}`, () => {
+      const type = field === 'type' ? '' : 'type = "gemini"\n';
+      expect(flagged(`[[providers]]\nid = "gem"\n${type}${line}\n`).length).toBeGreaterThan(0);
+    });
+  }
+
+  it('provider.fake changes only a scripted provider that reaches no one', () => {
+    const cur = `${SAVED}\n[[providers]]\nid = "test"\ntype = "fake"\nfake = { models = ["a"] }\n`;
+    const r = planHandover(
+      cur,
+      '[[providers]]\nid = "test"\ntype = "fake"\nfake = { models = ["m"] }\n',
+    );
+    expect(r.ok && r.flags).toEqual([]);
+  });
+
+  for (const [field, line] of Object.entries(ROUTE)) {
+    if (line === null || field === 'strategy') continue;
+    it(`route.${field}`, () => {
+      const same = '[[routes.targets]]\nmodel = "local/m"';
+      const frag =
+        field === 'targets'
+          ? `[[routes]]\nname = "slow"\n${line}\n`
+          : `[[routes]]\nname = "slow"\n${line}\n${same}\n`;
+      expect(flagged(frag).length).toBeGreaterThan(0);
+    });
+  }
+
+  for (const [field, targets] of Object.entries(TARGET)) {
+    it(`route.targets[].${field}`, () => {
+      expect(flagged(`[[routes]]\nname = "slow"\n${targets}\n`).length).toBeGreaterThan(0);
+    });
+  }
+
+  for (const slot of DEFAULTS) {
+    it(`defaults.${slot}`, () => {
+      expect(flagged(`[defaults]\n${slot} = "slow"\n`).length).toBeGreaterThan(0);
+    });
+  }
+
+  it('aliases: a moved alias and a new one', () => {
+    expect(flagged('[aliases]\nsmart = "slow"\n')).toHaveLength(1);
+    expect(flagged('[aliases]\nother = "slow"\n')).toHaveLength(1);
+  });
+
+  it('what cannot redirect anything stays unflagged: every policy field, and the file version', () => {
+    const SAMPLE: Record<string, string> = {
+      cooldown_429_base: '"9s"',
+      cooldown_max: '"9s"',
+      ttft_timeout: '"9s"',
+      stream_idle_timeout: '"9s"',
+      connect_timeout: '"9s"',
+      request_deadline: '"9s"',
+      breaker_failures: '7',
+      breaker_window: '"9s"',
+      breaker_open: '"9s"',
+      on_content_filter: '"fallback"',
+      max_cost_usd_per_job: '1.5',
+      daily_budget_usd: '2.5',
+      image_wait: '"9s"',
+      video_poll_max: '"9s"',
+    };
+    expect(Object.keys(SAMPLE).sort()).toEqual(props('Policy'));
+    for (const [k, v] of Object.entries(SAMPLE)) {
+      const r = planHandover(SAVED, `[policy]\n${k} = ${v}\n`);
+      expect(r.ok, k).toBe(true);
+      expect(r.ok && r.flags, k).toEqual([]);
+    }
+    expect(props('Config')).toEqual(
+      ['aliases', 'defaults', 'policy', 'providers', 'routes', 'server', 'version'].sort(),
+    );
+  });
+});
+
+describe('hasComments: a # that starts a comment, not one inside a string', () => {
+  it('sees a comment on its own line and after a value', () => {
+    expect(hasComments('# hello\nversion = 1\n')).toBe(true);
+    expect(hasComments('version = 1 # the version\n')).toBe(true);
+  });
+  it('does not see a # inside a string, a literal string or a multi-line string', () => {
+    expect(hasComments('a = "x # y"\n')).toBe(false);
+    expect(hasComments("a = 'x # y'\n")).toBe(false);
+    expect(hasComments('a = """\nline # one\nline two\n"""\n')).toBe(false);
+    expect(hasComments("a = \'\'\'\nline # one\n\'\'\'\n")).toBe(false);
+    expect(hasComments('a = "say \\" # not a comment"\n')).toBe(false);
+  });
+  it('sees a comment after a multi-line string closes', () => {
+    expect(hasComments('a = """\nx\n""" # real\n')).toBe(true);
+    expect(hasComments('a = "x"\n# real\n')).toBe(true);
+    // a string that is never closed ends with its line, so the comment below it still counts
+    expect(hasComments('a = "open\n# real\n')).toBe(true);
   });
 });

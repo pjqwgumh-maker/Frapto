@@ -78,6 +78,16 @@ export function useHandover(o: { onPlaced?: () => void } = {}) {
     [],
   );
 
+  // A read that was started on another connection (the token rotated, another relay was chosen)
+  // must not put its file into the draft: drop it and leave the wait.
+  const seenClient = useRef(client);
+  useEffect(() => {
+    if (seenClient.current === client) return;
+    seenClient.current = client;
+    gen.current++;
+    if (phaseRef.current.kind === 'reading') to({ kind: 'idle' });
+  }, [client, to]);
+
   const place = useCallback(
     (file: ConfigBase, plan: HandoverPlan) => {
       if (configDraftIsBusy(latest.current)) return fail('busy');
