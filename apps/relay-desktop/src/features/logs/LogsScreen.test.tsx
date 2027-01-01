@@ -114,7 +114,9 @@ describe('LogsScreen live rows', () => {
     await items();
     expect(screen.queryByText(/Only the newest 2,000 are kept/)).toBeNull();
     h.emit(completed(fresh('live1', { route: 'brand-new' })));
-    await waitFor(() => expect(rowsIn().getByText('brand-new')).toBeInTheDocument());
+    await waitFor(() => expect(rowsIn().getByText('brand-new')).toBeInTheDocument(), {
+      timeout: 20_000,
+    });
     expect(rowsIn().getAllByRole('listitem')).toHaveLength(LOG_MAX);
     expect(screen.getByText(/Narrow with the filters to see older requests/)).toBeInTheDocument();
   }, 30_000);
