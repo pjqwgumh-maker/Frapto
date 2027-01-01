@@ -45,12 +45,15 @@ export function renderLogs(
     getLog?: (id: string) => Promise<Log>;
     /** Answer every row whatever `limit` says (a real relay stops at 1000). */
     ignoreLimit?: boolean;
+    /** Every read of the list fails with this. */
+    listError?: unknown;
   } = {},
 ) {
   const listeners = new Set<BusListener>();
   const client = {
     healthDeep: vi.fn(async () => health()),
     listLogs: vi.fn(async (q?: { route?: string; errors?: boolean; limit?: number }) => {
+      if (o.listError !== undefined) throw o.listError;
       if (o.logs === null) throw new Error('boom');
       let rows = o.logs ?? [];
       if (q?.route) rows = rows.filter((r) => r.route === q.route);

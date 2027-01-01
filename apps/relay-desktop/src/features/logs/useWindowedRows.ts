@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, type RefObject } from 'react';
-import { readRowH, windowOf, type RowWindow } from './window';
+import { readRowH, visibleRange, windowOf, type RowWindow } from './window';
 
 export type WindowedRows = RowWindow & {
   containerRef: RefObject<HTMLOListElement | null>;
+  /** The rows on screen, [first, last): where the reader is (the window adds overscan). */
+  first: number;
+  last: number;
+  /** The height of a row and of the viewport, px, as last read. */
+  rowH: number;
+  viewH: number;
 };
 
 interface Metrics {
@@ -21,7 +27,11 @@ const same = (a: WindowedRows | null, b: WindowedRows): boolean =>
   a.start === b.start &&
   a.end === b.end &&
   a.padTop === b.padTop &&
-  a.padBottom === b.padBottom;
+  a.padBottom === b.padBottom &&
+  a.first === b.first &&
+  a.last === b.last &&
+  a.rowH === b.rowH &&
+  a.viewH === b.viewH;
 
 /**
  * Which rows of a long, fixed-row-height list to render. The page itself scrolls (there is
@@ -54,17 +64,17 @@ export function useWindowedRows(p: {
   latest.current = { count: p.count, overscan, focusIndex: p.focusIndex, fallback: p.rowH };
   const shown = useRef<WindowedRows | null>(null);
 
-  const compute = (m: Metrics): RowWindow => {
+  const compute = (m: Metrics): Omit<WindowedRows, 'containerRef'> => {
     const l = latest.current;
-    return windowOf({
-      count: l.count,
+    const on = { count: l.count, rowH: m.rowH, top: m.top, viewH: m.viewH, listTop: m.listTop };
+    const v = visibleRange(on);
+    return {
+      ...windowOf({ ...on, overscan: l.overscan, pinned: l.focusIndex }),
+      first: v.first,
+      last: v.last,
       rowH: m.rowH,
-      top: m.top,
       viewH: m.viewH,
-      listTop: m.listTop,
-      overscan: l.overscan,
-      pinned: l.focusIndex,
-    });
+    };
   };
 
   /** Read the page, and render again only if that changes which rows are shown. */

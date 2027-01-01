@@ -98,6 +98,17 @@ describe('useWindowedRows', () => {
     expect(range(out.w)).toEqual([0, 15]);
   });
 
+  it('says which rows the reader sees, and the row height and viewport it used', () => {
+    page.scrollY = 400;
+    const { out } = mount({ count: 200 });
+    // 50px rows (--log-row-h), 500px tall: rows 8 up to 17
+    expect([out.w.first, out.w.last]).toEqual([8, 18]);
+    expect(out.w.rowH).toBe(50);
+    expect(out.w.viewH).toBe(500);
+    act(() => scrollTo(2000));
+    expect([out.w.first, out.w.last]).toEqual([40, 50]);
+  });
+
   it('does not render again while the window does not change (a pixel of scroll)', () => {
     const { out } = mount({ count: 2000, overscan: 5 });
     act(() => scrollTo(10_001)); // a sliver of row 210 shows: the window is [195, 216)

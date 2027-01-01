@@ -89,3 +89,21 @@ export function readRowH(value: string | undefined, fallback: number): number {
   const n = Number.parseFloat(v);
   return n >= ROW_H_MIN && n <= ROW_H_MAX ? n : fallback;
 }
+
+/**
+ * The rows that show on screen, as [first, last): the first row with any part in view, and
+ * one past the last. Not the window (no overscan, no pin): it says where the reader is.
+ */
+export function visibleRange(
+  p: Pick<WindowInput, 'count' | 'rowH' | 'top' | 'viewH' | 'listTop'>,
+): { first: number; last: number } {
+  const count = Math.max(0, Math.floor(finite(p.count)));
+  const rowH = finite(p.rowH);
+  if (count === 0 || rowH <= 0) return { first: 0, last: 0 };
+  const viewH = Number.isNaN(p.viewH) ? 0 : Math.max(0, p.viewH);
+  const offset = finite(p.top) - finite(p.listTop);
+  return {
+    first: clamp(Math.floor(offset / rowH), 0, count),
+    last: clamp(Math.ceil((offset + viewH) / rowH), 0, count),
+  };
+}

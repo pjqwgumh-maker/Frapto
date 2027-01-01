@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Schemas } from '@frapto/api-client';
+import { tickKind } from '../dashboard/useRecentRequests';
 
 type RequestLog = Schemas['RequestLog'];
+
+/** How a request ended: served by its first target, served after a fallback, or failed. */
+export type Outcome = 'all' | 'ok' | 'fallback' | 'failed';
+export type RequestOutcome = Exclude<Outcome, 'all'>;
+
+/** failed: status >= 400. fallback: served, but only after more than one attempt. */
+export const outcomeOf: (r: RequestLog) => RequestOutcome = tickKind;
 
 /** How many requests one read asks the relay for. */
 export const LOG_PAGE = 100;
@@ -17,12 +25,24 @@ export interface LogFilters {
   errors: boolean;
   /** Part of the route, target or request id. Applied here only. */
   query: string;
+  /** How the request ended. Applied here only (`errors` is the one asked of the relay). */
+  outcome: Outcome;
+  /** The target that served it, exactly; '' means every target. Applied here only. */
+  target: string;
 }
 
-export const noFilters: LogFilters = { route: '', errors: false, query: '' };
+export const noFilters: LogFilters = {
+  route: '',
+  errors: false,
+  query: '',
+  outcome: 'all',
+  target: '',
+};
 
 export function isFiltered(f: LogFilters): boolean {
-  return f.route !== '' || f.errors || f.query.trim() !== '';
+  return (
+    f.route !== '' || f.errors || f.query.trim() !== '' || f.outcome !== 'all' || f.target !== ''
+  );
 }
 
 /**
@@ -35,6 +55,8 @@ export function applyFilters(rows: RequestLog[], f: LogFilters): RequestLog[] {
   for (const r of rows) {
     if (f.route !== '' && r.route !== f.route) continue;
     if (f.errors && r.status < 400) continue;
+    if (f.target !== '' && r.target !== f.target) continue;
+    if (f.outcome !== 'all' && outcomeOf(r) !== f.outcome) continue;
     if (
       q !== '' &&
       !r.route.toLowerCase().includes(q) &&
@@ -47,6 +69,12 @@ export function applyFilters(rows: RequestLog[], f: LogFilters): RequestLog[] {
     if (out.length >= LOG_MAX) break;
   }
   return out;
+}
+
+export function countsByOutcome(rows: RequestLog[]): Record<RequestOutcome, number> {
+  const n: Record<RequestOutcome, number> = { ok: 0, fallback: 0, failed: 0 };
+  for (const r of rows) n[outcomeOf(r)]++;
+  return n;
 }
 
 const time = (r: RequestLog): number => {

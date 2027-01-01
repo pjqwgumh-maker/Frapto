@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-import { Secret } from '@frapto/api-client';
+import { AdminApiError, Secret } from '@frapto/api-client';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __setAnnouncerForTest, createAnnouncer } from '../../app/live/announcer';
 import i18n from '../../i18n';
 import { LogsScreen } from './LogsScreen';
 import { invalidationsFor } from '../../app/events/invalidate';
@@ -11,6 +12,7 @@ import { logListKey } from './useLogs';
 import { completed, log, many, renderLogs } from './testkit';
 
 beforeEach(async () => {
+  __setAnnouncerForTest(createAnnouncer());
   await i18n.changeLanguage('en');
   Object.defineProperty(window, 'scrollY', { value: 0, configurable: true, writable: true });
 });
@@ -296,7 +298,6 @@ describe('LogsScreen states', () => {
   });
 
   it('says a request that left the log is gone, and goes back to the list', async () => {
-    const { AdminApiError } = await import('@frapto/api-client');
     const h = renderLogs(<LogsScreen />, {
       logs: many(2),
       at: '/logs/old',
@@ -482,5 +483,299 @@ describe('LogsScreen live rows under filters, duplicates, paging, resync, focus'
     const time = row.querySelector('time') as HTMLElement;
     expect(time.getAttribute('title')).toMatch(/2026/);
     expect(time.getAttribute('title')).toMatch(/[A-Z]{3,5}|GMT|UTC/);
+  });
+});
+
+describe('LogsScreen outcome and target filters', () => {
+  const twoAttempts = [
+    { seq: 1, target: 'bad/m', key_name: 'k', class: 'rate_limited', duration_ms: 1 },
+    { seq: 2, target: 'good/m', key_name: 'k', duration_ms: 1 },
+  ];
+  /** 10 rows: r1..r10. i % 5 === 0 failed (2), i % 3 === 0 fallback (3), the rest served (5). */
+  const mix = () =>
+    many(10, (i) =>
+      i % 5 === 0
+        ? { status: 503, target: '', route: 'main' }
+        : i % 3 === 0
+          ? { attempts: twoAttempts, target: 'good/m', route: 'alt' }
+          : { route: i % 2 ? 'main' : 'alt', target: i % 2 ? 'groq/llama-3.3-70b' : 'good/m' },
+    );
+  const radio = (name: RegExp) => screen.getByRole('radio', { name });
+  const count = () => document.querySelector('.logs-count')?.textContent;
+
+  it('filters by outcome and shows "N of M"', async () => {
+    renderLogs(<LogsScreen />, { logs: mix() });
+    await items();
+    expect(count()).toBe('Requests shown: 10');
+    expect(radio(/^All 10$/)).toBeChecked();
+    expect(radio(/^Served 5$/)).toBeInTheDocument();
+    expect(radio(/^Fallback 3$/)).toBeInTheDocument();
+    expect(radio(/^Failed 2$/)).toBeInTheDocument();
+
+    await userEvent.click(radio(/^Failed/));
+    await waitFor(() => expect(count()).toBe('Requests shown: 2 of 10'));
+    expect(await items()).toHaveLength(2);
+    for (const li of await items()) expect(li.querySelector('[data-kind="failed"]')).not.toBeNull();
+
+    await userEvent.click(radio(/^Fallback/));
+    await waitFor(() => expect(count()).toBe('Requests shown: 3 of 10'));
+    expect(await items()).toHaveLength(3);
+    for (const li of await items())
+      expect(li.querySelector('[data-kind="fallback"]')).not.toBeNull();
+
+    await userEvent.click(radio(/^Served/));
+    await waitFor(() => expect(count()).toBe('Requests shown: 5 of 10'));
+
+    await userEvent.click(radio(/^All/));
+    await waitFor(() => expect(count()).toBe('Requests shown: 10'));
+  });
+
+  it('the counts on the choices follow the other filters, not the outcome', async () => {
+    renderLogs(<LogsScreen />, { logs: mix() });
+    await items();
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Route' }), 'main');
+    // main is 10 and 5 (failed) and 1 and 7 (served at once)
+    await screen.findByRole('radio', { name: /^All 4$/ });
+    expect(radio(/^Failed 2$/)).toBeInTheDocument();
+    expect(radio(/^Served 2$/)).toBeInTheDocument();
+    expect(radio(/^Fallback 0$/)).toBeInTheDocument();
+    await userEvent.click(radio(/^Failed/));
+    // choosing an outcome does not change the counts of the others
+    expect(radio(/^All 4$/)).toBeInTheDocument();
+    expect(radio(/^Served 2$/)).toBeInTheDocument();
+  });
+
+  it('a search that matches nothing brings every choice to 0, All included', async () => {
+    renderLogs(<LogsScreen />, { logs: mix() });
+    await items();
+    await userEvent.type(screen.getByRole('searchbox'), 'zzzz-nothing');
+    await screen.findByRole('radio', { name: /^All 0$/ });
+    expect(radio(/^Served 0$/)).toBeInTheDocument();
+    expect(radio(/^Failed 0$/)).toBeInTheDocument();
+  });
+
+  it('does not print counts of 0 for a log that could not be read', async () => {
+    renderLogs(<LogsScreen />, { logs: null });
+    await screen.findByText('The request log could not be read');
+    expect(radio(/^Served$/)).toBeInTheDocument();
+    expect(document.querySelector('.logs-outcome__n')).toBeNull();
+  });
+
+  it('the outcome choices are a radio group with a name, operable by arrow keys', async () => {
+    renderLogs(<LogsScreen />, { logs: mix() });
+    await items();
+    const group = screen.getByRole('radiogroup', { name: 'Outcome' });
+    expect(within(group).getAllByRole('radio')).toHaveLength(4);
+    act(() => radio(/^All/).focus());
+    await userEvent.keyboard('{ArrowRight}');
+    expect(radio(/^Served/)).toBeChecked();
+    await waitFor(() => expect(count()).toBe('Requests shown: 5 of 10'));
+  });
+
+  it('filters by target, exactly, from the targets that were seen', async () => {
+    renderLogs(<LogsScreen />, { logs: mix() });
+    await items();
+    const sel = screen.getByRole('combobox', { name: 'Target' });
+    const opts = within(sel)
+      .getAllByRole('option')
+      .map((o) => o.textContent);
+    expect(opts).toEqual(['All targets', 'good/m', 'groq/llama-3.3-70b']);
+    await userEvent.selectOptions(sel, 'good/m');
+    await waitFor(() => expect(count()).toMatch(/^Requests shown: \d+ of 10$/));
+    for (const li of await items()) expect(li.textContent).toContain('good/m');
+  });
+
+  it('the target choices come from the chosen route only', async () => {
+    renderLogs(<LogsScreen />, { logs: mix() });
+    await items();
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Route' }), 'main');
+    const sel = screen.getByRole('combobox', { name: 'Target' });
+    await waitFor(() =>
+      expect(
+        within(sel)
+          .getAllByRole('option')
+          .map((o) => o.textContent),
+      ).toEqual(['All targets', 'groq/llama-3.3-70b']),
+    );
+  });
+
+  it('zero matches shows a filtered-empty state with a clear button, not the first-run empty state', async () => {
+    renderLogs(<LogsScreen />, { logs: many(5) }); // every row served at once
+    await items();
+    await userEvent.click(radio(/^Failed/));
+    await screen.findByText('No request matches these filters');
+    expect(screen.queryByText('No requests logged yet')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Send a test chat' })).toBeNull();
+    // the filters stay in reach
+    expect(radio(/^Failed 0$/)).toBeChecked();
+    await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(await items()).toHaveLength(5);
+    expect(radio(/^All 5$/)).toBeChecked();
+    expect(screen.getByRole('combobox', { name: 'Target' })).toHaveValue('');
+  });
+
+  it('the target menu lists the targets of the chosen route only, and keeps the chosen one', async () => {
+    renderLogs(<LogsScreen />, { logs: mix() });
+    await items();
+    const menu = () =>
+      within(screen.getByRole('combobox', { name: 'Target' }))
+        .getAllByRole('option')
+        .map((o) => o.textContent);
+    expect(menu()).toContain('groq/llama-3.3-70b');
+    expect(menu()).toContain('good/m');
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Target' }), 'good/m');
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Route' }), 'main');
+    // nothing on route main went to good/m: the choice is still there to see and to undo
+    await screen.findByText('No request matches these filters');
+    expect(menu()).toContain('good/m');
+    expect(screen.getByRole('combobox', { name: 'Target' })).toHaveValue('good/m');
+    expect(menu()).toContain('groq/llama-3.3-70b');
+    expect(menu()).not.toContain('');
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Target' }), '');
+    // main has groq only (and the failed rows that reached none)
+    expect(menu().filter((x) => x && x !== 'All targets')).toEqual(['groq/llama-3.3-70b']);
+  });
+
+  it('the target menu is cut off at 200 targets, so a long tail does not make a huge menu', async () => {
+    renderLogs(<LogsScreen />, {
+      logs: many(260, (i) => ({ target: `t${String(i).padStart(3, '0')}/m` })),
+      ignoreLimit: true,
+    });
+    await items();
+    const opts = within(screen.getByRole('combobox', { name: 'Target' })).getAllByRole('option');
+    expect(opts).toHaveLength(201); // all targets + 200
+  });
+
+  it('does not announce a result while the rows are still being read for the new filter', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: mix() });
+    await items();
+    const region = () => document.querySelector('[data-live-summary]') as HTMLElement;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const was = h.client.listLogs.getMockImplementation() as NonNullable<
+      ReturnType<typeof h.client.listLogs.getMockImplementation>
+    >;
+    h.client.listLogs.mockImplementation(async (q) => {
+      await gate;
+      return was(q);
+    });
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Route' }), 'main');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 1200));
+    });
+    expect(region().textContent).toBe(''); // the old rows are still on screen: no claim yet
+    release();
+    await waitFor(() =>
+      expect(region().textContent).toMatch(/^Showing 4 of 10 requests$|^Showing all 4/),
+    );
+  });
+
+  it('a first-run empty log is still the test-chat invitation, with no filter in play', async () => {
+    renderLogs(<LogsScreen />, { logs: [] });
+    await screen.findByText('No requests logged yet');
+    expect(screen.getByRole('button', { name: 'Send a test chat' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
+  });
+
+  it('says the result once when the filters change, not for every request that arrives', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: mix() });
+    await items();
+    const region = () => document.querySelector('[data-live-summary]') as HTMLElement;
+    expect(region()).toHaveAttribute('aria-live', 'polite');
+    expect(region().textContent).toBe('');
+    await userEvent.click(radio(/^Failed/));
+    await waitFor(() => expect(region().textContent).toBe('Showing 2 of 10 requests'));
+    for (let i = 0; i < 15; i++) h.emit(completed(fresh(`l${i}`, { status: 500 }), i));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 1200));
+    });
+    expect(region().textContent).toBe('Showing 2 of 10 requests');
+  });
+
+  it('the "Show new" button is on the list\'s own line, so it cannot move the header', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(30) });
+    await items();
+    scrollTo(600);
+    h.emit(completed(fresh('live1', { route: 'brand-new' })));
+    const btn = await screen.findByRole('button', { name: 'Show new requests (1)' });
+    expect(btn.closest('.logs-head')).toBeNull();
+    expect(btn.closest('.logs-tail')).not.toBeNull();
+    expect(document.querySelector('.logs-count')?.closest('.logs-tail')).toBe(
+      btn.closest('.logs-tail'),
+    );
+  });
+});
+
+describe('LogsScreen when reading the log fails after it worked', () => {
+  const broken = () => {
+    throw new Error('secret-ish upstream text that must not be shown');
+  };
+
+  it('a failed fetch keeps old rows dimmed with a retry banner', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(5) });
+    await items();
+    h.client.listLogs.mockImplementationOnce(async () => broken());
+    await act(async () => {
+      await h.qc.invalidateQueries();
+    });
+    const banner = await screen.findByText('The log could not be updated');
+    expect(banner.closest('.fr-banner')).not.toBeNull();
+    // the rows that were read before are still there, and marked as out of date
+    expect(await items()).toHaveLength(5);
+    expect(
+      screen
+        .getByRole('list', { name: 'Requests, newest first' })
+        .closest('[data-read-failed="true"]'),
+    ).not.toBeNull();
+    // the relay's words are not shown
+    expect(document.body.textContent).not.toContain('secret-ish');
+    await userEvent.click(screen.getByRole('button', { name: 'Read the log again' }));
+    await waitFor(() => expect(screen.queryByText('The log could not be updated')).toBeNull());
+    expect(
+      screen
+        .getByRole('list', { name: 'Requests, newest first' })
+        .closest('[data-read-failed="true"]'),
+    ).toBeNull();
+  });
+
+  it('a broken config file is named, with a way to the editor, while the old rows stay', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(5) });
+    await items();
+    h.client.listLogs.mockImplementationOnce(async () => {
+      throw new AdminApiError({ status: 422, type: 'invalid_config', message: 'line 3: oops' });
+    });
+    await act(async () => {
+      await h.qc.invalidateQueries();
+    });
+    await screen.findByText("Relay's config file has a problem");
+    expect(screen.getByRole('link', { name: 'Open the config editor' })).toHaveAttribute(
+      'href',
+      '/settings',
+    );
+    expect(await items()).toHaveLength(5);
+    expect(document.body.textContent).not.toContain('line 3');
+  });
+
+  it('with nothing read yet and a broken config file, it points to the editor too', async () => {
+    renderLogs(<LogsScreen />, {
+      logs: [],
+      listError: new AdminApiError({ status: 422, type: 'invalid_config', message: 'line 3' }),
+    });
+    await screen.findByText("Relay's config file has a problem");
+    expect(screen.getByRole('link', { name: 'Open the config editor' })).toBeInTheDocument();
+    expect(screen.queryByText('The request log could not be read')).toBeNull();
+    expect(document.body.textContent).not.toContain('line 3');
+  });
+
+  it('with nothing read yet, it is still the full error state', async () => {
+    renderLogs(<LogsScreen />, { logs: null });
+    await screen.findByText('The request log could not be read');
+    expect(screen.queryByText('The log could not be updated')).toBeNull();
+  });
+
+  it('no banner while the log reads fine', async () => {
+    renderLogs(<LogsScreen />, { logs: many(3) });
+    await items();
+    expect(screen.queryByText('The log could not be updated')).toBeNull();
   });
 });

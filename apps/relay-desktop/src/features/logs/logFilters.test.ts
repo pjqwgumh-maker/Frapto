@@ -3,10 +3,14 @@ import { describe, expect, it } from 'vitest';
 import {
   applyFilters,
   attemptSummary,
+  countsByOutcome,
+  isFiltered,
   LOG_MAX,
   LOG_PAGE,
   noFilters,
+  outcomeOf,
   type LogFilters,
+  type Outcome,
 } from './logFilters';
 import { log, many } from './testkit';
 
@@ -47,6 +51,135 @@ describe('applyFilters', () => {
     const big = many(LOG_MAX + 50);
     expect(applyFilters(big, noFilters)).toHaveLength(LOG_MAX);
     expect(applyFilters(big, noFilters)[0]?.id).toBe(big[0]?.id);
+  });
+});
+
+const att = (n: number) =>
+  Array.from({ length: n }, (_, i) => ({
+    seq: i + 1,
+    target: `t${i + 1}/m`,
+    key_name: 'k',
+    duration_ms: 3,
+  }));
+const shaped = (id: string, status: number, attempts: number, over = {}) =>
+  log(id, { status, attempts: att(attempts), ...over });
+
+describe('outcomeOf', () => {
+  it.each([
+    [200, 1, 'ok'],
+    [200, 0, 'ok'],
+    [204, 1, 'ok'],
+    [200, 2, 'fallback'],
+    [200, 4, 'fallback'],
+    [399, 2, 'fallback'],
+    [400, 1, 'failed'],
+    [429, 3, 'failed'],
+    [499, 1, 'failed'],
+    [503, 0, 'failed'],
+    [503, 5, 'failed'],
+  ] as [number, number, Exclude<Outcome, 'all'>][])(
+    'status %i with %i attempt(s) is %s',
+    (status, attempts, want) => {
+      expect(outcomeOf(shaped('x', status, attempts))).toBe(want);
+    },
+  );
+});
+
+describe('applyFilters: outcome', () => {
+  const mix = [
+    shaped('ok1', 200, 1),
+    shaped('fb1', 200, 2),
+    shaped('bad1', 502, 3),
+    shaped('ok2', 200, 1),
+    shaped('fb2', 200, 3),
+    shaped('bad2', 400, 1),
+  ];
+  it.each([
+    ['all', ['ok1', 'fb1', 'bad1', 'ok2', 'fb2', 'bad2']],
+    ['ok', ['ok1', 'ok2']],
+    ['fallback', ['fb1', 'fb2']],
+    ['failed', ['bad1', 'bad2']],
+  ] as [Outcome, string[]][])('outcome %s', (outcome, want) => {
+    expect(ids(applyFilters(mix, f({ outcome })))).toEqual(want);
+  });
+
+  it('combines with route and search', () => {
+    const rs = [
+      shaped('a', 200, 2, { route: 'main', target: 'gemini/flash' }),
+      shaped('b', 200, 2, { route: 'cheap', target: 'gemini/flash' }),
+      shaped('c', 200, 2, { route: 'main', target: 'groq/llama' }),
+      shaped('d', 500, 2, { route: 'main', target: 'gemini/flash' }),
+    ];
+    expect(
+      ids(applyFilters(rs, f({ route: 'main', outcome: 'fallback', query: 'gemini' }))),
+    ).toEqual(['a']);
+  });
+
+  it('a failed-only read and a "served" outcome together match nothing', () => {
+    expect(applyFilters(mix, f({ errors: true, outcome: 'ok' }))).toEqual([]);
+  });
+
+  it('still stops at LOG_MAX', () => {
+    const big = many(LOG_MAX + 50, () => ({ status: 200, attempts: att(2) }));
+    expect(applyFilters(big, f({ outcome: 'fallback' }))).toHaveLength(LOG_MAX);
+  });
+});
+
+describe('applyFilters: target', () => {
+  const rs = [
+    shaped('a', 200, 1, { target: 'groq/llama-3.3-70b' }),
+    shaped('b', 200, 1, { target: 'groq/llama-3.3-70b-versatile' }),
+    shaped('c', 200, 1, { target: 'Groq/llama-3.3-70b' }),
+    shaped('d', 503, 2, { target: '' }),
+  ];
+  it('is an exact match: no prefix, no other case', () => {
+    expect(ids(applyFilters(rs, f({ target: 'groq/llama-3.3-70b' })))).toEqual(['a']);
+    expect(ids(applyFilters(rs, f({ target: 'groq/llama' })))).toEqual([]);
+    expect(ids(applyFilters(rs, f({ target: 'Groq/llama-3.3-70b' })))).toEqual(['c']);
+  });
+  it('empty means every target, including requests that reached none', () => {
+    expect(ids(applyFilters(rs, f({ target: '' })))).toEqual(['a', 'b', 'c', 'd']);
+  });
+  it('combines with outcome', () => {
+    expect(ids(applyFilters(rs, f({ target: 'groq/llama-3.3-70b', outcome: 'failed' })))).toEqual(
+      [],
+    );
+  });
+});
+
+describe('isFiltered and noFilters', () => {
+  it('starts with every outcome and every target', () => {
+    expect(noFilters.outcome).toBe('all');
+    expect(noFilters.target).toBe('');
+    expect(isFiltered(noFilters)).toBe(false);
+  });
+  it.each([
+    [f({ outcome: 'failed' })],
+    [f({ target: 'a/b' })],
+    [f({ route: 'main' })],
+    [f({ errors: true })],
+    [f({ query: 'x' })],
+  ])('%j counts as filtered', (filters) => {
+    expect(isFiltered(filters)).toBe(true);
+  });
+  it('a blank search alone is not a filter', () => {
+    expect(isFiltered(f({ query: '  ' }))).toBe(false);
+  });
+});
+
+describe('countsByOutcome', () => {
+  it('counts each outcome', () => {
+    const rs = [
+      shaped('1', 200, 1),
+      shaped('2', 200, 2),
+      shaped('3', 500, 1),
+      shaped('4', 200, 1),
+      shaped('5', 429, 4),
+    ];
+    expect(countsByOutcome(rs)).toEqual({ ok: 2, fallback: 1, failed: 2 });
+  });
+  it('is all zeros for nothing', () => {
+    expect(countsByOutcome([])).toEqual({ ok: 0, fallback: 0, failed: 0 });
   });
 });
 

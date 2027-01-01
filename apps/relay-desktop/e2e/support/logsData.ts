@@ -92,3 +92,58 @@ export function logRows(n: number) {
 export function byId(rows: unknown[], id: string) {
   return (rows as { id: string }[]).find((r) => r.id === id);
 }
+
+const attempted = (r: Record<string, unknown>, k: number, kind: 'ok' | 'fallback' | 'failed') => {
+  const groq = at(1, 'groq/llama-3.3-70b', 'groq-main', kind === 'ok' ? 420 : 38, 'rate_limited');
+  if (kind === 'ok')
+    return {
+      ...r,
+      status: 200,
+      class: undefined,
+      route: k % 4 === 0 ? 'cheap' : 'main',
+      target: k % 3 === 0 ? 'gemini/gemini-2.0-flash' : 'groq/llama-3.3-70b',
+      attempts: [at(1, 'groq/llama-3.3-70b', 'groq-main', 420)],
+    };
+  if (kind === 'fallback')
+    return {
+      ...r,
+      status: 200,
+      class: undefined,
+      route: 'main',
+      target: 'gemini/gemini-2.0-flash',
+      attempts: [groq, at(2, 'gemini/gemini-2.0-flash', 'gemini-free-1', 612)],
+    };
+  return {
+    ...r,
+    status: 503,
+    class: 'all_targets_failed',
+    route: 'main',
+    target: '',
+    attempts: [groq, at(2, 'gemini/gemini-2.0-flash', 'gemini-free-1', 44, 'quota_exhausted')],
+  };
+};
+
+/**
+ * `n` requests, newest first, that read like a real log: mostly served, a fallback every few,
+ * a lone failure now and then, and two bursts of failures (so the tape has something to show).
+ */
+export function mixedRows(n: number) {
+  return logRows(n).map((row, k) => {
+    const r = row as Record<string, unknown>;
+    const burst = (k >= 640 && k < 720) || (k >= 1500 && k < 1530);
+    if (burst || k % 97 === 3) return attempted(r, k, 'failed');
+    if (k % 9 === 2) return attempted(r, k, 'fallback');
+    return attempted(r, k, 'ok');
+  });
+}
+
+/** What the filter of each outcome must find in `rows` (the same rule as the list, written again). */
+export function outcomeCounts(rows: unknown[]) {
+  const out = { ok: 0, fallback: 0, failed: 0 };
+  for (const r of rows as { status: number; attempts?: unknown[] }[]) {
+    if (r.status >= 400) out.failed++;
+    else if ((r.attempts?.length ?? 0) > 1) out.fallback++;
+    else out.ok++;
+  }
+  return out;
+}

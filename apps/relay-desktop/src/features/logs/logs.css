@@ -85,7 +85,7 @@
 /* Filters -------------------------------------------------------------------------- */
 .logs-filters {
   display: grid;
-  grid-template-columns: minmax(10rem, 14rem) minmax(14rem, 1fr) auto;
+  grid-template-columns: minmax(9rem, 12rem) minmax(11rem, 20rem) minmax(12rem, 1fr) auto;
   gap: 12px 20px;
   align-items: start;
 }
@@ -104,14 +104,95 @@
   margin: 0;
   accent-color: var(--ink);
 }
-@media (max-width: 1100px) {
+/* The pane decides by the room it is given (an open Assistant takes width a window query
+   cannot see). */
+@container (max-width: 860px) {
   .logs-filters {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
+  .logs-filters > :nth-child(3),
   .logs-check {
     grid-column: 1 / -1;
+  }
+  .logs-check {
     margin-block-start: 0;
   }
+}
+@container (max-width: 520px) {
+  .logs-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Outcome: four stops on one strip. A shape (the list's own ticks), the word and the count
+   each say what a stop is; the chosen one takes Brass, the list's mark for a selection. */
+.logs-outcome {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px;
+  box-sizing: border-box;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  background: var(--line);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.logs-outcome__opt {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  min-block-size: 40px;
+  padding: 0 16px 0 14px;
+  background: var(--panel);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.logs-outcome__opt:hover {
+  background: color-mix(in srgb, var(--ink) 5%, var(--panel));
+}
+.logs-outcome__opt input {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.logs-outcome__opt:has(input:checked) {
+  background: color-mix(in srgb, var(--ink) 8%, var(--panel));
+  box-shadow: inset 3px 0 0 var(--brass);
+  font-weight: 600;
+}
+.logs-outcome__opt:has(input:focus-visible) {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: -2px;
+}
+.logs-outcome__tick {
+  line-height: 0;
+}
+.logs-outcome__tick svg {
+  block-size: 18px;
+  inline-size: auto;
+}
+.logs-outcome__n {
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+/* The line above the list: how many rows, and the new ones waiting. Always one button tall,
+   so a button arriving (or leaving) never moves anything. */
+.logs-tail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-block-size: 40px;
 }
 .logs-count,
 .logs-loading,
@@ -119,6 +200,16 @@
   margin: 0;
   color: var(--ink-muted);
   font-size: var(--fs-sm);
+}
+.logs-tail .logs-count {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.logs-tail .fr-btn,
+.logs-tail button {
+  flex: none;
 }
 .logs-note {
   max-inline-size: var(--measure);
@@ -254,6 +345,72 @@
   }
   .log-row__why {
     grid-area: why;
+  }
+}
+/* The list and its tape: the tape sticks to the screen while the page scrolls past the rows. */
+.logs-listwrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 18px;
+  gap: 8px;
+  align-items: start;
+}
+/* Last known rows (the re-read failed): drained of colour and dashed, like a lost connection. */
+.logs-listwrap[data-read-failed='true'] {
+  opacity: 0.9;
+  filter: grayscale(1);
+}
+.logs-listwrap[data-read-failed='true'] .logs-list {
+  border-style: dashed;
+}
+.logs-scrub {
+  position: sticky;
+  inset-block-start: 12px;
+  display: grid;
+  justify-items: center;
+  align-self: start;
+  box-sizing: border-box;
+  inline-size: 18px;
+  cursor: pointer;
+  touch-action: none;
+  border-radius: var(--radius);
+}
+.logs-scrub:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+.logs-scrub svg {
+  display: block;
+  overflow: visible;
+}
+.logs-scrub__edge {
+  stroke: var(--control-border);
+  stroke-width: 1;
+}
+/* Three lengths of mark, as on a tape: short served, middle fallback, full-width failed.
+   The colour is the list's own (green, blue, red); the length does not depend on it. */
+.logs-scrub__tick[data-kind='ok'] {
+  fill: var(--lamp-green);
+}
+.logs-scrub__tick[data-kind='fallback'] {
+  fill: var(--cord-blue);
+}
+.logs-scrub__tick[data-kind='failed'] {
+  fill: var(--lamp-red);
+}
+.logs-scrub__thumb {
+  fill: color-mix(in srgb, var(--ink) 10%, transparent);
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  rx: 2;
+}
+@media (forced-colors: active) {
+  .logs-scrub__tick,
+  .logs-scrub__thumb {
+    fill: CanvasText;
+  }
+  .logs-scrub__thumb {
+    fill: none;
+    stroke: Highlight;
   }
 }
 .logs-foot {

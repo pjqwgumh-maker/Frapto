@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { useConnection } from '../../app/connection/useConnectionState';
 import {
   applyFilters,
+  countsByOutcome,
   LOG_MAX,
   LOG_PAGE,
   LOG_SERVER_MAX,
@@ -151,6 +152,11 @@ export function useLogs(filters: LogFilters, hold: boolean) {
   const all = useMemo(() => mergeAll(base ?? [], live, Infinity), [base, live]);
   const merged = useMemo(() => cut(all), [all]);
   const rows = useMemo(() => applyFilters(merged, filters), [merged, filters]);
+  // How many of each outcome the other filters leave: what each outcome choice would show.
+  const counts = useMemo(
+    () => countsByOutcome(applyFilters(merged, { ...filters, outcome: 'all' })),
+    [merged, filters],
+  );
   const pendingCount = useMemo(() => {
     const have = new Set<string>();
     for (const m of merged) have.add(m.id);
@@ -163,6 +169,8 @@ export function useLogs(filters: LogFilters, hold: boolean) {
     rows,
     /** Every row held, before the filters: where the route choices come from. */
     held: merged,
+    /** Per outcome, the rows that pass every filter but the outcome. */
+    counts,
     pendingCount,
     /** Rows were let go while held, so `pendingCount` is at least that many. */
     pendingMore: pendingDropped > 0,

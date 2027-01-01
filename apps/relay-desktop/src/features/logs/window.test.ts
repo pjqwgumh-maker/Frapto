@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { MAX_WINDOW_ROWS, readRowH, windowOf, type WindowInput } from './window';
+import { MAX_WINDOW_ROWS, readRowH, visibleRange, windowOf, type WindowInput } from './window';
 
 const base: WindowInput = {
   count: 2000,
@@ -212,5 +212,30 @@ describe('readRowH', () => {
     ]) {
       expect(readRowH(v, 40)).toBe(40);
     }
+  });
+});
+
+describe('visibleRange', () => {
+  const base = { count: 100, rowH: 50, top: 0, viewH: 500, listTop: 0 };
+  it('is the rows on screen, with no overscan and no pin', () => {
+    expect(visibleRange(base)).toEqual({ first: 0, last: 10 });
+    expect(visibleRange({ ...base, top: 1000 })).toEqual({ first: 20, last: 30 });
+  });
+  it('counts a partly visible row at both ends', () => {
+    expect(visibleRange({ ...base, top: 1025 })).toEqual({ first: 20, last: 31 });
+  });
+  it('subtracts where the list starts on the page', () => {
+    expect(visibleRange({ ...base, top: 300, listTop: 200 })).toEqual({ first: 2, last: 12 });
+    // above the list: the first row is the first
+    expect(visibleRange({ ...base, top: 0, listTop: 200 })).toEqual({ first: 0, last: 6 });
+  });
+  it('never leaves the list', () => {
+    expect(visibleRange({ ...base, top: 99_999 })).toEqual({ first: 100, last: 100 });
+    expect(visibleRange({ ...base, top: -500 })).toEqual({ first: 0, last: 0 });
+  });
+  it('is empty with no rows, no height, or nonsense', () => {
+    expect(visibleRange({ ...base, count: 0 })).toEqual({ first: 0, last: 0 });
+    expect(visibleRange({ ...base, rowH: 0 })).toEqual({ first: 0, last: 0 });
+    expect(visibleRange({ ...base, top: NaN, viewH: NaN })).toEqual({ first: 0, last: 0 });
   });
 });
