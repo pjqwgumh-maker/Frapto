@@ -39,6 +39,25 @@ const assistantNoWrite = [
   { selector: `TemplateElement[value.cooked=/^(${WRITERS})$/]`, message: writerMessage },
 ];
 
+// The Desktop WebView runs in a browser engine: no Node module and no Node-only entry of the shared
+// packages may reach it. Their `/browser` entries are the only way in. Tests, vite config and e2e
+// support run in Node and are exempt (they sit outside src/ or are *.test.*).
+const webviewNoNode = {
+  paths: [
+    {
+      name: '@frapto/relay-client',
+      message:
+        'The Node entry of @frapto/relay-client cannot run in the WebView. Import @frapto/relay-client/browser.',
+    },
+    {
+      name: '@frapto/agent-core',
+      message:
+        'The Node entry of @frapto/agent-core cannot run in the WebView. Import @frapto/agent-core/browser.',
+    },
+  ],
+  patterns: [{ group: ['node:*'], message: 'The WebView has no Node modules (node:*).' }],
+};
+
 export default tseslint.config(
   {
     ignores: [
@@ -82,6 +101,11 @@ export default tseslint.config(
   {
     files: ['apps/relay-desktop/src/features/assistant/port.ts'],
     rules: { 'no-restricted-imports': 'off' },
+  },
+  {
+    files: ['apps/desktop/src/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}'],
+    rules: { 'no-restricted-imports': ['error', webviewNoNode] },
   },
   {
     files: ['**/*.test.{ts,tsx}', '**/e2e/**', '**/gallery/**'],

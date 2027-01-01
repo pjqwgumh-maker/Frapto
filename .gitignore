@@ -13,6 +13,16 @@ apps/relay-desktop/src-tauri/gen/
 apps/relay-desktop/src-tauri/permissions/
 apps/relay-desktop/playwright-report/
 
+# Frapto Desktop (same layout as Relay Desktop)
+apps/desktop/dist/
+apps/desktop/__shots__/
+apps/desktop/e2e/__shots__/
+apps/desktop/test-results/
+apps/desktop/playwright-report/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/binaries/
+apps/desktop/src-tauri/gen/
+
 # Frapto CLI
 apps/cli/dist/
 apps/cli/eval/dist/
