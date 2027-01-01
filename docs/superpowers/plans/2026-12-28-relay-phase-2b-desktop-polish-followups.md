@@ -29,6 +29,7 @@
 
 - `packages/agent-core` の `trust.test.ts` "keeps at most 500": 負荷のあるマシンでタイムアウトすることがある。`/tmp/frapto-trust-*` を残す。2b では触っていない（既存）。
 - `packages/agent-core` の `display.test.ts` "createDisplayStream: memory and latency stay bounded": Task 15 の `verify2.sh`（各パッケージの Vitest を続けて走らせる最中）で 1 回落ち、単独実行では 3,491 件すべて通った。`trust.test.ts` と同時に落ちたので、同じ負荷依存のタイミング（flake）と見ている。2b では触っていない。
+- `packages/agent-core` の `manager.reconnect.process.test.ts`: 修正ラウンドの `verify2.sh`（負荷あり）で 1 回落ち、単独では全件通った。同じ負荷依存の flake と見ている。2b では触っていない。
 - `logs-scrubber.spec.ts` "real relay: the 40 failures older than the newest 260 requests are found by the outcome filter and by the search (review I2)": Task 15 の最後のフルスイートで 1 回落ち、再試行で通った（`.logs-count` が期待の「100」でなく「136」）。実 Relay に 260 件を送ったあと、最初の読み取りより先にライブの行が届く競合と見ている。CSS の変更とは無関係（1 回目のフルスイートでは通っていた）。
 - ~~`dashboard.spec.ts:164`（reduced-motion の競合）。~~ 直した（全体レビュー I-3）: 最新の目盛りの要素を待ってから計算済みスタイルを読む。`--repeat-each=5` で 5/5。
 - `app-shell` の E2E: 1 回だけ落ちた（T10-13）。原因はバナー全体の文言を探していたこと。`.fr-banner` に絞って直した（再発なし）。
