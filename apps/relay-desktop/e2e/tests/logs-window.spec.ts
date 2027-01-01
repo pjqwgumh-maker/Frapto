@@ -162,16 +162,21 @@ test.describe('windowed log list (mock relay, 2000 rows)', () => {
       'aria-posinset',
       '1',
     );
-    // a screen at a time, then back up by row: always lands on a rendered row
+    // a screen at a time (the rows in view, less one), then back up by row
+    const step = await page.evaluate(() => {
+      const item = document.querySelector('.log-item') as HTMLElement;
+      return Math.max(1, Math.floor(innerHeight / item.getBoundingClientRect().height) - 1);
+    });
+    expect(step).toBeGreaterThan(1);
     for (let i = 0; i < 30; i++) await page.keyboard.press('PageDown');
     await expect(page.locator('.log-row:focus').locator('xpath=..')).toHaveAttribute(
       'aria-posinset',
-      '301',
+      String(1 + 30 * step),
     );
     for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowUp');
     await expect(page.locator('.log-row:focus').locator('xpath=..')).toHaveAttribute(
       'aria-posinset',
-      '296',
+      String(1 + 30 * step - 5),
     );
     expect(await gaps(page)).toEqual([]);
     expect(await rows(page).count()).toBeLessThanOrEqual(DOM_CAP + 1);
