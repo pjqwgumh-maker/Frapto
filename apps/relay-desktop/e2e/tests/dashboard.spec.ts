@@ -165,6 +165,8 @@ test('reduced motion: no lamp animation at all', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await open(page, { theme: 'light', lang: 'en' }, busy);
   expect(await page.locator('.dash-lamp[data-boot="true"]').count()).toBe(0);
+  // the newest tick is drawn a moment after the page opens; under load it may not be there yet
+  await page.locator('.dash-tick[data-newest="true"]').waitFor();
   const anim = await page.evaluate(
     () =>
       getComputedStyle(document.querySelector('.dash-tick[data-newest="true"]') as Element)

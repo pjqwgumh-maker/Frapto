@@ -218,6 +218,8 @@ test('a held Enter asks the relay once, not once per key repeat (review M1)', as
   for (let i = 0; i < 30; i++) await page.keyboard.down('Enter');
   await page.keyboard.up('Enter');
   await expect(rows(page)).toHaveText(['b/m', 'a/m']);
+  // A negative cannot be polled for: a fixed window in which a second POST would have been sent.
+  // It can only give a false pass, never a false failure (followups 3.1).
   await page.waitForTimeout(800);
   expect(posts).toBe(1);
 });

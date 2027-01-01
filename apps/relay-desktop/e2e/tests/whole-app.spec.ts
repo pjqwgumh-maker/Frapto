@@ -97,6 +97,7 @@ test('one announcer: a request and its failure are said from the one region, and
     .poll(() => page.evaluate(() => (window as unknown as { __said: string[] }).__said.join(' ')))
     .toMatch(/failed/);
   // absence cannot be polled for: give the page a moment in which a second region would speak
+  // (a fixed window: it can only give a false pass, never a false failure; followups 3.1)
   await page.waitForTimeout(1500);
   const seen = await page.evaluate(() => {
     const w = window as unknown as { __said: string[]; __others: string[] };
@@ -208,6 +209,8 @@ test('hostile replies change nothing: no write, no config edit, no extra request
     '[click](javascript:alert(1))',
   );
   await page.getByText('[click](javascript:alert(1))').click();
+  // A negative cannot be polled for, so this is a fixed window in which a navigation, a dialog or a
+  // request would have shown. It can only give a false pass, never a false failure (followups 3.1).
   await page.waitForTimeout(500);
   expect(outside).toEqual([]);
   expect(dialogs).toEqual([]);
@@ -332,7 +335,18 @@ test.describe('large text and a narrow window', () => {
       await page.evaluate(() =>
         document.documentElement.style.setProperty('font-size', '200%', 'important'),
       );
-      await page.waitForTimeout(300);
+      // settled: the doubled size is in force, the fonts are in, and two frames have laid it out
+      await page.waitForFunction(
+        () => getComputedStyle(document.documentElement).fontSize === '32px',
+      );
+      await page.evaluate(() =>
+        document.fonts.ready.then(
+          () =>
+            new Promise<void>((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => done())),
+            ),
+        ),
+      );
       await check(`${name} text200`);
       // (b) the page zoom: 200% of a 1280 window is a 640 CSS-pixel window
       await visit(page, screen(name), { relay, theme, lang, width: 640 });
