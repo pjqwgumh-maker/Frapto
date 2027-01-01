@@ -688,7 +688,7 @@
 }
 .sim__scope {
   /* what the dry run leaves out: a second, quieter sentence after the first */
-  flex: 1 1 24ch;
+  flex: 1 1 40em;
   min-width: 0;
   color: var(--ink-muted);
 }
@@ -711,6 +711,9 @@
   max-inline-size: var(--measure);
   font-size: var(--fs-sm);
   font-weight: 600;
+  /* Japanese breaks between phrases, not inside one */
+  word-break: auto-phrase;
+  text-wrap: pretty;
 }
 
 /* The answer as a list: the order, each target once, what would happen there. */
