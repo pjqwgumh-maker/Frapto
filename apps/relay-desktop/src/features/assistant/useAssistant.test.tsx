@@ -213,6 +213,8 @@ describe('useAssistant: confirm', () => {
     expect(req.model).toBe('fast');
     expect(req.stream).toBe(false);
     expect(req.max_tokens).toBe(MAX_REPLY_TOKENS);
+    // the value itself, so raising the cap is a visible decision (it is what the review promises)
+    expect(req.max_tokens).toBe(2048);
     expect(Object.keys(req).sort()).toEqual(['max_tokens', 'messages', 'model', 'stream']);
     expect(req.messages.map((m) => m.role)).toEqual(['system', 'user']);
     expect(s.result.current.phase).toEqual({ kind: 'idle' });

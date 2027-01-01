@@ -333,7 +333,6 @@ describe('buildContext: purity and bounds', () => {
       routes: null,
     };
     d.logs = [{ attempts: 'x' }, { attempts: [null, { class: nested }] }, null];
-    // eslint-disable-next-line no-sparse-arrays
     d.log = { attempts: [, , { seq: NaN, duration_ms: Infinity }] };
     const r = buildContext(
       d as unknown as AssistantData,
