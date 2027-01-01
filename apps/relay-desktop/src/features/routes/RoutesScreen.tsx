@@ -13,7 +13,9 @@ import { DeleteRouteDialog } from './DeleteRouteDialog';
 import { Patchbay } from './Patchbay';
 import { RouteEditorBar } from './RouteEditorBar';
 import { RouteOrder } from './RouteOrder';
-import { SimulateSlot } from './SimulateSlot';
+import { SimulateSlot, useRouteSimulation } from './SimulateSlot';
+import { replayView } from './simulate/replayView';
+import type { Scheduler } from './simulate/scheduler';
 import { jackStatusOf, providerOf, targetId } from './layout';
 import { targetsEqual } from './reorder';
 import { EditorStoreProvider, useHeldRoute } from './editorStore';
@@ -22,16 +24,24 @@ import { useRouteEditor } from './useRouteEditor';
 import { useRoutes } from './useRoutes';
 import './routes.css';
 
+/** What the model box suggests: every route name, then every target, once each. */
+function modelNames(
+  routes: readonly { name: string; targets: Parameters<typeof targetId>[0][] }[],
+) {
+  const all = [...routes.map((r) => r.name), ...routes.flatMap((r) => r.targets.map(targetId))];
+  return [...new Set(all.filter((n) => n !== ''))];
+}
+
 /** Routes: the names your apps call and the targets each one tries, in order. */
-export function RoutesScreen() {
+export function RoutesScreen(p: { scheduler?: Scheduler } = {}) {
   return (
     <EditorStoreProvider>
-      <RoutesBody />
+      <RoutesBody scheduler={p.scheduler} />
     </EditorStoreProvider>
   );
 }
 
-function RoutesBody() {
+function RoutesBody({ scheduler }: { scheduler: Scheduler | undefined }) {
   const { t } = useTranslation();
   const { name: wanted } = useParams();
   const navigate = useNavigate();
@@ -47,6 +57,8 @@ function RoutesBody() {
   const { dirty, draft, status } = editor.state;
   const live = routes?.find((r) => r.name === editName);
   const current = live ?? (held ? editor.state.base : undefined);
+  // The dry run of the route on the board; the board and the bar under it share it.
+  const sim = useRouteSimulation(editName, scheduler);
 
   const [creating, setCreating] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -170,7 +182,6 @@ function RoutesBody() {
           <Button variant="secondary" disabled={stale} onClick={() => setCreating(true)}>
             {t('routes.edit.create')}
           </Button>
-          <SimulateSlot name={current.name} />
           {current && (
             <AskAssistant
               label={t('assistant.entry.route.button')}
@@ -246,7 +257,9 @@ function RoutesBody() {
           onRemove: editor.remove,
           problems: editor.problems.byIndex,
         }}
+        replay={replayView(sim.state, sim.asked, current.name)}
       />
+      <SimulateSlot sim={sim} route={current.name} models={modelNames(routes)} stale={stale} />
 
       {createDialog}
       <AddTargetDialog

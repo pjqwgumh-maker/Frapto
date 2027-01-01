@@ -213,6 +213,7 @@
   grid-template-areas:
     'plate name lamp'
     '. facts facts'
+    '. sim sim'
     '. warn warn';
   align-items: center;
   gap: 2px 12px;
@@ -290,6 +291,7 @@
   grid-template-areas:
     'name lamp'
     'facts facts'
+    'sim sim'
     'warn warn';
 }
 
@@ -301,6 +303,7 @@
       'plate name'
       '. lamp'
       '. facts'
+      '. sim'
       '. warn';
   }
   .pb-jack[data-used='false'] {
@@ -309,6 +312,7 @@
       'name'
       'lamp'
       'facts'
+      'sim'
       'warn';
   }
 }
@@ -373,6 +377,7 @@
   grid-template-areas:
     'plate name lamp tools'
     '. facts facts facts'
+    '. sim sim sim'
     '. warn warn warn'
     '. prob prob prob';
   touch-action: none;
@@ -448,6 +453,7 @@
       'plate name tools'
       '. lamp lamp'
       '. facts facts'
+      '. sim sim'
       '. warn warn'
       '. prob prob';
   }
@@ -532,4 +538,273 @@
 .ro-empty {
   margin: 0;
   color: var(--ink-muted);
+}
+
+/* Simulate ----------------------------------------------------------------- */
+/*
+ * A dry run, lit on the board. The cords use the patchbay's own forms: a cord waits dark, lights
+ * in Brass at its number, or, when its target is held back, rests dashed in Cord blue with a
+ * slashed circle in its tag. Words and shapes carry each state; Brass and blue only repeat them.
+ */
+.pb-simcord[data-sim='off'] {
+  opacity: 0.32;
+}
+.pb-simcord[data-sim='none'] {
+  opacity: 0.22;
+}
+.pb-simcord[data-sim='none'] .fr-cord__line {
+  stroke-width: 1.25px;
+}
+.pb-simcord[data-sim='try'] .fr-cord__line {
+  stroke-width: 3.5px;
+}
+
+/* The cord that has just lit runs out from its inlet in the time one step lasts. */
+@keyframes pb-light {
+  from {
+    clip-path: inset(-8px 100% -8px -8px);
+  }
+  to {
+    clip-path: inset(-8px -8px -8px -8px);
+  }
+}
+@keyframes pb-tag-on {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes pb-jack-on {
+  from {
+    background: color-mix(in srgb, var(--brass) 22%, var(--panel));
+  }
+  to {
+    background: var(--panel);
+  }
+}
+.pb-simcord[data-fresh='true'] {
+  animation: pb-light 380ms cubic-bezier(0.3, 0.7, 0.2, 1) backwards;
+}
+.pb-tag--sim {
+  animation: pb-tag-on 240ms ease-out 140ms backwards;
+}
+.pb-jack[data-sim-fresh='true'] {
+  animation: pb-jack-on 620ms ease-out 200ms backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pb-simcord[data-fresh='true'],
+  .pb-tag--sim,
+  .pb-jack[data-sim-fresh='true'] {
+    animation: none;
+  }
+}
+
+/* Tags of a replay: the number it is tried at. Where a request goes first the tag is filled. */
+.pb-tag--sim[data-first='true'] rect {
+  fill: var(--ink);
+  stroke: var(--ink);
+}
+.pb-tag--sim[data-first='true'] text {
+  fill: var(--on-ink);
+}
+.pb-tag--sim[data-state='resting'] rect {
+  stroke-dasharray: 4 3;
+}
+.pb-tag__glyph circle,
+.pb-tag__glyph path {
+  stroke: var(--cord-blue);
+}
+
+/* The jack says it again in words, under its name. */
+.pb-jack[data-sim='try'] {
+  border-color: var(--brass);
+}
+.pb-jack[data-sim='skipped'] {
+  border-style: dashed;
+  border-color: var(--cord-blue);
+}
+.pb-jack__sim {
+  grid-area: sim;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+.pb-jack__sim[data-visual='skipped'] {
+  color: var(--ink-muted);
+}
+.pb-jack__sim[data-first='true'] {
+  font-weight: 600;
+}
+.pb-jack__sim-n {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+.sim-mark {
+  flex: none;
+}
+[data-visual='try'] > .sim-mark,
+[data-visual='try'] .sim-mark[data-shape='try'],
+.sim-mark[data-shape='first'] {
+  color: var(--brass);
+}
+[data-visual='skipped'] .sim-mark,
+.sim-mark[data-shape='skipped'] {
+  color: var(--cord-blue);
+}
+
+/* The bar under the board */
+.sim {
+  display: grid;
+  gap: 10px;
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--line);
+}
+.sim__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+}
+.sim__bar .fr-field {
+  min-inline-size: 0;
+  flex: 0 1 30ch;
+}
+.sim__model {
+  inline-size: 100%;
+}
+.sim__dry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-muted);
+}
+.sim__note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  max-inline-size: var(--measure);
+  font-size: var(--fs-sm);
+}
+.sim__note > svg {
+  margin-block-start: 3px;
+}
+.sim__note--plain {
+  color: var(--ink-muted);
+}
+.sim__result {
+  margin: 4px 0 0;
+  max-inline-size: var(--measure);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+/* The answer as a list: the order, each target once, what would happen there. */
+.sim__list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sim__row {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+  grid-template-areas:
+    'n target what'
+    '. keys keys'
+    '. why why';
+  align-items: baseline;
+  gap: 0 12px;
+  padding: 6px 0;
+  border-block-end: 1px solid var(--line);
+  transition: opacity 160ms;
+}
+.sim__row[data-lit='false'] {
+  opacity: 0.45;
+}
+.sim__n {
+  grid-area: n;
+  justify-self: center;
+  min-inline-size: 2.2rem;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  text-align: center;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.sim__row[data-visual='try'][data-lit='true'] .sim__n {
+  border-color: var(--brass);
+}
+.sim__row[data-visual='skipped'] .sim__n {
+  border-style: dashed;
+  border-color: var(--cord-blue);
+}
+.sim__row[data-first='true'] .sim__n {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+.sim__target {
+  grid-area: target;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+.sim__row[data-visual='skipped'] .sim__target {
+  color: var(--ink-muted);
+}
+.sim__what {
+  grid-area: what;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+}
+.sim__row[data-first='true'] .sim__label {
+  font-weight: 600;
+}
+.sim__short {
+  color: var(--ink-muted);
+}
+.sim__short::before {
+  content: '(';
+}
+.sim__short::after {
+  content: ')';
+}
+.sim__keys,
+.sim__why {
+  font-size: var(--fs-xs);
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+.sim__keys {
+  grid-area: keys;
+}
+.sim__why {
+  grid-area: why;
+}
+@media (max-width: 1100px) {
+  .sim__row {
+    grid-template-columns: 2.75rem minmax(0, 1fr);
+    grid-template-areas:
+      'n target'
+      '. what'
+      '. keys'
+      '. why';
+  }
+  .sim__what {
+    margin-block-start: 2px;
+  }
 }

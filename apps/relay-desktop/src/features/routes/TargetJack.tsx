@@ -4,7 +4,9 @@ import { Lamp, Mono } from '@frapto/ui';
 import { useId, type CSSProperties, type HTMLAttributes, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DownIcon, GripIcon, RemoveIcon, UpIcon } from './editIcons';
-import type { JackStatus } from './layout';
+import type { JackSim, JackStatus } from './layout';
+import { SimMark } from './SimMark';
+import { REASON_SHORT_I18N } from './simulate/reasons';
 
 /** What an editable jack gets from the sortable list around it. */
 export interface JackEdit {
@@ -34,6 +36,8 @@ export function TargetJack(p: {
   maxDailyUsd: number | undefined;
   warnings: string[];
   edit?: JackEdit;
+  /** What a replay says about this target, once it has been lit. */
+  sim?: JackSim | undefined;
 }) {
   const { t, i18n } = useTranslation();
   const uid = useId();
@@ -86,6 +90,8 @@ export function TargetJack(p: {
       data-state={p.status.state}
       data-editable={e ? 'true' : undefined}
       data-used={plate ? 'true' : 'false'}
+      data-sim={p.sim?.lit ? p.sim.visual : undefined}
+      data-sim-fresh={p.sim?.lit && p.sim.fresh ? 'true' : undefined}
     >
       <span
         className="pb-socket"
@@ -176,6 +182,34 @@ export function TargetJack(p: {
           <span>
             <span className="pb-jack__src">{t('routes.jack.refused')}</span> {e.problems.join(' ')}
           </span>
+        </span>
+      )}
+      {p.sim && !p.sim.lit && (
+        // Keeps the row's height while the replay is still on its way, so the board does not
+        // shift under the cords at every step.
+        <span className="pb-jack__sim" aria-hidden="true" data-lit="false">
+          {'\u00a0'}
+        </span>
+      )}
+      {p.sim?.lit && (
+        // A visual echo of the replay list under the board, which is the text a reader gets.
+        <span
+          className="pb-jack__sim"
+          aria-hidden="true"
+          data-visual={p.sim.visual}
+          data-first={p.sim.first ? 'true' : undefined}
+          data-fresh={p.sim.fresh ? 'true' : undefined}
+        >
+          <SimMark kind={p.sim.visual === 'skipped' ? 'skipped' : p.sim.first ? 'first' : 'try'} />
+          <span className="pb-jack__sim-n">{t('routes.simulate.attempt', { n: p.sim.n })}</span>
+          <span>
+            {p.sim.first
+              ? t('routes.simulate.row.first')
+              : p.sim.visual === 'skipped'
+                ? t('routes.simulate.row.held')
+                : t('routes.simulate.row.next')}
+          </span>
+          {p.sim.reason && <span>{t(REASON_SHORT_I18N[p.sim.reason])}</span>}
         </span>
       )}
       {p.warnings.length > 0 && (

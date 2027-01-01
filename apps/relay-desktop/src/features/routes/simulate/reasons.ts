@@ -36,3 +36,13 @@ const KNOWN: ReadonlyMap<string, ReasonCode> = new Map([
 export function reasonOf(raw: unknown): ReasonCode {
   return (typeof raw === 'string' ? KNOWN.get(raw) : undefined) ?? 'unknown';
 }
+
+/** A few words for the board and the list, where the whole sentence of `REASON_I18N` does not fit. */
+export const REASON_SHORT_I18N: Readonly<Record<ReasonCode, string>> = {
+  circuit_open: 'routes.simulate.short.circuit_open',
+  all_keys_disabled: 'routes.simulate.short.all_keys_disabled',
+  no_available_key: 'routes.simulate.short.no_available_key',
+  cooling_down: 'routes.simulate.short.cooling_down',
+  budget_exceeded: 'routes.simulate.short.budget_exceeded',
+  unknown: 'routes.simulate.short.unknown',
+};

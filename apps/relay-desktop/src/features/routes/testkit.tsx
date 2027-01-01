@@ -70,7 +70,8 @@ export interface RoutesHarness {
     | 'createRoute'
     | 'deleteRoute'
     | 'listProviders'
-    | 'listModels',
+    | 'listModels'
+    | 'simulateRoute',
     Fn
   >;
   rerenderState(s: ConnState): void;
@@ -95,6 +96,10 @@ export function renderRoutes(
     at?: string;
     providers?: Schemas['ProviderView'][];
     models?: { provider: string; model: string }[];
+    /** What `simulateRoute(model)` answers (or throws). Absent: a relay that knows no route. */
+    simulate?: (
+      model: string,
+    ) => Schemas['SimulateResponse'] | Promise<Schemas['SimulateResponse']>;
   } = {},
 ): RoutesHarness & ReturnType<typeof render> {
   let n = 1;
@@ -151,6 +156,10 @@ export function renderRoutes(
       warnings: o.warnings ?? [],
     })),
     listProviders: vi.fn(async () => ({ providers: o.providers ?? [], etag: server.etag })),
+    simulateRoute: vi.fn(async (model: string) => {
+      if (o.simulate) return o.simulate(model);
+      throw gone();
+    }),
     listModels: vi.fn(async () => ({
       models: (o.models ?? []).map((m) => ({ ...m, synced_at: 'x', known: true })),
     })),

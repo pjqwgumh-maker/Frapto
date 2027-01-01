@@ -18,7 +18,7 @@ import {
 import type { Schemas } from '@frapto/api-client';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CordLayer } from './CordLayer';
+import { CordLayer, type CordSim } from './CordLayer';
 import { Inlet } from './Inlet';
 import { sortIds } from './reorder';
 import { SortableJack } from './SortableJack';
@@ -28,6 +28,7 @@ import {
   computeCords,
   jackOrder,
   jackStatusOf,
+  type JackSim,
   providerOf,
   warningKey,
   type JackStatus,
@@ -36,6 +37,8 @@ import {
   targetWarnings,
 } from './layout';
 import { useAnchors } from './useAnchors';
+import { isLit } from './simulate/groups';
+import type { ReplayView } from './simulate/replayView';
 
 type Route = Schemas['Route'];
 
@@ -71,6 +74,8 @@ export function Patchbay(p: {
   warnings: Schemas['Problem'][];
   stale: boolean;
   edit?: PatchbayEdit;
+  /** A dry run of the selected route, being lit cord by cord. Absent: the board shows its own order. */
+  replay?: ReplayView | undefined;
 }) {
   const { t } = useTranslation();
   const root = useRef<HTMLDivElement>(null);
@@ -156,6 +161,31 @@ export function Patchbay(p: {
   const anchors = useAnchors(root, layoutKey);
   const cords = useMemo(() => computeCords(anchors.inlets, anchors.jacks, links), [anchors, links]);
 
+  // The replay, by cord (the selected route's) and by jack (its own targets).
+  const sim = useMemo(() => {
+    const byCord = new Map<string, CordSim>();
+    const byJack = new Map<string, JackSim>();
+    const r = p.replay;
+    if (!r) return { byCord, byJack, on: false };
+    for (const a of r.attempts) {
+      const state: JackSim = {
+        n: a.n,
+        visual: a.visual,
+        first: a.first,
+        lit: isLit(a, r.lit),
+        fresh: r.playing && a.startStep === r.lit,
+        ...(a.reason !== undefined ? { reason: a.reason } : {}),
+      };
+      byJack.set(a.target, state);
+    }
+    for (const c of cords) {
+      if (c.inlet !== p.selected) continue;
+      const s = byJack.get(idOfSid.get(c.jack) ?? c.jack);
+      byCord.set(c.id, s ?? 'none');
+    }
+    return { byCord, byJack, on: true };
+  }, [p.replay, cords, p.selected, idOfSid]);
+
   const unknown: JackStatus = { state: 'unknown', reason: 'unknown' };
   const jack = (id: string) => (
     <TargetJack
@@ -166,6 +196,7 @@ export function Patchbay(p: {
       health={lookups.health.get(id)}
       maxDailyUsd={lookups.caps.get(id)}
       warnings={lookups.warns.get(id) ?? []}
+      sim={sim.byJack.get(id)}
     />
   );
 
@@ -266,6 +297,7 @@ export function Patchbay(p: {
         health={lookups.health.get(id)}
         maxDailyUsd={tg.max_daily_usd}
         warnings={lookups.warns.get(id) ?? []}
+        sim={sim.byJack.get(id)}
       />
     );
   });
@@ -278,6 +310,7 @@ export function Patchbay(p: {
         selected={p.selected}
         stateOf={stateOf}
         draw={!reducedMotion()}
+        sim={sim.on ? sim.byCord : undefined}
       />
       <div className="pb-col pb-col--inlets">
         <h3 className="pb-colhead" id="pb-inlets">

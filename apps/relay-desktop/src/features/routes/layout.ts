@@ -1,10 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Schemas } from '@frapto/api-client';
 import { cordPath, type LampState, type Point } from '@frapto/ui';
+import type { ReasonCode } from './simulate/reasons';
 
 type Route = Schemas['Route'];
 type Target = Schemas['Target'];
 type Problem = Schemas['Problem'];
+
+/**
+ * What a replay says about one target: its place in the try order, whether a request can go there
+ * (`try`) or it is held back (`skipped`), whether the replay has reached it, and whether it has
+ * only just been reached (the one that animates).
+ */
+export interface JackSim {
+  n: number;
+  visual: 'try' | 'skipped';
+  first: boolean;
+  lit: boolean;
+  fresh: boolean;
+  reason?: ReasonCode;
+}
 
 /** A measured socket: the middle of an inlet or a jack, in the cord layer's own pixels. */
 export interface Anchor {
