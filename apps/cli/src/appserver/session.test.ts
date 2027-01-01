@@ -3,13 +3,20 @@
 // The state machine of one session and the transcript a resumed session shows.
 import { RPC_ERRORS } from '@frapto/app-server-protocol';
 import { createRedactor, makeSummaryMessage, wrapToolResult } from '@frapto/agent-core';
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
 import type { ChatMessage } from '@frapto/relay-client';
 import { fakeRuntime, sid } from './testkit.ts';
 import { SessionHandle, buildTranscript, type SessionState } from './session.ts';
 
+// The permission engine needs a workspace root that exists; make our own, never rely on a leftover.
+const ROOT = mkdtempSync(join(tmpdir(), 'frapto-session-test-'));
+afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
+
 const handle = () => {
-  const rt = fakeRuntime({ id: sid(1), root: '/tmp/x' });
+  const rt = fakeRuntime({ id: sid(1), root: ROOT });
   return { h: new SessionHandle(sid(1), rt), rt };
 };
 
@@ -67,7 +74,7 @@ describe('SessionHandle', () => {
   });
 
   it('a runtime that throws on dispose still ends closed, and nothing is thrown', () => {
-    const rt = fakeRuntime({ id: sid(2), root: '/tmp/x', disposeThrows: true });
+    const rt = fakeRuntime({ id: sid(2), root: ROOT, disposeThrows: true });
     const h = new SessionHandle(sid(2), rt);
     expect(() => h.close()).not.toThrow();
     expect(h.state).toBe('closed');
@@ -75,7 +82,7 @@ describe('SessionHandle', () => {
   });
 
   it('closing says so before it is done: a request in between is refused as closed', () => {
-    const rt = fakeRuntime({ id: sid(3), root: '/tmp/x' });
+    const rt = fakeRuntime({ id: sid(3), root: ROOT });
     const h = new SessionHandle(sid(3), rt);
     let seen: SessionState | undefined;
     (rt as { dispose: () => void }).dispose = () => {
@@ -93,7 +100,7 @@ describe('buildTranscript', () => {
   it('without a trace the turns are counted from the user messages and end at the last turn', () => {
     const rt = fakeRuntime({
       id: sid(1),
-      root: '/tmp/x',
+      root: ROOT,
       history: [user('a'), assistant('b'), user('c'), assistant('d')],
       turn: 7,
     });
@@ -110,7 +117,7 @@ describe('buildTranscript', () => {
     const history = Array.from({ length: 400 }, (_, i) =>
       i % 2 === 0 ? user(`u${i}`) : assistant(`a${i}`),
     );
-    const rt = fakeRuntime({ id: sid(1), root: '/tmp/x', history, turn: 200 });
+    const rt = fakeRuntime({ id: sid(1), root: ROOT, history, turn: 200 });
     const items = buildTranscript(rt);
     expect(items).toHaveLength(100);
     expect(items.at(-1)).toMatchObject({ kind: 'assistant', text: 'a399' });
@@ -120,7 +127,7 @@ describe('buildTranscript', () => {
   it('cuts a text by characters (code points), after it was made safe, never in the middle of a pair', () => {
     const rt = fakeRuntime({
       id: sid(1),
-      root: '/tmp/x',
+      root: ROOT,
       history: [user('😀'.repeat(5000)), assistant('x')],
       turn: 1,
     });
@@ -132,7 +139,7 @@ describe('buildTranscript', () => {
   it('never has a turn below 1 even when the history is longer than the turn counter says', () => {
     const rt = fakeRuntime({
       id: sid(1),
-      root: '/tmp/x',
+      root: ROOT,
       history: [user('a'), assistant('b'), user('c'), assistant('d'), user('e')],
       turn: 1,
     });
@@ -145,7 +152,7 @@ describe('buildTranscript: made safe first, cut after, and the limits are exact'
   const TOKEN = 'frl_registered-token-0123456789abcdef';
   const redact = createRedactor([TOKEN]);
   const rtOf = (history: ChatMessage[]) =>
-    fakeRuntime({ id: sid(1), root: '/tmp/x', history, turn: 1, redact });
+    fakeRuntime({ id: sid(1), root: ROOT, history, turn: 1, redact });
   const toolMsg = (body: string): ChatMessage => ({
     role: 'tool',
     toolCallId: 'call_1',
