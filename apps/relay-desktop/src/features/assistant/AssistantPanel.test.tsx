@@ -10,7 +10,8 @@ import i18n from '../../i18n';
 import en from '../../i18n/en.json';
 import ja from '../../i18n/ja.json';
 import { AssistantPanel, type RoutesState } from './AssistantPanel';
-import { baseData, counterRand, makeRedactor, RELAY_TOKEN } from './context/testkit';
+import { baseData, counterRand, makeRedactor, OTHER_SECRET, RELAY_TOKEN } from './context/testkit';
+import { SYSTEM_PROMPT } from './reply/prompt';
 import type { AssistantErrorCode } from './errors';
 import type { AssistantPort } from './port';
 import type { PackScope } from './context/pack';
@@ -212,17 +213,19 @@ describe('AssistantPanel: review before send', () => {
     expect(full.textContent).not.toContain(RELAY_TOKEN);
   });
 
-  it('what the full text shows is exactly what is sent', async () => {
+  it('what the full text shows is exactly what is sent, part by part', async () => {
     const { port, impl } = makePort();
     render(<Harness port={port} />);
     await toReview();
     await userEvent.click(screen.getByRole('button', { name: 'Show the full text' }));
-    const shown = screen.getByLabelText('Full text that will be sent').textContent;
+    const shown = [
+      ...screen.getByLabelText('Full text that will be sent').querySelectorAll('pre'),
+    ].map((e) => e.textContent);
     await userEvent.click(sendBtn());
     await screen.findByRole('article', { name: 'Assistant' });
     const chat = impl.chat as ReturnType<typeof vi.fn>;
     const req = chat.mock.calls[0]![0] as { messages: { role: string; content: string }[] };
-    expect(req.messages.at(-1)!.content).toBe(shown);
+    expect(shown).toEqual(req.messages.map((m) => m.content));
   });
 
   it('nothing is sent until the send button is pressed', async () => {
@@ -486,9 +489,12 @@ describe('AssistantPanel: errors', () => {
     );
     expect(alert).toHaveFocus();
     expect(impl.chat).toHaveBeenCalledTimes(1);
-    // trying again goes through the review again, it does not send
-    await userEvent.click(within(alert).getByRole('button', { name: 'Review again' }));
-    await screen.findByRole('group', { name: 'What will be sent' });
+    // the request may have been processed: no one-click "Review again" next to the warning; the
+    // person looks at the logs first, and asking again is a new question in the box
+    expect(within(alert).queryByRole('button', { name: 'Review again' })).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Your question' })).toHaveValue(
+      'Why does fast fail?',
+    );
     expect(impl.chat).toHaveBeenCalledTimes(1);
   });
 
@@ -678,5 +684,202 @@ describe('AssistantPanel: a screen asks about something (entry points)', () => {
     render(<Harness port={port} routes={ONE} seed={seed()} />);
     const review = await screen.findByRole('group', { name: 'What will be sent' });
     await waitFor(() => expect(review).toHaveFocus());
+  });
+});
+
+describe('AssistantPanel: review fix round (T8)', () => {
+  type Req = { messages: { role: string; content: string }[] };
+  const chatReq = (impl: Record<string, unknown>, i: number) =>
+    (impl['chat'] as ReturnType<typeof vi.fn>).mock.calls[i]![0] as Req;
+  async function askAndReview(q: string) {
+    const box = screen.getByRole('textbox', { name: 'Your question' });
+    await userEvent.type(box, q);
+    await userEvent.click(screen.getByRole('button', { name: 'Review what will be sent' }));
+    await screen.findByRole('group', { name: 'What will be sent' });
+  }
+  async function sendAndWait(impl: Record<string, unknown>, n: number) {
+    await userEvent.click(sendBtn());
+    await waitFor(() => expect(impl['chat']).toHaveBeenCalledTimes(n));
+    await screen.findByRole('textbox', { name: 'Your question' });
+  }
+
+  it('I-1: the full view shows the system prompt, every earlier message and the last one, each exactly as sent', async () => {
+    const { port, impl } = makePort();
+    render(<Harness port={port} />);
+    await toReview('first question');
+    await sendAndWait(impl, 1);
+    await askAndReview('second question');
+    await sendAndWait(impl, 2);
+    await askAndReview(`third question with ${OTHER_SECRET}`);
+    await userEvent.click(screen.getByRole('button', { name: 'Show the full text' }));
+    const full = screen.getByLabelText('Full text that will be sent');
+    const pres = [...full.querySelectorAll('pre')];
+    const roles = pres.map((e) => e.getAttribute('data-role'));
+    expect(roles).toEqual(['system', 'user', 'assistant', 'user', 'assistant', 'user']);
+    expect(pres[0]!.textContent).toBe(SYSTEM_PROMPT('en'));
+    // every part has a heading the person can open with the keyboard
+    expect(full.querySelectorAll('summary')).toHaveLength(6);
+    const shown = pres.map((e) => e.textContent);
+    expect(full.textContent).not.toContain(OTHER_SECRET);
+    await userEvent.click(sendBtn());
+    await waitFor(() => expect(impl['chat']).toHaveBeenCalledTimes(3));
+    const sent = chatReq(impl, 2).messages;
+    // byte for byte, in order
+    expect(shown).toEqual(sent.map((m) => m.content));
+    expect(pres.map((e) => e.getAttribute('data-role'))).toEqual(sent.map((m) => m.role));
+  });
+
+  it('I-1: the parts are collapsed except the one that is new, and none of them is hidden from the keyboard', async () => {
+    const { port, impl } = makePort();
+    render(<Harness port={port} />);
+    await toReview('first question');
+    await sendAndWait(impl, 1);
+    await askAndReview('second question');
+    await userEvent.click(screen.getByRole('button', { name: 'Show the full text' }));
+    const full = screen.getByLabelText('Full text that will be sent');
+    const parts = [...full.querySelectorAll('details')];
+    expect(parts.map((d) => d.open)).toEqual([false, false, false, true]);
+    for (const d of parts) {
+      const sum = d.querySelector('summary')!;
+      sum.focus();
+      expect(sum).toHaveFocus();
+    }
+  });
+
+  it('I-1: the summary counts still agree with the full view after a change bounced it back', async () => {
+    const data = baseData();
+    let n = 0;
+    const { port, impl } = makePort({
+      getConfig: vi.fn(() => {
+        n++;
+        const c = structuredClone(data.config) as { defaults: { chat: string } };
+        if (n > 3) c.defaults.chat = 'slow';
+        return Promise.resolve(cfg(c));
+      }),
+    });
+    render(<Harness port={port} />);
+    await toReview('one');
+    await sendAndWait(impl, 1);
+    await askAndReview('two');
+    await userEvent.click(sendBtn());
+    await screen.findByText(/The relay changed while you were waiting/);
+    const review = screen.getByRole('group', { name: 'What will be sent' });
+    // the earlier messages are still counted, and the full view still shows them
+    expect(review.textContent).toMatch(/Earlier messages\s*2/);
+    await userEvent.click(screen.getByRole('button', { name: 'Show the full text' }));
+    expect(review.querySelectorAll('pre')).toHaveLength(4);
+    await userEvent.click(sendBtn());
+    await waitFor(() => expect(impl['chat']).toHaveBeenCalledTimes(2));
+    const shown = [...review.querySelectorAll('pre')].map((e) => e.textContent);
+    expect(shown).toEqual(chatReq(impl, 1).messages.map((m) => m.content));
+  });
+
+  it('waiting shows the reviewed question with secrets masked, not the raw box', async () => {
+    let release: (v: unknown) => void = () => undefined;
+    const { port } = makePort({
+      chat: vi.fn(() => new Promise((r) => (release = r))),
+    });
+    const { container } = render(<Harness port={port} />);
+    await toReview(`why ${OTHER_SECRET}?`);
+    await userEvent.click(sendBtn());
+    const wait = await waitFor(() => {
+      const w = container.querySelector('.as-wait');
+      expect(w).not.toBeNull();
+      return w!;
+    });
+    expect(wait.textContent).toContain('why ');
+    expect(wait.textContent).not.toContain(OTHER_SECRET);
+    await userEvent.click(screen.getByRole('button', { name: 'Stop waiting' }));
+    release(reply('late'));
+  });
+
+  it('the route picker is off while the review and the wait are on screen', async () => {
+    let release: (v: unknown) => void = () => undefined;
+    const { port } = makePort({ chat: vi.fn(() => new Promise((r) => (release = r))) });
+    render(<Harness port={port} />);
+    await toReview();
+    expect(screen.getByRole('combobox', { name: 'Route' })).toBeDisabled();
+    await userEvent.click(sendBtn());
+    await screen.findByRole('button', { name: 'Stop waiting' });
+    expect(screen.getByRole('combobox', { name: 'Route' })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Stop waiting' }));
+    expect(screen.getByRole('combobox', { name: 'Route' })).toBeEnabled();
+    release(reply('late'));
+  });
+
+  it('a new question while the relay is read shows that it is being read, and Send is not there to press', async () => {
+    const { port, impl } = makePort();
+    render(<Harness port={port} />);
+    await toReview('one');
+    await sendAndWait(impl, 1);
+    let release: (v: unknown) => void = () => undefined;
+    (impl['listRoutes'] as ReturnType<typeof vi.fn>).mockImplementation(
+      () => new Promise((r) => (release = r)),
+    );
+    await userEvent.type(screen.getByRole('textbox', { name: 'Your question' }), 'two');
+    await userEvent.click(screen.getByRole('button', { name: 'Review what will be sent' }));
+    await screen.findByText(/Reading the relay to build what would be sent/);
+    expect(screen.queryByRole('button', { name: 'Send this' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'What will be sent' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Stop reading' }));
+    expect(screen.getByRole('textbox', { name: 'Your question' })).toHaveValue('two');
+    release({ routes: [], etag: 'e' });
+    expect(impl['chat']).toHaveBeenCalledTimes(1);
+  });
+
+  it('a route that disappears from the list is not kept as the choice', async () => {
+    const { port } = makePort();
+    const v = render(<Harness port={port} />);
+    await pickRoute('fast');
+    expect(screen.getByRole('combobox', { name: 'Route' })).toHaveValue('fast');
+    v.rerender(
+      <Harness port={port} routes={{ status: 'ready', names: ['slow'], retry: () => undefined }} />,
+    );
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Route' })).toHaveValue(''));
+    expect(screen.getByText('Choose a route first.')).toBeVisible();
+  });
+
+  it('a retry after a failed read asks again about the same thing (scope kept)', async () => {
+    let down = true;
+    const guard = (f: () => unknown) =>
+      vi.fn(() => (down ? Promise.reject(new NetworkError('down')) : Promise.resolve(f())));
+    const data = baseData();
+    const { port, impl } = makePort({
+      getConfig: guard(() => cfg(data.config)),
+      listRoutes: guard(() => ({ routes: data.routes, etag: 'e' })),
+      listProviders: guard(() => ({ providers: data.providers, etag: 'e' })),
+      listKeys: guard(() => ({ keys: data.keys })),
+      healthDeep: guard(() => data.health),
+      listLogs: guard(() => ({ requests: data.logs })),
+      getLog: guard(() => data.logs[0]),
+    });
+    render(
+      <Harness
+        port={port}
+        routes={{ status: 'ready', names: ['fast'], retry: () => undefined }}
+        seed={{ question: 'What happened?', scope: { kind: 'log', id: 'req_9' }, nonce: 1 }}
+      />,
+    );
+    const alert = await screen.findByRole('alert');
+    (impl['getLog'] as ReturnType<typeof vi.fn>).mockClear();
+    down = false;
+    await userEvent.click(within(alert).getByRole('button', { name: 'Review again' }));
+    await screen.findByRole('group', { name: 'What will be sent' });
+    expect(impl['getLog']).toHaveBeenCalledWith('req_9', expect.anything());
+  });
+
+  it('a proposal can only be reviewed where the shell gives a handler; without one the button is off and says why', async () => {
+    const toml = '[policy]\nbreaker_failures = 3';
+    const { port } = makePort({
+      chat: vi.fn(() => Promise.resolve(reply('Try:\n```toml\n' + toml + '\n```'))),
+    });
+    render(<Harness port={port} />);
+    await toReview();
+    await userEvent.click(sendBtn());
+    const prop = await screen.findByRole('article', { name: 'Assistant proposal' });
+    expect(
+      within(prop).getByRole('button', { name: 'Review in the config editor' }),
+    ).toBeDisabled();
+    expect(prop.textContent).toContain(en['assistant.proposal.unavailable']);
   });
 });

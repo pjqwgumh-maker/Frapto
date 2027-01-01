@@ -1024,6 +1024,24 @@ describe('useAssistant: the review shows exactly what leaves (review fix round, 
     s.result.current.cancel();
   });
 
+  it('choosing another route while the relay is read drops that read (it was for the old route)', async () => {
+    const s = setup();
+    await s.act1(() => s.result.current.setRoute('fast'));
+    const d = deferred<{ routes: unknown[]; etag: string }>();
+    (s.impl.listRoutes as ReturnType<typeof vi.fn>).mockImplementation(() => d.promise);
+    let p!: Promise<void>;
+    await s.act1(() => {
+      p = s.result.current.ask('q');
+    });
+    expect(s.result.current.phase.kind).toBe('reading');
+    await s.act1(() => s.result.current.setRoute('slow'));
+    expect(s.result.current.phase.kind).toBe('idle');
+    d.resolve({ routes: [], etag: 'e' });
+    await s.act1(() => p);
+    expect(s.result.current.phase.kind).toBe('idle');
+    expect(s.result.current.route).toBe('slow');
+  });
+
   it('cancel in the reading phase goes back to idle and the late reads are dropped', async () => {
     const s = setup();
     await s.act1(() => s.result.current.setRoute('fast'));

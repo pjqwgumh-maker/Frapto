@@ -62,11 +62,12 @@ export function AssistantError(p: {
               {t('assistant.error.checkConnection')}
             </Button>
           )}
-          {(code === 'unreachable' || code === 'rate_limited' || code === 'bad_reply') && (
-            <Button variant="secondary" onClick={p.onRetry}>
-              {t('assistant.error.retry')}
-            </Button>
-          )}
+          {!p.outcomeUnknown &&
+            (code === 'unreachable' || code === 'rate_limited' || code === 'bad_reply') && (
+              <Button variant="secondary" onClick={p.onRetry}>
+                {t('assistant.error.retry')}
+              </Button>
+            )}
           {p.outcomeUnknown && (
             <Link className="as-link" to="/logs" onClick={p.onLeave}>
               {t('assistant.error.openLogs')}

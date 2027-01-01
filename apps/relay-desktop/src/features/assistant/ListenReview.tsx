@@ -3,10 +3,40 @@ import { Button, ListenLine } from '@frapto/ui';
 import { useId, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ContextPack } from './context/pack';
+import type { ChatMessage } from './useAssistant';
 
-/** What is shown is what leaves: this text is the last message of the request, byte for byte. */
-export function sentText(pack: ContextPack, question: string): string {
-  return `${pack.text}\n\n${question}`;
+/**
+ * Every message of the request, each in its own part: the fixed instructions, the earlier messages
+ * and this one. The text is the request's own (`messages` is what `confirm` sends), so what is read
+ * here is what leaves, byte for byte. Only the new message starts open; the rest is one key press away.
+ */
+function FullText(p: { id: string; messages: readonly ChatMessage[]; label: string }) {
+  const { t, i18n } = useTranslation();
+  const num = new Intl.NumberFormat(i18n.language);
+  const last = p.messages.length - 1;
+  return (
+    <div id={p.id} className="as-fulllist" role="group" aria-label={p.label}>
+      {p.messages.map((m, i) => {
+        const kind = i === last ? 'last' : m.role === 'system' ? 'system' : m.role;
+        return (
+          <details key={i} className="as-part" open={i === last}>
+            <summary className="as-part__head">
+              <span className="as-part__name">{t(`assistant.review.part.${kind}`)}</span>
+              <span className="as-part__size">
+                {t('assistant.review.chars', {
+                  count: m.content.length,
+                  n: num.format(m.content.length),
+                })}
+              </span>
+            </summary>
+            <pre className="as-full" data-role={m.role} tabIndex={0}>
+              {m.content}
+            </pre>
+          </details>
+        );
+      })}
+    </div>
+  );
 }
 
 /**
@@ -17,6 +47,7 @@ export function ListenReview(p: {
   pack: ContextPack;
   question: string;
   history: number;
+  messages: readonly ChatMessage[];
   route: string;
   changed: boolean;
   onSend(): void;
@@ -79,17 +110,7 @@ export function ListenReview(p: {
           {t('assistant.review.cancel')}
         </Button>
       </div>
-      {full && (
-        <pre
-          id={fullId}
-          className="as-full"
-          tabIndex={0}
-          role="group"
-          aria-label={t('assistant.review.full')}
-        >
-          {sentText(p.pack, p.question)}
-        </pre>
-      )}
+      {full && <FullText id={fullId} messages={p.messages} label={t('assistant.review.full')} />}
     </div>
   );
 }

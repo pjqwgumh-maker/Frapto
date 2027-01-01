@@ -60,7 +60,8 @@ export function AssistantPanel(p: AssistantPanelProps) {
   // What the question in the box was seeded for, while the person has not changed it.
   const [seeded, setSeeded] = useState<{ question: string; scope: PackScope } | null>(null);
   const [changed, setChanged] = useState(false);
-  const lastQuestion = useRef('');
+  // What was asked last (the reviewed question's scope too), for a retry after an error.
+  const lastAsk = useRef<{ q: string; scope: PackScope | undefined } | null>(null);
   const pickerRef = useRef<HTMLSelectElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const reviewRef = useRef<HTMLDivElement>(null);
@@ -91,7 +92,8 @@ export function AssistantPanel(p: AssistantPanelProps) {
     prev.current = { kind: phase.kind, turns: turns.length };
     setChanged(phase.kind === 'review' && was.kind === 'waiting');
     if (phase.kind === 'review') reviewRef.current?.focus();
-    else if (phase.kind === 'waiting') waitRef.current?.querySelector('button')?.focus();
+    else if (phase.kind === 'waiting' || phase.kind === 'reading')
+      waitRef.current?.querySelector('button')?.focus();
     else if (phase.kind === 'error') errorRef.current?.focus();
     else if (turns.length > was.turns) {
       setDraft('');
@@ -117,7 +119,7 @@ export function AssistantPanel(p: AssistantPanelProps) {
 
   const activeSeed = seeded !== null && seeded.question.trim() === draft.trim() ? seeded : null;
   const ask = (q: string, scope?: PackScope) => {
-    lastQuestion.current = q;
+    lastAsk.current = { q, scope };
     void p.assistant.ask(q, scope);
   };
   const submit = () => {
@@ -147,7 +149,7 @@ export function AssistantPanel(p: AssistantPanelProps) {
     if (use !== undefined) {
       if (use !== route) pickRoute(use);
       setSeeded(null);
-      lastQuestion.current = seed.question;
+      lastAsk.current = { q: seed.question, scope: seed.scope };
       void askAbout(seed.question, seed.scope);
     } else {
       setSeeded({ question: seed.question, scope: seed.scope });
@@ -181,7 +183,7 @@ export function AssistantPanel(p: AssistantPanelProps) {
   }, [phase.kind, cancel]);
 
   const routeLabel = route ?? '';
-  const busy = phase.kind === 'review' || phase.kind === 'waiting';
+  const busy = phase.kind === 'review' || phase.kind === 'waiting' || phase.kind === 'reading';
   const showEmpty = turns.length === 0 && phase.kind === 'idle';
   return (
     <div className="as" data-testid="assistant-panel" data-phase={phase.kind}>
@@ -229,6 +231,7 @@ export function AssistantPanel(p: AssistantPanelProps) {
                 pack={phase.pack}
                 question={phase.question}
                 history={phase.history}
+                messages={phase.messages}
                 route={routeLabel}
                 changed={changed}
                 reviewRef={reviewRef}
@@ -236,11 +239,19 @@ export function AssistantPanel(p: AssistantPanelProps) {
                 onCancel={p.assistant.cancel}
               />
             )}
+            {phase.kind === 'reading' && (
+              <div className="as-wait" ref={waitRef}>
+                <p className="as-note">{t('assistant.reading.body')}</p>
+                <Button variant="secondary" onClick={p.assistant.cancel}>
+                  {t('assistant.reading.stop')}
+                </Button>
+              </div>
+            )}
             {phase.kind === 'waiting' && (
               <div className="as-wait" ref={waitRef}>
                 <div className="as-turn as-turn--me">
                   <span className="as-me__who">{t('assistant.you')}</span>
-                  <p className="as-me__text">{draft}</p>
+                  <p className="as-me__text">{phase.question}</p>
                 </div>
                 <p className="as-note">{t('assistant.waiting.body', { route: routeLabel })}</p>
                 <Button variant="secondary" onClick={p.assistant.cancel}>
@@ -255,7 +266,10 @@ export function AssistantPanel(p: AssistantPanelProps) {
                 outcomeUnknown={phase.outcomeUnknown === true}
                 errorRef={errorRef}
                 onDismiss={p.assistant.cancel}
-                onRetry={() => lastQuestion.current !== '' && ask(lastQuestion.current)}
+                onRetry={() => {
+                  const last = lastAsk.current;
+                  if (last !== null && last.q !== '') ask(last.q, last.scope);
+                }}
                 onPickRoute={() => pickerRef.current?.focus()}
                 onCheckConnection={p.onRetryConnection}
                 onLeave={p.onLeave}

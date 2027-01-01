@@ -118,7 +118,7 @@
 .as-full {
   box-sizing: border-box;
   max-inline-size: 100%;
-  max-block-size: min(220px, 28vh);
+  max-block-size: min(180px, 24vh);
   margin: 0;
   padding: 8px 10px;
   overflow: auto;
@@ -130,6 +130,44 @@
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.as-fulllist {
+  display: grid;
+  gap: 6px;
+  max-block-size: min(340px, 42vh);
+  overflow: auto;
+  min-inline-size: 0;
+}
+.as-part {
+  min-inline-size: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.as-part__head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 6px 10px;
+  cursor: pointer;
+  font-size: var(--fs-sm);
+}
+.as-part__head:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: -2px;
+}
+.as-part__name {
+  font-weight: 600;
+}
+.as-part__size {
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.as-part > .as-full {
+  border-width: 1px 0 0;
+  border-radius: 0 0 var(--radius) var(--radius);
 }
 .as-examples {
   display: flex;

@@ -183,6 +183,16 @@ test.describe('assistant panel', () => {
       await snap(c, 'proposal-ok', { theme, width });
       c.chat.next = reply(`${JA_LONG}\n\`\`\`toml\n${LONG_TOML}\n\`\`\`\n${JA_LONG}`);
       await toReview(c, lang === 'ja' ? 'もう少し詳しく' : 'More detail please');
+      // the review of a later question: earlier messages and the fixed instructions are in the list too
+      await page.getByRole('button', { name: tr(lang, 'assistant.review.showFull') }).click();
+      await page.locator('summary', { hasText: tr(lang, 'assistant.review.part.system') }).click();
+      await expect(page.locator('pre[data-role]')).toHaveCount(4);
+      await snap(c, 'review-history', { theme, width });
+      // the last part (context + question) is reachable by scrolling, and the parts all stay in the panel
+      await page.locator('pre[data-role]').last().scrollIntoViewIfNeeded();
+      await expect(page.locator('pre[data-role]').last()).toBeInViewport();
+      await snap(c, 'review-history-last', { theme, width });
+      await page.locator('summary', { hasText: tr(lang, 'assistant.review.part.system') }).click();
       await send(c);
       await expect(
         page.getByRole('article', { name: tr(lang, 'assistant.stamp.proposal') }),
@@ -292,7 +302,13 @@ test.describe('assistant panel', () => {
     page.on('request', (r) => requests.push(`${r.method()} ${new URL(r.url()).pathname}`));
     await toReview(c, `use ${PLANTED} and ${TOKEN} please`);
     await page.getByRole('button', { name: 'Show the full text' }).click();
-    const shown = await page.getByLabel('Full text that will be sent').innerText();
+    // every message of the request, each in its own part (collapsed parts still hold their text)
+    const parts = await page
+      .getByLabel('Full text that will be sent')
+      .locator('pre[data-role]')
+      .evaluateAll((els) => els.map((e) => e.textContent ?? ''));
+    expect(parts.length).toBeGreaterThanOrEqual(2);
+    const shown = parts.join('\n');
     expect(shown).not.toContain(TOKEN);
     expect(shown).not.toContain(PLANTED);
     expect(c.chat.seen).toHaveLength(0);
@@ -310,7 +326,8 @@ test.describe('assistant panel', () => {
     };
     expect(sent.stream).toBe(false);
     expect(sent.tools).toBeUndefined();
-    expect(sent.messages.at(-1)!.content.replace(/\r/g, '')).toBe(shown.replace(/\r/g, ''));
+    expect(sent.messages.map((m) => m.content)).toEqual(parts);
+    expect(sent.messages[0]!.role).toBe('system');
     // the only request that is not a read is the one chat call
     expect(c.writes).toEqual([]);
     expect(requests.filter((r) => !r.startsWith('GET ') && !r.startsWith('OPTIONS '))).toEqual([
