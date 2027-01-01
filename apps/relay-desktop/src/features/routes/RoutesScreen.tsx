@@ -170,7 +170,7 @@ function RoutesBody() {
           <Button variant="secondary" disabled={stale} onClick={() => setCreating(true)}>
             {t('routes.edit.create')}
           </Button>
-          <SimulateSlot />
+          <SimulateSlot name={current.name} />
           {current && (
             <AskAssistant
               label={t('assistant.entry.route.button')}
