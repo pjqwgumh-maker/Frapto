@@ -58,7 +58,7 @@ async function shot(
   const h =
     o.height ?? (o.full ? await page.evaluate(() => document.documentElement.scrollHeight) : 900);
   await page.setViewportSize({ width: w, height: h });
-  await ready(page); // content-visibility rows settle after the resize
+  await ready(page); // the window settles after the resize
   const path = join(shotsDir, `${name}.png`);
   await page.screenshot({ path });
   return path;
@@ -134,7 +134,9 @@ test('shots: all-failed detail, empty, 2000 rows', async ({ page }) => {
   await page.locator('.fr-empty').waitFor();
   console.log(await shot(page, 'logs-empty-light-en-1280', { height: 700 }));
   await open(page, { theme: 'dark', lang: 'en' }, logRows(2000));
-  await expect(page.locator('.log-row')).toHaveCount(2000);
+  // a window of the 2000, not all of them (the whole list is counted and has its height)
+  await expect(page.locator('.logs-count')).toContainText('2,000');
+  expect(await page.locator('.log-row').count()).toBeLessThanOrEqual(48);
   console.log(await shot(page, 'logs-2000-dark-en-1280', { height: 1000 }));
 });
 
@@ -209,7 +211,6 @@ test('a live request waits behind a button while reading, and the tail never cla
   await expect(page.locator('.log-row').first()).toContainText('fresh-a1');
   await page.evaluate(() => window.scrollTo(0, 800));
   await expect(page.locator('.logs-live__state')).toContainText('Paused while you read');
-  // textContent: innerText of a row skipped by content-visibility (scrolled away) is empty
   const firstBefore = await page.locator('.log-row').first().textContent();
   relay.emit(ev('a2'));
   const btn = page.getByRole('button', { name: 'Show new requests (1)' });
@@ -221,7 +222,9 @@ test('a live request waits behind a button while reading, and the tail never cla
   await relay.down();
   await expect(page.locator('.logs-live__state')).toContainText('Not live');
   await expect(page.locator('.logs-live__state')).not.toContainText(/^Live/);
-  expect(await page.locator('.log-row').count()).toBeGreaterThan(100);
+  expect(
+    Number(((await page.locator('.logs-count').textContent()) ?? '').replace(/\D/g, '')),
+  ).toBeGreaterThan(100);
   const d = diagnostics(page, [TOKEN], { relayWasDown: true });
   expect(d.leaked).toEqual([]);
 });

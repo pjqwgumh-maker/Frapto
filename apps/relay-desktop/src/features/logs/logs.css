@@ -61,15 +61,18 @@
   min-inline-size: 0;
 }
 .logs-live__state {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
+  /* The word and its hint on two lines, not side by side that may wrap: how they wrap must
+     not depend on which words are showing (the list below must not move when they change). */
+  display: grid;
+  gap: 2px;
   margin: 0;
   min-inline-size: 0;
 }
 .logs-live__hint {
   max-inline-size: 44ch;
+  /* Two lines always: the words change when you start reading (focus, scroll), and the list
+     must not move down under the pointer when they do (a click would land on the row above). */
+  min-block-size: calc(2 * var(--fs-sm) * var(--leading-body));
   color: var(--ink-muted);
   font-size: var(--fs-sm);
 }
@@ -122,7 +125,15 @@
 }
 
 /* The list ------------------------------------------------------------------------- */
+/* A long tail is windowed: only the rows near the viewport are in the DOM (see
+   useWindowedRows). That needs every row to be the same height, and to sit where its index
+   says, so the scroll bar is the whole list's and a row never moves when the window does.
+   --log-row-h is read by the script too: keep the two breakpoints below in step. */
 .logs-list {
+  --log-row-h: 56px;
+  position: relative;
+  box-sizing: content-box;
+  block-size: calc(var(--n, 0) * var(--log-row-h));
   margin: 0;
   padding: 0;
   list-style: none;
@@ -130,32 +141,45 @@
   border-radius: var(--radius);
   overflow: hidden;
 }
-/* A long tail stays cheap: rows off screen are not laid out until they are near. */
 .log-item {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 52px;
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: calc(var(--i, 0) * var(--log-row-h));
+  block-size: var(--log-row-h);
+  overflow: hidden;
 }
 .logs .log-item .log-row {
   display: grid;
   grid-template-columns: 8rem 6.5rem minmax(7rem, 1fr) minmax(0, 1.4fr) 3rem 6.5rem;
+  grid-template-rows: auto auto;
+  /* Every row starts its first line at the same height, with or without the second. */
+  align-content: start;
   column-gap: 14px;
-  row-gap: 3px;
+  row-gap: 2px;
   align-items: baseline;
-  padding-block: 10px;
+  box-sizing: border-box;
+  block-size: 100%;
+  min-block-size: 0;
+  padding-block: 8px 6px;
   border-radius: 0;
   border-block-end: 1px solid var(--line);
   font-size: var(--fs-sm);
+  line-height: 1.4;
 }
-.logs .log-item:last-child .log-row {
+.logs .log-item[data-last='true'] .log-row {
   border-block-end-color: transparent;
 }
 .logs .log-row:focus-visible {
   outline: var(--focus-width) solid var(--brass);
   outline-offset: -2px;
 }
+/* One line per cell: a long name is cut with an ellipsis (the row's title and the detail
+   have all of it), never wrapped, so a row is always the same height. */
 .log-row > * {
   min-inline-size: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .log-row__kind {
   display: flex;
@@ -180,17 +204,31 @@
 .log-row__why {
   grid-column: 2 / -1;
   display: flex;
-  flex-wrap: wrap;
-  gap: 2px 14px;
+  gap: 14px;
   font-size: var(--fs-xs);
+}
+.log-row__why > * {
+  flex: 0 1 auto; /* the class's words (strong) keep their width; the rest is cut */
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.log-row__why > strong {
+  flex-shrink: 0;
+  max-inline-size: 100%;
 }
 .log-row__trail {
   color: var(--ink-muted);
 }
-/* The list is narrow (a detail beside it, or a small window): two lines per request. */
+/* The list is narrow (a detail beside it, or a small window): three lines per request. */
 @container (max-width: 860px) {
+  .logs-list {
+    --log-row-h: 80px;
+  }
   .logs .log-item .log-row {
     grid-template-columns: minmax(7.5rem, 12rem) minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto;
     grid-template-areas:
       'kind time ms'
       'route target status'

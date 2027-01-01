@@ -25,6 +25,9 @@ const scrollTo = (y: number) => {
   (window as unknown as { scrollY: number }).scrollY = y;
   fireEvent.scroll(window);
 };
+/** Rows held, as the screen says it (only a window of them is in the DOM). */
+const held = () =>
+  Number((screen.getByText(/^Requests shown: /).textContent ?? '').replace(/\D/g, ''));
 const fresh = (id: string, over = {}) => log(id, { received_at: '2026-12-21T00:00:00Z', ...over });
 
 describe('LogsScreen live rows', () => {
@@ -117,7 +120,7 @@ describe('LogsScreen live rows', () => {
     await waitFor(() => expect(rowsIn().getByText('brand-new')).toBeInTheDocument(), {
       timeout: 20_000,
     });
-    expect(rowsIn().getAllByRole('listitem')).toHaveLength(LOG_MAX);
+    expect(held()).toBe(LOG_MAX);
     expect(screen.getByText(/Narrow with the filters to see older requests/)).toBeInTheDocument();
   }, 30_000);
 
@@ -197,10 +200,12 @@ describe('LogsScreen rows', () => {
     expect(rowsIn().getByText('<b id="pwn">r</b>')).toBeInTheDocument();
   });
 
-  it('2000 rows render and stay reachable (layout is measured in e2e, jsdom has none)', async () => {
+  it('2000 rows are all held and counted, and a window of them is rendered (layout is measured in e2e)', async () => {
     renderLogs(<LogsScreen />, { logs: many(2000), ignoreLimit: true });
     await items();
-    expect(rowsIn().getAllByRole('listitem')).toHaveLength(2000);
+    expect(held()).toBe(2000);
+    expect(rowsIn().getAllByRole('listitem').length).toBeLessThanOrEqual(40);
+    expect(rowsIn().getAllByRole('listitem')[0]).toHaveAttribute('aria-setsize', '2000');
   }, 30_000);
 
   it('moves along the list with the arrow keys and opens a row with Enter', async () => {
@@ -324,7 +329,7 @@ describe('LogsScreen live rows under filters, duplicates, paging, resync, focus'
     const h = renderLogs(<LogsScreen />, { logs: many(30, (i) => (i % 2 ? { status: 500 } : {})) });
     await items();
     await userEvent.click(screen.getByRole('checkbox', { name: 'Failed requests only' }));
-    await waitFor(() => expect(rowsIn().getAllByRole('listitem').length).toBeLessThan(30));
+    await waitFor(() => expect(held()).toBeLessThan(30));
     scrollTo(600);
     h.emit(completed(fresh('ok1', { status: 200 }), 1));
     h.emit(completed(fresh('bad1', { status: 503 }), 2));
@@ -355,22 +360,20 @@ describe('LogsScreen live rows under filters, duplicates, paging, resync, focus'
   it('"Load older requests" asks for more, and at the relay limit says to narrow down', async () => {
     const h = renderLogs(<LogsScreen />, { logs: many(1000) });
     await items();
-    expect(rowsIn().getAllByRole('listitem')).toHaveLength(100);
+    expect(held()).toBe(100);
     const more = () => screen.getByRole('button', { name: 'Load older requests' });
     await userEvent.click(more());
     await waitFor(() =>
       expect(h.client.listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 300 })),
     );
     for (const n of [500, 700, 900, 1000]) {
-      await waitFor(() =>
-        expect(rowsIn().getAllByRole('listitem').length).toBeGreaterThan(n - 201),
-      );
+      await waitFor(() => expect(held()).toBeGreaterThan(n - 201));
       await userEvent.click(more());
       await waitFor(() =>
         expect(h.client.listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ limit: n })),
       );
     }
-    await waitFor(() => expect(rowsIn().getAllByRole('listitem')).toHaveLength(1000));
+    await waitFor(() => expect(held()).toBe(1000));
     expect(screen.getByText(/Relay returns at most 1,000 at a time/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Load older requests' })).toBeNull();
   }, 20_000);

@@ -5,9 +5,12 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
+  type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
@@ -21,6 +24,8 @@ import { LogDetail } from './LogDetail';
 import { LogRow } from './LogRow';
 import { isFiltered, LOG_MAX, LOG_SERVER_MAX, noFilters, type LogFilters } from './logFilters';
 import { useLogs } from './useLogs';
+import { useWindowedRows } from './useWindowedRows';
+import { DEFAULT_ROW_H } from './window';
 import './logs.css';
 
 /** Scrolled further than this from the top counts as reading. */
@@ -113,24 +118,51 @@ export function LogsScreen() {
     return [...set].sort((a, b) => a.localeCompare(b));
   }, [health.data, logs.held, filters.route]);
 
-  // The row being read, and which row holds the list's one tab stop.
-  const listRef = useRef<HTMLOListElement>(null);
+  // The row being read, and which row holds the list's one tab stop. Only a window of the
+  // rows is in the DOM: the row with the tab stop (and so the focus) is always one of them,
+  // wherever the page is scrolled to.
   const headingRef = useRef<HTMLHeadingElement>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
-  const roving =
-    focusedId && rows.some((r) => r.id === focusedId) ? focusedId : (rows[0]?.id ?? '');
+  const rovingIndex = useMemo(() => {
+    const at = focusedId === null ? -1 : rows.findIndex((r) => r.id === focusedId);
+    return at >= 0 ? at : rows.length > 0 ? 0 : undefined;
+  }, [rows, focusedId]);
+  const roving = rovingIndex === undefined ? '' : (rows[rovingIndex]?.id ?? '');
+  const win = useWindowedRows({
+    count: rows.length,
+    rowH: DEFAULT_ROW_H,
+    focusIndex: rovingIndex,
+  });
+  const listRef = win.containerRef;
   const openedByUser = useRef(false);
   const lastOpened = useRef<string | null>(null);
 
-  const rowButton = (i: number): HTMLButtonElement | null => {
-    const li = listRef.current?.children[i];
-    return (li?.firstElementChild as HTMLButtonElement | undefined) ?? null;
-  };
+  // A move by keyboard (or the return from a detail) names the row that should take focus;
+  // it is rendered by the time this runs, because it is the roving row and so pinned.
+  const wantFocus = useRef<string | null>(null);
+  const [, nudge] = useReducer((n: number) => n + 1, 0);
+  const focusRow = useCallback((rid: string) => {
+    wantFocus.current = rid;
+    setFocusedId(rid);
+    nudge();
+  }, []);
+  useLayoutEffect(() => {
+    const rid = wantFocus.current;
+    if (rid === null) return;
+    wantFocus.current = null;
+    const buttons = listRef.current?.querySelectorAll<HTMLElement>('[data-log-id]') ?? [];
+    for (const b of buttons) {
+      if (b.dataset.logId === rid) {
+        b.focus();
+        break;
+      }
+    }
+  });
   const indexOf = (target: EventTarget | null): number => {
-    const li = (target as HTMLElement | null)?.closest?.('li');
-    const ol = listRef.current;
-    return li && ol ? Array.prototype.indexOf.call(ol.children, li) : -1;
+    const li = (target as HTMLElement | null)?.closest?.<HTMLElement>('li[data-index]');
+    const n = li ? Number(li.dataset.index) : -1;
+    return Number.isInteger(n) ? n : -1;
   };
 
   const open = useCallback(
@@ -151,11 +183,11 @@ export function LogsScreen() {
       openedByUser.current = false;
     }
     if (!id && lastOpened.current) {
-      const i = rowsRef.current.findIndex((r) => r.id === lastOpened.current);
+      const back = lastOpened.current;
       lastOpened.current = null;
-      if (i >= 0) rowButton(i)?.focus();
+      if (rowsRef.current.some((r) => r.id === back)) focusRow(back);
     }
-  }, [id]);
+  }, [id, focusRow]);
 
   const onClick = (e: MouseEvent<HTMLOListElement>) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-log-id]');
@@ -173,7 +205,8 @@ export function LogsScreen() {
     else if (e.key === 'PageUp') to = i - 10;
     else return;
     e.preventDefault();
-    rowButton(Math.min(Math.max(to, 0), rows.length - 1))?.focus();
+    const target = rows[Math.min(Math.max(to, 0), rows.length - 1)];
+    if (target) focusRow(target.id);
   };
   const onFocus = (e: FocusEvent<HTMLOListElement>) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-log-id]');
@@ -201,6 +234,15 @@ export function LogsScreen() {
   const filtered = isFiltered(filters);
   const known = id ? rows.find((r) => r.id === id) : undefined;
   const q = logs.query;
+
+  // The rows in the DOM, in list order: the window, and the pinned row before or after it.
+  const shown = useMemo(() => {
+    const out: number[] = [];
+    if (win.pin !== null && win.pin < win.start) out.push(win.pin);
+    for (let i = win.start; i < win.end; i++) out.push(i);
+    if (win.pin !== null && win.pin >= win.end) out.push(win.pin);
+    return out;
+  }, [win.pin, win.start, win.end]);
 
   const body = (() => {
     if ((q.isPending || q.isPlaceholderData) && rows.length === 0) {
@@ -248,14 +290,26 @@ export function LogsScreen() {
           className="logs-list"
           ref={listRef}
           aria-label={t('logs.list.label')}
+          style={{ '--n': rows.length } as CSSProperties}
           onClick={onClick}
           onKeyDown={onKeyDown}
           onFocus={onFocus}
           onBlur={onBlur}
         >
-          {rows.map((r) => (
-            <LogRow key={r.id} r={r} lang={lang} selected={r.id === id} roving={r.id === roving} />
-          ))}
+          {shown.map((i) => {
+            const r = rows[i];
+            return r ? (
+              <LogRow
+                key={r.id}
+                r={r}
+                lang={lang}
+                selected={r.id === id}
+                roving={r.id === roving}
+                index={i}
+                size={rows.length}
+              />
+            ) : null;
+          })}
         </ol>
         <div className="logs-foot">
           {logs.canLoadMore && (
