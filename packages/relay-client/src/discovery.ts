@@ -28,6 +28,7 @@ import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { Secret } from '@frapto/api-client';
+import type { RelayConnection } from './connection';
 import { dirFile, resolveDirs } from './dirs';
 import { proxyFreeFetch } from './directFetch';
 import {
@@ -36,15 +37,7 @@ import {
   type RelayUnavailableReason,
 } from './errors';
 
-export interface RelayConnection {
-  baseUrl: string;
-  token: Secret;
-  source: 'env' | 'file';
-  mode?: string;
-  relayVersion?: string;
-  pid?: number;
-  warnings: string[];
-}
+export type { RelayConnection };
 
 /**
  * `platform`, `home`, `fetch` and `pidAlive` are test seams (@internal): `platform: 'win32'` switches the
