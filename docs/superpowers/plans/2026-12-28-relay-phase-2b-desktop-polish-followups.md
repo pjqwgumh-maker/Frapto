@@ -30,9 +30,10 @@
 - `packages/agent-core` の `trust.test.ts` "keeps at most 500": 負荷のあるマシンでタイムアウトすることがある。`/tmp/frapto-trust-*` を残す。2b では触っていない（既存）。
 - `packages/agent-core` の `display.test.ts` "createDisplayStream: memory and latency stay bounded": Task 15 の `verify2.sh`（各パッケージの Vitest を続けて走らせる最中）で 1 回落ち、単独実行では 3,491 件すべて通った。`trust.test.ts` と同時に落ちたので、同じ負荷依存のタイミング（flake）と見ている。2b では触っていない。
 - `logs-scrubber.spec.ts` "real relay: the 40 failures older than the newest 260 requests are found by the outcome filter and by the search (review I2)": Task 15 の最後のフルスイートで 1 回落ち、再試行で通った（`.logs-count` が期待の「100」でなく「136」）。実 Relay に 260 件を送ったあと、最初の読み取りより先にライブの行が届く競合と見ている。CSS の変更とは無関係（1 回目のフルスイートでは通っていた）。
-- `dashboard.spec.ts:164`（reduced-motion の競合）: フルスイート中に 1 回落ち、単独では 3/3 通った（T9）。
+- ~~`dashboard.spec.ts:164`（reduced-motion の競合）。~~ 直した（全体レビュー I-3）: 最新の目盛りの要素を待ってから計算済みスタイルを読む。`--repeat-each=5` で 5/5。
 - `app-shell` の E2E: 1 回だけ落ちた（T10-13）。原因はバナー全体の文言を探していたこと。`.fr-banner` に絞って直した（再発なし）。
 - `LogsScreen` の LOG_MAX テスト: 2,000 行の描画が `waitFor` の既定 1 秒を超えていた。20 秒に延ばして直した（T7）。
+- **固定時間の待ち（`waitForTimeout`）が 2b の E2E に 3 か所残る。** 「起きないこと」の確認で、条件を待てないため: `whole-app.spec.ts` の 2 か所（ライブ領域が 2 つ目を言わない 1.5 秒、敵対的な返信のリンクを押したあとの 0.5 秒）と `simulate.spec.ts` の 1 か所（Enter を押しっぱなしでも POST が 1 回、0.8 秒）。この種の否定の確認は固定の窓で、**偽の成功（窓より遅い退行を見逃す）にはなりうるが、偽の失敗にはならない**。それぞれコメントに理由を書いた。計画の「固定スリープを使わない」からの逸脱で、肯定側の待ち（200% の文字の落ち着き、`dashboard.spec.ts` の最新の目盛り）は条件待ちに直した。2a-2 から残る `waitForTimeout`（`config`、`keys`、`routes`、`routes-edit`、`ui-gallery` の各 150〜300 ms、`support/app.ts` の 250 ms、`support/audit.ts` の撮影前 900 ms）は、2b では触っていない。
 - タイムアウトで落ちた Playwright は、`vite preview` を :4173 に、`/tmp/frapto-e2e-bin-*` を残す。pid とパスを指定して消す。
 
 ### 3.2 アシスタント
@@ -45,6 +46,9 @@
 - **キャンセルは、ページ側の待ちを中止するだけ**: Relay 側の `chat` は走り続けうる（プロバイダーには届いて課金されうる）。パネルは「結果は不明」の固定文言を出す。
 - **確認（review）の再読込に、最新 20 件のログが含まれる**: 新しいリクエストが 1 件でも入ると、送る直前に文脈が変わり、確認の画面へ戻る（仕様どおり。誤って古い内容を送らないため）。活発な Relay では、戻りが続きうる。
 - **新しく足したルートは、ハンドオーバーの警告に出ない**（そのルートを指すデフォルト / エイリアスの変更は出る）。ポリシー値の変更も警告の対象外。
+- **返信の中で、改行・空白の連なりで割られたトークンは隠れない**（例: `frt_7f3a9c` + 改行 + 残り）。ゼロ幅文字・Base64・16 進での分割は隠れる。モデルはトークンを受け取らないので再現できず、影響は小さい。直さなかった理由: 直すには `agent-core` の共有リダクター（CLI も使う）に、登録済みの値を空白を挟んでも探す正規表現を足すことになり（16 文字以上の値だけなら散文の過剰マスクは避けられるが）、ストリームの `holdFrom` の前提と CLI の毎回の処理時間に触れる。アシスタントの層だけでは、秘密を知らないので安全に作れない。必要なら `agent-core` の別タスクで。
+- **ハンドオーバーが旗を立てない変更**（差分には出るので、利用者は保存前に見る）: 参照でない独自ヘッダーのリテラル（`x-auth = "..."` など。認証情報リテラルの検出にかからない）、同じ origin の `base_url` のパスの変更（`/v1` → `/evil`）、`version = 2`。ポリシーの予算の値と新しいルートが旗の対象外なのは、設計として上に書いた。
+- **`simulateRoute` は `AssistantPort` にあるが、`gather()` は呼ばない。** 文脈パックの `simulation` 節も、今は埋まらない。読み取りが少ないだけで害は無いが、ポートの面とこの文書の記述は、実際の挙動より広い。
 - `tomlToProposal` は JSON を経由するため、日付・`inf` / `nan`・2^53 を超える整数の往復は保証しない（設定のスキーマに現れない型なので実害は無い見込み）。
 - システムプロンプトに、ルートの `id` と `name` の取り違えを避ける規則が無い。
 - `pack.ts` が、`category` の無いルートを `category=?` と出す（`chat` と出すべき。読む側のモデルを惑わしうる）。
@@ -54,9 +58,17 @@
 
 **食い違わない（安全）。** `smol-toml` は `5.0` を JS の数値 `5` に読むので、書き戻しで `5` になりうる。Relay の Go デコーダー（`BurntSushi/toml` v1.6.0、`decode.go`）を読んで確かめた（読み取りのみ。`relay/` は変えていない）: `unifyFloat64` は TOML の整数（int64）を float フィールドに受け付ける（2^53 までは厳密）。逆に `unifyInt` は浮動小数のデータを整数フィールドに受け付けない。だから、`5.0`（float フィールド）を `5` に書き直しても、有効な設定が無効になることはない。整数フィールドに `5.0` と書いた設定は元々無効で、書き直しでは変わらない。
 
-### 3.4 2a-2 の画面に残るもの
+### 3.4 2a-2 の画面に残るもの: ピアの文面をそのまま出す
 
-- **Providers / Keys / Settings（2a-2 の画面）は、Relay の検証の文面をそのまま出す**。2b で入れた機能（アシスタント、シミュレート、窓表示のログ）は、ピアの文面を出さず固定の文言にする規則を守り、`i18n/coverage.test.ts` が `.message` / `.detail` / `.problems` の描画を禁じている（2a-2 の画面は、その検査の対象外の一覧に明示してある）。Relay の検証の文面は設定の内容を含むので、ここは別タスクで文言の対応表に置き換える。
+- **2a-2 の画面は、Relay の検証・エラーの文面（`.message` / `problems`）をそのまま出す。** 2b で入れた機能（アシスタント、シミュレート、窓表示のログ）は、ピアの文面を出さず、コード（type / class / status）から選んだ固定の文言だけを出す。`i18n/coverage.test.ts` がその 3 か所の `.message` / `.detail` / `.problems` / `.stack` の読み取りを禁じる。Relay の文面は、利用者が打った値（ヘッダーの値など）を含みうる。API クライアントの `scrub()` が消すのはトークンと呼び出し側が渡した `redact` の値だけで、すべての呼び出しが渡しているわけではない（読んだ範囲の推測）。
+- 該当する画面・部品（全件。`i18n/peerText.test.ts` の許可リストと一致）:
+  - Providers: `ProvidersScreen.tsx`（操作の失敗）、`ProviderForm.tsx`（問題・警告・保存の失敗）、`providerTypes.ts`（問題をフィールドへ対応づける）。
+  - Keys: `AddKeyDialog.tsx`（追加の失敗）、`KeyRow.tsx`（確認の失敗）、`KeysScreen.tsx`（操作の失敗）、`ProbeLine.tsx`（接続確認の `detail`）。
+  - Settings: `ConfigScreen.tsx`（バナーの `[type, message]`）、`Problems.tsx`（設定の検証の問題）、`useConfigEditor.ts`（問題を運ぶだけ）、`tomlCheck.ts`（TOML パーサー自身の文面。Relay ではない）。
+  - Test chat: `TestChatScreen.tsx`（`ServerText`）、`useTestChat.ts`。
+  - Routes: `saveRoute.ts`（保存の失敗）、`CreateRouteDialog.tsx`、`DeleteRouteDialog.tsx`、`TargetJack.tsx`（ターゲットごとの問題）、`RoutesScreen.tsx` / `Patchbay.tsx` / `layout.ts` / `useRouteEditor.ts`（問題を運ぶだけ）。
+- **新しい読み取りは閉じた一覧で止める。** `i18n/peerText.test.ts` が、テスト以外のソースで `.message` / `.detail` / `.problems` / `.stack` を読むファイルの集合を、上の一覧（`RENDERS` = 画面に出る、`LOCAL` = 運ぶだけ・自前のパーサー）と完全に一致させる。新しいファイルが読むと落ち、読まなくなったファイルが一覧に残っても落ちる（変異: `features/keys/` にファイルを足すと RED を確認）。一覧を増やすときは、この節にも足す。
+- 直し方（別タスク）: 画面ごとに、Relay の `type` から固定の文言を選ぶ対応表に置き換える。検証の問題は、パス（どのフィールドか）と種別だけを出し、文面は出さない。
 
 ### 3.5 ログ（窓表示・フィルター）
 
@@ -72,6 +84,7 @@
 
 - 日本語の画面でも、刻印は Latin の "Assistant" のまま（設計。固有名として扱う）。
 - 折り返し: `html:lang(ja) { word-break: auto-phrase }` を 2b の監査で入れた（下の 6.）。Chromium 119+ 以外では無視される。
+- マトリクスの「避ける型」の測定（`e2e/support/measure.ts`）は、`text-shadow` と `filter: drop-shadow` を見ない。丸すぎる角（ピル形）は、ランプと同じ「丸」として免除している。この 2 つの方法で型を破っても赤くならない。
 - アシスタントの提案のスリップの中に、Relay の事実である「拒否の理由」が、モデルの刻印（Assistant の提案）のスリップの中に並ぶ。本文の色は通常色なので区別はつくが、刻印の下に Relay の文が入ること自体は残した。
 
 ## 4. Review Focus の 7 項目とテストの対応
@@ -127,7 +140,7 @@
 
 ## 7. 監査の結果
 
-- **欠陥 1（直した）: 日本語の行末に短い孤立行が出る。** 拒否された提案の説明（「でし / た。」）、設定の下書きの通知の帯（「ください / さい。」）、アシスタントの注記（「せん。」）。原因は、日本語が文節の切れ目を持たず、ブラウザが 1 文字ずつ折り返せること。`packages/ui/src/components.css` に `html:lang(ja) { word-break: auto-phrase }` を足した（Chromium 119+。それ以外では無視され、従来どおり）。テストを先に書いた: `e2e/tests/ja-wrap.spec.ts`（設定の下書き・拒否された提案・シミュレート済みの 3 画面 × 幅 900 / 1280 で、最後の行の文字数が 4 未満の要素を 0 件と確かめる。修正なしで 4 件落ち、修正ありで 6 件通る）。
+- **欠陥 1（直した）: 日本語の行末に短い孤立行が出る。** 拒否された提案の説明（「でし / た。」）、設定の下書きの通知の帯（「ください / さい。」）、アシスタントの注記（「せん。」）。原因は、日本語が文節の切れ目を持たず、ブラウザが 1 文字ずつ折り返せること。`packages/ui/src/components.css` に `html:lang(ja) { word-break: auto-phrase }` を足した（Chromium 119+。それ以外では無視され、従来どおり）。テストを先に書いた: `e2e/tests/ja-wrap.spec.ts`（設定の下書き・拒否された提案・シミュレート済みの 3 画面 × 幅 900 / 1280 で、最後の行の文字数が 6 未満の要素を 0 件と確かめる（最初は 4 だったが、題名の「1 語か 2 語の切れ端」より甘かったので全体レビューのあとで 6 に上げた。修正なし・閾値 4 で 4 件落ち、修正ありで 6 件通り、閾値 6 でも通る））。
 - **欠陥 2（直した。欠陥 1 の修正が起こした退行）: 200% の文字で日本語のログ画面が横にはみ出す。** `auto-phrase` は句を 1 つの単位にするので、「リアルタイム更新を一時停止する」のような 1 句のボタンが縮められず、ページが 1376 > 1280 になった。100% の文字のマトリクスと `ja-wrap.spec.ts` は通り、フルスイートの既存テスト（`whole-app.spec.ts` "large text and a narrow window › logs-no-match dark/ja"）だけが落ちた（`auto-phrase` だけで 2 回落ち、外すと通る = RED を確認）。`html:lang(ja)` に `overflow-wrap: anywhere` を足し、句が収まらないときだけ句の中で折る。以後 `whole-app.spec.ts` と `ja-wrap.spec.ts` が通る。
 - **欠陥の検出が他に無かった理由の確認。** マトリクスの測定に、避ける型（上）を加えた。これは欠陥を出さなかったので、その測定が効くことを `design-probe.spec.ts` で示した。
 - **マトリクスに 3 画面を足した**（`assistant-proposal`、`assistant-proposal-refused`、`settings-proposal-draft`）。全 12 組に加え、axe・キーボード・whole-app の走査も、この画面表（`SCREENS`）を共有するので、提案の面も同じ検査を通る。
