@@ -643,7 +643,10 @@ describe('AssistantPanel: a screen asks about something (entry points)', () => {
 
   it('never touches a request that is on its way', async () => {
     const ask = vi.fn(() => Promise.resolve());
-    const v = renderStub(stub({ kind: 'waiting' }, { ask }), { routes: ONE, seed: seed() });
+    const v = renderStub(stub({ kind: 'waiting', question: 'q' }, { ask }), {
+      routes: ONE,
+      seed: seed(),
+    });
     await waitFor(() => expect(v.taken).toHaveBeenCalledTimes(1));
     expect(ask).not.toHaveBeenCalled();
   });

@@ -14,6 +14,7 @@ import {
 } from './context/testkit';
 import { ASSISTANT_PORT_METHODS, type AssistantPort } from './port';
 import { mapChatFailure, mapError } from './errors';
+import { SYSTEM_PROMPT } from './reply/prompt';
 import { MAX_REPLY_TOKENS, useAssistant, type AssistantOptions } from './useAssistant';
 
 const LEAK = 'sk-LEAK <script>alert(1)</script> ' + OTHER_SECRET;
@@ -902,5 +903,141 @@ describe('useAssistant: route', () => {
     expect(s.result.current.phase).toEqual({ kind: 'idle' });
     await s.act1(() => s.result.current.confirm());
     expect(s.chat).not.toHaveBeenCalled();
+  });
+});
+
+describe('useAssistant: the review shows exactly what leaves (review fix round, I-1)', () => {
+  type Msg = { role: string; content: string };
+  const shown = (s: ReturnType<typeof setup>): Msg[] => {
+    const ph = s.result.current.phase;
+    if (ph.kind !== 'review') throw new Error(`not in review: ${ph.kind}`);
+    return (ph as unknown as { messages: Msg[] }).messages;
+  };
+
+  it('the request body messages are the messages the review shows, system prompt and history included', async () => {
+    const s = setup();
+    await s.act1(() => s.result.current.setRoute('fast'));
+    for (const q of ['first', 'second']) {
+      await s.act1(() => s.result.current.ask(q));
+      await s.act1(() => s.result.current.confirm());
+    }
+    await s.act1(() => s.result.current.ask('third, with sk-LEAK'));
+    const on = shown(s);
+    expect(on.map((m) => m.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+      'user',
+    ]);
+    await s.act1(() => s.result.current.confirm());
+    const req = sent(s.chat, 2);
+    // byte for byte: the whole body, serialised
+    expect(JSON.stringify(req.messages)).toBe(JSON.stringify(on));
+    expect(JSON.stringify(req)).toBe(
+      JSON.stringify({ model: 'fast', messages: on, max_tokens: MAX_REPLY_TOKENS, stream: false }),
+    );
+  });
+
+  it('the language is fixed when the review is made: a switch before Send cannot change what leaves', async () => {
+    const s = setup();
+    await toReview(s);
+    const on = shown(s);
+    expect(on[0]!.content).toBe(SYSTEM_PROMPT('en'));
+    s.rerender({ ...s.props, lang: 'ja' });
+    await s.act1(() => s.result.current.confirm());
+    expect(sent(s.chat).messages).toEqual(on);
+    expect(sent(s.chat).messages[0]!.content).toBe(SYSTEM_PROMPT('en'));
+  });
+
+  it('after the relay changed and the review was made again, the new review is what the next Send carries', async () => {
+    const s = setup();
+    await s.act1(() => s.result.current.setRoute('fast'));
+    await s.act1(() => s.result.current.ask('one'));
+    await s.act1(() => s.result.current.confirm());
+    await s.act1(() => s.result.current.ask('two'));
+    const before = shown(s);
+    (s.impl.listRoutes as ReturnType<typeof vi.fn>).mockImplementation(() =>
+      Promise.resolve({
+        routes: [{ name: 'fast', category: 'chat', strategy: 'priority', targets: [] }],
+        etag: 'e2',
+      }),
+    );
+    await s.act1(() => s.result.current.confirm());
+    expect(s.chat).toHaveBeenCalledTimes(1); // only the first round
+    const after = shown(s);
+    expect(after.at(-1)!.content).not.toBe(before.at(-1)!.content);
+    expect(after.slice(0, -1)).toEqual(before.slice(0, -1));
+    await s.act1(() => s.result.current.confirm());
+    expect(sent(s.chat, 1).messages).toEqual(after);
+  });
+
+  it('the history count of the review stays right after a changed bounce', async () => {
+    const s = setup();
+    await s.act1(() => s.result.current.setRoute('fast'));
+    await s.act1(() => s.result.current.ask('one'));
+    await s.act1(() => s.result.current.confirm());
+    await s.act1(() => s.result.current.ask('two'));
+    (s.impl.listRoutes as ReturnType<typeof vi.fn>).mockImplementation(() =>
+      Promise.resolve({ routes: [], etag: 'e3' }),
+    );
+    await s.act1(() => s.result.current.confirm());
+    const ph = s.result.current.phase;
+    expect(ph.kind).toBe('review');
+    if (ph.kind === 'review') expect(ph.history).toBe(2);
+  });
+
+  it('waiting carries the reviewed (masked) question, not the box', async () => {
+    const s = setup();
+    await toReview(s, `why ${OTHER_SECRET}?`);
+    const d = deferred<ReturnType<typeof ok>>();
+    (s.impl.chat as ReturnType<typeof vi.fn>).mockImplementation(() => d.promise);
+    await s.act1(() => {
+      void s.result.current.confirm();
+    });
+    const ph = s.result.current.phase;
+    expect(ph.kind).toBe('waiting');
+    const q = (ph as unknown as { question: string }).question;
+    expect(q).toContain('why ');
+    expect(q).not.toContain(OTHER_SECRET);
+    d.resolve(ok('x'));
+    await s.act1(async () => undefined);
+  });
+
+  it('while the relay is being read there is a reading phase, and Send does nothing in it', async () => {
+    const s = setup();
+    await toReview(s);
+    const d = deferred<{ routes: unknown[]; etag: string }>();
+    (s.impl.listRoutes as ReturnType<typeof vi.fn>).mockImplementation(() => d.promise);
+    let p!: Promise<void>;
+    await s.act1(() => {
+      p = s.result.current.ask('another');
+    });
+    expect(s.result.current.phase.kind).toBe('reading');
+    await s.act1(() => s.result.current.confirm());
+    expect(s.chat).not.toHaveBeenCalled();
+    expect(s.result.current.phase.kind).toBe('reading');
+    d.resolve({ routes: [], etag: 'e' });
+    await s.act1(() => p);
+    expect(s.result.current.phase.kind).toBe('review');
+    s.result.current.cancel();
+  });
+
+  it('cancel in the reading phase goes back to idle and the late reads are dropped', async () => {
+    const s = setup();
+    await s.act1(() => s.result.current.setRoute('fast'));
+    const d = deferred<{ routes: unknown[]; etag: string }>();
+    (s.impl.listRoutes as ReturnType<typeof vi.fn>).mockImplementation(() => d.promise);
+    let p!: Promise<void>;
+    await s.act1(() => {
+      p = s.result.current.ask('q');
+    });
+    expect(s.result.current.phase.kind).toBe('reading');
+    await s.act1(() => s.result.current.cancel());
+    expect(s.result.current.phase.kind).toBe('idle');
+    d.resolve({ routes: [], etag: 'e' });
+    await s.act1(() => p);
+    expect(s.result.current.phase.kind).toBe('idle');
   });
 });

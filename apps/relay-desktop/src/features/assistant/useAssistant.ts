@@ -13,12 +13,30 @@ export type { AssistantErrorCode } from './errors';
 
 export type Turn = { role: 'user'; text: string } | { role: 'assistant'; parsed: ParsedReply };
 
+/** One message of the request, as it is sent. */
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
 export type AssistantPhase =
   | { kind: 'idle' }
-  /** Waiting for the person to read what would leave and confirm. Nothing has been sent. */
-  | { kind: 'review'; pack: ContextPack; question: string; history: number }
-  /** Reading the relay again, then one chat call. It can be cancelled. */
-  | { kind: 'waiting' }
+  /** Reading the relay to build the context. Nothing has been sent. It can be cancelled. */
+  | { kind: 'reading' }
+  /**
+   * Waiting for the person to read what would leave and confirm. Nothing has been sent.
+   * `messages` is the whole request body's message list: the review shows it and `confirm` sends
+   * it (when nothing changed), so what is shown is what leaves.
+   */
+  | {
+      kind: 'review';
+      pack: ContextPack;
+      question: string;
+      history: number;
+      messages: readonly ChatMessage[];
+    }
+  /** Reading the relay again, then one chat call. It can be cancelled. `question` is the reviewed, masked one. */
+  | { kind: 'waiting'; question: string }
   /** A fixed code. `outcomeUnknown`: the request may have been processed (no answer came back). */
   | { kind: 'error'; code: AssistantErrorCode; outcomeUnknown?: true };
 
@@ -91,6 +109,34 @@ function replyText(parsed: ParsedReply, redact: Redactor): string {
   return redact(text);
 }
 
+/** The parts of the request that are fixed when the review is made. */
+interface Frozen {
+  system: string;
+  history: ChatMessage[];
+}
+
+/** The one place that builds the messages: the review shows them and the request carries them. */
+function freeze(lang: 'ja' | 'en', turns: readonly Turn[], redact: Redactor): Frozen {
+  return {
+    system: SYSTEM_PROMPT(lang),
+    history: turns
+      .slice(-MAX_HISTORY_TURNS)
+      .map((t): ChatMessage =>
+        t.role === 'user'
+          ? { role: 'user', content: t.text }
+          : { role: 'assistant', content: replyText(t.parsed, redact) },
+      ),
+  };
+}
+
+function messagesOf(f: Frozen, packText: string, question: string): ChatMessage[] {
+  return [
+    { role: 'system', content: f.system },
+    ...f.history,
+    { role: 'user', content: `${packText}\n\n${question}` },
+  ];
+}
+
 /** The text of the model's answer, or null when the body does not have the one shape that is read. */
 function replyContent(body: unknown): string | null {
   if (!isRec(body)) return null;
@@ -111,6 +157,9 @@ interface Reviewed {
   question: string;
   scope: PackScope;
   route: string;
+  /** The system prompt and history as they were when the review was made. */
+  frozen: Frozen;
+  messages: ChatMessage[];
   /** The random bytes of the boundaries in `pack`, replayed when the context is built again. */
   bytes: Uint8Array[];
 }
@@ -213,15 +262,11 @@ class Controller {
     });
   }
 
-  private historyCount(): number {
-    return Math.min(this.snap.turns.length, MAX_HISTORY_TURNS);
-  }
-
   setRoute = (name: string | undefined): void => {
     const next = name === undefined || name === '' ? undefined : name;
     if (next === this.snap.route) return;
     // What was reviewed was built for another route.
-    if (this.snap.phase.kind === 'review') {
+    if (this.snap.phase.kind === 'review' || this.snap.phase.kind === 'reading') {
       this.begin();
       this.reviewed = null;
       this.set({ route: next, phase: IDLE });
@@ -238,6 +283,7 @@ class Controller {
       this.failCode('no_route');
       return;
     }
+    this.set({ phase: { kind: 'reading' } });
     const port = this.deps.port;
     try {
       if (port === null) throw new AllReadsFailed(new NetworkError('no connection'));
@@ -252,9 +298,11 @@ class Controller {
       if (!g.live()) return;
       const rec = recorder(this.deps.rand ?? defaultRand);
       const pack = buildContext(data, scope, redact, rec.rand);
-      this.reviewed = { pack, question: q, scope, route, bytes: rec.used };
+      const frozen = freeze(this.deps.lang, this.snap.turns, redact);
+      const messages = messagesOf(frozen, pack.text, q);
+      this.reviewed = { pack, question: q, scope, route, frozen, messages, bytes: rec.used };
       this.set({
-        phase: { kind: 'review', pack, question: q, history: this.historyCount() },
+        phase: { kind: 'review', pack, question: q, history: frozen.history.length, messages },
       });
     } catch (e) {
       if (!g.live()) return;
@@ -266,7 +314,7 @@ class Controller {
     const rv = this.reviewed;
     if (this.snap.phase.kind !== 'review' || rv === null) return;
     const g = this.begin();
-    this.set({ phase: { kind: 'waiting' } });
+    this.set({ phase: { kind: 'waiting', question: rv.question } });
     const port = this.deps.port;
     let sent = false;
     try {
@@ -279,26 +327,24 @@ class Controller {
       const rec = recorder(this.deps.rand ?? defaultRand, rv.bytes);
       const pack = buildContext(data, rv.scope, redact, rec.rand);
       if (pack.text !== rv.pack.text) {
-        this.reviewed = { ...rv, pack, bytes: rec.used };
+        // Same system prompt and history as shown before; only the context moved.
+        const messages = messagesOf(rv.frozen, pack.text, rv.question);
+        this.reviewed = { ...rv, pack, messages, bytes: rec.used };
         this.set({
-          phase: { kind: 'review', pack, question: rv.question, history: this.historyCount() },
+          phase: {
+            kind: 'review',
+            pack,
+            question: rv.question,
+            history: rv.frozen.history.length,
+            messages,
+          },
         });
         return;
       }
-      const history = this.snap.turns
-        .slice(-MAX_HISTORY_TURNS)
-        .map((t) =>
-          t.role === 'user'
-            ? { role: 'user', content: t.text }
-            : { role: 'assistant', content: replyText(t.parsed, redact) },
-        );
+      // Exactly the messages the review showed.
       const request = {
         model: rv.route,
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT(this.deps.lang) },
-          ...history,
-          { role: 'user', content: `${pack.text}\n\n${rv.question}` },
-        ],
+        messages: rv.messages,
         max_tokens: MAX_REPLY_TOKENS,
         stream: false,
       };

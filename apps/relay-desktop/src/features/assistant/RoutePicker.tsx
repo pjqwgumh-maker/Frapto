@@ -4,10 +4,11 @@ import { useId, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RoutesState } from './panelTypes';
 
-export type PanelStatus = 'idle' | 'review' | 'waiting' | 'error' | 'offline';
+export type PanelStatus = 'idle' | 'reading' | 'review' | 'waiting' | 'error' | 'offline';
 
 const LAMP: Record<PanelStatus, LampState> = {
   idle: 'disabled',
+  reading: 'degraded',
   review: 'degraded',
   waiting: 'cooling',
   error: 'down',

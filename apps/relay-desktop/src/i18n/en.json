@@ -742,6 +742,7 @@
   "assistant.route.error": "The routes could not be read.",
   "assistant.route.retry": "Read again",
   "assistant.status.idle": "Standing by",
+  "assistant.status.reading": "Reading the relay",
   "assistant.status.review": "Checking what to send",
   "assistant.status.waiting": "Waiting for a reply",
   "assistant.status.error": "Stopped",

@@ -742,6 +742,7 @@
   "assistant.route.error": "ルートを読めませんでした。",
   "assistant.route.retry": "もう一度読む",
   "assistant.status.idle": "待機中",
+  "assistant.status.reading": "Relay を読んでいます",
   "assistant.status.review": "送る内容を確認中",
   "assistant.status.waiting": "応答待ち",
   "assistant.status.error": "停止",
