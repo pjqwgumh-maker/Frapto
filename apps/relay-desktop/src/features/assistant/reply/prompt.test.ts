@@ -37,4 +37,16 @@ describe('SYSTEM_PROMPT', () => {
     expect(SYSTEM_PROMPT('en')).toMatch(/never write one/i);
     expect(SYSTEM_PROMPT('ja')).toMatch(/秘密の値.*尋ねてはいけません/);
   });
+
+  it('states how a proposal is matched and that it cannot delete a provider or a route (both languages)', () => {
+    const en = SYSTEM_PROMPT('en');
+    expect(en).toMatch(/matched by its id/i);
+    expect(en).toMatch(/route by its name/i);
+    expect(en).toMatch(/replaces the saved list/i);
+    expect(en).toMatch(/cannot remove a provider or a route/i);
+    const ja = SYSTEM_PROMPT('ja');
+    expect(ja).toMatch(/id.*name.*照合/);
+    expect(ja).toMatch(/置き換える/);
+    expect(ja).toMatch(/削除することはできません/);
+  });
 });
