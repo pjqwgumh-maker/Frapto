@@ -56,7 +56,6 @@ const FLAGS: HandoverFlag[] = [
   { kind: 'keys', provider: 'gem', removed: ['keychain:gem-main'], left: 0 },
   { kind: 'keys', provider: 'gem', removed: ['keychain:gem-main'], left: 1 },
   { kind: 'route', route: 'fast', change: 'targets', from: ['a/x', 'b/y'], to: ['c/z'] },
-  { kind: 'route', route: 'extra', change: 'new', from: [], to: ['c/z'] },
   { kind: 'route', route: 'slow', change: 'category', from: [], to: ['search'] },
   { kind: 'default', slot: 'chat', from: 'fast', to: 'slow' },
   { kind: 'default', slot: 'search', from: null, to: 'slow' },

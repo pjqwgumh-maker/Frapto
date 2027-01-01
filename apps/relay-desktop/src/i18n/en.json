@@ -854,7 +854,6 @@
   "config.proposal.keys.none": "{{provider}}: {{refs}} is removed and it will have no keys.",
   "config.proposal.keys.some_one": "{{provider}}: {{refs}} is removed ({{count}} key left).",
   "config.proposal.keys.some_other": "{{provider}}: {{refs}} is removed ({{count}} keys left).",
-  "config.proposal.route.new": "{{route}}: a new route. It sends to {{to}}.",
   "config.proposal.route.targets": "{{route}}: its targets change from {{from}} to {{to}}. Requests for this route go to the new list, first one first.",
   "config.proposal.route.category": "{{route}}: its category changes from {{from}} to {{to}}.",
   "config.proposal.default": "The default {{slot}} route changes from {{from}} to {{to}}. Requests that name no route go there.",

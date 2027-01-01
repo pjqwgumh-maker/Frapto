@@ -51,11 +51,11 @@ export type HandoverFlag =
     }
   /** Key references the provider had and no longer has (`left`: how many it keeps). */
   | { kind: 'keys'; provider: string; removed: string[]; left: number }
-  /** A route that is new, or sends to other targets (in order) or in another category. */
+  /** A route that sends to other targets (in order) or is in another category. A brand-new route is not flagged: nothing that already runs reaches it unless a default or alias points to it (flagged). */
   | {
       kind: 'route';
       route: string;
-      change: 'new' | 'targets' | 'category';
+      change: 'targets' | 'category';
       from: string[];
       to: string[];
     }
@@ -300,10 +300,7 @@ function flagsOf(before: Obj, after: Obj): HandoverFlag[] {
   for (const r of list(after['routes'])) {
     const name = String(r['name']);
     const was = oldRoutes.find((o) => o['name'] === r['name']);
-    if (!was) {
-      out.push({ kind: 'route', route: name, change: 'new', from: [], to: targetsOf(r) });
-      continue;
-    }
+    if (!was) continue;
     if (canon(r['targets']) !== canon(was['targets'])) {
       out.push({
         kind: 'route',

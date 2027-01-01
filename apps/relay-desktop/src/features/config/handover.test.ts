@@ -577,15 +577,16 @@ describe('planHandover: traffic that goes somewhere else', () => {
     expect(p.flags).toEqual([]);
   });
 
-  it('a new route is flagged with where it sends', () => {
+  it('a brand-new route is not flagged (nothing running reaches it), but a default pointing to it is', () => {
     const p = ok(SAVED, '[[routes]]\nname = "extra"\n[[routes.targets]]\nmodel = "groq/x"\n');
-    expect(p.flags).toContainEqual({
-      kind: 'route',
-      route: 'extra',
-      change: 'new',
-      from: [],
-      to: ['groq/x'],
-    });
+    expect(p.flags).toEqual([]);
+    const q = ok(
+      SAVED,
+      '[defaults]\nchat = "extra"\n[[routes]]\nname = "extra"\n[[routes.targets]]\nmodel = "groq/x"\n',
+    );
+    expect(q.flags).toContainEqual(
+      expect.objectContaining({ kind: 'default', slot: 'chat', to: 'extra' }),
+    );
   });
 
   it('a route category change is flagged', () => {

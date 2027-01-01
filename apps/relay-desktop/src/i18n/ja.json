@@ -854,7 +854,6 @@
   "config.proposal.keys.none": "{{provider}}: {{refs}} が外れ、キーがなくなります。",
   "config.proposal.keys.some_one": "{{provider}}: {{refs}} が外れます（残り {{count}} 個）。",
   "config.proposal.keys.some_other": "{{provider}}: {{refs}} が外れます（残り {{count}} 個）。",
-  "config.proposal.route.new": "{{route}}: 新しいルートです。送り先は {{to}}。",
   "config.proposal.route.targets": "{{route}}: ターゲットが {{from}} から {{to}} に変わります。このルートへのリクエストは新しい一覧の先頭から順に送られます。",
   "config.proposal.route.category": "{{route}}: カテゴリが {{from}} から {{to}} に変わります。",
   "config.proposal.default": "既定の {{slot}} ルートが {{from}} から {{to}} に変わります。ルート名のないリクエストはそこへ行きます。",
