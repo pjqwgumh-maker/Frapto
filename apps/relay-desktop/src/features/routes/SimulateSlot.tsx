@@ -7,7 +7,7 @@ import { useConnection } from '../../app/connection/useConnectionState';
 import { useDedupedLive } from '../../app/live/announcer';
 import { prefersReducedMotion } from '../dashboard/lampBoot';
 import { DryMark, SimMark } from './SimMark';
-import { groupAttempts, isLit, outcomeOf, type Attempt } from './simulate/groups';
+import { attemptLabelKey, groupAttempts, isLit, outcomeOf, type Attempt } from './simulate/groups';
 import { REASON_I18N, REASON_SHORT_I18N } from './simulate/reasons';
 import { createTimeoutScheduler, type Scheduler } from './simulate/scheduler';
 import { SIMULATE_ERROR_I18N, useSimulate, type SimulateState } from './simulate/useSimulate';
@@ -20,13 +20,14 @@ import { DraftMark } from './editIcons';
  * `SimulateClient`). It also remembers what was asked, so the board lights only an answer about the
  * route it shows. Lift it to the screen: the board and the bar under it share one run.
  */
-export function useRouteSimulation(name: string, scheduler?: Scheduler) {
+export function useRouteSimulation(name: string, scheduler?: Scheduler, basis?: string) {
   const { client } = useConnection();
   const own = useMemo(() => createTimeoutScheduler(), []);
   const sim = useSimulate(name, {
     client,
     scheduler: scheduler ?? own,
     reduced: prefersReducedMotion(),
+    ...(basis !== undefined ? { basis } : {}),
   });
   const [asked, setAsked] = useState<string | undefined>(undefined);
   const { run } = sim;
@@ -117,6 +118,10 @@ export function SimulateSlot(p: {
           busy={state.kind === 'loading'}
           disabled={p.stale}
           onClick={() => p.sim.start(value.trim())}
+          // A held Enter sends keydown again and again, each a click: that is not a second question.
+          onKeyDown={(e) => {
+            if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault();
+          }}
         >
           {state.kind === 'loading' ? t('routes.simulate.running') : t('routes.simulate.button')}
         </Button>
@@ -124,6 +129,7 @@ export function SimulateSlot(p: {
       <p className="sim__dry">
         <DryMark />
         <span>{t('routes.simulate.dry')}</span>
+        <span className="sim__scope">{t('routes.simulate.scope')}</span>
       </p>
       {unsaved && (
         <p className="sim__note" data-kind="unsaved">
@@ -184,11 +190,7 @@ function AttemptRow(p: { a: Attempt; lit: boolean; fresh: boolean }) {
   const { t } = useTranslation();
   const { a } = p;
   const held = a.visual === 'skipped';
-  const label = a.first
-    ? t('routes.simulate.row.first')
-    : held
-      ? t('routes.simulate.row.held')
-      : t('routes.simulate.row.next');
+  const label = t(attemptLabelKey(a));
   const keys = a.keys.slice(0, 4).join(', ') + (a.keys.length > 4 ? '…' : '');
   return (
     <li

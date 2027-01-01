@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEditorState } from '../editorStore';
 import { MAX_NAME_CHARS, isSafeText, planReplay, type Plan } from './plan';
 import { simulateErrorType, type SimulateErrorType } from './errors';
-import { REPLAY_STEP_MS, type Scheduler } from './scheduler';
+import { stepMsFor, type Scheduler } from './scheduler';
 
 /**
  * The only call this layer can make. `simulateRoute` is a dry run: the relay works out the order a
@@ -40,6 +40,12 @@ export interface SimulateDeps {
   scheduler: Scheduler;
   /** `prefers-reduced-motion`: show the result at once, light nothing in turn. */
   reduced: boolean;
+  /**
+   * What the relay's config was when the screen last read it (its ETag). An answer is about one
+   * version of it: when this changes (another window or the CLI edited the file, the relay
+   * reloaded, a route was changed in place) the old answer is dropped, in the same render.
+   */
+  basis?: string;
 }
 
 /**
@@ -54,14 +60,14 @@ export interface SimulateDeps {
  * refused).
  */
 export function useSimulate(name: string, deps: SimulateDeps) {
-  const { client, scheduler, reduced } = deps;
+  const { client, scheduler, reduced, basis } = deps;
   const [editor] = useEditorState();
   // Unsaved work on this route: a reorder, or a save that was refused and waits for the user.
   const unsaved = editor.name === name && (editor.edits !== null || editor.status === 'conflict');
 
-  // What the answer belongs to. A new scope (another route, connection or clock) hides the old state
+  // What the answer belongs to. A new scope (another route, connection, config version or clock) hides the old state
   // at once, in the same render, and the effect below cancels what was running.
-  const scope = useMemo(() => ({}), [name, client, scheduler]);
+  const scope = useMemo(() => ({}), [name, client, scheduler, basis]);
   const [held, setHeld] = useState<{ scope: object; state: SimulateState }>({
     scope,
     state: IDLE,
@@ -115,8 +121,9 @@ export function useSimulate(name: string, deps: SimulateDeps) {
       const n = plan.steps.length;
       if (now.reduced || n === 0) return put(sc, { kind: 'done', plan });
       put(sc, { kind: 'playing', lit: 0, plan });
+      const stepMs = stepMsFor(n);
       const tick = (lit: number) => {
-        cancelTimer.current = cur.scheduler.after(REPLAY_STEP_MS, () => {
+        cancelTimer.current = cur.scheduler.after(stepMs, () => {
           if (gen.current !== my) return;
           cancelTimer.current = null;
           const next = lit + 1;

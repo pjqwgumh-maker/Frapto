@@ -49,9 +49,11 @@ describe('outcomeSentence', () => {
     outcomeSentence(t, groupAttempts(planReplay({ route: 'm', attempts: attempts as never })));
   it('names the first target, and the held back ones, in fixed sentences', async () => {
     await i18n.changeLanguage('en');
-    expect(say({ target: 'a/1' }, { target: 'b/2' })).toBe('A request would go to a/1 first.');
+    expect(say({ target: 'a/1' }, { target: 'b/2' })).toBe(
+      'By the saved order and health, a/1 is tried first.',
+    );
     expect(say({ target: 'a/1' }, { target: 'b/2', reason: 'circuit_open' })).toBe(
-      'A request would go to a/1 first. 1 target is held back: b/2.',
+      'By the saved order and health, a/1 is tried first. 1 target was moved back: b/2.',
     );
     expect(
       say(
@@ -61,7 +63,9 @@ describe('outcomeSentence', () => {
         { target: 'b/3', reason: 'circuit_open' },
         { target: 'b/4', reason: 'circuit_open' },
       ),
-    ).toBe('A request would go to a/1 first. 4 targets are held back: b/1, b/2, b/3….');
+    ).toBe(
+      'By the saved order and health, a/1 is tried first. 4 targets were moved back: b/1, b/2, b/3….',
+    );
     expect(
       say(
         { target: 'a/1' },
@@ -69,10 +73,14 @@ describe('outcomeSentence', () => {
         { target: 'b/2', reason: 'circuit_open' },
         { target: 'b/3', reason: 'circuit_open' },
       ),
-    ).toBe('A request would go to a/1 first. 3 targets are held back: b/1, b/2, b/3.');
-    expect(say({ target: 'a/1', reason: 'circuit_open' })).toBe(
-      'Every target is held back, so no target is ready to take a request first.',
+    ).toBe(
+      'By the saved order and health, a/1 is tried first. 3 targets were moved back: b/1, b/2, b/3.',
     );
-    expect(say()).toBe('This route has no targets, so there is no order to show.');
+    expect(say({ target: 'a/1', reason: 'circuit_open' })).toBe(
+      'No target is in good shape: each is tried last or not at all.',
+    );
+    expect(say()).toBe(
+      'The relay has no target to send this route to, so there is no order to show.',
+    );
   });
 });

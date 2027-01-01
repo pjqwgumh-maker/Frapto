@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { NetworkError, Secret, type Schemas } from '@frapto/api-client';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __setAnnouncerForTest, createAnnouncer } from '../../app/live/announcer';
@@ -94,6 +94,43 @@ describe('Simulate on the patchbay', () => {
     expect(screen.getByText(dry)).toBeVisible(); // failed
   });
 
+  it('says what the dry run does not look at, in every state (review I3)', async () => {
+    const scope =
+      'It does not check capabilities (tools, images, length), budgets or which key a request rotates to.';
+    await open({ simulate: () => answer(at('a/1'), at('b/2')) });
+    expect(screen.getByText(scope)).toBeVisible();
+    await simulate();
+    expect(screen.getByText(scope)).toBeVisible();
+    drain();
+    expect(screen.getByText(scope)).toBeVisible();
+  });
+
+  it('never says "held back": a target the relay moved last is still tried, one with no key is not', async () => {
+    const h = await open({
+      simulate: () =>
+        answer(at('a/1'), at('b/2', 'k', 'circuit_open'), {
+          target: 'c/3',
+          reason: 'all_keys_disabled',
+        } as Attempt),
+    });
+    await simulate();
+    drain();
+    const rows = within(
+      screen.getByRole('list', { name: 'Order a request would be tried in' }),
+    ).getAllByRole('listitem');
+    expect(rows[0]).toHaveTextContent('Tried first');
+    expect(rows[1]).toHaveTextContent('Tried last');
+    expect(rows[2]).toHaveTextContent('Not tried');
+    expect(rows[2]).toHaveTextContent(
+      'Every key for this provider is disabled, so it is not tried.',
+    );
+    const jack = (n: string) => screen.getByRole('listitem', { name: new RegExp(n) });
+    expect(within(jack('b\\/2')).getByText('Tried last')).toBeInTheDocument();
+    expect(within(jack('c\\/3')).getByText('Not tried')).toBeInTheDocument();
+    expect(document.body.textContent ?? '').not.toMatch(/held back|would go to/i);
+    expect(states(h)).toEqual(['try', 'skipped', 'skipped']);
+  });
+
   it('never mentions money: a dry run has no price', async () => {
     await open({ simulate: () => answer(at('a/1')) });
     await simulate();
@@ -167,15 +204,18 @@ describe('Simulate on the patchbay', () => {
     expect(tag(h, '2')?.querySelector('[data-shape="skipped"]')).toBeNull();
     // the jack says it in words, with its own shape
     const jack = screen.getByRole('listitem', { name: /a\/1/ });
-    expect(within(jack).getByText(/Held back/)).toBeInTheDocument();
+    expect(within(jack).getByText(/Tried last/)).toBeInTheDocument();
     expect(within(jack).getByText(/circuit open/)).toBeInTheDocument();
     expect(jack.querySelector('.pb-jack__sim [data-shape="skipped"]')).not.toBeNull();
     // and so does the list, with the whole sentence
     const list = screen.getByRole('list', { name: 'Order a request would be tried in' });
     const row = within(list).getAllByRole('listitem')[2]!;
     expect(row).toHaveTextContent('a/1');
-    expect(row).toHaveTextContent('Held back');
-    expect(row).toHaveTextContent('Tried last: its circuit is open after repeated failures.');
+    expect(row).toHaveTextContent('Tried last');
+    expect(row).toHaveTextContent(
+      'Its circuit is open after repeated failures, so it is tried last.',
+    );
+    expect(row).not.toHaveTextContent(/held back/i);
   });
 
   it('marks where a request would go first, not the first target of the config', async () => {
@@ -189,7 +229,7 @@ describe('Simulate on the patchbay', () => {
     expect(tag(h, '2')?.getAttribute('data-first')).toBe('true');
     expect(tag(h, '3')?.getAttribute('data-first')).toBeNull();
     expect(
-      within(screen.getByRole('listitem', { name: /b\/2/ })).getByText('Sent here first'),
+      within(screen.getByRole('listitem', { name: /b\/2/ })).getByText('Tried first'),
     ).toBeInTheDocument();
     const rows = within(
       screen.getByRole('list', { name: 'Order a request would be tried in' }),
@@ -205,8 +245,8 @@ describe('Simulate on the patchbay', () => {
     const list = screen.getByRole('list', { name: 'Order a request would be tried in' });
     const rows = within(list).getAllByRole('listitem');
     expect(rows).toHaveLength(3); // all there before the second tick
-    expect(rows[0]).toHaveTextContent(/1.*a\/1.*Sent here first/);
-    expect(rows[1]).toHaveTextContent(/2.*b\/2.*Held back.*no ready key/);
+    expect(rows[0]).toHaveTextContent(/1.*a\/1.*Tried first/);
+    expect(rows[1]).toHaveTextContent(/2.*b\/2.*Tried last.*no ready key/);
     expect(rows[2]).toHaveTextContent(/3.*c\/3.*Next, if the one before fails/);
   });
 
@@ -218,7 +258,9 @@ describe('Simulate on the patchbay', () => {
     expect(live()).toHaveTextContent('');
     await simulate();
     const said = live().textContent;
-    expect(said).toBe('A request would go to b/2 first. 1 target is held back: a/1.');
+    expect(said).toBe(
+      'By the saved order and health, b/2 is tried first. 1 target was moved back: a/1.',
+    );
     tick();
     expect(live().textContent).toBe(said);
     tick();
@@ -242,7 +284,7 @@ describe('Simulate on the patchbay', () => {
     drain();
     expect(sched.pending).toBe(0);
     expect(screen.getByTestId('sim-live').textContent).toBe(
-      'Every target is held back, so no target is ready to take a request first.',
+      'No target is in good shape: each is tried last or not at all.',
     );
     expect(states(h)).toEqual(['skipped', 'skipped', 'skipped']);
     expect(h.container.querySelector('[data-first="true"]')).toBeNull();
@@ -252,9 +294,12 @@ describe('Simulate on the patchbay', () => {
     await open({ simulate: () => answer() });
     await userEvent.setup().click(simButton());
     expect(
-      await screen.findByText('This route has no targets, so there is no order to show.', {
-        selector: '[data-testid="sim-live"]',
-      }),
+      await screen.findByText(
+        'The relay has no target to send this route to, so there is no order to show.',
+        {
+          selector: '[data-testid="sim-live"]',
+        },
+      ),
     ).toBeInTheDocument();
     expect(sched.pending).toBe(0);
   });
@@ -339,7 +384,7 @@ describe('Simulate on the patchbay', () => {
     expect(sched.pending).toBe(0);
     expect(h.container.querySelector('[data-fresh="true"]')).toBeNull();
     expect(screen.getByTestId('sim-live').textContent).toContain(
-      'A request would go to b/2 first.',
+      'By the saved order and health, b/2 is tried first.',
     );
   });
 
@@ -353,6 +398,21 @@ describe('Simulate on the patchbay', () => {
     expect(simButton()).toHaveFocus(); // focus is not taken away by the run
     await user.keyboard(' ');
     await waitFor(() => expect(h.client.simulateRoute).toHaveBeenCalledTimes(2));
+  });
+
+  it('a held Enter asks once: key repeat is not another click (review M1)', async () => {
+    const h = await open({ simulate: () => answer(at('a/1'), at('b/2')) });
+    const user = userEvent.setup();
+    simButton().focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(h.client.simulateRoute).toHaveBeenCalledTimes(1));
+    // the browser sends keydown again and again while the key is held; each would click
+    const passed = fireEvent.keyDown(simButton(), { key: 'Enter', repeat: true });
+    expect(passed).toBe(false); // default prevented: no click follows
+    // a first press is left alone
+    expect(fireEvent.keyDown(simButton(), { key: 'Enter', repeat: false })).toBe(true);
+    expect(fireEvent.keyDown(simButton(), { key: ' ', repeat: true })).toBe(false);
+    expect(h.client.simulateRoute).toHaveBeenCalledTimes(1);
   });
 
   it('asks about the route shown by default, and a typed model goes to the relay as typed', async () => {
@@ -496,12 +556,28 @@ describe('Simulate on the patchbay', () => {
       );
     });
 
+    it('a target another route shares is lit on the asked route only (review S5)', async () => {
+      const h = await open({
+        routes: [mkRoute('main', ['a/1', 'b/2', 'c/3']), mkRoute('fast', ['a/1', 'b/2'])],
+        simulate: () => answer(at('a/1'), at('b/2'), at('c/3')),
+      });
+      await simulate();
+      drain();
+      expect(states(h)).toEqual(['try', 'try', 'try']);
+      const other = h.container.querySelectorAll('[data-route-cords="fast"] [data-cord]');
+      expect(other.length).toBeGreaterThan(0);
+      for (const c of other) expect(c.getAttribute('data-sim')).toBeNull();
+      expect(
+        h.container.querySelectorAll('[data-route-cords="fast"] [data-cord-tag]'),
+      ).toHaveLength(0);
+    });
+
     it('the visible outcome line is hidden from a screen reader, which hears the live sentence', async () => {
       const h = await open({ simulate: () => answer(at('a/1'), at('b/2'), at('c/3')) });
       await simulate();
       const line = h.container.querySelector('.sim__result');
       expect(line).toHaveAttribute('aria-hidden', 'true');
-      expect(line).toHaveTextContent('A request would go to a/1 first.');
+      expect(line).toHaveTextContent('By the saved order and health, a/1 is tried first.');
     });
 
     it('gives the first target its own shape and the rest theirs', async () => {
@@ -582,9 +658,56 @@ describe('Simulate on the patchbay', () => {
       const shared = createAnnouncer();
       __setAnnouncerForTest(shared);
       await open({ simulate: () => answer(at('a/1'), at('b/2'), at('c/3')) });
-      expect(shared.claim('A request would go to a/1 first.', 'somewhere-else')).toBe(true);
+      expect(
+        shared.claim('By the saved order and health, a/1 is tried first.', 'somewhere-else'),
+      ).toBe(true);
       await simulate();
       expect(screen.getByTestId('sim-live').textContent).toBe('');
     });
+  });
+});
+
+describe('a finished answer when the config changes underneath it (review I1)', () => {
+  it('is taken off the board, the list, the sentence and the live region together', async () => {
+    const h = await open({ simulate: () => answer(at('a/1'), at('b/2'), at('c/3')) });
+    await simulate();
+    drain();
+    expect(document.querySelector('.sim__list')).not.toBeNull();
+    await waitFor(() =>
+      expect(screen.getByTestId('sim-live').textContent).toBe(
+        'By the saved order and health, a/1 is tried first.',
+      ),
+    );
+    // another window reorders the same route: the relay's config has a new version
+    h.server.change([mkRoute('main', ['c/3', 'b/2', 'a/1']), mkRoute('fast', ['d/4'])]);
+    await act(async () => {
+      await h.qc.invalidateQueries();
+    });
+    await waitFor(() => expect(states(h)).toEqual([null, null, null]));
+    expect(document.querySelector('.sim__list')).toBeNull();
+    expect(document.querySelector('.sim__result')).toBeNull();
+    expect(screen.getByTestId('sim-live').textContent).toBe('');
+    expect(screen.getByRole('button', { name: 'Simulate' })).toBeEnabled(); // ready to ask again
+    // asking again gives the new order
+    h.client.simulateRoute.mockImplementation(async () => answer(at('c/3'), at('b/2'), at('a/1')));
+    await simulate();
+    await waitFor(() =>
+      expect(screen.getByTestId('sim-live').textContent).toBe(
+        'By the saved order and health, c/3 is tried first.',
+      ),
+    );
+  });
+
+  it('an answer still on its way is ignored when the config changes', async () => {
+    let release: (a: Schemas['SimulateResponse']) => void = () => undefined;
+    const h = await open({ simulate: () => new Promise((r) => (release = r)) });
+    await userEvent.setup().click(simButton());
+    h.server.change([mkRoute('main', ['c/3', 'b/2', 'a/1']), mkRoute('fast', ['d/4'])]);
+    await act(async () => {
+      await h.qc.invalidateQueries();
+    });
+    await act(async () => release(answer(at('a/1'), at('b/2'), at('c/3'))));
+    expect(document.querySelector('.sim__list')).toBeNull();
+    expect(states(h)).toEqual([null, null, null]);
   });
 });

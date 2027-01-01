@@ -58,7 +58,7 @@ function RoutesBody({ scheduler }: { scheduler: Scheduler | undefined }) {
   const live = routes?.find((r) => r.name === editName);
   const current = live ?? (held ? editor.state.base : undefined);
   // The dry run of the route on the board; the board and the bar under it share it.
-  const sim = useRouteSimulation(editName, scheduler);
+  const sim = useRouteSimulation(editName, scheduler, etag);
 
   const [creating, setCreating] = useState(false);
   const [adding, setAdding] = useState(false);

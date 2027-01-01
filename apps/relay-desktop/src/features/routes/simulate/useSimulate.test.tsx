@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { EditorStoreProvider, useEditorState } from '../editorStore';
 import { MAX_NAME_CHARS } from './plan';
-import { REPLAY_STEP_MS } from './scheduler';
+import { REPLAY_MAX_MS, REPLAY_STEP_MS, stepMsFor } from './scheduler';
 import { ManualScheduler } from './scheduler.testkit';
 import { useSimulate, type SimulateClient } from './useSimulate';
 
@@ -42,6 +42,7 @@ interface Props {
   name: string;
   client: SimulateClient | null;
   reduced: boolean;
+  basis?: string;
 }
 
 function setup(o: { call?: Call; reduced?: boolean; name?: string } = {}) {
@@ -49,7 +50,12 @@ function setup(o: { call?: Call; reduced?: boolean; name?: string } = {}) {
   const client = clientOf(o.call ?? (() => Promise.resolve(THREE)));
   const view = renderHook(
     (p: Props) => ({
-      sim: useSimulate(p.name, { client: p.client, scheduler, reduced: p.reduced }),
+      sim: useSimulate(p.name, {
+        client: p.client,
+        scheduler,
+        reduced: p.reduced,
+        ...(p.basis !== undefined ? { basis: p.basis } : {}),
+      }),
       ed: useEditorState(),
     }),
     {
@@ -534,5 +540,98 @@ describe('useSimulate: no write call, no secret', () => {
     view.rerender({ name: 'fast', client, reduced: false });
     await run(view);
     expect(new Set(touched)).toEqual(new Set(['simulateRoute']));
+  });
+});
+
+describe('useSimulate: the config changes under an answer (review I1)', () => {
+  const at = (v: Harness, p: (o: Partial<Props>) => Props, basis: string) =>
+    v.rerender(p({ basis }));
+
+  it('a finished replay is dropped when the config it was about is replaced', async () => {
+    const { view, scheduler, props } = setup();
+    view.rerender(props({ basis: 'e1' }));
+    await run(view);
+    for (let i = 0; i < 5; i++) act(() => void scheduler.tick());
+    expect(state(view).kind).toBe('done');
+    at(view, props, 'e2');
+    expect(state(view).kind).toBe('idle');
+  });
+
+  it('a replay in progress stops at once: no timer is left', async () => {
+    const { view, scheduler, props } = setup();
+    view.rerender(props({ basis: 'e1' }));
+    await run(view);
+    expect(state(view).kind).toBe('playing');
+    at(view, props, 'e2');
+    expect(state(view).kind).toBe('idle');
+    expect(scheduler.pending).toBe(0);
+  });
+
+  it('an answer that was asked for under the old config is ignored when it arrives', async () => {
+    const d = deferred<Res>();
+    const { view, props } = setup({ call: () => d.promise });
+    view.rerender(props({ basis: 'e1' }));
+    let p!: Promise<void>;
+    act(() => {
+      p = view.result.current.sim.run();
+    });
+    expect(state(view).kind).toBe('loading');
+    at(view, props, 'e2');
+    expect(state(view).kind).toBe('idle');
+    await act(async () => {
+      d.resolve(THREE);
+      await p;
+    });
+    expect(state(view).kind).toBe('idle');
+  });
+
+  it('an unsaved-stale answer is dropped too', async () => {
+    const { view, props } = setup();
+    view.rerender(props({ basis: 'e1' }));
+    editUnsaved(view);
+    await run(view);
+    expect(state(view).kind).toBe('stale_unsaved');
+    at(view, props, 'e2');
+    expect(state(view).kind).toBe('idle');
+  });
+
+  it('the same basis keeps the answer (a re-render is not a change)', async () => {
+    const { view, props } = setup({ reduced: true });
+    view.rerender(props({ basis: 'e1', reduced: true }));
+    await run(view);
+    expect(state(view).kind).toBe('done');
+    view.rerender(props({ basis: 'e1', reduced: true }));
+    expect(state(view).kind).toBe('done');
+  });
+});
+
+describe('how long a replay takes (review M2, H19)', () => {
+  const many = (n: number): Res => ({
+    route: 'fast',
+    attempts: Array.from({ length: n }, (_, i) => ({ target: `t/${i}`, key_name: 'k' })),
+  });
+
+  it('is 380 ms a step for a route a person wrote', async () => {
+    expect(REPLAY_STEP_MS).toBe(380);
+    expect([1, 3, 8, 15].map(stepMsFor)).toEqual([380, 380, 380, 380]);
+    const { view, scheduler } = setup();
+    await run(view);
+    expect(scheduler.delays).toEqual([380]);
+  });
+
+  it('never runs longer than the cap, however many steps the relay lists', async () => {
+    expect(REPLAY_MAX_MS).toBe(6000);
+    for (const n of [16, 40, 100]) {
+      expect(stepMsFor(n) * n).toBeLessThanOrEqual(6000);
+      expect(stepMsFor(n)).toBeGreaterThan(0);
+    }
+    const { view, scheduler } = setup({ call: () => Promise.resolve(many(100)) });
+    await run(view);
+    while (scheduler.pending > 0) act(() => void scheduler.tick());
+    expect(state(view).kind).toBe('done');
+    const total = scheduler.delays.reduce((a, b) => a + b, 0);
+    expect(scheduler.delays).toHaveLength(100);
+    expect(total).toBeLessThanOrEqual(6000);
+    expect(total).toBeGreaterThan(3000); // it still shows something, not a flash
   });
 });

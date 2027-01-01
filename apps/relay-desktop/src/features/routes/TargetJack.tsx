@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { DownIcon, GripIcon, RemoveIcon, UpIcon } from './editIcons';
 import type { JackSim, JackStatus } from './layout';
 import { SimMark } from './SimMark';
+import { attemptLabelKey } from './simulate/groups';
 import { REASON_SHORT_I18N } from './simulate/reasons';
 
 /** What an editable jack gets from the sortable list around it. */
@@ -202,13 +203,7 @@ export function TargetJack(p: {
         >
           <SimMark kind={p.sim.visual === 'skipped' ? 'skipped' : p.sim.first ? 'first' : 'try'} />
           <span className="pb-jack__sim-n">{t('routes.simulate.attempt', { n: p.sim.n })}</span>
-          <span>
-            {p.sim.first
-              ? t('routes.simulate.row.first')
-              : p.sim.visual === 'skipped'
-                ? t('routes.simulate.row.held')
-                : t('routes.simulate.row.next')}
-          </span>
+          <span>{t(attemptLabelKey(p.sim))}</span>
           {p.sim.reason && <span>{t(REASON_SHORT_I18N[p.sim.reason])}</span>}
         </span>
       )}

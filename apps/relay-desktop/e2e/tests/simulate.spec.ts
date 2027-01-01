@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { admin, fakeProvider } from '../support/admin';
 import { expect, test } from '../support/fixtures';
 import type { RunningRelay } from '../support/relay';
@@ -67,7 +68,7 @@ test('the replay follows the config order, lights every cord and passes axe in b
   await simulate(page).click();
   await expect(rows(page)).toHaveText(['b/m', 'a/m']);
   // the text list is the accessible equivalent: one sentence in the live region, not one per step
-  await expect(page.getByTestId('sim-live')).toHaveText(/b\/m first/);
+  await expect(page.getByTestId('sim-live')).toHaveText(/b\/m is tried first/);
   await expect(page.locator('.pb-jacks').first().locator('.pb-jack__name')).toHaveText([
     'b/m',
     'a/m',
@@ -95,7 +96,7 @@ test('the replay follows the config order, lights every cord and passes axe in b
   }
 });
 
-test('a target whose circuit is open is held back, with the reason in words', async ({
+test('a target whose circuit is open is tried last, with the reason in words', async ({
   connected: page,
   relay,
 }) => {
@@ -110,12 +111,12 @@ test('a target whose circuit is open is held back, with the reason in words', as
   await simulate(page).click();
   await expect(rows(page)).toHaveText(['good/m', 'flaky/m']); // the resting one goes last
   const list = page.getByRole('list', { name: 'Order a request would be tried in' });
-  await expect(list.getByRole('listitem').nth(1)).toContainText('Held back');
+  await expect(list.getByRole('listitem').nth(1)).toContainText('Tried last');
   await expect(list.getByRole('listitem').nth(1)).toContainText('circuit open');
   // and by shape on the board: a slashed circle in the tag, dashed cord, not colour alone
   await expect(page.locator('[data-cord-tag] [data-shape="skipped"]')).toHaveCount(1);
   await expect(page.locator('.pb-simcord[data-sim="skipped"]')).not.toHaveCount(0);
-  await expect(page.getByTestId('sim-live')).toHaveText(/good\/m first.*flaky\/m/);
+  await expect(page.getByTestId('sim-live')).toHaveText(/good\/m is tried first.*flaky\/m/);
   expect(await axe(page)).toEqual([]);
 });
 
@@ -167,4 +168,56 @@ test('with reduced motion the final state is immediate and nothing animates', as
     () => document.getAnimations().filter((a) => a.playState === 'running').length,
   );
   expect(running).toBe(0);
+});
+
+test('a finished replay is dropped when the route is reordered in the config file (review I1)', async ({
+  connected: page,
+  relay,
+}) => {
+  await open(page, 'duo');
+  await simulate(page).click();
+  await expect(rows(page)).toHaveText(['b/m', 'a/m']);
+  await expect(page.getByTestId('sim-live')).toHaveText(/b\/m is tried first/);
+  await expect(page.locator('[data-sim-state="done"]')).toBeVisible();
+
+  // another editor (or a hot reload) puts a/m first in the same route
+  const file = readFileSync(relay.configPath, 'utf8');
+  const was = 'targets = [{ model = "b/m" }, { model = "a/m" }]';
+  expect(file).toContain(was);
+  await relay.editConfigFile(file.replace(was, 'targets = [{ model = "a/m" }, { model = "b/m" }]'));
+
+  // the board follows the file ...
+  await expect(page.locator('.pb-jacks').first().locator('.pb-jack__name')).toHaveText([
+    'a/m',
+    'b/m',
+  ]);
+  // ... and nothing of the old answer is left: no list, no sentence, no numbers, no lit cord
+  await expect(rows(page)).toHaveCount(0);
+  await expect(page.getByTestId('sim-live')).toHaveText('');
+  await expect(page.locator('.sim__result')).toHaveCount(0);
+  await expect(tags(page)).toHaveCount(0);
+  await expect(page.locator('[data-sim-state="done"]')).toHaveCount(0);
+  await expect(page.getByText(/Attempt \d/)).toHaveCount(0);
+
+  // asking again gives the new order
+  await simulate(page).click();
+  await expect(rows(page)).toHaveText(['a/m', 'b/m']);
+  await expect(page.getByTestId('sim-live')).toHaveText(/a\/m is tried first/);
+});
+
+test('a held Enter asks the relay once, not once per key repeat (review M1)', async ({
+  connected: page,
+}) => {
+  await open(page, 'duo');
+  let posts = 0;
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().includes(':simulate')) posts++;
+  });
+  await simulate(page).focus();
+  await page.keyboard.down('Enter');
+  for (let i = 0; i < 30; i++) await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await expect(rows(page)).toHaveText(['b/m', 'a/m']);
+  await page.waitForTimeout(800);
+  expect(posts).toBe(1);
 });

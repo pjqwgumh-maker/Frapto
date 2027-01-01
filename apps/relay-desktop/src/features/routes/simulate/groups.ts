@@ -53,6 +53,19 @@ export function groupAttempts(plan: Plan): Attempt[] {
   return all;
 }
 
+/**
+ * The words on a row. `Tried last` is what the relay does with a target it moved to the end (its
+ * circuit is open, no key is ready): it still gets the request if the ones before fail. Only a
+ * provider with every key disabled is `Not tried`. Never "held back": that reads as "skipped".
+ */
+export function attemptLabelKey(a: Pick<Attempt, 'first' | 'visual' | 'reason'>): string {
+  if (a.first) return 'routes.simulate.row.first';
+  if (a.visual !== 'skipped') return 'routes.simulate.row.next';
+  return a.reason === 'all_keys_disabled'
+    ? 'routes.simulate.row.never'
+    : 'routes.simulate.row.last';
+}
+
 /** Lit once the replay has reached the attempt's first step. `lit` is the last step lit so far. */
 export const isLit = (a: Attempt, lit: number): boolean => a.startStep <= lit;
 
