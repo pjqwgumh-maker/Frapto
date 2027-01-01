@@ -2,6 +2,8 @@
 
 計画: `2026-12-20-relay-phase-2a-2-desktop-ui.md`。使い方・セキュリティモデル・署名なし配布の README 雛形: `docs/relay-desktop.md`。
 
+> Phase 2b（2026-12-28）で解消した項目には取り消し線と参照を入れた。残りと 2b の新しい持ち越しは `2026-12-28-relay-phase-2b-desktop-polish-followups.md`。
+
 ## 1. 状態の要約
 
 - ページ側（`apps/relay-desktop` の React）は、実 `frapto-relay` バイナリ（`fake` プロバイダー）に対して機械検証済み。Vitest、Playwright、axe、キーボードのみの主要フロー、全画面 × 12 組 × 3 幅のマトリクスを含む。
@@ -46,21 +48,21 @@
 
 ## 4. UI の持ち越し（progress.md の未解決の軽微な点を含む）
 
-- 折り返したストリップでの Up / Down 矢印の移動（Task 6）。
-- プロバイダー 0 件のときの空状態のボタンが 2 つ並ぶ（Task 13 で整理済みのはずだが、`providers` の空状態を目視で再確認する）。
+- ~~折り返したストリップでの Up / Down 矢印の移動（Task 6）。~~ 2b で対応済み: `neighborInWrap`（純粋関数）で、折り返した行をまたぐ Up / Down を `TickStrip` に実装（`neighborInWrap` と `TickStrip` のテスト。2b Task 2）。
+- ~~プロバイダー 0 件のときの空状態のボタンが 2 つ並ぶ。~~ 2b で対応済み: 空状態の操作は 1 つ（「最初のプロバイダーを追加」）。E2E で ja / 900 の 1 つの主操作とはみ出しなしを確認（2b Task 2）。
 - ~~プロバイダー削除の 412 が汎用バナーで、競合ダイアログではない（Task 8）。~~ 対応済み: 412 で一覧を読み直し、現在の版を取得して競合ダイアログ（`PreconditionConflict`）を出す。既に消えていれば「もうありません」と言う。`ProvidersScreen.test.tsx` の `delete outcomes` が確かめている。
 - 実 `auth_failed` のゲート入れ替えの E2E が無い（Task 10。手動モードのトークン拒否ゲートは画面として撮影・axe 済み）。
-- `aria-live` の二重アナウンス（Task 10）。
+- ~~`aria-live` の二重アナウンス（Task 10）。~~ 2b で対応済み: アナウンサーを 1 つに統合（`app/live/announcer.ts`、`#root` の外の 1 つの polite 領域）。`liveRegions.scan.test.ts` がライブ領域の数を固定し、`whole-app.spec.ts` "one announcer" が実挙動を見る（2b Task 1 と 14）。
 - IME の実機検証、WebKit / WebView2 での検証、複数行文字列のハイライトが行ごと（Task 11）。
 - 原点の探り（origin probe）は、そのポートで何かが応答すれば「Relay answered」になる。Relay 以外のサービスでも同じ（`docs/relay-desktop.md` の注記）。
 - ~~Providers の編集画面はローカル state。~~ 対応済み: フォームの下書きを接続ゲートより上のストア（`providerStore`）に置き、ラックでの移動と「Back」で未保存なら確認を出し、F5 / Quit のガード（`useUnsavedWork`）にも数える。別の Relay につなぎ直すと、Routes / 設定 / Providers の下書きを破棄する（同じ Relay でトークンだけ変えた場合は残す）。
 - イベントによる再取得: `health` と `logs` は、1 秒に 1 回まで（最後のイベントは待ったあとに必ず読む）。ほかのキーは 150 ms の合流のまま。それでも大量のリクエストがある Relay では、`GET /health/deep` と `GET /logs` が毎秒走る。Relay 側にまとめて通知する仕組みがあれば置き換えられる。
-- ダッシュボードは、キーが 1 つだけで休止中のプロバイダーを「Unreachable」と表示する。休止の終了予定（"in 1 minute"）が行に出ているので意味は伝わるが、見出しの語は「休止中」の方が正確。
-- ダッシュボードの「編集した設定が無効です」バナーに、設定エディタへのリンクが無い（初回セットアップ・読み取りエラーの表示にはある）。
-- Dialog の背景は inert ではない（Tab はダイアログ内に留まるが、スクリーンリーダーの仮想カーソルは背景に出られる）。
-- アプリ内の「再試行」は、Relay を kill したあとも「古い表示」のままで、`relay_missing` のゲートへは再読込するまで移らない。
+- ~~ダッシュボードは、キーが 1 つだけで休止中のプロバイダーを「Unreachable」と表示する。~~ 2b で対応済み: すべてのキーが休止中のプロバイダーは半丸ランプと「Paused / 休止中」（`dashboard.lamp.paused`）。ラックも同じ判定（`onlyPaused`）を共有（2b Task 1）。
+- ~~ダッシュボードの「編集した設定が無効です」バナーに、設定エディタへのリンクが無い。~~ 2b で対応済み: バナーに「設定エディターを開く」リンク（`dashboard.sync.action`）（2b Task 1。`a11y-2b.spec.ts` が撮影）。
+- ~~Dialog の背景は inert ではない。~~ 2b で対応済み: ダイアログが開くとアプリのルートが `inert`（入れ子も数える）。`packages/ui` の Dialog のテストと `a11y-2b.spec.ts` "behind an open dialog nothing can be reached with Tab and the app root is inert"。実スクリーンリーダーの仮想カーソルは UNVERIFIED（2b の followups 2.）。
+- ~~アプリ内の「再試行」は、Relay を kill したあとも「古い表示」のままで、`relay_missing` のゲートへは再読込するまで移らない。~~ 2b で対応済み: 再試行が続けて 2 回、読み直しに失敗するとゲート（`relay_missing`）へ移る。E2E: Relay を kill して `relay.json` を消し、「もう一度」2 回 → ゲート（2b Task 2）。
 - 設定エディタ: CodeMirror は行を仮想化するので、ブラウザ標準の Ctrl+End / Ctrl+A は描画済みの行までしか効かない。このタスクで文書全体の選択・移動キー（Ctrl/Cmd+Home/End、Cmd+↑/↓、Ctrl/Cmd+A、Shift 付き）を `Editor.tsx` に実装した（`@codemirror/commands` は依存に無いため自前）。範囲選択の実機 IME 検証は未実施。
-- 初回セットアップで 422 `invalid_config` のとき、画面上部に区切り線だけが出る（`ReadErrorState` の上の余白）。軽微。
+- ~~初回セットアップで 422 `invalid_config` のとき、画面上部に区切り線だけが出る。~~ 2b で対応済み: `EmptyState` の `rule` と `ReadErrorState` の `divider` で線を消した（2b Task 1）。
 
 - **リリースブロッカー（Phase 2 / v1.0 の配布まで）: 第三者ライセンス文の同梱。** いまの `NOTICE` と `check:notice` が扱うのはフォント（OFL）だけ。配布物に入る JS 依存（React、TanStack Query、dnd-kit、CodeMirror、i18next、react-router など、すべて MIT / Apache-2.0 系）と Rust 依存（Tauri 一式）のライセンス文・著作権表示は、まだバンドルに含まれない。署名つき配布の前に、バンドルの依存一覧からライセンス文を集めて同梱する仕組み（と、その検査）が要る。v0.x の署名なしプレビューでは範囲外。
 - `tauri.conf.json` の `identifier`（`dev.frapto.relay-desktop`）は仮。ドメインを確保するか、使わない形に決めてから変える（変えるとキーチェーンや保存先が別になる）。
@@ -112,8 +114,8 @@
 
 | 項目 | 状態 |
 | --- | --- |
-| AI アシスタント UI | `AssistantSlot` と右パネルの開閉のみ。中身は空。型 `AssistantSafeKey` と変換関数 `toAssistantSafeKey`（`packages/api-client`）のみで、UI からは使っていない。 |
-| シミュレーター | `SimulateSlot` のみ。動きなし。 |
+| AI アシスタント UI | ~~枠だけ。~~ 2b で実装済み（確認してから送る、返信の解析、提案の検査、設定エディタの下書きへの受け渡し）。`AssistantSafeKey` / `toAssistantSafeKey` は文脈パックが使う。仕様と限界: `docs/relay-desktop.md`、`2026-12-28-relay-phase-2b-desktop-polish-followups.md`。 |
+| シミュレーター | ~~枠だけ。~~ 2b で実装済み（ドライラン。上流を呼ばない。`simulate-real.spec.ts`）。 |
 | 利用量グラフ | ラックの「Usage」は無効項目。 |
 | モデル一覧 | ラックの「Models」は無効項目。 |
 | 自動起動 | 無し。 |
