@@ -207,6 +207,27 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.logs-cover {
+  /* What the counts cover, beside them: quieter than the count, and free to wrap (two lines fit the
+     tail's height) rather than be cut, so it is read in full. */
+  flex: 1 1 0;
+  min-inline-size: 0;
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.3;
+  text-wrap: pretty;
+  /* a rule between the count and what it covers: two statements, not one run-on line */
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 12px;
+}
+.logs-tail .logs-count:empty {
+  display: none;
+}
+.logs-tail .logs-count:empty + .logs-cover {
+  border-inline-start: 0;
+  padding-inline-start: 0;
+}
 .logs-tail .fr-btn,
 .logs-tail button {
   flex: none;

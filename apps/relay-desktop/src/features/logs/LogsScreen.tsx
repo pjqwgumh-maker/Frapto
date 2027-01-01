@@ -174,6 +174,8 @@ export function LogsScreen() {
 
   // The tape: where the rows on screen sit in the whole list, and a way to go elsewhere.
   const pageRows = Math.max(1, Math.floor(win.viewH / win.rowH));
+  // Page keys move by what the screen holds, less one row so the last row seen is still there.
+  const pageStep = Math.max(1, pageRows - 1);
   const bandPx = Math.max(0, Math.min(win.viewH - 2 * SCRUB_INSET, rows.length * win.rowH));
   const seekRow = useCallback(
     (i: number) => {
@@ -197,17 +199,30 @@ export function LogsScreen() {
     effective.outcome,
     effective.target,
   ].join('\0');
-  const anchor = useRef<{ id: string; index: number; sig: string } | null>(null);
+  const anchor = useRef<{ id: string; index: number; sig: string; rowH: number } | null>(null);
   useLayoutEffect(() => {
     const prev = anchor.current;
-    if (prev && prev.sig === filterSig && (window.scrollY ?? 0) > READING_PX) {
+    const reading = (window.scrollY ?? 0) > READING_PX;
+    if (prev && prev.sig === filterSig && reading && prev.rowH !== win.rowH) {
+      // The rows got taller or shorter (the list's container crossed the narrow-layout
+      // breakpoint): the same scroll position is now another row. Scale the distance from the
+      // top of the list, so the reader stays on the request they were on.
+      const el = listRef.current;
+      if (el) {
+        const top = window.scrollY ?? 0;
+        const listTop = el.getBoundingClientRect().top + top;
+        window.scrollTo({ top: listTop + ((top - listTop) * win.rowH) / prev.rowH });
+      }
+    } else if (prev && prev.sig === filterSig && reading) {
       if (rows[prev.index]?.id !== prev.id) {
         const at = rows.findIndex((r) => r.id === prev.id);
         if (at >= 0) window.scrollBy({ top: (at - prev.index) * win.rowH });
       }
     }
     const head = rows[win.first];
-    anchor.current = head ? { id: head.id, index: win.first, sig: filterSig } : null;
+    anchor.current = head
+      ? { id: head.id, index: win.first, sig: filterSig, rowH: win.rowH }
+      : null;
   });
   const openedByUser = useRef(false);
   const lastOpened = useRef<string | null>(null);
@@ -275,8 +290,8 @@ export function LogsScreen() {
     else if (e.key === 'ArrowUp') to = i - 1;
     else if (e.key === 'Home') to = 0;
     else if (e.key === 'End') to = rows.length - 1;
-    else if (e.key === 'PageDown') to = i + 10;
-    else if (e.key === 'PageUp') to = i - 10;
+    else if (e.key === 'PageDown') to = i + pageStep;
+    else if (e.key === 'PageUp') to = i - pageStep;
     else return;
     e.preventDefault();
     const target = rows[Math.min(Math.max(to, 0), rows.length - 1)];
@@ -330,8 +345,15 @@ export function LogsScreen() {
     rows.length === total
       ? t('logs.summary.all', { count: rows.length })
       : t('logs.summary.of', { count: rows.length, total });
+  // What the counts are about: the rows read so far. Said whenever older ones exist that are not
+  // in them, so "Failed 0" or "All 100" is never taken for the whole log.
+  const coverText = logs.atServerLimit
+    ? t('logs.cover.limit', { count: total, max: LOG_SERVER_MAX })
+    : logs.canLoadMore
+      ? t('logs.cover.more', { count: total })
+      : '';
   // Read failed after it had worked: what was read before stays, and says it is out of date.
-  const readFailed = q.isError && rows.length > 0;
+  const readFailed = q.isError && q.data !== undefined && !unread;
   const brokenConfig = readFailed && isInvalidConfigError(q.error);
 
   // Say the result once when the filters change (after the read they asked for is in), and
@@ -342,13 +364,45 @@ export function LogsScreen() {
   useEffect(() => {
     if (said.current === filterSig || !settled) return;
     said.current = filterSig;
-    setSummary(summaryText);
-  }, [filterSig, settled, summaryText]);
+    setSummary(coverText ? `${summaryText} ${coverText}` : summaryText);
+  }, [filterSig, settled, summaryText, coverText]);
   const spokenSummary = useDedupedLive(summary);
+
+  const failedBanner = readFailed ? (
+    <Banner
+      tone="warn"
+      title={t(brokenConfig ? 'readError.invalidConfig.title' : 'logs.readfail.title')}
+      actions={
+        <>
+          {brokenConfig && (
+            <Link className="read-error-link" to="/settings">
+              {t('readError.invalidConfig.action')}
+            </Link>
+          )}
+          <Button variant="secondary" busy={q.isFetching} onClick={() => void q.refetch()}>
+            {t('logs.error.retry')}
+          </Button>
+        </>
+      }
+    >
+      {t(brokenConfig ? 'readError.invalidConfig.body' : 'logs.readfail.body')}
+    </Banner>
+  ) : null;
 
   const body = (() => {
     if ((q.isPending || q.isPlaceholderData) && rows.length === 0) {
-      return <p className="logs-loading">{t('logs.loading')}</p>;
+      return (
+        <>
+          {failedBanner}
+          <p
+            className="logs-loading"
+            data-reading={logs.reading ? 'true' : undefined}
+            role={logs.reading ? 'status' : undefined}
+          >
+            {t(logs.reading ? 'logs.searching' : 'logs.loading')}
+          </p>
+        </>
+      );
     }
     if (q.isError && !q.data && rows.length === 0) {
       return (
@@ -362,16 +416,43 @@ export function LogsScreen() {
       );
     }
     if (rows.length === 0) {
+      // "No request matches" is said only when the whole log was read. Otherwise it says how far
+      // the search got, and what reaches further.
+      const clear = (
+        <Button variant="secondary" onClick={() => setFilters(noFilters)}>
+          {t('logs.filter.clear')}
+        </Button>
+      );
       return filtered ? (
-        <EmptyState
-          title={t('logs.nomatch.title')}
-          body={t('logs.nomatch.body')}
-          action={
-            <Button variant="secondary" onClick={() => setFilters(noFilters)}>
-              {t('logs.filter.clear')}
-            </Button>
-          }
-        />
+        <>
+          {failedBanner}
+          {logs.exhausted || !q.data ? (
+            <EmptyState
+              title={t('logs.nomatch.title')}
+              body={t('logs.nomatch.body')}
+              action={clear}
+            />
+          ) : logs.atServerLimit ? (
+            <EmptyState
+              title={t('logs.nomatch.limit.title', { count: LOG_SERVER_MAX })}
+              body={t('logs.nomatch.limit.body')}
+              action={clear}
+            />
+          ) : (
+            <EmptyState
+              title={t('logs.nomatch.more.title', { count: total })}
+              body={t('logs.nomatch.more.body')}
+              action={
+                <>
+                  <Button variant="secondary" busy={q.isFetching} onClick={logs.loadMore}>
+                    {t('logs.older.more')}
+                  </Button>
+                  {clear}
+                </>
+              }
+            />
+          )}
+        </>
       ) : (
         <EmptyState
           title={t('logs.empty.title')}
@@ -386,26 +467,7 @@ export function LogsScreen() {
     }
     return (
       <>
-        {readFailed && (
-          <Banner
-            tone="warn"
-            title={t(brokenConfig ? 'readError.invalidConfig.title' : 'logs.readfail.title')}
-            actions={
-              <>
-                {brokenConfig && (
-                  <Link className="read-error-link" to="/settings">
-                    {t('readError.invalidConfig.action')}
-                  </Link>
-                )}
-                <Button variant="secondary" busy={q.isFetching} onClick={() => void q.refetch()}>
-                  {t('logs.error.retry')}
-                </Button>
-              </>
-            }
-          >
-            {t(brokenConfig ? 'readError.invalidConfig.body' : 'logs.readfail.body')}
-          </Banner>
-        )}
+        {failedBanner}
         <div className="logs-listwrap" data-read-failed={readFailed ? 'true' : undefined}>
           <ol
             className="logs-list"
@@ -580,6 +642,11 @@ export function LogsScreen() {
           </div>
           <div className="logs-tail">
             <p className="logs-count">{rows.length > 0 ? countText : ''}</p>
+            {coverText && (
+              <p className="logs-cover" title={coverText}>
+                {coverText}
+              </p>
+            )}
             {logs.pendingCount > 0 && (
               <Button variant="primary" onClick={showNew}>
                 {t(logs.pendingMore ? 'logs.newMore' : 'logs.new', { count: logs.pendingCount })}

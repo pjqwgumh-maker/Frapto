@@ -432,3 +432,64 @@ relayTest(
     relayExpect(page.url()).not.toContain(relay.token);
   },
 );
+
+relayTest(
+  'real relay: the 40 failures older than the newest 260 requests are found by the outcome filter and by the search (review I2)',
+  async ({ connected: page, relay }) => {
+    relayTest.setTimeout(180_000);
+    const ask = async (route: string) => {
+      const r = await fetch(`${relay.baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${relay.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: route, messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      await r.text();
+    };
+    // the failures first (so they are the oldest), then 260 that did not fail, in small batches
+    for (let i = 0; i < 40; i++) await ask('broken');
+    for (let i = 0; i < 260; i += 10) {
+      await Promise.all(Array.from({ length: 10 }, () => ask('main')));
+    }
+    await relayExpect
+      .poll(
+        async () =>
+          ((await admin(relay, 'GET', '/logs?limit=1000')).json.requests as unknown[]).length,
+        { timeout: 60_000 },
+      )
+      .toBe(300);
+
+    await page.goto('/#/logs');
+    await page.locator('.log-row').first().waitFor();
+    await relayExpect(page.locator('.logs-count')).toHaveText('Requests shown: 100');
+    // what the counts cover is said, because older requests are not loaded yet
+    await relayExpect(page.locator('.logs-cover')).toContainText('newest 100 requests');
+    await relayExpect(outcome(page, /^Failed 0$/)).toBeVisible();
+
+    // any moment the screen says "no request matches" is a lie: watch for it
+    await page.evaluate(() => {
+      (window as unknown as Record<string, boolean>)['__nomatch'] = false;
+      new MutationObserver(() => {
+        if (document.body.textContent?.includes('No request matches')) {
+          (window as unknown as Record<string, boolean>)['__nomatch'] = true;
+        }
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await outcome(page, /^Failed/).check();
+    await relayExpect(page.locator('.logs-count')).toHaveText('Requests shown: 40 of 300');
+    await relayExpect(outcome(page, /^All 300$/)).toBeVisible();
+    await relayExpect(outcome(page, /^Failed 40$/)).toBeVisible();
+    // the whole log is read: nothing left to say about coverage
+    await relayExpect(page.locator('.logs-cover')).toHaveCount(0);
+
+    // the same for the search, from the plain list
+    await outcome(page, /^All/).check();
+    await page.getByRole('searchbox').fill('broken');
+    await relayExpect(page.locator('.logs-count')).toHaveText('Requests shown: 40 of 300');
+    expect(
+      await page.evaluate(() => (window as unknown as Record<string, boolean>)['__nomatch']),
+    ).toBe(false);
+    const d = diagnostics(page, [relay.token]);
+    relayExpect(d.leaked).toEqual([]);
+    relayExpect(d.pageErrors).toEqual([]);
+  },
+);

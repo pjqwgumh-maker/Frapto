@@ -123,7 +123,9 @@ describe('LogsScreen live rows', () => {
       timeout: 20_000,
     });
     expect(held()).toBe(LOG_MAX);
-    expect(screen.getByText(/Narrow with the filters to see older requests/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/outcome, target and search only cover what is loaded/),
+    ).toBeInTheDocument();
   }, 30_000);
 
   it('says "at least" when more rows waited than the ring holds', async () => {
@@ -777,5 +779,172 @@ describe('LogsScreen when reading the log fails after it worked', () => {
     renderLogs(<LogsScreen />, { logs: many(3) });
     await items();
     expect(screen.queryByText('The log could not be updated')).toBeNull();
+  });
+});
+
+describe('LogsScreen filters that reach past the first page (review I2)', () => {
+  // 300 requests: the newest 260 were served, the 40 oldest failed. The first read is 100 rows.
+  const olderFailures = () =>
+    many(300, (i) => (i <= 40 ? { status: 500, target: 'bad/m' } : { target: 'good/m' }));
+  const radio = (name: RegExp) => screen.getByRole('radio', { name });
+  const count = () => document.querySelector('.logs-count')?.textContent;
+  const noMatch = () => screen.queryByText('No request matches these filters');
+
+  it('"Failed" reads on until the 40 old failures are found, and never says nothing matches', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: olderFailures() });
+    await items();
+    expect(radio(/^Failed 0$/)).toBeInTheDocument(); // of the 100 read so far
+    // the deeper read is slow: what the screen says while it waits is what matters
+    const read = h.client.listLogs.getMockImplementation()!;
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (open = r));
+    h.client.listLogs.mockImplementation(async (q) => {
+      if (q?.limit === 1000) await gate;
+      return read(q);
+    });
+    await userEvent.click(radio(/^Failed/));
+    expect(noMatch()).toBeNull();
+    expect(await screen.findByText('Reading older requests for these filters')).toBeInTheDocument();
+    expect(noMatch()).toBeNull();
+    open();
+    await waitFor(() =>
+      expect(h.client.listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 1000 })),
+    );
+    await waitFor(() => expect(count()).toBe('Requests shown: 40 of 300'));
+    expect(noMatch()).toBeNull();
+    expect(radio(/^Failed 40$/)).toBeInTheDocument();
+    expect(radio(/^All 300$/)).toBeInTheDocument();
+    expect(await items()).not.toHaveLength(0);
+  });
+
+  it('a search for an old target does the same', async () => {
+    renderLogs(<LogsScreen />, { logs: olderFailures() });
+    await items();
+    await userEvent.type(screen.getByRole('searchbox'), 'bad/m');
+    expect(noMatch()).toBeNull();
+    await waitFor(() => expect(count()).toBe('Requests shown: 40 of 300'));
+    expect(noMatch()).toBeNull();
+  });
+
+  it('a filter that leaves fewer than a page of matches keeps reading', async () => {
+    const h = renderLogs(<LogsScreen />, {
+      logs: many(300, (i) => ({ status: i % 2 ? 500 : 200 })),
+    });
+    await items();
+    await userEvent.click(radio(/^Failed/));
+    // 50 of the first 100 is fewer than a page of matches, so it reads on
+    await waitFor(() =>
+      expect(h.client.listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 1000 })),
+    );
+    await waitFor(() => expect(count()).toBe('Requests shown: 150 of 300'));
+  });
+
+  it('a filter that the first page already fills with matches does not read more', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: olderFailures() });
+    await items();
+    await userEvent.click(radio(/^Served/));
+    await waitFor(() => expect(count()).toBe('Requests shown: 100'));
+    await act(async () => undefined);
+    const deep = h.client.listLogs.mock.calls.filter(([q]) => q?.limit === 1000);
+    expect(deep).toHaveLength(0);
+    expect(document.querySelector('.logs-cover')?.textContent).toMatch(/newest 100 requests/);
+  });
+
+  it('after the filter is cleared the list is read at one page again, and a later filter starts from one page', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: olderFailures() });
+    await items();
+    const deepReads = () => h.client.listLogs.mock.calls.filter(([q]) => q?.limit === 1000).length;
+    await userEvent.click(radio(/^Failed/));
+    await waitFor(() => expect(count()).toBe('Requests shown: 40 of 300'));
+    const before = deepReads();
+    expect(before).toBeGreaterThan(0);
+    await userEvent.click(radio(/^All/));
+    await waitFor(() =>
+      expect(h.client.listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 100 })),
+    );
+    await waitFor(() => expect(held()).toBe(100));
+    // no read of a thousand rows for a list nobody filtered
+    expect(deepReads()).toBe(before);
+    // a filter the first page fills is not given the deep read the last one needed
+    await userEvent.click(radio(/^Served/));
+    await act(async () => undefined);
+    await waitFor(() => expect(count()).toBe('Requests shown: 100'));
+    expect(deepReads()).toBe(before);
+  });
+
+  it('when the whole log was read and nothing matches, it says so plainly', async () => {
+    renderLogs(<LogsScreen />, { logs: many(300) });
+    await items();
+    await userEvent.click(radio(/^Failed/));
+    await screen.findByText('No request matches these filters');
+    expect(screen.queryByText(/Reading older requests/)).toBeNull();
+  });
+
+  it('when the relay stops at its limit, it says how far it looked, not "no request matches"', async () => {
+    renderLogs(<LogsScreen />, { logs: many(1200) });
+    await items();
+    await userEvent.click(radio(/^Failed/));
+    await screen.findByText('No match in the newest 1,000 requests');
+    expect(noMatch()).toBeNull();
+    expect(screen.getByText(/Failed requests only/, { selector: '.fr-empty *' })).toBeTruthy();
+  });
+
+  it('says what the counts cover while older requests are not loaded', async () => {
+    renderLogs(<LogsScreen />, { logs: many(300) });
+    await items();
+    const cover = () => document.querySelector('.logs-cover')?.textContent ?? '';
+    expect(cover()).toBe(
+      'Counts cover the newest 100 requests read so far. Older ones are not loaded.',
+    );
+    expect(cover()).not.toMatch(/Requests shown/);
+    expect(document.querySelector('.logs-count')?.textContent).toBe('Requests shown: 100');
+    await userEvent.click(screen.getByRole('button', { name: 'Load older requests' }));
+    await waitFor(() =>
+      expect(cover()).toBe(
+        'Counts cover the newest 300 requests read so far. Older ones are not loaded.',
+      ),
+    );
+  });
+
+  it('says so when the counts are at the relay limit, and not at all once the whole log is read', async () => {
+    const big = renderLogs(<LogsScreen />, { logs: many(1000), ignoreLimit: true });
+    await items();
+    await waitFor(() =>
+      expect(document.querySelector('.logs-cover')?.textContent).toBe(
+        'Counts cover the newest 1,000 requests, the most Relay returns at once.',
+      ),
+    );
+    big.unmount();
+    renderLogs(<LogsScreen />, { logs: many(30) });
+    await items();
+    expect(document.querySelector('.logs-cover')).toBeNull();
+  });
+
+  it('the notes about older requests no longer say that every filter reaches them', async () => {
+    renderLogs(<LogsScreen />, { logs: many(1000), ignoreLimit: true });
+    await items();
+    const note = await screen.findByText(/Relay returns at most 1,000 at a time/);
+    expect(note.textContent).not.toMatch(/Narrow with the filters/);
+    expect(note.textContent).toMatch(/route/i);
+    expect(note.textContent).toMatch(/Failed requests only/);
+    expect(note.textContent).toMatch(/only cover what is loaded/);
+  });
+
+  it('a read that fails while the filters match nothing still offers to read again (review M7)', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(300) });
+    await items();
+    await userEvent.click(radio(/^Failed/));
+    await screen.findByText('No request matches these filters');
+    h.client.listLogs.mockImplementationOnce(async () => {
+      throw new Error('secret-ish upstream text');
+    });
+    await act(async () => {
+      await h.qc.invalidateQueries();
+    });
+    await screen.findByText('The log could not be updated');
+    expect(noMatch()).not.toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Read the log again' }));
+    await waitFor(() => expect(screen.queryByText('The log could not be updated')).toBeNull());
+    expect(document.body.textContent).not.toContain('secret-ish');
   });
 });

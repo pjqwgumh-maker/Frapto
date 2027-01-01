@@ -145,6 +145,10 @@ describe('stepRow and lastFirstRow', () => {
     expect(stepRow(85, 5, 100, 14)).toBe(86);
     expect(stepRow(86, 1, 100, 14)).toBe(86);
     expect(stepRow(0, -1, 100, 14)).toBe(0);
+    // no step stays where it is, even past the last screenful
+    expect(stepRow(95, 0, 100, 14)).toBe(95);
+    expect(stepRow(10, 0, 100, 14)).toBe(10);
+    expect(stepRow(0, 0, 100, 14)).toBe(0);
     expect(lastFirstRow(100, 14)).toBe(86);
     expect(lastFirstRow(5, 14)).toBe(0);
   });

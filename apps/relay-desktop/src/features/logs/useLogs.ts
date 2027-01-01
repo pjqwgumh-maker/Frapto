@@ -80,8 +80,16 @@ export function useLogs(filters: LogFilters, hold: boolean) {
   const { client, subscribe } = useConnection();
   // The page size belongs to one route/errors choice: a new choice starts from one page.
   const filterKey = `${filters.route}\0${filters.errors}`;
-  const [paged, setPaged] = useState({ filterKey, limit: LOG_PAGE });
-  const limit = paged.filterKey === filterKey ? paged.limit : LOG_PAGE;
+  const [paged, setPaged] = useState({ filterKey, limit: LOG_PAGE, auto: false });
+  const sameKey = paged.filterKey === filterKey;
+  const pageLimit = sameKey ? paged.limit : LOG_PAGE;
+  // Outcome, target and search are applied here, to the rows that were read: the relay has no such
+  // filter (only route and failed-only). So while one is on and it leaves less than a page,
+  // the rows it cannot see are older ones: read as many as the relay gives at once (`auto`).
+  const clientFiltered =
+    filters.outcome !== 'all' || filters.target !== '' || filters.query.trim() !== '';
+  const auto = sameKey && paged.auto;
+  const limit = auto && clientFiltered ? LOG_SERVER_MAX : pageLimit;
   const query = useQuery({
     queryKey: logListKey(filters.route, filters.errors, limit),
     queryFn: ({ signal }) =>
@@ -149,6 +157,8 @@ export function useLogs(filters: LogFilters, hold: boolean) {
   }, [hold, release]);
 
   const base = query.data?.requests;
+  // The rows of the limit that was asked for (not the earlier, smaller read kept on screen).
+  const current = query.data !== undefined && !query.isPlaceholderData;
   const all = useMemo(() => mergeAll(base ?? [], live, Infinity), [base, live]);
   const merged = useMemo(() => cut(all), [all]);
   const rows = useMemo(() => applyFilters(merged, filters), [merged, filters]);
@@ -157,6 +167,15 @@ export function useLogs(filters: LogFilters, hold: boolean) {
     () => countsByOutcome(applyFilters(merged, { ...filters, outcome: 'all' })),
     [merged, filters],
   );
+  const more = (base?.length ?? 0) >= limit && limit < LOG_SERVER_MAX;
+  const deepen = clientFiltered && !auto && current && more && rows.length < LOG_PAGE;
+  useEffect(() => {
+    if (deepen) setPaged({ filterKey, limit: pageLimit, auto: true });
+  }, [deepen, filterKey, pageLimit]);
+  const autoOn = paged.auto;
+  useEffect(() => {
+    if (!clientFiltered && autoOn) setPaged((p) => ({ ...p, auto: false }));
+  }, [clientFiltered, autoOn]);
   const pendingCount = useMemo(() => {
     const have = new Set<string>();
     for (const m of merged) have.add(m.id);
@@ -177,8 +196,17 @@ export function useLogs(filters: LogFilters, hold: boolean) {
     release,
     /** The held rows reached the ring's size, so older ones were let go. */
     capped: liveDropped || all.length > LOG_MAX,
-    canLoadMore: (base?.length ?? 0) >= limit && limit < LOG_SERVER_MAX,
+    canLoadMore: more,
     atServerLimit: (base?.length ?? 0) >= LOG_SERVER_MAX,
-    loadMore: () => setPaged({ filterKey, limit: Math.min(limit + LOG_PAGE * 2, LOG_SERVER_MAX) }),
+    /** Older rows are being read for a filter the relay cannot apply: "no match" is not known yet. */
+    reading: clientFiltered && (deepen || (auto && query.isPlaceholderData)),
+    /** The relay returned fewer rows than asked: the log holds no more for this route and choice. */
+    exhausted: current && (base?.length ?? 0) < limit,
+    loadMore: () =>
+      setPaged({
+        filterKey,
+        limit: Math.min(pageLimit + LOG_PAGE * 2, LOG_SERVER_MAX),
+        auto: auto,
+      }),
   };
 }

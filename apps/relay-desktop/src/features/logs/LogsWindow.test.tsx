@@ -142,7 +142,7 @@ describe('LogsScreen window', () => {
     await user.keyboard('{ArrowDown}');
     expect(buttonOf('r1999')).toHaveFocus(); // row 1, not "the row that is on screen"
     await user.keyboard('{PageDown}');
-    expect(buttonOf(idAt(2000, 11))).toHaveFocus();
+    expect(buttonOf(idAt(2000, 1 + 13))).toHaveFocus(); // 14 rows fit in 800px: a page less one
     await user.keyboard('{PageUp}');
     expect(buttonOf('r1999')).toHaveFocus();
     await user.keyboard('{ArrowUp}');
@@ -152,6 +152,73 @@ describe('LogsScreen window', () => {
     await user.keyboard('{End}{Home}');
     expect(buttonOf('r2000')).toHaveFocus();
     expect(items().length).toBeLessThanOrEqual(41);
+  });
+
+  it('PageDown and PageUp move by what the screen holds, less one row (review M5)', async () => {
+    Object.defineProperty(window, 'innerHeight', { value: 56 * 30, configurable: true });
+    await mount(500);
+    const user = userEvent.setup();
+    act(() => (buttonOf('r500') as HTMLElement).focus());
+    await user.keyboard('{PageDown}');
+    expect(buttonOf(idAt(500, 29))).toHaveFocus(); // 30 rows fit: 29, so the last one seen stays in view
+    await user.keyboard('{PageDown}');
+    expect(buttonOf(idAt(500, 58))).toHaveFocus();
+    await user.keyboard('{PageUp}');
+    expect(buttonOf(idAt(500, 29))).toHaveFocus();
+  });
+
+  it('a screen too short for two rows still moves by one (review M5)', async () => {
+    Object.defineProperty(window, 'innerHeight', { value: 40, configurable: true });
+    await mount(50);
+    const user = userEvent.setup();
+    act(() => (buttonOf('r50') as HTMLElement).focus());
+    await user.keyboard('{PageDown}');
+    expect(buttonOf('r49')).toHaveFocus();
+  });
+
+  it('crossing the narrow-layout breakpoint keeps the reader on the same request (review M4)', async () => {
+    await mount(2000);
+    act(() => scrollToRow(350));
+    const reading = page.scrollY;
+    const spy = vi.spyOn(window, 'scrollTo').mockImplementation(((arg: ScrollToOptions) => {
+      page.scrollY = arg.top ?? 0;
+      fireEvent.scroll(window);
+    }) as typeof window.scrollTo);
+    // the list's rows get taller (56px to 80px) when its container narrows
+    list().style.setProperty('--log-row-h', '80px');
+    act(() => {
+      fireEvent(window, new Event('resize'));
+    });
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    // row 350 was 350 * 56 below the list's top; it is now 350 * 80 below it
+    expect(page.scrollY).toBe(LIST_AT + 350 * 80);
+    expect(page.scrollY).not.toBe(reading);
+    // and the row the reader had on top is still the first on screen
+    await waitFor(() => expect(ids()).toContain(idAt(2000, 350)));
+    const first = items().find((li) => li.getAttribute('aria-posinset') === '351');
+    expect(first).toBeDefined();
+  });
+
+  it('back at the top the breakpoint moves nothing (the tail is live there)', async () => {
+    await mount(2000);
+    const spy = vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    list().style.setProperty('--log-row-h', '80px');
+    act(() => {
+      fireEvent(window, new Event('resize'));
+    });
+    await act(async () => undefined);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('a focused row that a filter takes away does not keep the tail held (review L5)', async () => {
+    await mount(300);
+    const kind = () => document.querySelector('.logs-live')?.getAttribute('data-kind');
+    act(() => (buttonOf('r300') as HTMLElement).focus());
+    await waitFor(() => expect(kind()).toBe('reading'));
+    // no blur is sent for a row that leaves the page: the tail must let go by itself
+    fireEvent.click(screen.getByRole('radio', { name: /^Failed/ }));
+    await screen.findByText('No request matches these filters');
+    await waitFor(() => expect(kind()).toBe('live'));
   });
 
   it('a move by keyboard is asked of the row once: focus that leaves is not pulled back', async () => {

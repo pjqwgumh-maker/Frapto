@@ -64,6 +64,13 @@ const att = (n: number) =>
 const shaped = (id: string, status: number, attempts: number, over = {}) =>
   log(id, { status, attempts: att(attempts), ...over });
 
+describe('applyFilters: failed means status 400 and up', () => {
+  it('counts 400 as failed and 399 as not', () => {
+    const rows = [log('a', { status: 399 }), log('b', { status: 400 }), log('c', { status: 500 })];
+    expect(applyFilters(rows, { ...noFilters, errors: true }).map((r) => r.id)).toEqual(['b', 'c']);
+  });
+});
+
 describe('outcomeOf', () => {
   it.each([
     [200, 1, 'ok'],

@@ -193,6 +193,11 @@ describe('readRowH', () => {
     expect(readRowH('56px', 40)).toBe(56);
     expect(readRowH(' 84px ', 40)).toBe(84);
     expect(readRowH('72.5px', 40)).toBe(72.5);
+    // the ends of the believed range are believed, a hair outside is not
+    expect(readRowH('16px', 40)).toBe(16);
+    expect(readRowH('400px', 40)).toBe(400);
+    expect(readRowH('15.9px', 40)).toBe(40);
+    expect(readRowH('400.1px', 40)).toBe(40);
   });
   it('falls back for anything that is not a sane px length', () => {
     for (const v of [
