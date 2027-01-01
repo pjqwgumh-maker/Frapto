@@ -68,6 +68,12 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@frapto/agent-core':
+        specifier: workspace:*
+        version: link:../../packages/agent-core
+      '@frapto/api-client':
+        specifier: workspace:*
+        version: link:../../packages/api-client
       '@frapto/relay-client':
         specifier: workspace:*
         version: link:../../packages/relay-client

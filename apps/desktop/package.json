@@ -12,6 +12,8 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@frapto/agent-core": "workspace:*",
+    "@frapto/api-client": "workspace:*",
     "@frapto/relay-client": "workspace:*",
     "@frapto/ui": "workspace:*",
     "@tauri-apps/api": "2.13.0",

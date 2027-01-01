@@ -41,7 +41,7 @@ export function isTerminal(status: TurnStatus): boolean {
 }
 
 /** UTF-8 length of a string, as TextEncoder would produce it (a lone surrogate is U+FFFD: 3 bytes). */
-function utf8Length(s: string): number {
+export function utf8Length(s: string): number {
   let n = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
@@ -63,7 +63,7 @@ function utf8Length(s: string): number {
 const isLowSurrogate = (c: number): boolean => c >= 0xdc00 && c <= 0xdfff;
 
 /** The longest prefix of `s` that is at most `max` bytes in UTF-8, never ending inside a character. */
-function cutToBytes(s: string, max: number): string {
+export function cutToBytes(s: string, max: number): string {
   let n = 0;
   for (let i = 0; i < s.length;) {
     const c = s.charCodeAt(i);
