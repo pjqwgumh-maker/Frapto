@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
+import { createRedactor, type Redactor } from '@frapto/agent-core/browser';
 import {
   AdminApiError,
   createAdminClient,
+  NetworkError,
   openEventStream,
   type AdminClient,
   type ConnectionSource,
@@ -20,7 +22,15 @@ import {
 import { isManualSource, manualSource } from './manualSource';
 import { connectionReducer, initialConnState } from './state';
 import { isTauri, tauriSource } from './tauriSource';
-import { ConnectionContext, type BusListener, type ConnectionApi } from './useConnectionState';
+import {
+  ConnectionContext,
+  type AssistantSession,
+  type BusListener,
+  type ConnectionApi,
+} from './useConnectionState';
+
+/** One model call may take far longer than a read of the config. */
+const CHAT_TIMEOUT_MS = 120_000;
 
 export interface ConnectionProviderProps {
   /** Tests inject one. Otherwise: Tauri when present, else the manual form. */
@@ -46,6 +56,8 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
   const [client, setClient] = useState<AdminClient | null>(null);
   const [epoch, setEpoch] = useState(0);
   const [streamEpoch, setStreamEpoch] = useState(0);
+  // Bumped when the relay hands out another token: the assistant's conversation was made with the old one.
+  const [rotation, setRotation] = useState(0);
   const streamRef = useRef<EventStream | null>(null);
   // Retries in a row where re-reading the source found no relay at all.
   const missedReads = useRef(0);
@@ -149,6 +161,7 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
           if (!settle()) return;
           missedReads.current = 0;
           dispatch({ type: 'refreshed', info });
+          setRotation((n) => n + 1);
           setStreamEpoch((n) => n + 1);
         },
         () => {
@@ -193,6 +206,29 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
     };
   }, []);
 
+  const assistant = useMemo<AssistantSession | undefined>(() => {
+    if (!client) return undefined;
+    // One redactor per connection. Every token this source has handed out stays registered.
+    let redact: Redactor | undefined;
+    return {
+      epoch: {},
+      redactor: async () => {
+        redact ??= createRedactor([]);
+        try {
+          redact.add((await source.get()).token);
+        } catch {
+          throw new NetworkError('could not read the relay connection details');
+        }
+        return redact;
+      },
+      chatClient: createAdminClient(source, {
+        ...(fetchImpl ? { fetch: fetchImpl } : {}),
+        timeoutMs: CHAT_TIMEOUT_MS,
+      }),
+    };
+    // `rotation` makes a new session (and so a new epoch) when the token changed.
+  }, [client, source, fetchImpl, rotation]);
+
   const value = useMemo<ConnectionApi>(() => {
     const lastUrl = isManualSource(source) ? source.lastUrl() : undefined;
     return {
@@ -202,8 +238,9 @@ export function ConnectionProvider(p: ConnectionProviderProps) {
       retry,
       connectManually,
       subscribe,
+      ...(assistant ? { assistant } : {}),
       ...(lastUrl ? { lastUrl } : {}),
     };
-  }, [state, client, source, retry, connectManually, subscribe]);
+  }, [state, client, source, retry, connectManually, subscribe, assistant]);
   return <ConnectionContext.Provider value={value}>{p.children}</ConnectionContext.Provider>;
 }

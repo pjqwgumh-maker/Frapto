@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import type { Redactor } from '@frapto/agent-core/browser';
 import type { AdminClient, RelayEvent, ResyncReason } from '@frapto/api-client';
 import { createContext, useContext } from 'react';
 import type { ManualResult } from './manualSource';
@@ -7,6 +8,19 @@ import { isStaleState, type ConnState } from './state';
 export interface BusListener {
   onEvent?(e: RelayEvent): void;
   onResync?(reason: ResyncReason): void;
+}
+
+/**
+ * What the assistant needs from the connection and nothing else. The token stays in this layer: the
+ * assistant gets a redactor that already knows it, never the value.
+ */
+export interface AssistantSession {
+  /** A new object whenever the conversation must be dropped: another relay or a rotated token. */
+  epoch: object;
+  /** A redactor that masks the relay token (the current one and every earlier one) in all its forms. */
+  redactor(): Promise<Redactor>;
+  /** The same relay with a long time limit, for the one model call (a read keeps the short one). */
+  chatClient: AdminClient;
 }
 
 export interface ConnectionApi {
@@ -22,6 +36,8 @@ export interface ConnectionApi {
   lastUrl?: string;
   /** Events and resyncs from the one shared event stream. Returns the unsubscribe. */
   subscribe(l: BusListener): () => void;
+  /** Present while there is a client. */
+  assistant?: AssistantSession;
 }
 
 export const ConnectionContext = createContext<ConnectionApi | null>(null);

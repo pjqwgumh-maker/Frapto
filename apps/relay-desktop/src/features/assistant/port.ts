@@ -31,8 +31,11 @@ export interface AssistantPort extends Pick<AdminClient, Plain> {
   listKeys(o?: { signal?: AbortSignal }): Promise<{ keys: AssistantSafeKey[] }>;
 }
 
-/** A frozen object holding only the allowed methods of `client`. */
-export function createAssistantPort(client: AdminClient): AssistantPort {
+/**
+ * A frozen object holding only the allowed methods of `client`. `chat` may come from another client
+ * of the same relay (one with a longer time limit for the model call).
+ */
+export function createAssistantPort(client: AdminClient, chatClient?: AdminClient): AssistantPort {
   const port: Record<string, unknown> = {};
   for (const name of ASSISTANT_PORT_METHODS) {
     const fn = client[name] as unknown;
@@ -43,6 +46,10 @@ export function createAssistantPort(client: AdminClient): AssistantPort {
     const s = typeof o === 'object' && o !== null ? (o as { signal?: unknown }).signal : undefined;
     return s instanceof AbortSignal ? { signal: s } : {};
   };
+  if (chatClient) {
+    if (typeof chatClient.chat !== 'function') throw new TypeError('AdminClient lacks chat');
+    port.chat = chatClient.chat.bind(chatClient);
+  }
   port.getConfig = (o?: unknown) => client.getConfig({ ...signalOf(o), view: 'assistant' });
   port.listKeys = async (o?: unknown) => {
     const r = await client.listKeys(signalOf(o));

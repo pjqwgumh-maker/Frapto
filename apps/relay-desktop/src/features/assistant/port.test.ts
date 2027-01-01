@@ -91,6 +91,17 @@ describe('AssistantPort', () => {
     expect(calls).toEqual(['listRoutes']);
   });
 
+  it('sends chat through the chat client when one is given, and only chat', async () => {
+    const a = fakeClient();
+    const b = fakeClient();
+    const port = createAssistantPort(a.client, b.client);
+    await port.chat({ model: 'm', messages: [] });
+    await port.listRoutes();
+    expect(b.calls).toEqual(['chat']);
+    expect(a.calls).toEqual(['listRoutes']);
+    expect(() => createAssistantPort(a.client, {} as AdminClient)).toThrow();
+  });
+
   it('is frozen: a writer cannot be bolted on later', () => {
     const { client } = fakeClient();
     const port = createAssistantPort(client) as unknown as Record<string, unknown>;
