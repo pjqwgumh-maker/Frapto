@@ -1,0 +1,278 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The assistant panel (Phase 2b). The one new shape is the call slip, which lives in @frapto/ui;
+ * this file only lays it out. Operator ink is never named here: it belongs to the slip and its stamp.
+ * The person's own words are a plain right-aligned line, so position says who spoke as well.
+ */
+.as {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 14px;
+  min-block-size: 0;
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+
+/* Route and line state ---------------------------------------------------------------- */
+.as-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 6px 12px;
+}
+.as-bar__route {
+  display: grid;
+  gap: 4px;
+  min-inline-size: 0;
+}
+.as-bar__label,
+.as-compose__label {
+  font-size: var(--fs-sm);
+  font-weight: 650;
+}
+.as-bar__select {
+  min-inline-size: 0;
+}
+.as-bar > .as-note {
+  grid-column: 1 / -1;
+}
+.as-note {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.as-note--row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* While a review is open the review has the room: the conversation above shrinks. */
+.as[data-phase='review'] .as-scroll {
+  flex: 0 1 auto;
+  min-block-size: 0;
+  max-block-size: 24vh;
+}
+/* Conversation ------------------------------------------------------------------------ */
+.as-scroll {
+  flex: 1 1 auto;
+  min-block-size: 96px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
+.as-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.as-turn {
+  min-inline-size: 0;
+}
+.as-turn--me {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.as-me__who {
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+}
+.as-me__text {
+  box-sizing: border-box;
+  max-inline-size: 90%;
+  margin: 2px 0 0;
+  padding-inline-end: 10px;
+  border-inline-end: 2px solid var(--control-border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.as-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+}
+/* A proposal is stapled to the slip above it: the perforation is the join. */
+.as-reply > .fr-slip + .fr-slip {
+  margin-block-start: -9px;
+}
+.as-text {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fr-slip .as-code {
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow: auto;
+  max-block-size: 260px;
+}
+.as-full {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  max-block-size: min(220px, 28vh);
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.as-examples {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.as-examples .fr-button {
+  inline-size: 100%;
+  justify-content: flex-start;
+  text-align: start;
+}
+
+/* The foot: review, waiting, error, question ---------------------------------------------- */
+.as-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: none;
+  min-inline-size: 0;
+}
+.as-review {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-block-start: 10px;
+  border-block-start: 2px solid var(--ink);
+}
+.as-review__title {
+  margin: 0;
+  font-size: var(--fs-base);
+  line-height: var(--leading-tight);
+}
+.as-review__changed {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--ink);
+  border-radius: var(--radius);
+  font-size: var(--fs-sm);
+}
+.as-review__q {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+}
+.as-review__qlabel {
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+}
+.as-review__qtext {
+  max-block-size: 6.4em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.as-review__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.as-wait .fr-button {
+  justify-self: start;
+}
+.as-wait {
+  display: grid;
+  gap: 8px;
+  justify-items: stretch;
+  padding-block-start: 10px;
+  border-block-start: 2px solid var(--ink);
+}
+.as-error {
+  display: flex;
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--ink);
+  border-radius: var(--radius);
+}
+.as-error__mark {
+  flex: none;
+  margin-block-start: 3px;
+  color: var(--lamp-red);
+}
+.as-error__body {
+  min-inline-size: 0;
+}
+.as-error__title {
+  margin: 0;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.as-error__step {
+  margin: 4px 0 8px;
+  color: var(--ink-muted);
+  font-size: var(--fs-sm);
+}
+.as-error__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.as-link {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.as-compose {
+  display: grid;
+  gap: 6px;
+  justify-items: stretch;
+}
+.as-compose__input {
+  resize: vertical;
+  min-block-size: 72px;
+  max-block-size: 200px;
+  line-height: var(--leading-body);
+}
+.as-compose .fr-button {
+  justify-self: start;
+}
+
+/* A reply is put into the line: one short gesture, and only when motion is welcome. */
+@media (prefers-reduced-motion: no-preference) {
+  .as-turn:last-child .as-reply > .fr-slip {
+    animation: as-insert 180ms ease-out;
+  }
+}
+@keyframes as-insert {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .as-turn:last-child .as-reply > .fr-slip {
+    animation: none;
+  }
+}

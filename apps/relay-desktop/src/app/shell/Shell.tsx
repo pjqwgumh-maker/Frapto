@@ -6,6 +6,7 @@ import { Outlet, useLocation } from 'react-router-dom';
 import { useConnection, useIsStale } from '../connection/useConnectionState';
 import { screenFor } from '../router/meta';
 import { useHealthDeep, useRecentLogs } from '../queries/useAdmin';
+import { useAssistantSession } from '../../features/assistant/useAssistantSession';
 import { AssistantSlot } from './AssistantSlot';
 import { providersPaused, sectionLamps } from './lamps';
 import { Rack } from './Rack';
@@ -48,6 +49,8 @@ export function Shell() {
   const toolsRef = useRef<HTMLDivElement>(null);
   const appRef = useRef<HTMLDivElement>(null);
   const wasOpen = useRef(false);
+  // Held here, not in the panel, so that closing the panel does not lose the conversation.
+  const session = useAssistantSession(assistantOpen);
 
   // At 900px and below the open panel covers the screen: everything behind it is inert, so
   // neither Tab nor a screen reader's cursor can leave it. Whatever was inert stays inert.
@@ -79,9 +82,11 @@ export function Shell() {
   useEffect(() => {
     if (assistantOpen) {
       wasOpen.current = true;
-      panelRef.current?.focus();
+      // The panel puts focus where it belongs (the question box); only when it did not, the panel itself.
+      if (!panelRef.current?.contains(document.activeElement)) panelRef.current?.focus();
       const onKey = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') setAssistantOpen(false);
+        // A part of the panel that used Escape for itself (closing the review) says so.
+        if (e.key === 'Escape' && !e.defaultPrevented) setAssistantOpen(false);
       };
       document.addEventListener('keydown', onKey);
       return () => document.removeEventListener('keydown', onKey);
@@ -196,8 +201,15 @@ export function Shell() {
               {t('shell.assistant.hide')}
             </Button>
           </div>
-          <p className="app-assistant__note">{t('shell.assistant.note')}</p>
-          <AssistantSlot />
+          <AssistantSlot
+            assistant={session.assistant}
+            routes={session.routes}
+            connected={session.connected}
+            onRetryConnection={conn.retry}
+            onLeave={() => {
+              if (isOverlay()) setAssistantOpen(false);
+            }}
+          />
         </aside>
       )}
     </div>

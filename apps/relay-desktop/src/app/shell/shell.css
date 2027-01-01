@@ -292,15 +292,17 @@
   filter: grayscale(1);
 }
 
-/* Assistant (empty slot; Phase 2b fills it) ------------------------------------ */
+/* Assistant frame (its contents: features/assistant/assistant.css) ------------------- */
 .app-assistant {
   position: sticky;
   inset-block-start: 0;
   align-self: start;
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   inline-size: 320px;
   block-size: 100vh;
-  padding: 16px 20px;
+  padding: 16px;
   overflow-y: auto;
   background: var(--panel);
   border-inline-start: 1px solid var(--line);
@@ -310,7 +312,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-block-end: 8px;
+  margin-block-end: 12px;
 }
 .app-assistant__title {
   margin: 0;
@@ -318,12 +320,10 @@
   line-height: var(--leading-tight);
   font-weight: 700;
 }
-.app-assistant__note {
-  margin: 0;
-  color: var(--ink-muted);
-}
 .app-assistant__slot {
-  margin-block-start: 16px;
+  display: flex;
+  flex: 1 1 auto;
+  min-block-size: 0;
 }
 /* Narrow windows: the panel floats over the screen instead of taking a column. */
 @media (max-width: 900px) {

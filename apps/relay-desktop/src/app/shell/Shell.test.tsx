@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { createRedactor } from '@frapto/agent-core/browser';
 import { Secret, type AdminClient, type ConnectionInfo, type Schemas } from '@frapto/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
@@ -13,6 +14,7 @@ import {
 } from '../connection/useConnectionState';
 import type { ConnState } from '../connection/state';
 import { qk } from '../queries/keys';
+import { ASSISTANT_PORT_METHODS } from '../../features/assistant/port';
 import { Shell } from './Shell';
 
 const info: ConnectionInfo = { baseUrl: 'http://127.0.0.1:4141', token: new Secret('t') };
@@ -324,14 +326,14 @@ describe('Shell', () => {
     }
   });
 
-  it('collapses the assistant panel by default and keeps the slot empty', async () => {
+  it('collapses the assistant panel by default and mounts the panel in the slot when opened', async () => {
     renderShell(online);
     const toggle = screen.getByRole('button', { name: 'Open the assistant panel' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('assistant-slot')).toBeNull();
     await userEvent.click(toggle);
     const slot = screen.getByTestId('assistant-slot');
-    expect(slot).toBeEmptyDOMElement();
+    expect(within(slot).getByTestId('assistant-panel')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Close the assistant panel' })).toHaveAttribute(
       'aria-expanded',
       'true',
@@ -341,6 +343,89 @@ describe('Shell', () => {
       within(screen.getByRole('complementary')).getByRole('button', { name: 'Close' }),
     );
     expect(screen.queryByTestId('assistant-slot')).toBeNull();
+  });
+
+  describe('with a connected assistant', () => {
+    function connected() {
+      const reads = Object.fromEntries(
+        ASSISTANT_PORT_METHODS.map((m) => [m, vi.fn(() => Promise.resolve({}))]),
+      );
+      reads['healthDeep'] = vi.fn(() =>
+        Promise.resolve({ status: 'ok', providers: [], routes: [], config: { in_sync: true } }),
+      );
+      reads['listLogs'] = vi.fn(() => Promise.resolve({ requests: [] }));
+      reads['listRoutes'] = vi.fn(() =>
+        Promise.resolve({
+          routes: [
+            { name: 'fast', category: 'chat', strategy: 'priority', targets: [] },
+            { name: 'embed', category: 'embedding', strategy: 'priority', targets: [] },
+          ],
+          etag: 'e',
+        }),
+      );
+      return reads as unknown as AdminClient;
+    }
+    function renderConnected() {
+      const client = connected();
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const retry = vi.fn();
+      const conn: ConnectionApi = {
+        ...api({ kind: 'online', info, stream: { state: 'open' } } as ConnState),
+        client,
+        retry,
+        assistant: {
+          epoch: {},
+          redactor: () => Promise.resolve(createRedactor([])),
+          chatClient: client,
+        },
+      };
+      render(
+        <QueryClientProvider client={qc}>
+          <ConnectionContext.Provider value={conn}>
+            <MemoryRouter initialEntries={['/']}>
+              <Routes>
+                <Route element={<Shell />}>
+                  <Route index element={<p>home</p>} />
+                  <Route path="routes" element={<p>routes page</p>} />
+                </Route>
+              </Routes>
+            </MemoryRouter>
+          </ConnectionContext.Provider>
+        </QueryClientProvider>,
+      );
+      return { client, retry };
+    }
+
+    it('lists only chat routes and puts focus in the question box, then back on the opener', async () => {
+      const { client } = renderConnected();
+      expect(
+        (client as unknown as Record<string, ReturnType<typeof vi.fn>>)['listRoutes'],
+      ).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole('button', { name: 'Open the assistant panel' }));
+      const box = await screen.findByRole('textbox', { name: 'Your question' });
+      expect(box).toHaveFocus();
+      const picker = await screen.findByRole('combobox', { name: 'Route' });
+      await waitFor(() =>
+        expect(within(picker).getByRole('option', { name: 'fast' })).toBeInTheDocument(),
+      );
+      expect(within(picker).queryByRole('option', { name: 'embed' })).toBeNull();
+      await userEvent.keyboard('{Escape}');
+      expect(screen.queryByRole('complementary')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Open the assistant panel' })).toHaveFocus();
+    });
+
+    it('keeps the typed question and the route while the panel is closed and opened again', async () => {
+      renderConnected();
+      await userEvent.click(screen.getByRole('button', { name: 'Open the assistant panel' }));
+      const picker = await screen.findByRole('combobox', { name: 'Route' });
+      await waitFor(() =>
+        expect(within(picker).getByRole('option', { name: 'fast' })).toBeInTheDocument(),
+      );
+      await userEvent.selectOptions(picker, 'fast');
+      await userEvent.keyboard('{Escape}');
+      await userEvent.click(screen.getByRole('button', { name: 'Open the assistant panel' }));
+      expect(await screen.findByRole('combobox', { name: 'Route' })).toHaveValue('fast');
+    });
   });
 
   it('switches language and theme and stores only those two choices', async () => {

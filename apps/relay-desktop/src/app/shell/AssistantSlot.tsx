@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+import { AssistantPanel, type AssistantPanelProps } from '../../features/assistant/AssistantPanel';
 
-/**
- * The place the AI assistant will mount in Phase 2b. It is empty on purpose:
- * Phase 2a-2 ships the frame and the open / close behaviour only.
- */
-export function AssistantSlot() {
-  return <div className="app-assistant__slot" data-testid="assistant-slot" />;
+/** The place the assistant mounts in the shell's right panel. */
+export function AssistantSlot(p: AssistantPanelProps) {
+  return (
+    <div className="app-assistant__slot" data-testid="assistant-slot">
+      <AssistantPanel {...p} />
+    </div>
+  );
 }
