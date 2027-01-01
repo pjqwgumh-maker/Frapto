@@ -274,7 +274,9 @@ export function useConfigEditor() {
         if (d.status === 'saving' || d.resolving || d.status === 'conflict') return {};
         if (d.mode === 'json' && d.json)
           return { json: { ...d.json, text: t }, ...clearOutcome(d) };
-        return { toml: d.base && t === d.base.text ? null : t, ...clearOutcome(d) };
+        // Typed back to the saved file: nothing is left of the proposal either.
+        const same = d.base !== null && t === d.base.text;
+        return { toml: same ? null : t, ...(same ? { source: null } : {}), ...clearOutcome(d) };
       }),
     [patch],
   );
@@ -304,6 +306,7 @@ export function useConfigEditor() {
       const o = d.base ? tomlToJsonText(d.base.text) : null;
       return {
         toml: null,
+        source: null,
         json: d.mode === 'json' && o?.ok ? { text: o.text, seed: o.text, origin: o.text } : d.json,
         status: 'idle',
         resolving: false,
@@ -327,6 +330,7 @@ export function useConfigEditor() {
       void qc.invalidateQueries({ queryKey: qk.providers });
       void qc.invalidateQueries({ queryKey: qk.health });
       const reset = {
+        source: null,
         status: 'idle' as const,
         conflict: null,
         refused: [] as Problem[],
@@ -517,6 +521,7 @@ export function useConfigEditor() {
     patch((d) => ({
       base: { text: c.text, etag: c.etag, hasLiterals: false },
       toml: null,
+      source: null,
       json: d.mode === 'json' && o.ok ? { text: o.text, seed: o.text, origin: o.text } : d.json,
       mode: d.mode === 'json' && !o.ok ? 'toml' : d.mode,
       status: 'idle',
@@ -563,6 +568,8 @@ export function useConfigEditor() {
     checkFailed,
     canSave,
     problemLines,
+    /** Set while the draft is a proposal the assistant made (until it is saved or discarded). */
+    source: st.source,
     status: st.status,
     resolving: st.resolving,
     saving: st.status === 'saving',

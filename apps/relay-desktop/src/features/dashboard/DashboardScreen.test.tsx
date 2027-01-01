@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AssistantEntryContext } from '../../app/shell/assistantEntry';
+import en from '../../i18n/en.json';
 import i18n from '../../i18n';
 import { DashboardScreen } from './DashboardScreen';
 import { resetLampBoot } from './lampBoot';
@@ -139,5 +141,50 @@ describe('DashboardScreen', () => {
     });
     await userEvent.click(await screen.findByRole('link', { name: 'Open the config editor' }));
     expect(h.path()).toBe('/settings');
+  });
+});
+
+describe('DashboardScreen: ask the assistant why the config is not in force', () => {
+  const bad = health({ config: { etag: 'b', active_etag: 'a', in_sync: false } });
+
+  it('the sync warning offers to have the cause looked into, for the config', async () => {
+    const open = vi.fn();
+    renderDash(
+      <AssistantEntryContext.Provider value={open}>
+        <DashboardScreen />
+      </AssistantEntryContext.Provider>,
+      { health: bad },
+    );
+    await screen.findByText('The edited config file is not valid');
+    // the way out that fixes it stays first
+    expect(screen.getByRole('link', { name: en['dashboard.sync.action'] })).toBeVisible();
+    await userEvent.click(
+      screen.getByRole('button', { name: en['assistant.entry.dashboard.button'] }),
+    );
+    expect(open).toHaveBeenCalledWith({
+      question: en['assistant.entry.dashboard.question'],
+      scope: { kind: 'config' },
+    });
+  });
+
+  it('is not offered while the config is in sync, or without an assistant', async () => {
+    const open = vi.fn();
+    renderDash(
+      <AssistantEntryContext.Provider value={open}>
+        <DashboardScreen />
+      </AssistantEntryContext.Provider>,
+    );
+    await screen.findByText('groq-main');
+    expect(
+      screen.queryByRole('button', { name: en['assistant.entry.dashboard.button'] }),
+    ).toBeNull();
+  });
+
+  it('draws nothing extra without an assistant', async () => {
+    renderDash(<DashboardScreen />, { health: bad });
+    await screen.findByText('The edited config file is not valid');
+    expect(
+      screen.queryByRole('button', { name: en['assistant.entry.dashboard.button'] }),
+    ).toBeNull();
   });
 });

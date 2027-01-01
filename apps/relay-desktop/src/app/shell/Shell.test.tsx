@@ -4,6 +4,7 @@ import { Secret, type AdminClient, type ConnectionInfo, type Schemas } from '@fr
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
@@ -15,6 +16,8 @@ import {
 import type { ConnState } from '../connection/state';
 import { qk } from '../queries/keys';
 import { ASSISTANT_PORT_METHODS } from '../../features/assistant/port';
+import { ConfigStoreProvider, useConfigDraft } from '../../features/config/configStore';
+import { AskAssistant } from './AskAssistant';
 import { Shell } from './Shell';
 
 const info: ConnectionInfo = { baseUrl: 'http://127.0.0.1:4141', token: new Secret('t') };
@@ -28,6 +31,11 @@ function api(state: ConnState): ConnectionApi {
     connectManually: vi.fn(() => ({ ok: true as const })),
     subscribe: () => () => undefined,
   };
+}
+
+function DraftProbe() {
+  const [d] = useConfigDraft();
+  return <output data-testid="draft">{d.toml ?? ''}</output>;
 }
 
 function MutatingButton() {
@@ -365,7 +373,7 @@ describe('Shell', () => {
       );
       return reads as unknown as AdminClient;
     }
-    function renderConnected() {
+    function renderConnected(home: ReactNode = <p>home</p>) {
       const client = connected();
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const retry = vi.fn();
@@ -382,14 +390,17 @@ describe('Shell', () => {
       render(
         <QueryClientProvider client={qc}>
           <ConnectionContext.Provider value={conn}>
-            <MemoryRouter initialEntries={['/']}>
-              <Routes>
-                <Route element={<Shell />}>
-                  <Route index element={<p>home</p>} />
-                  <Route path="routes" element={<p>routes page</p>} />
-                </Route>
-              </Routes>
-            </MemoryRouter>
+            <ConfigStoreProvider>
+              <MemoryRouter initialEntries={['/']}>
+                <Routes>
+                  <Route element={<Shell />}>
+                    <Route index element={home} />
+                    <Route path="routes" element={<p>routes page</p>} />
+                    <Route path="settings" element={<DraftProbe />} />
+                  </Route>
+                </Routes>
+              </MemoryRouter>
+            </ConfigStoreProvider>
           </ConnectionContext.Provider>
         </QueryClientProvider>,
       );
@@ -412,6 +423,66 @@ describe('Shell', () => {
       await userEvent.keyboard('{Escape}');
       expect(screen.queryByRole('complementary')).toBeNull();
       expect(screen.getByRole('button', { name: 'Open the assistant panel' })).toHaveFocus();
+    });
+
+    it('a screen\'s "ask about this" opens the panel at the review step and sends nothing', async () => {
+      const { client } = renderConnected(
+        <AskAssistant
+          label="Ask about it"
+          question="Why did it fail?"
+          scope={{ kind: 'config' }}
+        />,
+      );
+      await userEvent.click(screen.getByRole('button', { name: 'Ask about it' }));
+      const review = await screen.findByRole('group', { name: 'What will be sent' });
+      expect(review.textContent).toContain('Why did it fail?');
+      const chat = (client as unknown as Record<string, ReturnType<typeof vi.fn>>)['chat'];
+      expect(chat).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Send this' })).toBeEnabled();
+    });
+
+    it('a proposal goes to the editor draft from the panel: one read, no write, then the settings page', async () => {
+      const { client } = renderConnected();
+      const c = client as unknown as Record<string, ReturnType<typeof vi.fn>>;
+      c['chat']!.mockImplementation(() =>
+        Promise.resolve({
+          status: 200,
+          requestId: 'r',
+          body: {
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: 'Try:\n```toml\n[policy]\nbreaker_failures = 3\n```',
+                },
+              },
+            ],
+          },
+        }),
+      );
+      c['getConfigToml'] = vi.fn(() =>
+        Promise.resolve({ text: 'version = 1\n', etag: '"e1"', hasLiterals: false }),
+      );
+      for (const w of ['putConfigToml', 'putConfig', 'createRoute', 'deleteRoute']) c[w] = vi.fn();
+      await userEvent.click(screen.getByRole('button', { name: 'Open the assistant panel' }));
+      const picker = await screen.findByRole('combobox', { name: 'Route' });
+      await waitFor(() =>
+        expect(within(picker).getByRole('option', { name: 'fast' })).toBeInTheDocument(),
+      );
+      await userEvent.selectOptions(picker, 'fast');
+      await userEvent.type(screen.getByRole('textbox', { name: 'Your question' }), 'lower it');
+      await userEvent.click(screen.getByRole('button', { name: 'Review what will be sent' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'Send this' }));
+      await userEvent.click(
+        await screen.findByRole('button', { name: 'Review in the config editor' }),
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId('draft').textContent).toContain('breaker_failures = 3'),
+      );
+      expect(c['getConfigToml']).toHaveBeenCalledTimes(1);
+      for (const w of ['putConfigToml', 'putConfig', 'createRoute', 'deleteRoute']) {
+        expect(c[w]).not.toHaveBeenCalled();
+      }
     });
 
     it('keeps the typed question and the route while the panel is closed and opened again', async () => {

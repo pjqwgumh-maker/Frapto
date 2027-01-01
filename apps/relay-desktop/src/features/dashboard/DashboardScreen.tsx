@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Banner, Lamp } from '@frapto/ui';
 import { useEffect, useRef } from 'react';
+import { AskAssistant } from '../../app/shell/AskAssistant';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { useIsStale } from '../../app/connection/useConnectionState';
@@ -48,9 +49,16 @@ function DashboardBody() {
           tone="warn"
           title={t('dashboard.sync.title')}
           actions={
-            <Link className="read-error-link" to="/settings">
-              {t('dashboard.sync.action')}
-            </Link>
+            <>
+              <Link className="read-error-link" to="/settings">
+                {t('dashboard.sync.action')}
+              </Link>
+              <AskAssistant
+                label={t('assistant.entry.dashboard.button')}
+                question={t('assistant.entry.dashboard.question')}
+                scope={{ kind: 'config' }}
+              />
+            </>
           }
         >
           {t('dashboard.sync.body')}

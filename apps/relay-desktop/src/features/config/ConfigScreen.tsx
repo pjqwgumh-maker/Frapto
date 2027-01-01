@@ -10,6 +10,7 @@ import { ConflictText } from './ConflictText';
 import { DiffView } from './DiffView';
 import { Editor, type EditorHandle } from './Editor';
 import { Problems, toItems, type Item } from './Problems';
+import { ProposalNotice } from './ProposalNotice';
 import { useConfigEditor } from './useConfigEditor';
 import './config.css';
 
@@ -24,10 +25,17 @@ export function ConfigScreen() {
   const [switchBlocked, setSwitchBlocked] = useState(false);
   const [saved, setSaved] = useState(false);
   const [dismissed, setDismissed] = useState<unknown>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (ed.dirty) setSaved(false);
   }, [ed.dirty]);
+
+  // A proposal has just been put here: reading starts at the notice, not wherever focus was.
+  const proposed = ed.source !== null;
+  useEffect(() => {
+    if (proposed) noticeRef.current?.focus();
+  }, [proposed]);
 
   // Leaving with unsaved text asks first.
   const blocker = useBlocker(
@@ -145,6 +153,8 @@ export function ConfigScreen() {
     <div className="cfg" data-testid="config-screen">
       <p className="cfg-intro">{t('config.intro')}</p>
 
+      {ed.source && ed.dirty && <ProposalNotice ref={noticeRef} source={ed.source} />}
+
       {ed.file && !ed.file.valid && (
         <Banner tone="warn" title={t('config.banner.fileInvalid.title')}>
           {t('config.banner.fileInvalid.body')}
@@ -246,7 +256,7 @@ export function ConfigScreen() {
         <Banner tone="warn" title={t('config.format.jsonTitle')}>
           {t('config.format.jsonBody')}
         </Banner>
-      ) : (
+      ) : ed.source?.dropsComments ? null : (
         <p className="cfg-format-note">
           <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" focusable="false">
             <path d="M2.5 7.5l3 3 6-6.5" fill="none" stroke="currentColor" strokeWidth="1.75" />

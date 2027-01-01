@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Banner, Button, Lamp, type LampState } from '@frapto/ui';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useConnection, useIsStale } from '../connection/useConnectionState';
 import { screenFor } from '../router/meta';
 import { useHealthDeep, useRecentLogs } from '../queries/useAdmin';
 import { useAssistantSession } from '../../features/assistant/useAssistantSession';
+import { HandoverDialog } from '../../features/config/HandoverDialog';
+import { useHandover } from '../../features/config/useHandover';
 import { AssistantSlot } from './AssistantSlot';
+import { AssistantEntryContext, type AssistantRequest } from './assistantEntry';
 import { providersPaused, sectionLamps } from './lamps';
 import { Rack } from './Rack';
 
@@ -51,6 +54,20 @@ export function Shell() {
   const wasOpen = useRef(false);
   // Held here, not in the panel, so that closing the panel does not lose the conversation.
   const session = useAssistantSession(assistantOpen);
+  // A screen's "ask about this" waits here until the panel has taken it (see AssistantPanel).
+  const [seed, setSeed] = useState<(AssistantRequest & { nonce: number }) | null>(null);
+  const nonce = useRef(0);
+  const openAssistant = useCallback((r: AssistantRequest) => {
+    setAssistantOpen(true);
+    setSeed({ ...r, nonce: ++nonce.current });
+  }, []);
+  const dropSeed = useCallback(() => setSeed(null), []);
+  // A proposal becomes a draft in the config editor; a narrow window then shows the editor, not the panel.
+  const handover = useHandover({
+    onPlaced: () => {
+      if (isOverlay()) setAssistantOpen(false);
+    },
+  });
 
   // At 900px and below the open panel covers the screen: everything behind it is inert, so
   // neither Tab nor a screen reader's cursor can leave it. Whatever was inert stays inert.
@@ -122,96 +139,102 @@ export function Shell() {
   const cl = connectionLamp(conn.state);
 
   return (
-    <div
-      ref={appRef}
-      className="app"
-      data-rack-expanded={rackOpen ? 'true' : 'false'}
-      data-assistant={assistantOpen ? 'open' : 'closed'}
-      data-stale={stale ? 'true' : undefined}
-    >
-      <button type="button" className="app-skip" onClick={() => mainRef.current?.focus()}>
-        {t('shell.skip')}
-      </button>
-      <Rack
-        expanded={rackOpen}
-        onToggle={() => setRackOpen((v) => !v)}
-        current={screen.rack}
-        lamps={lamps}
-        paused={health.data ? providersPaused(health.data) : false}
-      />
-      <div className="app-center">
-        <header className="app-top">
-          <h1 className="app-top__title">{t(screen.titleKey)}</h1>
-          <div className="app-top__tools" ref={toolsRef}>
-            <Lamp state={cl.state} label={t(`shell.conn.${cl.key}`)} />
-            <Button
-              variant="secondary"
-              aria-expanded={assistantOpen}
-              aria-label={assistantOpen ? t('shell.assistant.close') : t('shell.assistant.open')}
-              onClick={() => setAssistantOpen((v) => !v)}
-            >
-              {t('shell.assistant.title')}
-            </Button>
-          </div>
-        </header>
-        {conn.state.kind === 'lost' && (
-          <div className="app-notice">
-            <Banner
-              tone="warn"
-              title={t('shell.stale.title')}
-              actions={
-                <Button variant="secondary" onClick={conn.retry}>
-                  {t('shell.stale.retry')}
-                </Button>
-              }
-            >
-              {t('shell.stale.body')}
-            </Banner>
-          </div>
+    <AssistantEntryContext.Provider value={openAssistant}>
+      <div
+        ref={appRef}
+        className="app"
+        data-rack-expanded={rackOpen ? 'true' : 'false'}
+        data-assistant={assistantOpen ? 'open' : 'closed'}
+        data-stale={stale ? 'true' : undefined}
+      >
+        <button type="button" className="app-skip" onClick={() => mainRef.current?.focus()}>
+          {t('shell.skip')}
+        </button>
+        <Rack
+          expanded={rackOpen}
+          onToggle={() => setRackOpen((v) => !v)}
+          current={screen.rack}
+          lamps={lamps}
+          paused={health.data ? providersPaused(health.data) : false}
+        />
+        <div className="app-center">
+          <header className="app-top">
+            <h1 className="app-top__title">{t(screen.titleKey)}</h1>
+            <div className="app-top__tools" ref={toolsRef}>
+              <Lamp state={cl.state} label={t(`shell.conn.${cl.key}`)} />
+              <Button
+                variant="secondary"
+                aria-expanded={assistantOpen}
+                aria-label={assistantOpen ? t('shell.assistant.close') : t('shell.assistant.open')}
+                onClick={() => setAssistantOpen((v) => !v)}
+              >
+                {t('shell.assistant.title')}
+              </Button>
+            </div>
+          </header>
+          {conn.state.kind === 'lost' && (
+            <div className="app-notice">
+              <Banner
+                tone="warn"
+                title={t('shell.stale.title')}
+                actions={
+                  <Button variant="secondary" onClick={conn.retry}>
+                    {t('shell.stale.retry')}
+                  </Button>
+                }
+              >
+                {t('shell.stale.body')}
+              </Banner>
+            </div>
+          )}
+          {conn.state.kind === 'online' && conn.state.stream.state === 'reconnecting' && (
+            <div className="app-notice">
+              <Banner tone="info" title={t('shell.reconnecting.title')}>
+                {t('shell.reconnecting.body')}
+              </Banner>
+            </div>
+          )}
+          <main
+            id="main"
+            ref={mainRef}
+            tabIndex={-1}
+            className="app-main"
+            data-stale={stale ? 'true' : undefined}
+          >
+            <Outlet />
+          </main>
+        </div>
+        {assistantOpen && (
+          <aside
+            ref={panelRef}
+            tabIndex={-1}
+            className="app-assistant"
+            aria-label={t('shell.assistant.title')}
+            onKeyDown={trapTab}
+          >
+            <div className="app-assistant__head">
+              <h2 className="app-assistant__title">{t('shell.assistant.title')}</h2>
+              {/* At 900px and below the panel covers the toolbar button, so it carries its own. */}
+              <Button variant="quiet" onClick={() => setAssistantOpen(false)}>
+                {t('shell.assistant.hide')}
+              </Button>
+            </div>
+            <AssistantSlot
+              assistant={session.assistant}
+              routes={session.routes}
+              connected={session.connected}
+              onRetryConnection={conn.retry}
+              seed={seed}
+              onSeedTaken={dropSeed}
+              onReviewProposal={handover.start}
+              onLeave={() => {
+                if (isOverlay()) setAssistantOpen(false);
+              }}
+            />
+          </aside>
         )}
-        {conn.state.kind === 'online' && conn.state.stream.state === 'reconnecting' && (
-          <div className="app-notice">
-            <Banner tone="info" title={t('shell.reconnecting.title')}>
-              {t('shell.reconnecting.body')}
-            </Banner>
-          </div>
-        )}
-        <main
-          id="main"
-          ref={mainRef}
-          tabIndex={-1}
-          className="app-main"
-          data-stale={stale ? 'true' : undefined}
-        >
-          <Outlet />
-        </main>
+        <HandoverDialog handover={handover} />
       </div>
-      {assistantOpen && (
-        <aside
-          ref={panelRef}
-          tabIndex={-1}
-          className="app-assistant"
-          aria-label={t('shell.assistant.title')}
-          onKeyDown={trapTab}
-        >
-          <div className="app-assistant__head">
-            <h2 className="app-assistant__title">{t('shell.assistant.title')}</h2>
-            {/* At 900px and below the panel covers the toolbar button, so it carries its own. */}
-            <Button variant="quiet" onClick={() => setAssistantOpen(false)}>
-              {t('shell.assistant.hide')}
-            </Button>
-          </div>
-          <AssistantSlot
-            assistant={session.assistant}
-            routes={session.routes}
-            connected={session.connected}
-            onRetryConnection={conn.retry}
-            onLeave={() => {
-              if (isOverlay()) setAssistantOpen(false);
-            }}
-          />
-        </aside>
-      )}
-    </div>
+    </AssistantEntryContext.Provider>
   );
 }

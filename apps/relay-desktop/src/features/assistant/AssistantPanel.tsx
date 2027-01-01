@@ -2,10 +2,12 @@
 import { Button } from '@frapto/ui';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { useNavigate } from 'react-router-dom';
 import { useDedupedLive } from '../../app/live/announcer';
 import { AssistantEmpty } from './AssistantEmpty';
 import { AssistantError } from './AssistantError';
+import type { PackScope } from './context/pack';
 import { ComposeBox } from './ComposeBox';
 import { ListenReview } from './ListenReview';
 import type { RoutesState } from './panelTypes';
@@ -27,6 +29,22 @@ export interface AssistantPanelProps {
   onLeave(): void;
   /** Hands a checked proposal to the config editor as a draft. Absent: the button is off. */
   onReviewProposal?: (toml: string) => void;
+  /**
+   * A screen's "ask about this": a fixed question and what it is about. The panel takes it once
+   * (`onSeedTaken`) and goes as far as the review step; nothing is sent from here.
+   */
+  seed?: { question: string; scope: PackScope; nonce: number } | null;
+  onSeedTaken?: () => void;
+}
+
+function scopeLabel(t: TFunction, scope: PackScope): string {
+  const what =
+    scope.kind === 'route'
+      ? t('assistant.entry.scope.route', { name: scope.name })
+      : scope.kind === 'log'
+        ? t('assistant.entry.scope.log')
+        : t('assistant.entry.scope.config');
+  return t('assistant.entry.scope', { what });
 }
 
 /**
@@ -39,6 +57,8 @@ export function AssistantPanel(p: AssistantPanelProps) {
   const navigate = useNavigate();
   const { phase, route, turns } = p.assistant;
   const [draft, setDraft] = useState('');
+  // What the question in the box was seeded for, while the person has not changed it.
+  const [seeded, setSeeded] = useState<{ question: string; scope: PackScope } | null>(null);
   const [changed, setChanged] = useState(false);
   const lastQuestion = useRef('');
   const pickerRef = useRef<HTMLSelectElement>(null);
@@ -95,14 +115,56 @@ export function AssistantPanel(p: AssistantPanelProps) {
   }, [turns.length, t]);
   const live = useDedupedLive(arrived);
 
-  const ask = (q: string) => {
+  const activeSeed = seeded !== null && seeded.question.trim() === draft.trim() ? seeded : null;
+  const ask = (q: string, scope?: PackScope) => {
     lastQuestion.current = q;
-    void p.assistant.ask(q);
+    void p.assistant.ask(q, scope);
   };
   const submit = () => {
     const q = draft.trim();
-    if (q !== '' && p.connected && route !== undefined) ask(q);
+    if (q === '' || !p.connected || route === undefined) return;
+    setSeeded(null);
+    ask(q, activeSeed?.scope);
   };
+
+  // A screen asked about something. Not while a request is on its way (it is left alone), and not
+  // before the route list has arrived. With a route it goes to the review step; without one, and
+  // with more than one to choose from, the question waits in the box and the person chooses.
+  const { seed, onSeedTaken } = p;
+  const taken = useRef<object | null>(null);
+  const { setRoute: pickRoute, ask: askAbout } = p.assistant;
+  const listPending = p.connected && p.routes.status === 'loading';
+  useEffect(() => {
+    if (!seed || taken.current === seed || listPending) return;
+    taken.current = seed;
+    onSeedTaken?.();
+    if (phase.kind === 'waiting') return;
+    setDraft(seed.question);
+    if (!p.connected) return;
+    const only =
+      p.routes.status === 'ready' && p.routes.names.length === 1 ? p.routes.names[0] : undefined;
+    const use = route ?? only;
+    if (use !== undefined) {
+      if (use !== route) pickRoute(use);
+      setSeeded(null);
+      lastQuestion.current = seed.question;
+      void askAbout(seed.question, seed.scope);
+    } else {
+      setSeeded({ question: seed.question, scope: seed.scope });
+      pickerRef.current?.focus();
+    }
+  }, [
+    seed,
+    listPending,
+    phase.kind,
+    p.connected,
+    p.routes.status,
+    p.routes.names,
+    route,
+    onSeedTaken,
+    pickRoute,
+    askAbout,
+  ]);
   // Escape closes the review first, wherever focus is in the panel (its own header included); the
   // shell closes the panel only for an Escape nobody used.
   const { cancel } = p.assistant;
@@ -207,6 +269,7 @@ export function AssistantPanel(p: AssistantPanelProps) {
                 inputRef={boxRef}
                 offline={!p.connected}
                 needRoute={route === undefined}
+                {...(activeSeed ? { scopeNote: scopeLabel(t, activeSeed.scope) } : {})}
               />
             )}
           </div>

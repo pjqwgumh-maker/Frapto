@@ -113,6 +113,7 @@
 }
 .cfg-side {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   min-inline-size: 0;
 }
@@ -135,6 +136,7 @@
 }
 .cfg-block {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 .cfg-block__title {
@@ -347,4 +349,46 @@
   font-family: var(--font-body, inherit);
   font-style: italic;
   border-block: 1px dashed var(--line);
+}
+
+/* A draft the assistant proposed ---------------------------------------------- */
+.cfg-proposal {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+}
+.cfg-proposal:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
+}
+.cfg-proposal__stamp {
+  display: block;
+  margin-block-end: 4px;
+}
+.cfg-flags {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.cfg-flags__item {
+  overflow-wrap: anywhere;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--line);
+}
+.cfg-proposal {
+  scroll-margin-block-start: 16px;
+}
+.cfg-flags__item {
+  text-wrap: pretty;
+}
+
+/* The verdict sentence can be long (Japanese): it wraps inside the side column instead of running out of it. */
+.cfg-verdict .fr-lamp {
+  white-space: normal;
+  align-items: flex-start;
+}
+.cfg-verdict .fr-lamp__shape {
+  margin-block-start: 0.3em;
 }

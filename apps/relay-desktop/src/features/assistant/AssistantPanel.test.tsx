@@ -2,6 +2,7 @@
 import { AdminApiError, NetworkError } from '@frapto/api-client';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __setAnnouncerForTest, createAnnouncer } from '../../app/live/announcer';
@@ -12,6 +13,7 @@ import { AssistantPanel, type RoutesState } from './AssistantPanel';
 import { baseData, counterRand, makeRedactor, RELAY_TOKEN } from './context/testkit';
 import type { AssistantErrorCode } from './errors';
 import type { AssistantPort } from './port';
+import type { PackScope } from './context/pack';
 import { useAssistant, type AssistantState } from './useAssistant';
 
 const ROUTES: RoutesState = { status: 'ready', names: ['fast', 'slow'], retry: () => undefined };
@@ -53,10 +55,12 @@ type Extra = Partial<{
   onRetryConnection: () => void;
   onLeave: () => void;
   onReviewProposal: (toml: string) => void;
+  seed: { question: string; scope: PackScope; nonce: number };
 }>;
 
 function Harness(p: { port: AssistantPort | null } & Extra) {
   const epoch = useEpoch();
+  const [seed, setSeed] = useState(p.seed ?? null);
   const a = useAssistant({
     port: p.port,
     redactor: () => Promise.resolve(makeRedactor()),
@@ -72,6 +76,8 @@ function Harness(p: { port: AssistantPort | null } & Extra) {
         connected={p.connected ?? true}
         onRetryConnection={p.onRetryConnection ?? (() => undefined)}
         onLeave={p.onLeave ?? (() => undefined)}
+        seed={seed}
+        onSeedTaken={() => setSeed(null)}
         {...(p.onReviewProposal ? { onReviewProposal: p.onReviewProposal } : {})}
       />
     </MemoryRouter>
@@ -94,10 +100,13 @@ function stub(phase: AssistantState['phase'], over: Partial<AssistantState> = {}
   };
 }
 function renderStub(a: AssistantState, extra: Extra = {}) {
-  return render(
+  const taken = vi.fn();
+  const view = render(
     <MemoryRouter>
       <AssistantPanel
         assistant={a}
+        seed={extra.seed ?? null}
+        onSeedTaken={taken}
         routes={extra.routes ?? ROUTES}
         connected={extra.connected ?? true}
         onRetryConnection={extra.onRetryConnection ?? (() => undefined)}
@@ -105,6 +114,7 @@ function renderStub(a: AssistantState, extra: Extra = {}) {
       />
     </MemoryRouter>,
   );
+  return Object.assign(view, { taken });
 }
 
 beforeEach(async () => {
@@ -551,5 +561,119 @@ describe('AssistantPanel: focus, live region, memory', () => {
     const keys = Object.keys(en).filter((k) => k.startsWith('assistant.'));
     expect(keys.length).toBeGreaterThan(40);
     for (const k of keys) expect(Object.keys(ja)).toContain(k);
+  });
+});
+
+describe('AssistantPanel: a screen asks about something (entry points)', () => {
+  const ONE: RoutesState = { status: 'ready', names: ['fast'], retry: () => undefined };
+  const seed = (scope: PackScope = { kind: 'route', name: 'fast' }) => ({
+    question: 'Explain the route "fast".',
+    scope,
+    nonce: 1,
+  });
+
+  it('goes to the review step with the scope and sends nothing', async () => {
+    const { port, impl } = makePort();
+    render(<Harness port={port} routes={ONE} seed={seed({ kind: 'log', id: 'req_1' })} />);
+    const review = await screen.findByRole('group', { name: 'What will be sent' });
+    expect(review.textContent).toContain('Explain the route');
+    // the context was read for the request it is about, and still nothing left
+    expect(impl['getLog']).toHaveBeenCalled();
+    expect(impl['chat']).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Send this' })).toBeEnabled();
+  });
+
+  it('hands the question and the scope to ask() exactly once and takes the seed', async () => {
+    const ask = vi.fn(() => Promise.resolve());
+    const v = renderStub(stub({ kind: 'idle' }, { ask }), { routes: ONE, seed: seed() });
+    await waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    expect(ask).toHaveBeenCalledWith('Explain the route "fast".', { kind: 'route', name: 'fast' });
+    expect(v.taken).toHaveBeenCalledTimes(1);
+  });
+
+  it('with one route and none chosen it chooses that one (the review still names it)', async () => {
+    const setRoute = vi.fn();
+    const ask = vi.fn(() => Promise.resolve());
+    renderStub(stub({ kind: 'idle' }, { route: undefined, setRoute, ask }), {
+      routes: ONE,
+      seed: seed(),
+    });
+    await waitFor(() => expect(ask).toHaveBeenCalled());
+    expect(setRoute).toHaveBeenCalledWith('fast');
+  });
+
+  it('with several routes and none chosen it only fills the box: the person picks the route', async () => {
+    const ask = vi.fn(() => Promise.resolve());
+    const v = renderStub(stub({ kind: 'idle' }, { route: undefined, ask }), { seed: seed() });
+    const box = await screen.findByRole('textbox', { name: 'Your question' });
+    await waitFor(() => expect(box).toHaveValue('Explain the route "fast".'));
+    expect(ask).not.toHaveBeenCalled();
+    expect(v.taken).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('combobox', { name: 'Route' })).toHaveFocus();
+    expect(screen.getByText('Asking about: route fast')).toBeInTheDocument();
+  });
+
+  it('...and the scope is kept when the person then asks with the question unchanged', async () => {
+    const { port, impl } = makePort();
+    render(<Harness port={port} seed={seed({ kind: 'log', id: 'req_9' })} />);
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: 'Your question' })).toHaveValue(
+        'Explain the route "fast".',
+      ),
+    );
+    await pickRoute();
+    await userEvent.click(screen.getByRole('button', { name: 'Review what will be sent' }));
+    await screen.findByRole('group', { name: 'What will be sent' });
+    expect(impl['getLog']).toHaveBeenCalledWith('req_9', expect.anything());
+    expect(impl['chat']).not.toHaveBeenCalled();
+  });
+
+  it('...and an edited question drops the scope', async () => {
+    const { port, impl } = makePort();
+    render(<Harness port={port} seed={seed({ kind: 'log', id: 'req_9' })} />);
+    const box = await screen.findByRole('textbox', { name: 'Your question' });
+    await waitFor(() => expect(box).toHaveValue('Explain the route "fast".'));
+    await userEvent.type(box, ' Also the cost.');
+    expect(screen.queryByText(/Asking about/)).toBeNull();
+    await pickRoute();
+    await userEvent.click(screen.getByRole('button', { name: 'Review what will be sent' }));
+    await screen.findByRole('group', { name: 'What will be sent' });
+    expect(impl['getLog']).not.toHaveBeenCalled();
+  });
+
+  it('never touches a request that is on its way', async () => {
+    const ask = vi.fn(() => Promise.resolve());
+    const v = renderStub(stub({ kind: 'waiting' }, { ask }), { routes: ONE, seed: seed() });
+    await waitFor(() => expect(v.taken).toHaveBeenCalledTimes(1));
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('offline it fills the box and asks nothing', async () => {
+    const ask = vi.fn(() => Promise.resolve());
+    const v = renderStub(stub({ kind: 'idle' }, { ask }), {
+      routes: ONE,
+      connected: false,
+      seed: seed(),
+    });
+    await waitFor(() => expect(v.taken).toHaveBeenCalledTimes(1));
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('waits for the route list before it decides', async () => {
+    const ask = vi.fn(() => Promise.resolve());
+    const v = renderStub(stub({ kind: 'idle' }, { route: undefined, ask }), {
+      routes: { status: 'loading', names: [], retry: () => undefined },
+      seed: seed(),
+    });
+    await act(async () => undefined);
+    expect(v.taken).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('the review step after an entry is what the keyboard lands on', async () => {
+    const { port } = makePort();
+    render(<Harness port={port} routes={ONE} seed={seed()} />);
+    const review = await screen.findByRole('group', { name: 'What will be sent' });
+    await waitFor(() => expect(review).toHaveFocus());
   });
 });

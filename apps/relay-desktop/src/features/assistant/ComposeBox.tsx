@@ -15,6 +15,8 @@ export function ComposeBox(p: {
   inputRef: Ref<HTMLTextAreaElement>;
   offline: boolean;
   needRoute: boolean;
+  /** What a question that a screen put in the box is about (until the person edits it). */
+  scopeNote?: string;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -52,6 +54,7 @@ export function ComposeBox(p: {
       <p id={hint} className="as-note">
         {t('assistant.compose.hint')}
       </p>
+      {p.scopeNote && <p className="as-note">{p.scopeNote}</p>}
       {blocked && (
         <p id={why} className="as-note">
           {p.offline ? t('assistant.compose.offline') : t('assistant.compose.needRoute')}

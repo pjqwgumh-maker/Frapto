@@ -2,6 +2,7 @@
 import { Banner, Button, Dialog, EmptyState } from '@frapto/ui';
 import { ReadErrorState } from '../../app/ReadErrorState';
 import { useMemo, useRef, useState } from 'react';
+import { AskAssistant } from '../../app/shell/AskAssistant';
 import { useTranslation } from 'react-i18next';
 import { Link, useBlocker, useNavigate, useParams } from 'react-router-dom';
 import { PreconditionConflict } from '../../app/conflict/PreconditionConflict';
@@ -170,6 +171,13 @@ function RoutesBody() {
             {t('routes.edit.create')}
           </Button>
           <SimulateSlot />
+          {current && (
+            <AskAssistant
+              label={t('assistant.entry.route.button')}
+              question={t('assistant.entry.route.question', { name: current.name })}
+              scope={{ kind: 'route', name: current.name }}
+            />
+          )}
         </div>
       </header>
       {wanted && !found && !held && (

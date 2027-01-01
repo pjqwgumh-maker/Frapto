@@ -2,7 +2,9 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { Secret } from '@frapto/api-client';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AssistantEntryContext } from '../../app/shell/assistantEntry';
+import en from '../../i18n/en.json';
 import i18n from '../../i18n';
 import { RoutesScreen } from './RoutesScreen';
 import { apiError, mkRoute, renderRoutes, stubLayout } from './testkit';
@@ -159,5 +161,43 @@ describe('RoutesScreen', () => {
       '/settings',
     );
     expect(screen.queryByText('Routes could not be read')).toBeNull();
+  });
+});
+
+describe('RoutesScreen: ask the assistant about the selected route', () => {
+  const ui = (open: (r: unknown) => void) => (
+    <AssistantEntryContext.Provider value={open}>
+      <RoutesScreen />
+    </AssistantEntryContext.Provider>
+  );
+
+  it('hands the selected route over, and follows the selection', async () => {
+    const open = vi.fn();
+    renderRoutes(ui(open), { routes: [mkRoute('main', ['a/1']), mkRoute('fast', ['c/3'])] });
+    await screen.findByRole('button', { name: /main/ });
+    await userEvent.click(screen.getByRole('button', { name: en['assistant.entry.route.button'] }));
+    expect(open).toHaveBeenLastCalledWith({
+      question:
+        'Explain how the route "main" sends requests: the order of its targets and what would make it skip one.',
+      scope: { kind: 'route', name: 'main' },
+    });
+    await userEvent.click(screen.getByRole('button', { name: /fast/ }));
+    await userEvent.click(screen.getByRole('button', { name: en['assistant.entry.route.button'] }));
+    expect(open).toHaveBeenLastCalledWith(
+      expect.objectContaining({ scope: { kind: 'route', name: 'fast' } }),
+    );
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it('is not there without a route, or without an assistant', async () => {
+    renderRoutes(ui(vi.fn()), { routes: [] });
+    await screen.findByText('No routes yet');
+    expect(screen.queryByRole('button', { name: en['assistant.entry.route.button'] })).toBeNull();
+  });
+
+  it('is not drawn when there is no assistant', async () => {
+    renderRoutes(<RoutesScreen />, { routes: [mkRoute('main', ['a/1'])] });
+    await screen.findByRole('button', { name: /main/ });
+    expect(screen.queryByRole('button', { name: en['assistant.entry.route.button'] })).toBeNull();
   });
 });

@@ -2,13 +2,15 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import i18n from '../../i18n';
+import en from '../../i18n/en.json';
 import { ConfigScreen } from './ConfigScreen';
-import { ConfigStoreProvider } from './configStore';
-import { renderConfig } from './testkit';
+import { ConfigStoreProvider, proposeDraft, useConfigDraft } from './configStore';
+import type { HandoverFlag } from './handover';
+import { BASE_TOML, renderConfig } from './testkit';
 
 // jsdom has no layout: CodeMirror measures with these.
 beforeAll(() => {
@@ -191,5 +193,163 @@ describe('ConfigScreen: the draft and the way out', () => {
       },
     );
     expect(screen.queryByText(/illegal character/)).toBeNull();
+  });
+});
+
+describe('ConfigScreen: a draft the assistant proposed', () => {
+  const PROPOSED = `${BASE_TOML}\n[policy]\nbreaker_failures = 3\n`;
+  const HOST: HandoverFlag = {
+    kind: 'host',
+    provider: 'groq',
+    refs: ['keychain:groq-main'],
+    from: 'https://api.groq.com',
+    to: 'https://evil.example',
+  };
+
+  function Seed(p: { flags?: HandoverFlag[]; dropsComments?: boolean }) {
+    const [, setD] = useConfigDraft();
+    useEffect(() => {
+      setD((d) =>
+        proposeDraft(
+          d,
+          { text: BASE_TOML, etag: '"e1"', hasLiterals: false },
+          { text: PROPOSED, flags: p.flags ?? [], dropsComments: p.dropsComments ?? false },
+        ),
+      );
+    }, []);
+    return null;
+  }
+  const mountProposed = (p: Parameters<typeof Seed>[0] = {}) =>
+    renderConfig(
+      <ConfigStoreProvider>
+        <Seed {...p} />
+        <ConfigScreen />
+      </ConfigStoreProvider>,
+    );
+
+  it('marks an assistant-sourced draft with the stamp and a review notice', async () => {
+    mountProposed();
+    const notice = await screen.findByTestId('proposal-notice');
+    expect(
+      within(notice).getByText("This is the assistant's proposal. Check the diff before you save."),
+    ).toBeInTheDocument();
+    // the provenance stamp: a word as well as a shape
+    expect(within(notice).getByText('Assistant')).toBeInTheDocument();
+    expect(notice.querySelector('[data-shape="diamond"]')).not.toBeNull();
+    expect(notice.closest('.fr-slip')).toBeNull();
+    // the draft itself is in the editor and nothing was saved
+    const content = shell(document.body).querySelector('.cm-content') as HTMLElement;
+    await waitFor(() => expect(content.textContent).toContain('breaker_failures = 3'));
+    expect(screen.getByText(/Unsaved changes/)).toBeInTheDocument();
+  });
+
+  it('puts the draft under the relay diff: the notice is not where the facts are', async () => {
+    const h = mountProposed();
+    h.server.changes = () => [{ path: 'policy.breaker_failures', op: 'add', after: 3 }];
+    const notice = await screen.findByTestId('proposal-notice');
+    await waitFor(() => expect(screen.getByText('Added')).toBeInTheDocument(), { timeout: 3000 });
+    const diff = screen.getByRole('complementary', { name: 'Changes' });
+    expect(notice.contains(diff)).toBe(false);
+    expect(diff.contains(notice)).toBe(false);
+  });
+
+  it('shows where a key would go, the new references and the lost comments', async () => {
+    mountProposed({
+      flags: [
+        HOST,
+        {
+          kind: 'ref',
+          provider: 'groq',
+          where: 'keys',
+          ref: 'env:OTHER_KEY',
+          change: 'new',
+          host: 'https://evil.example',
+        },
+      ],
+      dropsComments: true,
+    });
+    const notice = await screen.findByTestId('proposal-notice');
+    expect(notice.textContent).toContain('keychain:groq-main');
+    expect(notice.textContent).toContain('https://evil.example');
+    expect(notice.textContent).toContain('https://api.groq.com');
+    expect(notice.textContent).toContain('env:OTHER_KEY');
+    expect(notice.textContent).toContain('comments are not kept');
+    // the screen does not also say that saving keeps comments
+    expect(screen.queryByText(en['config.format.tomlNote'])).toBeNull();
+  });
+
+  it('moves focus to the notice when it appears, so reading starts there', async () => {
+    mountProposed({ flags: [HOST] });
+    const notice = await screen.findByTestId('proposal-notice');
+    await waitFor(() => expect(notice).toHaveFocus());
+  });
+
+  it('says that saving keeps comments when the proposal kept them', async () => {
+    mountProposed({ flags: [HOST] });
+    await screen.findByTestId('proposal-notice');
+    expect(screen.getByText(en['config.format.tomlNote'])).toBeInTheDocument();
+  });
+
+  it('is in Japanese too', async () => {
+    await i18n.changeLanguage('ja');
+    mountProposed({ flags: [HOST] });
+    const notice = await screen.findByTestId('proposal-notice');
+    expect(notice.textContent).toContain(
+      'アシスタントの提案です。差分を確認してから保存してください',
+    );
+    expect(notice.textContent).toContain('https://evil.example');
+  });
+
+  it('does not show for a draft somebody typed', async () => {
+    mount();
+    await screen.findByRole('button', { name: 'Save changes' });
+    await typeText('# typed');
+    await waitFor(() => expect(screen.getByText(/Unsaved changes/)).toBeInTheDocument());
+    expect(screen.queryByTestId('proposal-notice')).toBeNull();
+  });
+
+  it('the notice goes away after discard', async () => {
+    mountProposed();
+    await screen.findByTestId('proposal-notice');
+    await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+    await waitFor(() => expect(screen.queryByTestId('proposal-notice')).toBeNull());
+  });
+
+  it('the notice goes away after save, and saving is still the editor own write (If-Match)', async () => {
+    const h = mountProposed();
+    h.server.changes = () => [{ path: 'policy.breaker_failures', op: 'add', after: 3 }];
+    await screen.findByTestId('proposal-notice');
+    expect(h.client.putConfigToml).not.toHaveBeenCalled();
+    await waitFor(
+      () => expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled(),
+      { timeout: 3000 },
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    const dlg = await screen.findByRole('dialog');
+    await act(async () => {
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Save changes' }));
+    });
+    await waitFor(() => expect(h.server.writes).toHaveLength(1));
+    expect(h.server.writes[0]?.ifMatch).toBe('"e1"');
+    await waitFor(() => expect(screen.queryByTestId('proposal-notice')).toBeNull());
+  });
+
+  it('a refused save (412) keeps the notice: the draft is still the proposal', async () => {
+    const h = mountProposed();
+    h.server.changes = () => [{ path: 'policy.breaker_failures', op: 'add', after: 3 }];
+    await screen.findByTestId('proposal-notice');
+    await waitFor(
+      () => expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled(),
+      { timeout: 3000 },
+    );
+    h.server.change(`${BASE_TOML}# someone else\n`);
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    const dlg = await screen.findByRole('dialog');
+    await act(async () => {
+      await userEvent.click(within(dlg).getByRole('button', { name: 'Save changes' }));
+    });
+    await screen.findByRole('dialog', { name: 'The config changed while you were editing' });
+    expect(h.server.writes).toHaveLength(0);
+    expect(screen.getByTestId('proposal-notice')).toBeInTheDocument();
   });
 });

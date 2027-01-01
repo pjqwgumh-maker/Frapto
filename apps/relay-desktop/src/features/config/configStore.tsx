@@ -9,6 +9,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from 'react';
+import type { HandoverFlag, HandoverPlan } from './handover';
 import type { EditorMode } from './tomlCheck';
 
 type Problem = Schemas['Problem'];
@@ -25,6 +26,17 @@ export interface ConfigBase {
 export interface ConfigConflict {
   text: string;
   etag: string;
+}
+
+/**
+ * Where a draft came from when it was not typed: a proposal the assistant made. It is shown as a
+ * notice on the editor until the draft is saved or discarded, with what to check before saving.
+ */
+export interface DraftSource {
+  kind: 'assistant';
+  flags: HandoverFlag[];
+  /** The saved file had comments that this draft does not keep. */
+  dropsComments: boolean;
 }
 
 /**
@@ -53,6 +65,8 @@ export interface ConfigDraft {
   error: AdminApiError | null;
   /** A save's answer was lost and the file could not be checked afterwards. */
   unknownOutcome: boolean;
+  /** Set only by `proposeDraft`. Cleared by save, discard and by taking the server's file. */
+  source: DraftSource | null;
 }
 
 export const freshDraft = (): ConfigDraft => ({
@@ -66,6 +80,7 @@ export const freshDraft = (): ConfigDraft => ({
   refused: [],
   error: null,
   unknownOutcome: false,
+  source: null,
 });
 
 type Store = [ConfigDraft, Dispatch<SetStateAction<ConfigDraft>>];
@@ -89,4 +104,29 @@ export function configDraftIsDirty(d: ConfigDraft): boolean {
   if (!d.base) return false;
   if (d.mode === 'toml') return d.toml !== null && d.toml !== d.base.text;
   return d.json !== null && d.json.text !== d.json.origin;
+}
+
+/** A save is on its way or a conflict is being settled: the draft must not be swapped under it. */
+export function configDraftIsBusy(d: ConfigDraft): boolean {
+  return d.status === 'saving' || d.status === 'conflict' || d.resolving;
+}
+
+/**
+ * A proposal from the assistant becomes the whole draft, TOML mode, on the file it was planned
+ * against (its ETag is the one a save sends as If-Match). This is the only place a proposal gets
+ * into the editor, and it only sets text: no request is made. Whatever was there before (unsaved
+ * edits too) is replaced, so the caller asks first when `configDraftIsDirty` says there are some.
+ */
+export function proposeDraft(
+  d: ConfigDraft,
+  file: ConfigBase,
+  plan: Pick<HandoverPlan, 'text' | 'flags' | 'dropsComments'>,
+): ConfigDraft {
+  if (configDraftIsBusy(d)) return d;
+  return {
+    ...freshDraft(),
+    base: { text: file.text, etag: file.etag, hasLiterals: file.hasLiterals },
+    toml: plan.text === file.text ? null : plan.text,
+    source: { kind: 'assistant', flags: plan.flags, dropsComments: plan.dropsComments },
+  };
 }

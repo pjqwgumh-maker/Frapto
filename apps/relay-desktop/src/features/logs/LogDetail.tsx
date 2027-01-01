@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useConnection } from '../../app/connection/useConnectionState';
+import { AskAssistant } from '../../app/shell/AskAssistant';
 import { formatMs } from '../dashboard/format';
 import { tickKind } from '../dashboard/useRecentRequests';
 import { AttemptTrace } from './AttemptTrace';
@@ -137,6 +138,22 @@ export function LogDetail(p: {
         </Fact>
       </dl>
       {r.usage_estimated && <p className="logs-detail__note">{t('logs.detail.estimated')}</p>}
+      {kind !== 'ok' && (
+        <p className="logs-detail__ask">
+          <AskAssistant
+            variant="secondary"
+            label={t(
+              kind === 'failed' ? 'assistant.entry.log.failed' : 'assistant.entry.log.fallback',
+            )}
+            question={t(
+              kind === 'failed'
+                ? 'assistant.entry.log.questionFailed'
+                : 'assistant.entry.log.questionFallback',
+            )}
+            scope={{ kind: 'log', id: r.id }}
+          />
+        </p>
+      )}
       <h3 className="logs-detail__sub">{t('logs.detail.attempts')}</h3>
       <AttemptTrace
         attempts={r.attempts}
