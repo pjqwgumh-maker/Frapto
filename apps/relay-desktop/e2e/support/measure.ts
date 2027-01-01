@@ -10,6 +10,11 @@ export interface Measure {
   overlap: string[];
   /** Animations that are running right now (reduced motion must leave none). */
   running: string[];
+  /**
+   * The generic looks the Phase 2b design plan refuses (upper-case labels, drop shadows, gradient
+   * washes, round bubbles, big numerals) and the Operator ink used for anything but model text.
+   */
+  defaults: string[];
   counts: Record<string, number>;
 }
 
@@ -51,6 +56,7 @@ export async function measure(page: Page): Promise<Measure> {
         clipped: [] as string[],
         overlap: [] as string[],
         running: [] as string[],
+        defaults: [] as string[],
         counts: {} as Record<string, number>,
       };
       const de = document.documentElement;
@@ -129,6 +135,46 @@ export async function measure(page: Page): Promise<Measure> {
         const b = main.getBoundingClientRect();
         const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
         if (w > 1) out.overlap.push(`rack x main (${Math.round(w)}px)`);
+      }
+      // The looks the Phase 2b plan names as defaults to avoid, and where the Operator ink may appear.
+      {
+        const probe = document.createElement('i');
+        probe.style.setProperty('color', 'var(--operator)');
+        document.body.appendChild(probe);
+        const ink = getComputedStyle(probe).color;
+        probe.remove();
+        const modelText = '.fr-slip, .fr-provenance';
+        const FONT_MAX = 28;
+        for (const e of document.querySelectorAll('body *')) {
+          if (!visible(e) || e.closest('svg') || e.closest('.cm-editor')) continue;
+          const cs = getComputedStyle(e);
+          const own = Array.from(e.childNodes).some(
+            (n) => n.nodeType === 3 && (n.textContent ?? '').trim() !== '',
+          );
+          const r = e.getBoundingClientRect();
+          if (cs.textTransform !== 'none' && own)
+            out.defaults.push(`${sel(e)}: text-transform ${cs.textTransform}`);
+          if (cs.boxShadow !== 'none' && !/inset/.test(cs.boxShadow))
+            out.defaults.push(`${sel(e)}: drop shadow ${cs.boxShadow.slice(0, 40)}`);
+          if (/(linear|conic)-gradient/.test(cs.backgroundImage))
+            out.defaults.push(`${sel(e)}: gradient wash`);
+          const rad = parseFloat(cs.borderTopLeftRadius);
+          const round = rad >= Math.min(r.width, r.height) / 2 - 0.5; // a lamp or a pill-less dot
+          if (rad > 6 && !round) out.defaults.push(`${sel(e)}: bubble corner ${rad}px`);
+          if (own && parseFloat(cs.fontSize) > FONT_MAX)
+            out.defaults.push(`${sel(e)}: ${cs.fontSize} type`);
+          if (e.closest(modelText)) continue;
+          for (const prop of [
+            'color',
+            'backgroundColor',
+            'borderTopColor',
+            'borderLeftColor',
+            'outlineColor',
+          ] as const) {
+            if (cs[prop] === ink && (prop === 'color' ? own : true))
+              out.defaults.push(`${sel(e)}: Operator ink in ${prop}`);
+          }
+        }
       }
       for (const a of document.getAnimations()) {
         if (a.playState === 'running') {

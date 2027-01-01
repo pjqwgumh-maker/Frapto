@@ -41,7 +41,7 @@ for (const data of ['rich', 'empty'] as const) {
               page.screenshot({ path: shotPath(s.name, theme, lang, width), fullPage: true }),
             );
             const m = await step('measuring', measure(page));
-            for (const k of ['hscroll', 'clipped', 'overlap'] as const)
+            for (const k of ['hscroll', 'clipped', 'overlap', 'defaults'] as const)
               for (const x of m[k]) problems.push(`${tag} ${k}: ${x}`);
             // the page really is in the combination asked for
             expect(

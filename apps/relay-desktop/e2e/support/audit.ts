@@ -88,6 +88,48 @@ async function simulateMain(c: Ctx) {
   await c.page.getByRole('button', { name: c.tr('routes.simulate.button'), exact: true }).click();
 }
 
+/** A model answer that is a chat completion with this text (the page's origin is allowed, as the relay would). */
+async function modelSays(c: Ctx, content: string) {
+  await c.page.route(/\/v1\/chat\/completions/, (r) =>
+    r.fulfill({
+      status: 200,
+      headers: {
+        'access-control-allow-origin': 'http://127.0.0.1:4173',
+        'access-control-expose-headers': 'x-frapto-request-id',
+        'content-type': 'application/json',
+        'x-frapto-request-id': 'req_audit_assistant',
+      },
+      body: JSON.stringify({
+        id: 'cmpl-audit',
+        object: 'chat.completion',
+        model: 'main',
+        choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+      }),
+    }),
+  );
+}
+
+const PROPOSAL_OK =
+  'main tries bad/m first, and bad has one key that is resting after a rate limit, so the request moves on to good/m.\n\n' +
+  'If you want a second route that skips the resting provider, this adds it:\n' +
+  '```toml\n[[routes]]\nname = "steady"\n[[routes.targets]]\nmodel = "good/m"\n```\n' +
+  'Check the diff before you save.';
+const PROPOSAL_BAD =
+  'I would change the listen address:\n```toml\n[server]\nlisten = "0.0.0.0:4141"\n```\n' +
+  'and keep the key inline:\n```toml\n[[providers]]\nid = "good"\ntype = "openai-compat"\nkeys = ["sk-' +
+  'AUDITliteral0123456789abcdefghij"]\n```';
+
+async function assistantAnswered(c: Ctx, content: string) {
+  await modelSays(c, content);
+  await c.page.locator('.dash-keys tr[data-state]').first().waitFor();
+  await assistantReview(c);
+  await c.page.getByRole('button', { name: c.tr('assistant.review.send') }).click();
+  await c.page
+    .getByRole('article', { name: c.tr('assistant.stamp') })
+    .first()
+    .waitFor();
+}
+
 const EXTRA_ROUTE = '\n[[routes]]\nname = "audit-extra"\ntargets = [{ model = "good/m" }]\n';
 
 export const SCREENS: Screen[] = [
@@ -529,6 +571,37 @@ export const SCREENS: Screen[] = [
         .getByRole('article', { name: c.tr('assistant.stamp') })
         .first()
         .waitFor();
+    },
+  },
+  {
+    name: 'assistant-proposal',
+    data: 'rich',
+    mode: 'app',
+    path: '/#/',
+    open: async (c) => {
+      await assistantAnswered(c, PROPOSAL_OK);
+      await c.page.getByRole('button', { name: c.tr('assistant.proposal.review') }).waitFor();
+    },
+  },
+  {
+    name: 'assistant-proposal-refused',
+    data: 'rich',
+    mode: 'app',
+    path: '/#/',
+    open: async (c) => {
+      await assistantAnswered(c, PROPOSAL_BAD);
+      await c.page.getByText(c.tr('assistant.proposal.rejected')).first().waitFor();
+    },
+  },
+  {
+    name: 'settings-proposal-draft',
+    data: 'rich',
+    mode: 'app',
+    path: '/#/',
+    open: async (c) => {
+      await assistantAnswered(c, PROPOSAL_OK);
+      await c.page.getByRole('button', { name: c.tr('assistant.proposal.review') }).click();
+      await c.page.getByText(c.tr('config.proposal.title')).first().waitFor();
     },
   },
   {

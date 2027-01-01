@@ -10,6 +10,16 @@ html {
   -webkit-text-size-adjust: 100%;
 }
 
+/*
+ * Japanese has no spaces, so a narrow column (the assistant panel, a banner beside the rack) broke
+ * in the middle of a word and left "た。" alone on the last line. Where the engine can break at
+ * phrase boundaries it does (Chromium 119+; elsewhere the declaration is ignored and nothing
+ * else changes). Long identifiers still break anywhere through overflow-wrap.
+ */
+html:lang(ja) {
+  word-break: auto-phrase;
+}
+
 body {
   margin: 0;
   background: var(--bg);
