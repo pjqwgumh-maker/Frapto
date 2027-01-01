@@ -116,6 +116,24 @@ describe('Dialog', () => {
     expect(container).not.toHaveAttribute('inert');
   });
 
+  it("leaves the app's one live region alone, so what it says is still heard behind the dialog", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<Host />);
+    const live = document.createElement('div');
+    live.setAttribute('data-fr-live', '');
+    document.body.appendChild(live);
+    const other = document.createElement('div');
+    document.body.appendChild(other);
+    await user.click(screen.getByText('open'));
+    expect(container).toHaveAttribute('inert');
+    expect(other).toHaveAttribute('inert');
+    expect(live).not.toHaveAttribute('inert');
+    await user.keyboard('{Escape}');
+    expect(other).not.toHaveAttribute('inert');
+    live.remove();
+    other.remove();
+  });
+
   it('leaves an element that was already inert inert after close', async () => {
     const user = userEvent.setup();
     const { container } = render(<Host />);

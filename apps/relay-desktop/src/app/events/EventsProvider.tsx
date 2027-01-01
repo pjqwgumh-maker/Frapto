@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useConnection } from '../connection/useConnectionState';
 import { qk } from '../queries/keys';
-import { useDedupedLive } from '../live/announcer';
+import { useAnnounce } from '../live/announcer';
 import { invalidationsFor } from './invalidate';
 
 const ANNOUNCE_EVERY_MS = 1000;
@@ -32,7 +32,7 @@ export function EventsProvider({
   const qc = useQueryClient();
   const { t } = useTranslation();
   const [message, setMessage] = useState('');
-  const spoken = useDedupedLive(message);
+  useAnnounce('requests', message);
   const requests = useRef(0);
   const pending = useRef(new Map<string, QueryKey>());
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -82,12 +82,5 @@ export function EventsProvider({
     return () => clearInterval(id);
   }, [t]);
 
-  return (
-    <>
-      {children}
-      <div className="fr-sr" role="status" aria-live="polite" aria-atomic="true">
-        {spoken}
-      </div>
-    </>
-  );
+  return <>{children}</>;
 }

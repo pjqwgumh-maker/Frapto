@@ -16,6 +16,8 @@ import {
 import type { ConnState } from '../connection/state';
 import { qk } from '../queries/keys';
 import { ASSISTANT_PORT_METHODS } from '../../features/assistant/port';
+import { spoken, updates } from '../../test/live';
+import { IMMEDIATE, __setAnnouncerForTest, createAnnouncer } from '../live/announcer';
 import { ConfigStoreProvider, useConfigDraft } from '../../features/config/configStore';
 import { AskAssistant } from './AskAssistant';
 import { Shell } from './Shell';
@@ -88,6 +90,7 @@ function renderShell(
 const online: ConnState = { kind: 'online', info, stream: { state: 'open' } };
 
 beforeEach(async () => {
+  __setAnnouncerForTest(createAnnouncer(IMMEDIATE));
   await i18n.changeLanguage('en');
 });
 
@@ -221,6 +224,37 @@ describe('Shell', () => {
     return userEvent.click(screen.getByRole('button', { name: 'Try again' })).then(() => {
       expect(conn.retry).toHaveBeenCalled();
     });
+  });
+
+  it('says the connection was lost once, through the one announcer, and the banner is not also a live region', () => {
+    renderShell({ kind: 'lost', since: 1, lastGood: info });
+    expect(spoken()).toBe('The connection to Relay was lost.');
+    expect(updates()).toBe(1);
+    // the banner is there to read, but it is not a second live region saying the same thing
+    const banner = document.querySelector('main .fr-banner, .fr-banner');
+    expect(banner).toHaveTextContent('The connection to Relay was lost.');
+    expect(banner).not.toHaveAttribute('role');
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+  });
+
+  it('says a reconnecting stream once, and its banner is not a second live region', () => {
+    renderShell({
+      kind: 'online',
+      info,
+      stream: { state: 'reconnecting', attempt: 1, nextInMs: 250 },
+    });
+    const sentence = 'Reconnecting to Relay';
+    expect(spoken()).toBe(`${sentence}.`);
+    expect(updates()).toBe(1);
+    const banner = screen.getByText(sentence, { selector: '.fr-banner *' }).closest('.fr-banner');
+    expect(banner).not.toHaveAttribute('role');
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+  });
+
+  it('says nothing about the connection while it is fine', () => {
+    renderShell(online);
+    expect(spoken()).toBe('');
+    expect(updates()).toBe(0);
   });
 
   it('is not stale and the button is enabled when online', () => {

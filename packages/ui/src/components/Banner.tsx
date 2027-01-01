@@ -36,15 +36,26 @@ function Glyph({ tone }: { tone: BannerTone }) {
   );
 }
 
-/** An inline notice. Errors are announced at once (alert); the rest politely (status). */
+/**
+ * An inline notice. Errors are announced at once (alert); the rest politely (status).
+ * `silent` is for a notice about something that is already spoken elsewhere (the app's one
+ * announcer says when the connection is lost): it keeps its text and drops the live role, so the
+ * same change is not read twice. Errors cannot be silenced.
+ */
 export function Banner(p: {
   tone: BannerTone;
+  /** Not a live region. Ignored for errors. */
+  silent?: boolean;
   title: string;
   actions?: ReactNode;
   children?: ReactNode;
 }) {
   return (
-    <div className="fr-banner" data-tone={p.tone} role={p.tone === 'error' ? 'alert' : 'status'}>
+    <div
+      className="fr-banner"
+      data-tone={p.tone}
+      role={p.tone === 'error' ? 'alert' : p.silent ? undefined : 'status'}
+    >
       <Glyph tone={p.tone} />
       <div className="fr-banner__body">
         <p className="fr-banner__title">{p.title}</p>

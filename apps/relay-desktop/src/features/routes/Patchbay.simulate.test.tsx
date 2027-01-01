@@ -3,7 +3,13 @@ import { NetworkError, Secret, type Schemas } from '@frapto/api-client';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { __setAnnouncerForTest, createAnnouncer } from '../../app/live/announcer';
+import { spoken, updates } from '../../test/live';
+import {
+  IMMEDIATE,
+  __setAnnouncerForTest,
+  createAnnouncer,
+  currentAnnouncer,
+} from '../../app/live/announcer';
 import i18n from '../../i18n';
 import { RoutesScreen } from './RoutesScreen';
 import { ManualScheduler } from './simulate/scheduler.testkit';
@@ -23,7 +29,7 @@ beforeEach(async () => {
   await i18n.changeLanguage('en');
   restore = stubLayout();
   sched = new ManualScheduler();
-  __setAnnouncerForTest(createAnnouncer());
+  __setAnnouncerForTest(createAnnouncer(IMMEDIATE));
 });
 afterEach(() => {
   restore();
@@ -63,6 +69,9 @@ const tick = () => {
     sched.tick();
   });
 };
+
+/** The app's one live region, after everything offered has been spoken. */
+const live = () => (spoken(), currentAnnouncer().element!);
 
 describe('Simulate on the patchbay', () => {
   it('hides the button when there are no routes', async () => {
@@ -254,7 +263,6 @@ describe('Simulate on the patchbay', () => {
     await open({
       simulate: () => answer(at('a/1', 'k', 'circuit_open'), at('b/2'), at('c/3')),
     });
-    const live = () => screen.getByTestId('sim-live');
     expect(live()).toHaveTextContent('');
     await simulate();
     const said = live().textContent;
@@ -283,7 +291,7 @@ describe('Simulate on the patchbay', () => {
     await simulate();
     drain();
     expect(sched.pending).toBe(0);
-    expect(screen.getByTestId('sim-live').textContent).toBe(
+    expect(live().textContent).toBe(
       'No target is in good shape: each is tried last or not at all.',
     );
     expect(states(h)).toEqual(['skipped', 'skipped', 'skipped']);
@@ -293,14 +301,11 @@ describe('Simulate on the patchbay', () => {
   it('a route with no attempts says there is nothing to order', async () => {
     await open({ simulate: () => answer() });
     await userEvent.setup().click(simButton());
-    expect(
-      await screen.findByText(
+    await waitFor(() =>
+      expect(live()).toHaveTextContent(
         'The relay has no target to send this route to, so there is no order to show.',
-        {
-          selector: '[data-testid="sim-live"]',
-        },
       ),
-    ).toBeInTheDocument();
+    );
     expect(sched.pending).toBe(0);
   });
 
@@ -325,7 +330,7 @@ describe('Simulate on the patchbay', () => {
     expect(h.container.querySelectorAll('[data-route-cords="main"] [data-sim]')).toHaveLength(0);
     expect(h.container.querySelector('.pb-jack__sim')).toBeNull();
     expect(sched.pending).toBe(0);
-    expect(screen.getByTestId('sim-live').textContent).toContain('unsaved');
+    expect(live().textContent).toContain('unsaved');
     // saving or discarding the edits takes the notice away
     await user.click(screen.getByRole('button', { name: 'Discard changes' }));
     await waitFor(() => expect(screen.queryByText(/This route has unsaved changes/)).toBeNull());
@@ -383,9 +388,7 @@ describe('Simulate on the patchbay', () => {
     await waitFor(() => expect(states(h)).toEqual(['skipped', 'try', 'try']));
     expect(sched.pending).toBe(0);
     expect(h.container.querySelector('[data-fresh="true"]')).toBeNull();
-    expect(screen.getByTestId('sim-live').textContent).toContain(
-      'By the saved order and health, b/2 is tried first.',
-    );
+    expect(live().textContent).toContain('By the saved order and health, b/2 is tried first.');
   });
 
   it('the button is operable by keyboard alone', async () => {
@@ -473,11 +476,13 @@ describe('Simulate on the patchbay', () => {
     const h = await open({ simulate: () => answer(at('a/1'), at('b/2')) });
     const user = userEvent.setup();
     await simulate(user);
+    const said = updates();
     await user.click(screen.getByRole('button', { name: /fast/ }));
     await waitFor(() => expect(h.path()).toBe('/routes/fast'));
     expect(screen.queryByRole('list', { name: 'Order a request would be tried in' })).toBeNull();
     expect(screen.getByLabelText('Model to simulate')).toHaveValue('fast');
-    expect(screen.getByTestId('sim-live')).toHaveTextContent('');
+    spoken();
+    expect(updates()).toBe(said); // nothing new is said about the route that was left
   });
 
   it('asking again starts over from the first cord', async () => {
@@ -653,17 +658,6 @@ describe('Simulate on the patchbay', () => {
         'true',
       );
     });
-
-    it('stays silent when another live region has just said the same sentence', async () => {
-      const shared = createAnnouncer();
-      __setAnnouncerForTest(shared);
-      await open({ simulate: () => answer(at('a/1'), at('b/2'), at('c/3')) });
-      expect(
-        shared.claim('By the saved order and health, a/1 is tried first.', 'somewhere-else'),
-      ).toBe(true);
-      await simulate();
-      expect(screen.getByTestId('sim-live').textContent).toBe('');
-    });
   });
 });
 
@@ -674,10 +668,9 @@ describe('a finished answer when the config changes underneath it (review I1)', 
     drain();
     expect(document.querySelector('.sim__list')).not.toBeNull();
     await waitFor(() =>
-      expect(screen.getByTestId('sim-live').textContent).toBe(
-        'By the saved order and health, a/1 is tried first.',
-      ),
+      expect(live().textContent).toBe('By the saved order and health, a/1 is tried first.'),
     );
+    const saidBefore = updates();
     // another window reorders the same route: the relay's config has a new version
     h.server.change([mkRoute('main', ['c/3', 'b/2', 'a/1']), mkRoute('fast', ['d/4'])]);
     await act(async () => {
@@ -686,15 +679,13 @@ describe('a finished answer when the config changes underneath it (review I1)', 
     await waitFor(() => expect(states(h)).toEqual([null, null, null]));
     expect(document.querySelector('.sim__list')).toBeNull();
     expect(document.querySelector('.sim__result')).toBeNull();
-    expect(screen.getByTestId('sim-live').textContent).toBe('');
+    expect(updates()).toBe(saidBefore); // and nothing new is said about the dropped answer
     expect(screen.getByRole('button', { name: 'Simulate' })).toBeEnabled(); // ready to ask again
     // asking again gives the new order
     h.client.simulateRoute.mockImplementation(async () => answer(at('c/3'), at('b/2'), at('a/1')));
     await simulate();
     await waitFor(() =>
-      expect(screen.getByTestId('sim-live').textContent).toBe(
-        'By the saved order and health, c/3 is tried first.',
-      ),
+      expect(live().textContent).toBe('By the saved order and health, c/3 is tried first.'),
     );
   });
 

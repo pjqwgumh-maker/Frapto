@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useDedupedLive } from '../../app/live/announcer';
+import { useAnnounce } from '../../app/live/announcer';
 import {
   Banner,
   Button,
@@ -127,13 +127,18 @@ export function LogsScreen() {
         ? 'reading'
         : 'live';
 
-  // Say a change of state once, politely. Starting to read (a scroll) is not announced, and
-  // no request ever is: the shell already summarises those once a second.
+  // Say a change between live and paused once, politely. Starting to read (a scroll) is not
+  // announced, no request ever is (the shell summarises those), and neither is the connection
+  // (the shell says when it is lost or coming back): only what this list itself is doing.
   const [spokenKind, setSpokenKind] = useState<LiveKind>(kind === 'reading' ? 'live' : kind);
   useEffect(() => {
     if (kind !== 'reading') setSpokenKind(kind);
   }, [kind]);
-  const spoken = useDedupedLive(useThrottled(t(`logs.live.${spokenKind}`), ANNOUNCE_MS));
+  const feedSentence = useThrottled(
+    spokenKind === 'live' || spokenKind === 'paused' ? t(`logs.live.${spokenKind}`) : '',
+    ANNOUNCE_MS,
+  );
+  useAnnounce('feed', feedSentence);
 
   const routes = useMemo(() => {
     const set = new Set<string>();
@@ -366,7 +371,7 @@ export function LogsScreen() {
     said.current = filterSig;
     setSummary(coverText ? `${summaryText} ${coverText}` : summaryText);
   }, [filterSig, settled, summaryText, coverText]);
-  const spokenSummary = useDedupedLive(summary);
+  useAnnounce('logs', summary);
 
   const failedBanner = readFailed ? (
     <Banner
@@ -544,7 +549,7 @@ export function LogsScreen() {
             </div>
           </header>
           {stale && (
-            <Banner tone="warn" title={t('logs.stale.title')}>
+            <Banner tone="warn" silent title={t('logs.stale.title')}>
               {t('logs.stale.body')}
             </Banner>
           )}
@@ -665,18 +670,6 @@ export function LogsScreen() {
             <LogDetail id={id} known={known} onClose={close} headingRef={detailHeading} />
           </aside>
         )}
-        <div className="fr-sr" role="status" aria-live="polite" aria-atomic="true" data-live-region>
-          {spoken}
-        </div>
-        <div
-          className="fr-sr"
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-          data-live-summary
-        >
-          {spokenSummary}
-        </div>
       </div>
     </div>
   );

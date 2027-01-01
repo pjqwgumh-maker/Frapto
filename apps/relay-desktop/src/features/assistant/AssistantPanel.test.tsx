@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { __setAnnouncerForTest, createAnnouncer } from '../../app/live/announcer';
+import { IMMEDIATE, __setAnnouncerForTest, createAnnouncer } from '../../app/live/announcer';
 import i18n from '../../i18n';
 import en from '../../i18n/en.json';
 import ja from '../../i18n/ja.json';
@@ -120,7 +120,7 @@ function renderStub(a: AssistantState, extra: Extra = {}) {
 
 beforeEach(async () => {
   // the announcer is module state: a panel from the previous test must not hold back this one's sentence
-  __setAnnouncerForTest(createAnnouncer());
+  __setAnnouncerForTest(createAnnouncer(IMMEDIATE));
   await i18n.changeLanguage('en');
 });
 afterEach(() => vi.restoreAllMocks());
@@ -540,10 +540,30 @@ describe('AssistantPanel: focus, live region, memory', () => {
     await screen.findByRole('article', { name: 'Assistant' });
     const group = screen.getByRole('group', { name: 'Assistant reply' });
     await waitFor(() => expect(group).toHaveFocus());
-    const live = document.querySelector('[data-assistant-live]')!;
+    const live = document.querySelector('[data-announcer]')!;
     expect(live).toHaveAttribute('aria-live', 'polite');
-    await waitFor(() => expect(live.textContent).toBe('A reply arrived'));
+    await waitFor(() => expect(live.textContent).toBe('A reply arrived.'));
     expect(live.textContent).not.toContain('SECRET-BODY');
+  });
+
+  it('says a second reply too, even though it reads like the first', async () => {
+    const { port } = makePort({ chat: vi.fn(() => Promise.resolve(reply('same words'))) });
+    render(<Harness port={port} />);
+    await toReview('one');
+    await userEvent.click(sendBtn());
+    await screen.findByRole('article', { name: 'Assistant' });
+    const live = document.querySelector('[data-announcer]')!;
+    await waitFor(() => expect(live.getAttribute('data-count')).toBe('1'));
+    // the box is empty again after a send: a second question, a second reply
+    await userEvent.type(screen.getByRole('textbox', { name: 'Your question' }), 'two');
+    await userEvent.click(screen.getByRole('button', { name: 'Review what will be sent' }));
+    await screen.findByRole('group', { name: 'What will be sent' });
+    await userEvent.click(sendBtn());
+    await waitFor(() =>
+      expect(screen.getAllByRole('article', { name: 'Assistant' })).toHaveLength(2),
+    );
+    await waitFor(() => expect(live.getAttribute('data-count')).toBe('2'));
+    expect(live.textContent).toBe('A reply arrived.');
   });
 
   it('keeps the conversation in memory only', async () => {

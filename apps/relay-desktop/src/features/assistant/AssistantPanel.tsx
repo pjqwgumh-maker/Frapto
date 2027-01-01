@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useNavigate } from 'react-router-dom';
-import { useDedupedLive } from '../../app/live/announcer';
+import { useAnnounce } from '../../app/live/announcer';
 import { AssistantEmpty } from './AssistantEmpty';
 import { AssistantError } from './AssistantError';
 import type { PackScope } from './context/pack';
@@ -109,13 +109,14 @@ export function AssistantPanel(p: AssistantPanelProps) {
   }, [phase.kind, turns.length]);
 
   // One short sentence when a reply arrives; the reply itself is not read out.
-  const [arrived, setArrived] = useState('');
+  const [arrived, setArrived] = useState({ text: '', n: 0 });
   const seen = useRef(turns.length);
   useEffect(() => {
-    if (turns.length > seen.current) setArrived(t('assistant.live.reply'));
+    if (turns.length > seen.current)
+      setArrived((a) => ({ text: t('assistant.live.reply'), n: a.n + 1 }));
     seen.current = turns.length;
   }, [turns.length, t]);
-  const live = useDedupedLive(arrived);
+  useAnnounce('assistant', arrived.text, arrived.n);
 
   const activeSeed = seeded !== null && seeded.question.trim() === draft.trim() ? seeded : null;
   const ask = (q: string, scope?: PackScope) => {
@@ -289,15 +290,6 @@ export function AssistantPanel(p: AssistantPanelProps) {
           </div>
         </>
       )}
-      <div
-        className="fr-sr"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        data-assistant-live
-      >
-        {live}
-      </div>
     </div>
   );
 }

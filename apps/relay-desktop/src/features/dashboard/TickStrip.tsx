@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useDedupedLive } from '../../app/live/announcer';
+import { useAnnounce } from '../../app/live/announcer';
 import type { Schemas } from '@frapto/api-client';
 import { Button, EmptyState, Mono, Tick } from '@frapto/ui';
 import type { TFunction } from 'i18next';
@@ -14,7 +14,7 @@ import { useThrottled } from './useThrottled';
 
 type RequestLog = Schemas['RequestLog'];
 
-/** The summary is read out at most this often. The shell already announces new requests. */
+/** A new failure or fallback is offered to the announcer at most this often (it says it after the shell's "new requests"). */
 const ANNOUNCE_MS = 1000;
 
 function tickName(t: TFunction, r: RequestLog): string {
@@ -134,7 +134,7 @@ export function TickStrip() {
     ANNOUNCE_MS,
   );
 
-  const spokenOnce = useDedupedLive(announced);
+  useAnnounce('failures', announced);
 
   if (query.isPending) {
     return <p className="dash-loading">{t('dashboard.loading')}</p>;
@@ -250,9 +250,6 @@ export function TickStrip() {
       </ul>
       <div id={detailId} className="dash-detail-wrap">
         <Detail r={shown} />
-      </div>
-      <div className="fr-sr" role="status" aria-live="polite" aria-atomic="true">
-        {spokenOnce}
       </div>
     </div>
   );

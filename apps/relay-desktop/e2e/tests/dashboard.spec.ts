@@ -190,7 +190,10 @@ test('when Relay goes away the last values stay and their edges turn dashed', as
     );
   expect(await style()).toBe('solid');
   await relay.down();
-  await page.getByText('The connection to Relay was lost.').waitFor({ timeout: 20_000 });
+  await page
+    .locator('.fr-banner')
+    .getByText('The connection to Relay was lost.')
+    .waitFor({ timeout: 20_000 });
   expect(await style()).toBe('dashed');
   await expect(page.locator('.dash-keys')).toContainText('groq-main');
 });

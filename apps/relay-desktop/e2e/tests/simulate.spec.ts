@@ -68,7 +68,7 @@ test('the replay follows the config order, lights every cord and passes axe in b
   await simulate(page).click();
   await expect(rows(page)).toHaveText(['b/m', 'a/m']);
   // the text list is the accessible equivalent: one sentence in the live region, not one per step
-  await expect(page.getByTestId('sim-live')).toHaveText(/b\/m is tried first/);
+  await expect(page.locator('[data-announcer]')).toHaveText(/b\/m is tried first/);
   await expect(page.locator('.pb-jacks').first().locator('.pb-jack__name')).toHaveText([
     'b/m',
     'a/m',
@@ -116,7 +116,7 @@ test('a target whose circuit is open is tried last, with the reason in words', a
   // and by shape on the board: a slashed circle in the tag, dashed cord, not colour alone
   await expect(page.locator('[data-cord-tag] [data-shape="skipped"]')).toHaveCount(1);
   await expect(page.locator('.pb-simcord[data-sim="skipped"]')).not.toHaveCount(0);
-  await expect(page.getByTestId('sim-live')).toHaveText(/good\/m is tried first.*flaky\/m/);
+  await expect(page.locator('[data-announcer]')).toHaveText(/good\/m is tried first.*flaky\/m/);
   expect(await axe(page)).toEqual([]);
 });
 
@@ -146,7 +146,7 @@ test('Tab then Enter runs a simulation, and focus stays on the button', async ({
   await page.keyboard.press('Enter');
   await expect(rows(page)).toHaveText(['b/m', 'a/m']);
   await expect(simulate(page)).toBeFocused();
-  await expect(page.getByTestId('sim-live')).not.toHaveText('');
+  await expect(page.locator('[data-announcer]')).not.toHaveText('');
   // and again from the keyboard: the run restarts, nothing breaks
   await page.keyboard.press('Space');
   await expect(rows(page)).toHaveCount(2);
@@ -177,7 +177,7 @@ test('a finished replay is dropped when the route is reordered in the config fil
   await open(page, 'duo');
   await simulate(page).click();
   await expect(rows(page)).toHaveText(['b/m', 'a/m']);
-  await expect(page.getByTestId('sim-live')).toHaveText(/b\/m is tried first/);
+  await expect(page.locator('[data-announcer]')).toHaveText(/b\/m is tried first/);
   await expect(page.locator('[data-sim-state="done"]')).toBeVisible();
 
   // another editor (or a hot reload) puts a/m first in the same route
@@ -193,7 +193,7 @@ test('a finished replay is dropped when the route is reordered in the config fil
   ]);
   // ... and nothing of the old answer is left: no list, no sentence, no numbers, no lit cord
   await expect(rows(page)).toHaveCount(0);
-  await expect(page.getByTestId('sim-live')).toHaveText('');
+  await expect(page.locator('[data-announcer]')).toHaveText('');
   await expect(page.locator('.sim__result')).toHaveCount(0);
   await expect(tags(page)).toHaveCount(0);
   await expect(page.locator('[data-sim-state="done"]')).toHaveCount(0);
@@ -202,7 +202,7 @@ test('a finished replay is dropped when the route is reordered in the config fil
   // asking again gives the new order
   await simulate(page).click();
   await expect(rows(page)).toHaveText(['a/m', 'b/m']);
-  await expect(page.getByTestId('sim-live')).toHaveText(/a\/m is tried first/);
+  await expect(page.locator('[data-announcer]')).toHaveText(/a\/m is tried first/);
 });
 
 test('a held Enter asks the relay once, not once per key repeat (review M1)', async ({

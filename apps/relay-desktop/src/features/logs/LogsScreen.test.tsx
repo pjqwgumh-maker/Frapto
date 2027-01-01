@@ -3,7 +3,8 @@ import { AdminApiError, Secret } from '@frapto/api-client';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { __setAnnouncerForTest, createAnnouncer } from '../../app/live/announcer';
+import { IMMEDIATE, __setAnnouncerForTest, createAnnouncer } from '../../app/live/announcer';
+import { spoken } from '../../test/live';
 import i18n from '../../i18n';
 import { LogsScreen } from './LogsScreen';
 import { invalidationsFor } from '../../app/events/invalidate';
@@ -12,7 +13,7 @@ import { logListKey } from './useLogs';
 import { completed, log, many, renderLogs } from './testkit';
 
 beforeEach(async () => {
-  __setAnnouncerForTest(createAnnouncer());
+  __setAnnouncerForTest(createAnnouncer(IMMEDIATE));
   await i18n.changeLanguage('en');
   Object.defineProperty(window, 'scrollY', { value: 0, configurable: true, writable: true });
 });
@@ -86,6 +87,21 @@ describe('LogsScreen live rows', () => {
     await waitFor(() => expect(rowsIn().getByText('brand-new')).toBeInTheDocument());
   });
 
+  it('does not say that the connection is down: the shell says it once, for the whole app', async () => {
+    const h = renderLogs(<LogsScreen />, { logs: many(3) });
+    await items();
+    expect(spoken()).toMatch(/Live/);
+    h.rerenderState({
+      kind: 'lost',
+      since: 1,
+      lastGood: { baseUrl: 'http://127.0.0.1:4141', token: new Secret('t') },
+    });
+    expect(spoken()).not.toMatch(/Not live|lost|stale|Reconnect/i);
+    const banner = document.querySelector('.fr-banner');
+    expect(banner).not.toBeNull();
+    expect(banner).not.toHaveAttribute('role');
+  });
+
   it('never calls itself live while the connection is down', async () => {
     const h = renderLogs(<LogsScreen />, { logs: many(3) });
     await items();
@@ -104,7 +120,7 @@ describe('LogsScreen live rows', () => {
   it('does not announce each request in its own live region', async () => {
     const h = renderLogs(<LogsScreen />, { logs: many(3) });
     await items();
-    const region = document.querySelector('[data-live-region]') as HTMLElement;
+    const region = document.querySelector('[data-announcer]') as HTMLElement;
     expect(region).toHaveAttribute('aria-live', 'polite');
     const before = region.textContent;
     for (let i = 0; i < 20; i++) h.emit(completed(fresh(`l${i}`), i));
@@ -651,7 +667,7 @@ describe('LogsScreen outcome and target filters', () => {
   it('does not announce a result while the rows are still being read for the new filter', async () => {
     const h = renderLogs(<LogsScreen />, { logs: mix() });
     await items();
-    const region = () => document.querySelector('[data-live-summary]') as HTMLElement;
+    const region = () => document.querySelector('[data-announcer]') as HTMLElement;
     let release: () => void = () => undefined;
     const gate = new Promise<void>((r) => (release = r));
     const was = h.client.listLogs.getMockImplementation() as NonNullable<
@@ -665,10 +681,10 @@ describe('LogsScreen outcome and target filters', () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 1200));
     });
-    expect(region().textContent).toBe(''); // the old rows are still on screen: no claim yet
+    expect(region().textContent).not.toMatch(/Showing/); // the old rows are still on screen: no claim yet
     release();
     await waitFor(() =>
-      expect(region().textContent).toMatch(/^Showing 4 of 10 requests$|^Showing all 4/),
+      expect(region().textContent).toMatch(/Showing 4 of 10 requests|Showing all 4/),
     );
   });
 
@@ -682,16 +698,16 @@ describe('LogsScreen outcome and target filters', () => {
   it('says the result once when the filters change, not for every request that arrives', async () => {
     const h = renderLogs(<LogsScreen />, { logs: mix() });
     await items();
-    const region = () => document.querySelector('[data-live-summary]') as HTMLElement;
+    const region = () => document.querySelector('[data-announcer]') as HTMLElement;
     expect(region()).toHaveAttribute('aria-live', 'polite');
-    expect(region().textContent).toBe('');
+    expect(region().textContent).not.toMatch(/Showing/);
     await userEvent.click(radio(/^Failed/));
-    await waitFor(() => expect(region().textContent).toBe('Showing 2 of 10 requests'));
+    await waitFor(() => expect(region().textContent).toBe('Showing 2 of 10 requests.'));
     for (let i = 0; i < 15; i++) h.emit(completed(fresh(`l${i}`, { status: 500 }), i));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 1200));
     });
-    expect(region().textContent).toBe('Showing 2 of 10 requests');
+    expect(region().textContent).toBe('Showing 2 of 10 requests.');
   });
 
   it('the "Show new" button is on the list\'s own line, so it cannot move the header', async () => {

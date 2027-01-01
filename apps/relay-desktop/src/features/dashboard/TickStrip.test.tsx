@@ -2,6 +2,12 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  IMMEDIATE,
+  __setAnnouncerForTest,
+  createAnnouncer,
+  currentAnnouncer,
+} from '../../app/live/announcer';
 import i18n from '../../i18n';
 import { TickStrip } from './TickStrip';
 import { completed, log, renderDash } from './testkit';
@@ -12,6 +18,7 @@ const many = (n: number) =>
   Array.from({ length: n }, (_, i) => log(`r${i}`, { received_at: at(i) }));
 
 beforeEach(async () => {
+  __setAnnouncerForTest(createAnnouncer(IMMEDIATE));
   await i18n.changeLanguage('en');
 });
 
@@ -190,7 +197,7 @@ describe('TickStrip', () => {
       logs: [log('a', { status: 500 }), log('b', { received_at: at(-5) })],
     });
     await strip();
-    const live = screen.getByRole('status');
+    const live = currentAnnouncer().element!;
     expect(live).toHaveAttribute('aria-live', 'polite');
     // nothing is announced for what was already there on load
     expect(live).toHaveTextContent('');

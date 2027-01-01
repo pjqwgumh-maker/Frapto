@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useConnection, useIsStale } from '../connection/useConnectionState';
+import { useAnnounce } from '../live/announcer';
 import { screenFor } from '../router/meta';
 import { useHealthDeep, useRecentLogs } from '../queries/useAdmin';
 import { useAssistantSession } from '../../features/assistant/useAssistantSession';
@@ -137,6 +138,15 @@ export function Shell() {
   const stale = connStale || health.isRefetchError || logs.isRefetchError;
   const lamps = sectionLamps({ health: health.data, logs: logs.data?.requests });
   const cl = connectionLamp(conn.state);
+  // The connection is the shell's to announce: the banners below are silent and the screens do not repeat it.
+  useAnnounce(
+    'state',
+    conn.state.kind === 'lost'
+      ? t('shell.stale.title')
+      : conn.state.kind === 'online' && conn.state.stream.state === 'reconnecting'
+        ? t('shell.reconnecting.title')
+        : '',
+  );
 
   return (
     <AssistantEntryContext.Provider value={openAssistant}>
@@ -176,6 +186,7 @@ export function Shell() {
             <div className="app-notice">
               <Banner
                 tone="warn"
+                silent
                 title={t('shell.stale.title')}
                 actions={
                   <Button variant="secondary" onClick={conn.retry}>
@@ -189,7 +200,7 @@ export function Shell() {
           )}
           {conn.state.kind === 'online' && conn.state.stream.state === 'reconnecting' && (
             <div className="app-notice">
-              <Banner tone="info" title={t('shell.reconnecting.title')}>
+              <Banner tone="info" silent title={t('shell.reconnecting.title')}>
                 {t('shell.reconnecting.body')}
               </Banner>
             </div>

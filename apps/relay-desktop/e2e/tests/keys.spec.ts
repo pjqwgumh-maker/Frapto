@@ -282,7 +282,10 @@ test('env and file keys cannot be deleted from here', async ({ page }) => {
 test('while Relay is away the keys stay readable and nothing can be changed', async ({ page }) => {
   const { relay } = await open(page, { theme: 'light', lang: 'en' });
   await relay.down();
-  await page.getByText('The connection to Relay was lost.').waitFor({ timeout: 20_000 });
+  await page
+    .locator('.fr-banner')
+    .getByText('The connection to Relay was lost.')
+    .waitFor({ timeout: 20_000 });
   await expect(page.getByRole('button', { name: 'Disable key groq-main' })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Add a key' }).first()).toBeDisabled();
   await expect(page.getByRole('listitem', { name: 'groq-main' })).toBeVisible();

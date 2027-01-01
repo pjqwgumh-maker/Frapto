@@ -12,6 +12,8 @@ function holdOthers(except: Element): () => void {
   const mine: Element[] = [];
   for (const el of Array.from(document.body.children)) {
     if (el === except || el.tagName === 'SCRIPT') continue;
+    // The app's one live region is not part of the page behind the dialog: it stays audible.
+    if (el.hasAttribute('data-fr-live')) continue;
     // A dialog that sits after this one in the page is on top of it: it stays usable.
     if (el.classList.contains('fr-dialog__scrim') && except.compareDocumentPosition(el) & 4)
       continue;

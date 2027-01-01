@@ -317,6 +317,16 @@
   }
 }
 
+/* A jack is the narrowest thing on the board at a large text size or in a narrow window: what is
+   written in it may wrap instead of pushing the page sideways. */
+.pb-jack > * {
+  min-inline-size: 0;
+}
+.pb-jack .fr-lamp {
+  white-space: normal;
+  max-inline-size: 100%;
+}
+
 /* Editing ------------------------------------------------------------------ */
 .routes-head__actions {
   display: flex;

@@ -41,7 +41,8 @@ export function useAssistantSession(open: boolean): {
     enabled: open && port !== null,
   });
   const names = useMemo(
-    () => (list.data?.routes ?? []).filter((r) => r.category === 'chat').map((r) => r.name),
+    () =>
+      (list.data?.routes ?? []).filter((r) => (r.category ?? 'chat') === 'chat').map((r) => r.name),
     [list.data],
   );
   const routes: RoutesState = {

@@ -2,7 +2,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { __setAnnouncerForTest, createAnnouncer } from '../../app/live/announcer';
+import { IMMEDIATE, __setAnnouncerForTest, createAnnouncer } from '../../app/live/announcer';
 import i18n from '../../i18n';
 import { LogsScreen } from './LogsScreen';
 import { completed, log, many, renderLogs } from './testkit';
@@ -13,7 +13,7 @@ const LIST_AT = 300;
 const page = { scrollY: 0 };
 
 beforeEach(async () => {
-  __setAnnouncerForTest(createAnnouncer());
+  __setAnnouncerForTest(createAnnouncer(IMMEDIATE));
   await i18n.changeLanguage('en');
   page.scrollY = 0;
   Object.defineProperty(window, 'scrollY', {

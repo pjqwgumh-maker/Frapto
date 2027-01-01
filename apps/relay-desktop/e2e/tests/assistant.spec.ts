@@ -287,7 +287,7 @@ test.describe('assistant panel', () => {
     await expect(sendBtn(c)).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('group', { name: 'Assistant reply' })).toBeFocused();
-    await expect(page.locator('[data-assistant-live]')).toHaveText('A reply arrived');
+    await expect(page.locator('[data-announcer]')).toHaveText('A reply arrived.');
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('assistant-panel')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Open the assistant panel' })).toBeFocused();

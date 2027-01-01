@@ -65,6 +65,29 @@ async function moveDown(c: Ctx) {
     .click();
 }
 
+async function openAssistant(c: Ctx) {
+  await c.page.getByRole('button', { name: c.tr('shell.assistant.open') }).click();
+  await c.page.getByTestId('assistant-panel').waitFor();
+}
+
+/** Route and question chosen, review drawn (nothing sent yet). */
+async function assistantReview(c: Ctx) {
+  await openAssistant(c);
+  const picker = c.page.getByRole('combobox', { name: c.tr('assistant.route.label') });
+  await picker.locator('option[value="main"]').waitFor({ state: 'attached' });
+  await picker.selectOption('main');
+  await c.page
+    .getByRole('textbox', { name: c.tr('assistant.compose.label') })
+    .fill(c.lang === 'ja' ? 'なぜ main は good に流れたの？' : 'Why did main go to good?');
+  await c.page.getByRole('button', { name: c.tr('assistant.compose.submit') }).click();
+  await c.page.getByRole('group', { name: c.tr('assistant.review.title') }).waitFor();
+}
+
+async function simulateMain(c: Ctx) {
+  await readyRoutes(c);
+  await c.page.getByRole('button', { name: c.tr('routes.simulate.button'), exact: true }).click();
+}
+
 const EXTRA_ROUTE = '\n[[routes]]\nname = "audit-extra"\ntargets = [{ model = "good/m" }]\n';
 
 export const SCREENS: Screen[] = [
@@ -245,6 +268,42 @@ export const SCREENS: Screen[] = [
     },
   },
   {
+    name: 'routes-simulated',
+    data: 'rich',
+    mode: 'app',
+    path: '/#/routes',
+    open: async (c) => {
+      await simulateMain(c);
+      await c.page.locator('[data-sim-state="done"]').waitFor();
+    },
+  },
+  {
+    name: 'routes-simulate-unsaved',
+    data: 'rich',
+    mode: 'app',
+    path: '/#/routes',
+    open: async (c) => {
+      await readyRoutes(c);
+      await moveDown(c);
+      await c.page
+        .getByRole('button', { name: c.tr('routes.simulate.button'), exact: true })
+        .click();
+      await c.page.getByRole('list', { name: c.tr('routes.simulate.list.saved') }).waitFor();
+      await c.page.getByText(c.tr('routes.simulate.unsaved')).first().waitFor();
+    },
+  },
+  {
+    name: 'routes-simulate-error',
+    data: 'rich',
+    mode: 'app',
+    path: '/#/routes',
+    open: async (c) => {
+      await c.page.route(/:simulate/, (r) => r.abort('connectionreset'));
+      await simulateMain(c);
+      await c.page.getByText(c.tr('routes.simulate.error.title')).first().waitFor();
+    },
+  },
+  {
     name: 'routes-conflict',
     data: 'rich',
     mode: 'app',
@@ -364,6 +423,37 @@ export const SCREENS: Screen[] = [
     },
   },
   {
+    name: 'logs-no-match',
+    data: 'rich',
+    mode: 'app',
+    path: '/#/logs',
+    open: async (c) => {
+      await c.page.locator('.log-row').first().waitFor();
+      await c.page.getByLabel(c.tr('logs.filter.search')).fill('no-such-route-anywhere');
+      await c.page.getByText(c.tr('logs.nomatch.title')).first().waitFor();
+    },
+  },
+  {
+    name: 'logs-read-error',
+    data: 'rich',
+    mode: 'app',
+    path: '/#/logs',
+    open: async (c) => {
+      await c.page.route(/\/admin\/v1\/logs/, (r) => r.abort('connectionreset'));
+      await c.page.reload();
+      await c.page.getByText(c.tr('logs.error.title')).first().waitFor({ timeout: 30_000 });
+    },
+  },
+  {
+    name: 'logs-empty',
+    data: 'empty',
+    mode: 'app',
+    path: '/#/logs',
+    open: async (c) => {
+      await c.page.getByText(c.tr('logs.empty.title')).first().waitFor();
+    },
+  },
+  {
     name: 'test',
     data: 'rich',
     mode: 'app',
@@ -390,6 +480,77 @@ export const SCREENS: Screen[] = [
     open: async (c) => {
       await c.page.locator('.dash-keys tr[data-state]').first().waitFor();
       await c.page.getByRole('button', { name: c.tr('shell.assistant.open') }).click();
+    },
+  },
+  {
+    name: 'assistant-noroutes',
+    data: 'empty',
+    mode: 'app',
+    path: '/#/',
+    open: async (c) => {
+      await c.page.getByRole('heading', { name: c.tr('onboarding.title') }).waitFor();
+      await openAssistant(c);
+      await c.page.getByRole('heading', { name: c.tr('assistant.empty.noRoutes.title') }).waitFor();
+    },
+  },
+  {
+    name: 'assistant-review',
+    data: 'rich',
+    mode: 'app',
+    path: '/#/',
+    open: async (c) => {
+      await c.page.locator('.dash-keys tr[data-state]').first().waitFor();
+      await assistantReview(c);
+    },
+  },
+  {
+    name: 'assistant-waiting',
+    data: 'rich',
+    mode: 'app',
+    path: '/#/',
+    open: async (c) => {
+      await c.page.route(/\/v1\/chat\/completions/, () => new Promise<void>(() => undefined));
+      await c.page.locator('.dash-keys tr[data-state]').first().waitFor();
+      await assistantReview(c);
+      await c.page.getByRole('button', { name: c.tr('assistant.review.send') }).click();
+      await c.page.getByRole('button', { name: c.tr('assistant.waiting.stop') }).waitFor();
+    },
+  },
+  {
+    name: 'assistant-reply',
+    data: 'rich',
+    mode: 'app',
+    path: '/#/',
+    open: async (c) => {
+      await c.page.locator('.dash-keys tr[data-state]').first().waitFor();
+      await assistantReview(c);
+      await c.page.getByRole('button', { name: c.tr('assistant.review.send') }).click();
+      await c.page
+        .getByRole('article', { name: c.tr('assistant.stamp') })
+        .first()
+        .waitFor();
+    },
+  },
+  {
+    name: 'assistant-error',
+    data: 'rich',
+    mode: 'app',
+    path: '/#/',
+    open: async (c) => {
+      await c.page.route(/\/v1\/chat\/completions/, (r) =>
+        r.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: '{"error":{"message":"PEER"}}',
+        }),
+      );
+      await c.page.locator('.dash-keys tr[data-state]').first().waitFor();
+      await assistantReview(c);
+      await c.page.getByRole('button', { name: c.tr('assistant.review.send') }).click();
+      await c.page
+        .getByRole('alert')
+        .filter({ hasText: c.tr('assistant.error.unreachable.title') })
+        .waitFor();
     },
   },
   {
@@ -460,6 +621,7 @@ export async function visit(
   s: Screen,
   c: { relay: RunningRelay; theme: Theme; lang: Lang; width: number },
 ): Promise<Ctx> {
+  await page.unrouteAll({ behavior: 'ignoreErrors' }); // a screen's own network faults are not carried to the next
   await page.goto('about:blank');
   await page.setViewportSize({ width: c.width, height: 900 });
   await page.goto(`${new URL('http://127.0.0.1:4173').origin}/`);

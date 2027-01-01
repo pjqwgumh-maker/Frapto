@@ -45,6 +45,6 @@ test('shots: dashboard with the edited config invalid and a provider that is onl
   await connect(page, 'ja');
   await page.locator('.dash-keys').waitFor();
   await expect(page.getByText('休止中').first()).toBeVisible();
-  await expect(page.getByRole('link', { name: '設定エディタを開く' })).toBeVisible();
+  await expect(page.getByRole('link', { name: '設定エディターを開く' })).toBeVisible();
   await page.screenshot({ path: 'e2e/__shots__/a11y-2b-dashboard-dark-ja-900.png' });
 });

@@ -4,7 +4,7 @@ import type { TFunction } from 'i18next';
 import { useCallback, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useConnection } from '../../app/connection/useConnectionState';
-import { useDedupedLive } from '../../app/live/announcer';
+import { useAnnounce } from '../../app/live/announcer';
 import { prefersReducedMotion } from '../dashboard/lampBoot';
 import { DryMark, SimMark } from './SimMark';
 import { attemptLabelKey, groupAttempts, isLit, outcomeOf, type Attempt } from './simulate/groups';
@@ -86,7 +86,7 @@ export function SimulateSlot(p: {
   const outcome = plan ? outcomeSentence(t, attempts) : '';
   const sentence =
     plan && state.kind === 'stale_unsaved' ? `${outcome} ${t('routes.simulate.unsaved')}` : outcome;
-  const heard = useDedupedLive(sentence);
+  useAnnounce('simulate', sentence);
   const elsewhere = plan !== undefined && asked !== undefined && asked !== p.route;
 
   return (
@@ -179,9 +179,6 @@ export function SimulateSlot(p: {
           )}
         </>
       )}
-      <p className="fr-sr" role="status" aria-live="polite" data-testid="sim-live">
-        {heard}
-      </p>
     </section>
   );
 }

@@ -2,7 +2,7 @@
 import { createRedactor } from '@frapto/agent-core/browser';
 import { Secret, type AdminClient, type ConnectionInfo } from '@frapto/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import '../../i18n';
@@ -14,7 +14,9 @@ import { useAssistantSession } from './useAssistantSession';
 
 const info: ConnectionInfo = { baseUrl: 'http://127.0.0.1:4141', token: new Secret('t') };
 
-function fakeClient() {
+function fakeClient(
+  routes: unknown[] = [{ name: 'fast', category: 'chat', strategy: 'priority', targets: [] }],
+) {
   const reads = Object.fromEntries(
     ASSISTANT_PORT_METHODS.map((m) => [m, vi.fn(() => Promise.resolve({}))]),
   );
@@ -22,7 +24,7 @@ function fakeClient() {
   reads['listLogs'] = vi.fn(() => Promise.resolve({ requests: [] }));
   reads['listRoutes'] = vi.fn(() =>
     Promise.resolve({
-      routes: [{ name: 'fast', category: 'chat', strategy: 'priority', targets: [] }],
+      routes,
       etag: 'e',
     }),
   );
@@ -136,8 +138,9 @@ describe('useAssistantSession: wiring', () => {
     });
   function mount(
     state: ConnState = { kind: 'online', info, stream: { state: 'open' } } as ConnState,
+    routes?: unknown[],
   ) {
-    const client = fakeClient();
+    const client = fakeClient(routes);
     const chat = vi.fn<(req: unknown) => ReturnType<typeof ok>>(() => ok());
     const chatClient = { chat } as unknown as AdminClient;
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -171,6 +174,16 @@ describe('useAssistantSession: wiring', () => {
     } finally {
       await i18n.changeLanguage(before);
     }
+  });
+
+  it('a route that carries no category is a chat route (the relay leaves the default out), other categories are not offered', async () => {
+    const { h } = mount(undefined, [
+      { name: 'plain', strategy: 'priority', targets: [] },
+      { name: 'said', category: 'chat', targets: [] },
+      { name: 'web', category: 'search', targets: [] },
+    ]);
+    await waitFor(() => expect(h.result.current.routes.status).toBe('ready'));
+    expect(h.result.current.routes.names).toEqual(['plain', 'said']);
   });
 
   it('is connected while online and not while the connection is stale', () => {

@@ -20,7 +20,7 @@ test.describe('desktop mode (Tauri shim reads the real relay.json)', () => {
     await expect(page.getByText('Connected', { exact: true }).first()).toBeVisible();
 
     await relay.kill();
-    await expect(page.getByText(LOST)).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('.fr-banner').getByText(LOST)).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('main')).toHaveAttribute('data-stale', 'true');
     await expect(page.getByText('Disconnected', { exact: true })).toBeVisible();
     // the last values stay on screen, mutations are off
@@ -33,7 +33,7 @@ test.describe('desktop mode (Tauri shim reads the real relay.json)', () => {
     await relay.editConfigFile(baseConfig(relay.port, fakeProvider('late', ['ok'], [])));
     await relay.restart();
     watch.secret(relay.token, 'token');
-    await expect(page.getByText(LOST)).toBeHidden({ timeout: 20_000 });
+    await expect(page.locator('.fr-banner').getByText(LOST)).toBeHidden({ timeout: 20_000 });
     await expect(page.locator('main')).not.toHaveAttribute('data-stale', 'true');
     // the REST state was read again: the provider written meanwhile is on screen
     await expect(page.getByRole('listitem', { name: /^late/ })).toBeVisible();
@@ -87,7 +87,7 @@ test.describe('desktop mode (Tauri shim reads the real relay.json)', () => {
     await expect(page.getByText('Connected', { exact: true }).first()).toBeVisible();
     await relay.kill();
     rmSync(relay.discoveryPath); // the Rust command now rejects with relay_missing
-    await expect(page.getByText(LOST)).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('.fr-banner').getByText(LOST)).toBeVisible({ timeout: 10_000 });
     const nav = page.getByRole('navigation', { name: 'Main' });
     const retry = page.getByRole('button', { name: 'Try again' });
     await retry.click();
@@ -196,7 +196,7 @@ test.describe('web mode (manual form)', () => {
     watch,
   }) => {
     await relay.kill();
-    await expect(page.getByText(LOST)).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('.fr-banner').getByText(LOST)).toBeVisible({ timeout: 10_000 });
     await relay.restart();
     watch.secret(relay.token, 'token');
     await page.getByRole('button', { name: 'Try again' }).click();

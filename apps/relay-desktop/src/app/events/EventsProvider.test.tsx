@@ -11,6 +11,12 @@ import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../../i18n';
 import { ConnectionProvider } from '../connection/ConnectionProvider';
+import {
+  IMMEDIATE,
+  __setAnnouncerForTest,
+  createAnnouncer,
+  currentAnnouncer,
+} from '../live/announcer';
 import { qk } from '../queries/keys';
 import { EventsProvider } from './EventsProvider';
 
@@ -28,7 +34,10 @@ const ev = (type: string): RelayEvent =>
   ({ seq: 1, ts: '2026-12-20T00:00:00Z', type, data: {} }) as unknown as RelayEvent;
 
 describe('EventsProvider', () => {
-  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    __setAnnouncerForTest(createAnnouncer(IMMEDIATE));
+  });
   afterEach(() => vi.useRealTimers());
 
   async function mount() {
@@ -118,7 +127,8 @@ describe('EventsProvider', () => {
 
   it('announces a summary at most once per second in one polite region', async () => {
     const { h } = await mount();
-    const region = screen.getByRole('status');
+    const region = currentAnnouncer().element!;
+    expect(screen.getByRole('status')).toBe(region); // the one live region, not one of this component's own
     expect(region).toHaveAttribute('aria-live', 'polite');
     expect(region).toHaveTextContent('');
     act(() => {

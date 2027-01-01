@@ -66,7 +66,10 @@ test('the strict policy is served as a header and nothing violates it', async ({
   await connect(page);
   await page.getByRole('navigation', { name: 'Main' }).waitFor();
   await relay.down();
-  await page.getByText('The connection to Relay was lost.').waitFor({ timeout: 20_000 });
+  await page
+    .locator('.fr-banner')
+    .getByText('The connection to Relay was lost.')
+    .waitFor({ timeout: 20_000 });
   expect(await violations(page)).toEqual([]);
   const d = diagnostics(page, [TOKEN], { relayWasDown: true });
   expect(d.leaked).toEqual([]);
@@ -141,7 +144,9 @@ for (const theme of themes) {
   test(`stale (${theme}): the screen is dimmed but still passes axe`, async ({ page }) => {
     const relay = await online(page, { theme, lang: 'en' });
     await relay.down();
-    await expect(page.getByText('The connection to Relay was lost.')).toBeVisible({
+    await expect(
+      page.locator('.fr-banner').getByText('The connection to Relay was lost.'),
+    ).toBeVisible({
       timeout: 20_000,
     });
     await page.getByRole('link', { name: /Providers/ }).click(); // the Pending screen has muted text
@@ -152,7 +157,9 @@ for (const theme of themes) {
 test('stale: the banner appears, the page is dimmed, axe passes', async ({ page }) => {
   const relay = await online(page, { theme: 'light', lang: 'en' });
   await relay.down();
-  await expect(page.getByText('The connection to Relay was lost.')).toBeVisible({
+  await expect(
+    page.locator('.fr-banner').getByText('The connection to Relay was lost.'),
+  ).toBeVisible({
     timeout: 20_000,
   });
   await expect(page.locator('main')).toHaveAttribute('data-stale', 'true');
@@ -169,7 +176,9 @@ test('stale: the banner appears, the page is dimmed, axe passes', async ({ page 
   // recovery: back online, banner gone
   relay.up();
   await page.getByRole('button', { name: 'Try again' }).click();
-  await expect(page.getByText('The connection to Relay was lost.')).toBeHidden({ timeout: 20_000 });
+  await expect(
+    page.locator('.fr-banner').getByText('The connection to Relay was lost.'),
+  ).toBeHidden({ timeout: 20_000 });
   await expect(page.locator('main')).not.toHaveAttribute('data-stale', 'true');
   await expect(page.locator('.app')).not.toHaveAttribute('data-stale', 'true');
   await expect(page.locator('.app-rack__lamp').first()).toHaveCSS('filter', 'none');
