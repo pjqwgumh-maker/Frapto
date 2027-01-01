@@ -14,10 +14,13 @@ html {
  * Japanese has no spaces, so a narrow column (the assistant panel, a banner beside the rack) broke
  * in the middle of a word and left "た。" alone on the last line. Where the engine can break at
  * phrase boundaries it does (Chromium 119+; elsewhere the declaration is ignored and nothing
- * else changes). Long identifiers still break anywhere through overflow-wrap.
+ * else changes). A phrase is then one unit, so a label that is one long phrase (a button at 200%
+ * text size) could no longer shrink and widened the page; overflow-wrap: anywhere lets it break
+ * inside the phrase only when the phrase does not fit.
  */
 html:lang(ja) {
   word-break: auto-phrase;
+  overflow-wrap: anywhere;
 }
 
 body {
