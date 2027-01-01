@@ -12,7 +12,12 @@ import { RICH_VALUES, richExtra, seedRich } from '../support/rich';
  */
 test.use({ relayExtra: richExtra });
 
-const MIN_LAST_LINE = 4;
+/**
+ * A last line of five characters or fewer is one or two short words and the full stop. The
+ * threshold was 4 at first, which let a four-character scrap through; 6 still passes every screen
+ * here and catches the scraps the test is named for.
+ */
+const MIN_LAST_LINE = 6;
 
 const screen = (name: string): Screen => {
   const s = SCREENS.find((x) => x.name === name);
