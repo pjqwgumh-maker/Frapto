@@ -1,0 +1,3426 @@
+[
+  {
+    "name": "create-and-list-orders-by-updated",
+    "note": "list is newest-updated first; append and rename both move a conversation to the top",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "first",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "second",
+          "route": "frapto/auto",
+          "now": 2000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000003",
+          "title": "third",
+          "route": "frapto/auto",
+          "now": 3000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000003",
+            "title": "third",
+            "route": "frapto/auto",
+            "createdAt": 3000,
+            "updatedAt": 3000
+          },
+          {
+            "id": "a0000000-0000-4000-8000-000000000002",
+            "title": "second",
+            "route": "frapto/auto",
+            "createdAt": 2000,
+            "updatedAt": 2000
+          },
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "first",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 1000
+          }
+        ]
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "hello",
+            "status": "complete",
+            "createdAt": 4000
+          },
+          "now": 4000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "first",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 4000
+          },
+          {
+            "id": "a0000000-0000-4000-8000-000000000003",
+            "title": "third",
+            "route": "frapto/auto",
+            "createdAt": 3000,
+            "updatedAt": 3000
+          },
+          {
+            "id": "a0000000-0000-4000-8000-000000000002",
+            "title": "second",
+            "route": "frapto/auto",
+            "createdAt": 2000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "renamed",
+          "now": 5000
+        }
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "renamed",
+          "route": "frapto/auto",
+          "createdAt": 2000,
+          "updatedAt": 5000
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "first",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 4000
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000003",
+          "title": "third",
+          "route": "frapto/auto",
+          "createdAt": 3000,
+          "updatedAt": 3000
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "user",
+            "text": "hello",
+            "status": "complete",
+            "createdAt": 4000
+          }
+        ],
+        "a0000000-0000-4000-8000-000000000002": [],
+        "a0000000-0000-4000-8000-000000000003": []
+      }
+    }
+  },
+  {
+    "name": "list-ties-break-by-created-then-id-descending",
+    "note": "equal updatedAt: larger createdAt first, then larger id first",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000003",
+          "title": "c",
+          "route": "frapto/auto",
+          "now": 3000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000004",
+          "title": "d",
+          "route": "frapto/auto",
+          "now": 3000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 3000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "now": 3500
+        }
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000003",
+          "title": "c",
+          "now": 4000
+        }
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "now": 4000
+        }
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "now": 4000
+        }
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "createdAt": 3500,
+          "updatedAt": 4000
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000003",
+          "title": "c",
+          "route": "frapto/auto",
+          "createdAt": 3000,
+          "updatedAt": 4000
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 3000,
+          "updatedAt": 4000
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000004",
+          "title": "d",
+          "route": "frapto/auto",
+          "createdAt": 3000,
+          "updatedAt": 3000
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [],
+        "a0000000-0000-4000-8000-000000000002": [],
+        "a0000000-0000-4000-8000-000000000003": [],
+        "a0000000-0000-4000-8000-000000000004": []
+      }
+    }
+  },
+  {
+    "name": "append-assigns-increasing-seq",
+    "note": "seq counts per conversation from 1; another conversation starts again at 1",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "q1",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1001
+        },
+        "returns": {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "conversationId": "a0000000-0000-4000-8000-000000000001",
+          "seq": 1,
+          "role": "user",
+          "text": "q1",
+          "status": "complete",
+          "createdAt": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "a1",
+            "status": "complete",
+            "createdAt": 1002
+          },
+          "now": 1002
+        },
+        "returns": {
+          "id": "e0000000-0000-4000-8000-000000000002",
+          "conversationId": "a0000000-0000-4000-8000-000000000001",
+          "seq": 2,
+          "role": "answer",
+          "text": "a1",
+          "status": "complete",
+          "createdAt": 1002
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000003",
+            "conversationId": "a0000000-0000-4000-8000-000000000002",
+            "role": "user",
+            "text": "other",
+            "status": "complete",
+            "createdAt": 1003
+          },
+          "now": 1003
+        },
+        "returns": {
+          "id": "e0000000-0000-4000-8000-000000000003",
+          "conversationId": "a0000000-0000-4000-8000-000000000002",
+          "seq": 1,
+          "role": "user",
+          "text": "other",
+          "status": "complete",
+          "createdAt": 1003
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000004",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "q2",
+            "status": "complete",
+            "createdAt": 1004
+          },
+          "now": 1004
+        },
+        "returns": {
+          "id": "e0000000-0000-4000-8000-000000000004",
+          "conversationId": "a0000000-0000-4000-8000-000000000001",
+          "seq": 3,
+          "role": "user",
+          "text": "q2",
+          "status": "complete",
+          "createdAt": 1004
+        }
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1004
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1003
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "user",
+            "text": "q1",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 2,
+            "role": "answer",
+            "text": "a1",
+            "status": "complete",
+            "createdAt": 1002
+          },
+          {
+            "id": "e0000000-0000-4000-8000-000000000004",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 3,
+            "role": "user",
+            "text": "q2",
+            "status": "complete",
+            "createdAt": 1004
+          }
+        ],
+        "a0000000-0000-4000-8000-000000000002": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000003",
+            "conversationId": "a0000000-0000-4000-8000-000000000002",
+            "seq": 1,
+            "role": "user",
+            "text": "other",
+            "status": "complete",
+            "createdAt": 1003
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "finish-updates-text-status-and-stamp",
+    "note": "finish replaces text, status and stamp of a pending entry and touches the conversation",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "hi",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "",
+            "status": "pending",
+            "createdAt": 1002
+          },
+          "now": 1002
+        }
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000002",
+          "patch": {
+            "text": "hello there",
+            "status": "complete",
+            "stamp": {
+              "route": "work",
+              "target": "anthropic/claude-x",
+              "attempts": 2,
+              "fallbackReason": "timeout",
+              "requestId": "req-1"
+            }
+          },
+          "now": 3000
+        }
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 3000
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "user",
+            "text": "hi",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 2,
+            "role": "answer",
+            "text": "hello there",
+            "status": "complete",
+            "stamp": {
+              "route": "work",
+              "target": "anthropic/claude-x",
+              "attempts": 2,
+              "fallbackReason": "timeout",
+              "requestId": "req-1"
+            },
+            "createdAt": 1002
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "finish-without-stamp-keeps-existing-stamp",
+    "note": "an absent or empty stamp in the patch leaves the stored one alone",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "",
+            "status": "pending",
+            "createdAt": 1001,
+            "stamp": {
+              "route": "work"
+            }
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "",
+            "status": "pending",
+            "createdAt": 1001,
+            "stamp": {
+              "route": "other"
+            }
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "patch": {
+            "text": "cut",
+            "status": "partial"
+          },
+          "now": 1002
+        }
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000002",
+          "patch": {
+            "text": "cut2",
+            "status": "stopped",
+            "stamp": {}
+          },
+          "now": 1003
+        }
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1003
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "answer",
+            "text": "cut",
+            "status": "partial",
+            "stamp": {
+              "route": "work"
+            },
+            "createdAt": 1001
+          },
+          {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 2,
+            "role": "answer",
+            "text": "cut2",
+            "status": "stopped",
+            "stamp": {
+              "route": "other"
+            },
+            "createdAt": 1001
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "finish-on-missing-id-is-not-found",
+    "note": "finish of an id that is not stored fails with not_found (even with a huge text) and changes nothing",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "",
+            "status": "pending",
+            "createdAt": 1001
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000063",
+          "patch": {
+            "text": "x",
+            "status": "complete"
+          },
+          "now": 2000
+        },
+        "error": "not_found"
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000063",
+          "patch": {
+            "text": {
+              "$fill": "a",
+              "count": 262145
+            },
+            "status": "complete"
+          },
+          "now": 2001
+        },
+        "error": "not_found"
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1001
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "answer",
+            "text": "",
+            "status": "pending",
+            "createdAt": 1001
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "finish-only-applies-to-pending",
+    "note": "only a pending entry can be finished, and never into pending or an unknown status",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "",
+            "status": "pending",
+            "createdAt": 1001
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "done",
+            "status": "complete",
+            "createdAt": 1002
+          },
+          "now": 1002
+        }
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000002",
+          "patch": {
+            "text": "overwritten",
+            "status": "complete"
+          },
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000002",
+          "patch": {
+            "text": {
+              "$fill": "a",
+              "count": 262145
+            },
+            "status": "complete"
+          },
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "patch": {
+            "text": "x",
+            "status": "pending"
+          },
+          "now": 2001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "patch": {
+            "text": "x",
+            "status": "done"
+          },
+          "now": 2002
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "patch": {
+            "text": "x",
+            "status": "complete",
+            "stamp": {
+              "route": "has space"
+            }
+          },
+          "now": 2003
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "patch": {
+            "text": 5,
+            "status": "complete"
+          },
+          "now": 2004
+        },
+        "error": "invalid"
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1002
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "answer",
+            "text": "",
+            "status": "pending",
+            "createdAt": 1001
+          },
+          {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 2,
+            "role": "answer",
+            "text": "done",
+            "status": "complete",
+            "createdAt": 1002
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "remove-deletes-entries-too",
+    "note": "after remove, a conversation created again under the same id starts empty and seq starts at 1",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "old",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "old answer",
+            "status": "complete",
+            "createdAt": 1002
+          },
+          "now": 1002
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000003",
+            "conversationId": "a0000000-0000-4000-8000-000000000002",
+            "role": "user",
+            "text": "keep",
+            "status": "complete",
+            "createdAt": 1003
+          },
+          "now": 1003
+        }
+      },
+      {
+        "op": "remove",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001"
+        }
+      },
+      {
+        "op": "entries",
+        "args": {
+          "conversationId": "a0000000-0000-4000-8000-000000000001"
+        },
+        "error": "not_found"
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000002",
+            "title": "b",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 1003
+          }
+        ]
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "again",
+          "route": "frapto/auto",
+          "now": 2000
+        }
+      },
+      {
+        "op": "entries",
+        "args": {
+          "conversationId": "a0000000-0000-4000-8000-000000000001"
+        },
+        "returns": []
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "new",
+            "status": "complete",
+            "createdAt": 2001
+          },
+          "now": 2001
+        },
+        "returns": {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "conversationId": "a0000000-0000-4000-8000-000000000001",
+          "seq": 1,
+          "role": "user",
+          "text": "new",
+          "status": "complete",
+          "createdAt": 2001
+        }
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "again",
+          "route": "frapto/auto",
+          "createdAt": 2000,
+          "updatedAt": 2001
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1003
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "user",
+            "text": "new",
+            "status": "complete",
+            "createdAt": 2001
+          }
+        ],
+        "a0000000-0000-4000-8000-000000000002": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000003",
+            "conversationId": "a0000000-0000-4000-8000-000000000002",
+            "seq": 1,
+            "role": "user",
+            "text": "keep",
+            "status": "complete",
+            "createdAt": 1003
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "remove-all-clears-everything",
+    "note": "removeAll leaves no conversation and no entry; the store is usable afterwards",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000002",
+            "role": "user",
+            "text": "y",
+            "status": "complete",
+            "createdAt": 1002
+          },
+          "now": 1002
+        }
+      },
+      {
+        "op": "removeAll",
+        "args": {}
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": []
+      },
+      {
+        "op": "entries",
+        "args": {
+          "conversationId": "a0000000-0000-4000-8000-000000000001"
+        },
+        "error": "not_found"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "fresh",
+          "route": "frapto/auto",
+          "now": 3000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "z",
+            "status": "complete",
+            "createdAt": 3001
+          },
+          "now": 3001
+        },
+        "returns": {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "conversationId": "a0000000-0000-4000-8000-000000000001",
+          "seq": 1,
+          "role": "user",
+          "text": "z",
+          "status": "complete",
+          "createdAt": 3001
+        }
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "fresh",
+          "route": "frapto/auto",
+          "createdAt": 3000,
+          "updatedAt": 3001
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "user",
+            "text": "z",
+            "status": "complete",
+            "createdAt": 3001
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "remove-all-on-empty-store-is-fine",
+    "note": "removeAll on an empty store succeeds",
+    "steps": [
+      {
+        "op": "removeAll",
+        "args": {}
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": []
+      }
+    ],
+    "expect": {
+      "conversations": [],
+      "entries": {}
+    }
+  },
+  {
+    "name": "recover-pending-marks-unknown-and-counts",
+    "note": "pending becomes unknown with its text kept; only touched conversations move; a second run finds none",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000003",
+          "title": "c",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "q",
+            "status": "pending",
+            "createdAt": 1001
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "",
+            "status": "pending",
+            "createdAt": 1002
+          },
+          "now": 1002
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000003",
+            "conversationId": "a0000000-0000-4000-8000-000000000002",
+            "role": "answer",
+            "text": "half",
+            "status": "pending",
+            "createdAt": 1003
+          },
+          "now": 1003
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000004",
+            "conversationId": "a0000000-0000-4000-8000-000000000002",
+            "role": "answer",
+            "text": "fine",
+            "status": "complete",
+            "createdAt": 1004
+          },
+          "now": 1004
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000005",
+            "conversationId": "a0000000-0000-4000-8000-000000000003",
+            "role": "answer",
+            "text": "cut",
+            "status": "partial",
+            "createdAt": 1005
+          },
+          "now": 1005
+        }
+      },
+      {
+        "op": "recoverPending",
+        "args": {
+          "now": 9000
+        },
+        "returns": 3
+      },
+      {
+        "op": "recoverPending",
+        "args": {
+          "now": 9500
+        },
+        "returns": 0
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 9000
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 9000
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000003",
+          "title": "c",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1005
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "user",
+            "text": "q",
+            "status": "unknown",
+            "createdAt": 1001
+          },
+          {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 2,
+            "role": "answer",
+            "text": "",
+            "status": "unknown",
+            "createdAt": 1002
+          }
+        ],
+        "a0000000-0000-4000-8000-000000000002": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000003",
+            "conversationId": "a0000000-0000-4000-8000-000000000002",
+            "seq": 1,
+            "role": "answer",
+            "text": "half",
+            "status": "unknown",
+            "createdAt": 1003
+          },
+          {
+            "id": "e0000000-0000-4000-8000-000000000004",
+            "conversationId": "a0000000-0000-4000-8000-000000000002",
+            "seq": 2,
+            "role": "answer",
+            "text": "fine",
+            "status": "complete",
+            "createdAt": 1004
+          }
+        ],
+        "a0000000-0000-4000-8000-000000000003": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000005",
+            "conversationId": "a0000000-0000-4000-8000-000000000003",
+            "seq": 1,
+            "role": "answer",
+            "text": "cut",
+            "status": "partial",
+            "createdAt": 1005
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "recover-pending-on-empty-store",
+    "note": "nothing to recover is zero",
+    "steps": [
+      {
+        "op": "recoverPending",
+        "args": {
+          "now": 5
+        },
+        "returns": 0
+      }
+    ],
+    "expect": {
+      "conversations": [],
+      "entries": {}
+    }
+  },
+  {
+    "name": "input-over-limit-rejected",
+    "note": "a user entry may have 32000 characters, not 32001; the rejected one is not stored",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": {
+              "$fill": "a",
+              "count": 32000
+            },
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": {
+              "$fill": "a",
+              "count": 32001
+            },
+            "status": "complete",
+            "createdAt": 1002
+          },
+          "now": 1002
+        },
+        "error": "too_large"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": {
+              "$fill": "b",
+              "count": 32001
+            },
+            "status": "pending",
+            "createdAt": 1002
+          },
+          "now": 1002
+        },
+        "error": "too_large"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "ok",
+            "status": "complete",
+            "createdAt": 1003
+          },
+          "now": 1003
+        }
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1003
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "user",
+            "text": {
+              "$fill": "a",
+              "count": 32000
+            },
+            "status": "complete",
+            "createdAt": 1001
+          },
+          {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 2,
+            "role": "user",
+            "text": "ok",
+            "status": "complete",
+            "createdAt": 1003
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "answer-over-limit-rejected",
+    "note": "an answer may have 262144 bytes, not 262145; a rejected finish leaves the entry pending",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "",
+            "status": "pending",
+            "createdAt": 1001
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "",
+            "status": "pending",
+            "createdAt": 1002
+          },
+          "now": 1002
+        }
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "patch": {
+            "text": {
+              "$fill": "a",
+              "count": 262145
+            },
+            "status": "complete"
+          },
+          "now": 2000
+        },
+        "error": "too_large"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000003",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": {
+              "$fill": "a",
+              "count": 262145
+            },
+            "status": "complete",
+            "createdAt": 1003
+          },
+          "now": 1003
+        },
+        "error": "too_large"
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "e0000000-0000-4000-8000-000000000002",
+          "patch": {
+            "text": {
+              "$fill": "a",
+              "count": 262144
+            },
+            "status": "complete"
+          },
+          "now": 2001
+        }
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 2001
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "answer",
+            "text": "",
+            "status": "pending",
+            "createdAt": 1001
+          },
+          {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 2,
+            "role": "answer",
+            "text": {
+              "$fill": "a",
+              "count": 262144
+            },
+            "status": "complete",
+            "createdAt": 1002
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "input-counts-code-points-answer-counts-bytes",
+    "note": "input is limited in code points (an emoji is 1), an answer in UTF-8 bytes (e-acute 2, emoji 4)",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": {
+              "$fill": "😀",
+              "count": 32000
+            },
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": {
+              "$fill": "😀",
+              "count": 32001
+            },
+            "status": "complete",
+            "createdAt": 1002
+          },
+          "now": 1002
+        },
+        "error": "too_large"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000003",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": {
+              "$fill": "é",
+              "count": 131072
+            },
+            "status": "complete",
+            "createdAt": 1003
+          },
+          "now": 1003
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000004",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": {
+              "$fill": "é",
+              "count": 131073
+            },
+            "status": "complete",
+            "createdAt": 1004
+          },
+          "now": 1004
+        },
+        "error": "too_large"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000005",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": {
+              "$fill": "😀",
+              "count": 65536
+            },
+            "status": "complete",
+            "createdAt": 1005
+          },
+          "now": 1005
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000006",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": {
+              "$fill": "😀",
+              "count": 65537
+            },
+            "status": "complete",
+            "createdAt": 1006
+          },
+          "now": 1006
+        },
+        "error": "too_large"
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1005
+        }
+      ],
+      "entryCounts": {
+        "a0000000-0000-4000-8000-000000000001": 3
+      }
+    }
+  },
+  {
+    "name": "title-with-control-chars-rejected",
+    "note": "control characters (C0, DEL, C1, line and paragraph separators, bidi controls) in a title are refused, not cleaned",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "bad\nline",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "bad\u0000nul",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "bad\ttab",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "baddel",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "badc1",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "bad ls",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "bad ps",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "bad‮rtl",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "bad⁦iso",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "bad‏mark",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "good",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "new\r\nline",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "new\u001bescape",
+          "now": 2000
+        },
+        "error": "invalid"
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "good",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1000
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": []
+      }
+    }
+  },
+  {
+    "name": "title-allows-ordinary-text",
+    "note": "spaces inside, non-ASCII, emoji joiners and a non-string title",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "plan 日本語 👨‍👩 end",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": 7,
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": null,
+          "now": 2000
+        },
+        "error": "invalid"
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "plan 日本語 👨‍👩 end",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1000
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": []
+      }
+    }
+  },
+  {
+    "name": "too-many-conversations-rejected",
+    "note": "the 1001st conversation is refused with limit; removing one makes room",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "c0000000-0000-4000-8000-{n}",
+          "title": "t{n}",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "repeat": 1000
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "one too many",
+          "route": "frapto/auto",
+          "now": 2000
+        },
+        "error": "limit"
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returnsCount": 1000
+      },
+      {
+        "op": "remove",
+        "args": {
+          "id": "c0000000-0000-4000-8000-000000000001"
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "now fits",
+          "route": "frapto/auto",
+          "now": 2001
+        }
+      }
+    ],
+    "expect": {
+      "conversationCount": 1000,
+      "entryCounts": {
+        "a0000000-0000-4000-8000-000000000001": 0
+      }
+    }
+  },
+  {
+    "name": "too-many-entries-rejected",
+    "note": "the 2001st entry of a conversation is refused with limit; another conversation is not affected",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-{n}",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1001
+        },
+        "repeat": 2000
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000001388",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1002
+          },
+          "now": 1002
+        },
+        "error": "limit"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000001388",
+            "conversationId": "a0000000-0000-4000-8000-000000000002",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1002
+          },
+          "now": 1002
+        },
+        "returns": {
+          "id": "e0000000-0000-4000-8000-000000001388",
+          "conversationId": "a0000000-0000-4000-8000-000000000002",
+          "seq": 1,
+          "role": "user",
+          "text": "x",
+          "status": "complete",
+          "createdAt": 1002
+        }
+      }
+    ],
+    "expect": {
+      "conversationCount": 2,
+      "entryCounts": {
+        "a0000000-0000-4000-8000-000000000001": 2000,
+        "a0000000-0000-4000-8000-000000000002": 1
+      }
+    }
+  },
+  {
+    "name": "rename-trims-and-caps-title",
+    "note": "rename trims space, no-break space and ideographic space, cuts at 120 code points, trims the end again; empty is allowed",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "  hi  ",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "hi",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 1000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "　  spaced  　",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "spaced",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": {
+            "$fill": "あ",
+            "count": 121
+          },
+          "now": 3000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": {
+              "$fill": "あ",
+              "count": 120
+            },
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 3000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": {
+            "$fill": "😀",
+            "count": 121
+          },
+          "now": 4000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": {
+              "$fill": "😀",
+              "count": 120
+            },
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 4000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": {
+            "$cat": [
+              {
+                "$fill": "x",
+                "count": 119
+              },
+              " ",
+              {
+                "$fill": "y",
+                "count": 5
+              }
+            ]
+          },
+          "now": 5000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": {
+              "$fill": "x",
+              "count": 119
+            },
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 5000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "   ",
+          "now": 6000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 6000
+          }
+        ]
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": {
+            "$fill": "q",
+            "count": 200
+          },
+          "route": "frapto/auto",
+          "now": 7000
+        },
+        "returns": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": {
+            "$fill": "q",
+            "count": 120
+          },
+          "route": "frapto/auto",
+          "createdAt": 7000,
+          "updatedAt": 7000
+        }
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": {
+            "$fill": "q",
+            "count": 120
+          },
+          "route": "frapto/auto",
+          "createdAt": 7000,
+          "updatedAt": 7000
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 6000
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [],
+        "a0000000-0000-4000-8000-000000000002": []
+      }
+    }
+  },
+  {
+    "name": "set-route-updates-route-and-time",
+    "note": "setRoute changes the route and moves the conversation to the top; a bad route is refused",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "now": 2000
+        }
+      },
+      {
+        "op": "setRoute",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "route": "route:work",
+          "now": 3000
+        }
+      },
+      {
+        "op": "setRoute",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "route": "has space",
+          "now": 3500
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "setRoute",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "route": "",
+          "now": 3500
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "setRoute",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "route": {
+            "$fill": "r",
+            "count": 81
+          },
+          "now": 3500
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "setRoute",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "route": "<script>",
+          "now": 3500
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "setRoute",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "route": 4,
+          "now": 3500
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "setRoute",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "route": {
+            "$fill": "r",
+            "count": 80
+          },
+          "now": 3600
+        }
+      },
+      {
+        "op": "setRoute",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "route": "route:work",
+          "now": 3700
+        }
+      },
+      {
+        "op": "setRoute",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000003",
+          "route": "route:work",
+          "now": 3800
+        },
+        "error": "not_found"
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "route:work",
+          "createdAt": 1000,
+          "updatedAt": 3700
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "createdAt": 2000,
+          "updatedAt": 2000
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [],
+        "a0000000-0000-4000-8000-000000000002": []
+      }
+    }
+  },
+  {
+    "name": "create-rejects-bad-route-and-duplicate-id",
+    "note": "the route must have the D7 form; an id can be created once",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "bad route",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "route:work",
+          "now": 1000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "again",
+          "route": "frapto/auto",
+          "now": 2000
+        },
+        "error": "invalid"
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "route:work",
+          "createdAt": 1000,
+          "updatedAt": 1000
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": []
+      }
+    }
+  },
+  {
+    "name": "ids-must-be-uuid-shaped",
+    "note": "ids are 36 characters of lowercase hex and dashes",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "not-a-uuid",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "A0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "g0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000011",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "bad id",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "bad conversation id",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "finish",
+        "args": {
+          "id": "bad id",
+          "patch": {
+            "text": "x",
+            "status": "complete"
+          },
+          "now": 1002
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "remove",
+        "args": {
+          "id": "bad id"
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "entries",
+        "args": {
+          "conversationId": "bad id"
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "bad id",
+          "title": "x",
+          "now": 1002
+        },
+        "error": "invalid"
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1000
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": []
+      }
+    }
+  },
+  {
+    "name": "missing-conversation-is-not-found",
+    "note": "every operation on an id that is not stored says not_found",
+    "steps": [
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x",
+          "now": 1
+        },
+        "error": "not_found"
+      },
+      {
+        "op": "setRoute",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "route": "frapto/auto",
+          "now": 1
+        },
+        "error": "not_found"
+      },
+      {
+        "op": "remove",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001"
+        },
+        "error": "not_found"
+      },
+      {
+        "op": "entries",
+        "args": {
+          "conversationId": "a0000000-0000-4000-8000-000000000001"
+        },
+        "error": "not_found"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1
+          },
+          "now": 1
+        },
+        "error": "not_found"
+      }
+    ],
+    "expect": {
+      "conversations": [],
+      "entries": {}
+    }
+  },
+  {
+    "name": "append-duplicate-entry-id-rejected",
+    "note": "an entry id is unique across all conversations",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "y",
+            "status": "complete",
+            "createdAt": 1002
+          },
+          "now": 1002
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000002",
+            "role": "user",
+            "text": "z",
+            "status": "complete",
+            "createdAt": 1003
+          },
+          "now": 1003
+        },
+        "error": "invalid"
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1001
+        },
+        {
+          "id": "a0000000-0000-4000-8000-000000000002",
+          "title": "b",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1000
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001
+          }
+        ],
+        "a0000000-0000-4000-8000-000000000002": []
+      }
+    }
+  },
+  {
+    "name": "append-rejects-bad-role-status-stamp-and-times",
+    "note": "every field is checked; nothing is stored for a refused append",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "system",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "weird",
+            "createdAt": 1001
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": 5,
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": -1
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1.5
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": -1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001
+          },
+          "now": 1.5
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001,
+            "stamp": {
+              "route": "has space"
+            }
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001,
+            "stamp": {
+              "target": "<b>"
+            }
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001,
+            "stamp": {
+              "attempts": 0
+            }
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001,
+            "stamp": {
+              "attempts": 10
+            }
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001,
+            "stamp": {
+              "attempts": 1.5
+            }
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001,
+            "stamp": {
+              "fallbackReason": "weird"
+            }
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001,
+            "stamp": {
+              "requestId": "bad id"
+            }
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001,
+            "stamp": {
+              "route": "ok",
+              "extra": "no"
+            }
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001,
+            "stamp": "not an object"
+          },
+          "now": 1001
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "b0000000-0000-4000-8000-000000000001",
+          "title": "x",
+          "route": "frapto/auto",
+          "now": -5
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "b0000000-0000-4000-8000-000000000001",
+          "title": "x",
+          "route": "frapto/auto",
+          "now": 1.5
+        },
+        "error": "invalid"
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1000
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": []
+      }
+    }
+  },
+  {
+    "name": "stamp-is-stored-and-returned",
+    "note": "a full stamp and a partial one round trip without change; an empty stamp is no stamp",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1001,
+            "stamp": {
+              "route": "work",
+              "target": "anthropic/claude-x",
+              "attempts": 2,
+              "fallbackReason": "timeout",
+              "requestId": "req-1"
+            }
+          },
+          "now": 1001
+        },
+        "returns": {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "conversationId": "a0000000-0000-4000-8000-000000000001",
+          "seq": 1,
+          "role": "answer",
+          "text": "x",
+          "status": "complete",
+          "stamp": {
+            "route": "work",
+            "target": "anthropic/claude-x",
+            "attempts": 2,
+            "fallbackReason": "timeout",
+            "requestId": "req-1"
+          },
+          "createdAt": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "y",
+            "status": "complete",
+            "createdAt": 1002,
+            "stamp": {
+              "attempts": 9,
+              "fallbackReason": "other"
+            }
+          },
+          "now": 1002
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000003",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "z",
+            "status": "complete",
+            "createdAt": 1003,
+            "stamp": {}
+          },
+          "now": 1003
+        }
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 1003
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": [
+          {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 1,
+            "role": "answer",
+            "text": "x",
+            "status": "complete",
+            "stamp": {
+              "route": "work",
+              "target": "anthropic/claude-x",
+              "attempts": 2,
+              "fallbackReason": "timeout",
+              "requestId": "req-1"
+            },
+            "createdAt": 1001
+          },
+          {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 2,
+            "role": "answer",
+            "text": "y",
+            "status": "complete",
+            "stamp": {
+              "attempts": 9,
+              "fallbackReason": "other"
+            },
+            "createdAt": 1002
+          },
+          {
+            "id": "e0000000-0000-4000-8000-000000000003",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "seq": 3,
+            "role": "answer",
+            "text": "z",
+            "status": "complete",
+            "createdAt": 1003
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "validation-runs-before-existence",
+    "note": "the order is shape, size, existence, duplicate, count limits: a bad value wins over a missing conversation",
+    "steps": [
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "weird",
+            "createdAt": 1
+          },
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": {
+              "$fill": "a",
+              "count": 32001
+            },
+            "status": "complete",
+            "createdAt": 1
+          },
+          "now": 1
+        },
+        "error": "too_large"
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "user",
+            "text": "x",
+            "status": "complete",
+            "createdAt": 1
+          },
+          "now": 1
+        },
+        "error": "not_found"
+      }
+    ],
+    "expect": {
+      "conversations": [],
+      "entries": {}
+    }
+  },
+  {
+    "name": "all-statuses-can-be-stored-on-append",
+    "note": "append accepts each of the six statuses",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "a",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000001",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "pending",
+            "status": "pending",
+            "createdAt": 1001
+          },
+          "now": 1001
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000002",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "complete",
+            "status": "complete",
+            "createdAt": 1002
+          },
+          "now": 1002
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000003",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "partial",
+            "status": "partial",
+            "createdAt": 1003
+          },
+          "now": 1003
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000004",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "stopped",
+            "status": "stopped",
+            "createdAt": 1004
+          },
+          "now": 1004
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000005",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "unknown",
+            "status": "unknown",
+            "createdAt": 1005
+          },
+          "now": 1005
+        }
+      },
+      {
+        "op": "append",
+        "args": {
+          "entry": {
+            "id": "e0000000-0000-4000-8000-000000000006",
+            "conversationId": "a0000000-0000-4000-8000-000000000001",
+            "role": "answer",
+            "text": "failed",
+            "status": "failed",
+            "createdAt": 1006
+          },
+          "now": 1006
+        }
+      }
+    ],
+    "expect": {
+      "conversationCount": 1,
+      "entryCounts": {
+        "a0000000-0000-4000-8000-000000000001": 6
+      }
+    }
+  }
+]
