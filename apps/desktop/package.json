@@ -12,6 +12,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@frapto/relay-client": "workspace:*",
     "@frapto/ui": "workspace:*",
     "@tauri-apps/api": "2.13.0",
     "i18next": "27.2.15",

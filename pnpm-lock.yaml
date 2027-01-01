@@ -68,6 +68,9 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@frapto/relay-client':
+        specifier: workspace:*
+        version: link:../../packages/relay-client
       '@frapto/ui':
         specifier: workspace:*
         version: link:../../packages/ui
