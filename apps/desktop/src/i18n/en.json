@@ -48,6 +48,22 @@
 
   "entry.you": "You",
   "entry.answer": "Answer",
+  "entry.notContext": "Not sent as context: this answer and the message above it stay out of later requests.",
+  "entry.stoppedNote": "You disconnected. That only stopped the waiting: Relay may have kept working, and the request may still be billed.",
+  "entry.truncated": "Cut off at the length limit (256 KiB).",
+  "entry.failedNote": "The request did not go through, and nothing was received.",
+
+  "ledger.label": "Conversation",
+  "ledger.empty": "Nothing has been written in this conversation yet. Type a message below.",
+  "ledger.code": "Code",
+  "ledger.olderNotSent": "Messages above this line are no longer sent to the model: the conversation is longer than the limit.",
+  "ledger.said.waiting": "Message sent, waiting for the answer",
+  "ledger.said.streaming": "The answer is coming in",
+  "ledger.said.complete": "The answer is complete",
+  "ledger.said.partial": "The answer was cut off",
+  "ledger.said.stopped": "Disconnected. Relay may still be working",
+  "ledger.said.unknown": "The result is unknown",
+  "ledger.said.failed": "The request failed",
 
   "key.send": "Send",
   "key.disconnect": "Disconnect",

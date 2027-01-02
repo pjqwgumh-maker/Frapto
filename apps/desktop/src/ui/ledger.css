@@ -87,6 +87,7 @@
 }
 
 .fd-cord[data-shape='cut'] {
+  min-block-size: 3.75rem; /* the cross and the tail are drawn in the last 44px */
   color: var(--lamp-bad);
 }
 

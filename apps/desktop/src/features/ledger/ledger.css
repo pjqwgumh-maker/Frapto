@@ -1,0 +1,133 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The transcript: the scrolling sheet of entries (the entry, cord and stamp are in ui/ledger.css). The text
+ * of an answer is the body of an entry and takes its ink from there; nothing in this file sets a colour for
+ * model text. A long line never widens the page: text breaks anywhere it has to, and only a code block
+ * scrolls sideways, inside itself.
+ */
+
+.fd-ledger {
+  display: block;
+  block-size: 100%;
+  min-block-size: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-block-end: 24px;
+}
+
+.fd-ledger:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+.fd-ledger__empty {
+  margin: 0;
+  padding-block: 24px;
+  max-inline-size: var(--measure-en);
+  color: var(--bakelite-muted);
+}
+
+.fd-ledger__empty:lang(ja) {
+  max-inline-size: var(--measure-ja);
+}
+
+/* "Everything above this line is no longer sent": a dashed rule across the sheet and one line of words. */
+.fd-ledger__trim {
+  margin: 0;
+  padding-block: 8px;
+  padding-inline-start: calc(var(--margin-col) + var(--gutter));
+  border-block-start: 1px dashed var(--bakelite-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bakelite-muted);
+}
+
+/* The dashed rule takes the place of the entry's own rule; two rules one above the other read as a mistake. */
+.fd-ledger__trim + .fd-entry {
+  border-block-start: 0;
+}
+
+/* The person's text: as typed, line breaks and indentation kept, wrapped where it has to be. */
+.fd-plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Paragraphs keep the model's line breaks (a numbered list typed as lines stays lines). */
+.fd-para {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.fd-list {
+  padding-inline-start: 1.4em;
+  list-style: disc;
+}
+
+.fd-list[data-continued] {
+  margin-block-start: 0;
+}
+
+.fd-list > li {
+  padding-inline-start: 0.2em;
+  overflow-wrap: anywhere;
+}
+
+.fd-list > li + li {
+  margin-block-start: 0.25em;
+}
+
+.fd-inline-code {
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+/* Code: its own lines, never re-wrapped; a line longer than the column scrolls inside the block. */
+.fd-codeblock {
+  margin: 0;
+  padding: 10px 14px;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--ruling);
+  border-radius: var(--radius);
+  font-size: 14px;
+  line-height: 1.55;
+  tab-size: 4;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.fd-codeblock > code {
+  font: inherit;
+}
+
+/* Not finished yet (the fence has not been closed): the lower edge is dashed, so it reads as unfinished. */
+.fd-codeblock[data-open='true'] {
+  border-block-end-style: dashed;
+}
+
+.fd-codeblock:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+/* What the app says about an answer (not sent as context, the result is unknown, ...): its words, not the model's. */
+.fd-note {
+  margin: 0;
+  max-inline-size: var(--measure-en);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--bakelite-muted);
+  overflow-wrap: anywhere;
+}
+
+.fd-note:lang(ja) {
+  max-inline-size: var(--measure-ja);
+}
+
+.fd-note--elapsed {
+  font-size: 12px;
+}

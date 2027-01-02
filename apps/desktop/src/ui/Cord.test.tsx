@@ -84,6 +84,17 @@ describe('Cord', () => {
     expect(drawn[3]).toContain('query'); // ？ in a dashed line
   });
 
+  it('the cut is measured from the bottom, so a tall entry does not get a gap that grows with it', () => {
+    const { container } = render(<Cord state="partial" label="x" />);
+    const wires = [...container.querySelectorAll('[data-part="wire"]')];
+    expect(wires.map((w) => w.getAttribute('y2'))).toEqual(['100%', '100%']);
+    const tail = container.querySelector('[data-part="tail"]')!;
+    expect(tail.getAttribute('y')).toBe('100%');
+    // Everything in the tail is at a fixed distance above the bottom (negative offsets, no percentages).
+    expect(tail.querySelector('[data-part="break"]')!.getAttribute('y')).toMatch(/^-\d+$/);
+    expect(tail.querySelector('[data-part="stub"]')!.getAttribute('y1')).toMatch(/^-\d+$/);
+  });
+
   it('Cord always renders its label text', () => {
     for (const state of ALL) {
       const { container, unmount } = render(<Cord state={state} label={`the word for ${state}`} />);

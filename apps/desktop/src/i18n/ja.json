@@ -48,6 +48,22 @@
 
   "entry.you": "あなた",
   "entry.answer": "応答",
+  "entry.notContext": "文脈には送られません。この応答と、その上のメッセージは、以降のリクエストに含まれません。",
+  "entry.stoppedNote": "切断しました。待つのを止めただけで、Relay は処理を続けている可能性があり、課金されることもあります。",
+  "entry.truncated": "長さの上限（256 KiB）で切れています。",
+  "entry.failedNote": "リクエストは通らず、何も受け取っていません。",
+
+  "ledger.label": "会話",
+  "ledger.empty": "この会話には、まだ何も書かれていません。下の欄にメッセージを入力してください。",
+  "ledger.code": "コード",
+  "ledger.olderNotSent": "この線より上のやり取りは、長さの上限を超えたため、もうモデルには送られません。",
+  "ledger.said.waiting": "メッセージを送りました。応答を待っています",
+  "ledger.said.streaming": "応答が届いています",
+  "ledger.said.complete": "応答が完了しました",
+  "ledger.said.partial": "応答が途中で切れました",
+  "ledger.said.stopped": "切断しました。Relay は処理を続けている可能性があります",
+  "ledger.said.unknown": "結果が不明です",
+  "ledger.said.failed": "リクエストに失敗しました",
 
   "key.send": "送信",
   "key.disconnect": "切断",

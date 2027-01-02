@@ -6,3 +6,4 @@
 @import './app/shell/prefs.css';
 @import './features/gate/gate.css';
 @import './features/index/conversations.css';
+@import './features/ledger/ledger.css';

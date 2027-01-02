@@ -62,10 +62,16 @@ function Drawing({ shape }: { shape: CordShape }) {
       )}
       {shape === 'cut' && (
         <>
-          <line data-part="wire" className="fd-cord__wire" x1={X - 3} x2={X - 3} y1="0" y2="56%" />
-          <line data-part="wire" className="fd-cord__wire" x1={X + 3} x2={X + 3} y1="0" y2="56%" />
-          <Break y="64%" />
-          <line data-part="stub" className="fd-cord__stub" x1={X} x2={X} y1="74%" y2="100%" />
+          <line data-part="wire" className="fd-cord__wire" x1={X - 3} x2={X - 3} y1="0" y2="100%" />
+          <line data-part="wire" className="fd-cord__wire" x1={X + 3} x2={X + 3} y1="0" y2="100%" />
+          {/* The break is measured from the bottom, so a tall entry has an unbroken line down to the
+              cross and a short dotted tail, not a gap that grows with the entry. A patch of paper hides
+              the end of the wires and the cross and the tail are drawn on it. */}
+          <svg data-part="tail" x="0" y="100%" width={W} height="1" overflow="visible">
+            <rect x="0" y="-44" width={W} height="44" className="fd-cord__paper" />
+            <Break y="-32" />
+            <line data-part="stub" className="fd-cord__stub" x1={X} x2={X} y1="-18" y2="0" />
+          </svg>
         </>
       )}
       {shape === 'unknown' && (
