@@ -1,0 +1,11 @@
+[package]
+name = "desktop-store"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Tauri-independent conversation store of Frapto Desktop: SQLite behind a narrow, checked API"
+
+[dependencies]
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+serde_json = "=1.0.157"

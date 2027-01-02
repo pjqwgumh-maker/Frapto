@@ -1,0 +1,6 @@
+# UNVERIFIED: the Tauri shell (added in Task 7) is written without being built or run (no
+# WebKit/GTK in the authoring environment); CI is the first verification.
+# Only `desktop-store` is built and tested here.
+[workspace]
+members = ["desktop-store"]
+resolver = "2"
