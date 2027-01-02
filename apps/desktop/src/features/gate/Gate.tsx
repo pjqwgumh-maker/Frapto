@@ -17,7 +17,7 @@ type Shown = 'discovering' | 'starting' | 'relay_missing' | 'auth_failed' | Extr
 /**
  * Shows the gate for the connection (or the extra gate the chat screen asks for), or `children` (the chat)
  * when there is nothing in the way. A lost connection is not a gate: what was on screen stays, and the
- * screen marks it stale. The state change is said through the one announcer (topic `state`), including
+ * screen marks it stale (and this says so once). The state change is said through the one announcer (topic `state`), including
  * "connected" once a gate has gone away.
  */
 export function Gate(p: {
@@ -41,15 +41,20 @@ export function Gate(p: {
           ? 'auth_failed'
           : (p.gate ?? null);
 
+  const lost = state.kind === 'lost';
   useEffect(() => {
-    if (shown) setWasGated(true);
-  }, [shown]);
+    if (shown || lost) setWasGated(true);
+  }, [shown, lost]);
 
+  // The lost sentence lives here, not in the chat: effects run child first, so a child's 'state' line
+  // would be wiped by this component's own `useAnnounce('state', ...)` below.
   const sentence = shown
     ? t(SENTENCE[shown])
-    : wasGated && state.kind === 'online'
-      ? t('gate.connected')
-      : '';
+    : lost
+      ? t('gate.lost')
+      : wasGated && state.kind === 'online'
+        ? t('gate.connected')
+        : '';
   useAnnounce('state', sentence);
 
   const recheck = p.onRecheck ?? (() => undefined);

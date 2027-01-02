@@ -19,6 +19,26 @@ describe('useChatTurn', () => {
     expect(final).toEqual(result.current.state);
   });
 
+  it('a function for the deps is called at each send, not at render (nothing is built for a send that never comes)', async () => {
+    const first = scripted([text('a'), done()]);
+    const second = scripted([text('b'), done()]);
+    const make = vi.fn().mockReturnValueOnce(depsFor(first)).mockReturnValueOnce(depsFor(second));
+    const { result, rerender } = renderHook(() => useChatTurn(make, 'c1'));
+    rerender();
+    expect(make).not.toHaveBeenCalled();
+    await act(async () => {
+      await result.current.send(REQ);
+    });
+    expect(result.current.state.text).toBe('a');
+    await act(async () => {
+      await result.current.send(REQ);
+    });
+    expect(make).toHaveBeenCalledTimes(2);
+    expect(result.current.state.text).toBe('b');
+    expect(first.calls).toBe(1);
+    expect(second.calls).toBe(1);
+  });
+
   it('useChatTurn unmounting mid-stream aborts the call', async () => {
     const backend = scripted([text('abc '), { abortable: true }]);
     const { result, unmount } = renderHook(() => useChatTurn(depsFor(backend), 'c1'));

@@ -54,7 +54,7 @@
   "entry.failedNote": "The request did not go through, and nothing was received.",
 
   "ledger.label": "Conversation",
-  "ledger.empty": "Nothing has been written in this conversation yet. Type a message below.",
+  "ledger.empty": "No messages yet. Choose a route below and send the first line.",
   "ledger.code": "Code",
   "ledger.olderNotSent": "Messages above this line are no longer sent to the model: the conversation is longer than the limit.",
   "ledger.said.waiting": "Message sent, waiting for the answer",
@@ -157,5 +157,21 @@
   "index.said.created": "New conversation created",
   "index.said.renamed": "Conversation renamed",
   "index.said.deleted": "Conversation deleted",
-  "index.said.deletedAll": "All conversations deleted"
+  "index.said.deletedAll": "All conversations deleted",
+
+  "index.busyDelete": "An answer is still coming in this conversation. Disconnect first, then delete it.",
+  "index.busyDeleteAll": "An answer is still coming. Disconnect first, then delete all conversations.",
+  "chat.newTitle": "New conversation",
+  "chat.lost.title": "Relay is not answering.",
+  "chat.lost.body": "Sending is paused until the connection is back. What you wrote is kept, and nothing is sent again by itself.",
+  "chat.lost.retry": "Reconnect",
+  "chat.auth.title": "Relay did not accept the last message.",
+  "chat.auth.body": "Reconnect to read the current access again, then send the message again if you still want it. Nothing is sent again by itself.",
+  "chat.auth.retry": "Reconnect",
+  "chat.load.failed": "This conversation could not be opened.",
+  "chat.load.retry": "Try again",
+  "chat.dismiss": "Dismiss",
+  "gate.lost": "The connection to Relay was lost. Sending is paused.",
+  "chat.opening": "Opening your conversations",
+  "chat.opening.body": "Reading what was saved on this computer."
 }

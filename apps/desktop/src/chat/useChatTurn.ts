@@ -25,7 +25,14 @@ export interface ChatTurnHandle {
   stop: () => void;
 }
 
-export function useChatTurn(deps: RunTurnDeps, conversationId: string): ChatTurnHandle {
+/**
+ * `deps` may be a function: it is asked once per `send`, so what it returns (the relay address and the token
+ * in it) is the connection as it is at that moment, not as it was when the screen was drawn.
+ */
+export function useChatTurn(
+  deps: RunTurnDeps | (() => RunTurnDeps),
+  conversationId: string,
+): ChatTurnHandle {
   const [state, dispatch] = useReducer(reducer, IDLE_TURN);
   const depsRef = useRef(deps);
   depsRef.current = deps;
@@ -42,13 +49,14 @@ export function useChatTurn(deps: RunTurnDeps, conversationId: string): ChatTurn
 
   const send = useCallback(async (req: ChatRequest): Promise<TurnState | null> => {
     if (current.current !== null) return null;
+    const d = typeof depsRef.current === 'function' ? depsRef.current() : depsRef.current;
     const ctrl = new AbortController();
     current.current = ctrl;
     // The same fold the screen's reducer does, kept here so the caller gets the final state even after the
     // screen left the turn.
     let local = turnReducer(IDLE_TURN, { type: 'send' });
     dispatch({ type: 'send' });
-    await runTurn(req, ctrl.signal, depsRef.current, (a) => {
+    await runTurn(req, ctrl.signal, d, (a) => {
       local = turnReducer(local, a);
       if (current.current === ctrl) dispatch(a);
     });

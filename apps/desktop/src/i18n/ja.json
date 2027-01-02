@@ -54,7 +54,7 @@
   "entry.failedNote": "リクエストは通らず、何も受け取っていません。",
 
   "ledger.label": "会話",
-  "ledger.empty": "この会話には、まだ何も書かれていません。下の欄にメッセージを入力してください。",
+  "ledger.empty": "まだメッセージはありません。下で経路を選び、最初の 1 行を送ってください。",
   "ledger.code": "コード",
   "ledger.olderNotSent": "この線より上のやり取りは、長さの上限を超えたため、もうモデルには送られません。",
   "ledger.said.waiting": "メッセージを送りました。応答を待っています",
@@ -157,5 +157,21 @@
   "index.said.created": "新しい会話を作りました",
   "index.said.renamed": "会話の名前を変更しました",
   "index.said.deleted": "会話を削除しました",
-  "index.said.deletedAll": "すべての会話を削除しました"
+  "index.said.deletedAll": "すべての会話を削除しました",
+
+  "index.busyDelete": "この会話では応答を待っています。先に「切断」してから削除してください。",
+  "index.busyDeleteAll": "応答を待っている会話があります。先に「切断」してから、すべて削除してください。",
+  "chat.newTitle": "新しい会話",
+  "chat.lost.title": "Relay が応答していません。",
+  "chat.lost.body": "つながるまで送信は止まります。書いた内容は残り、自動で再送することもありません。",
+  "chat.lost.retry": "つなぎ直す",
+  "chat.auth.title": "Relay が直前のメッセージを受け付けませんでした。",
+  "chat.auth.body": "つなぎ直して最新の接続情報を読み込み、必要ならもう一度送ってください。自動では再送しません。",
+  "chat.auth.retry": "つなぎ直す",
+  "chat.load.failed": "この会話を開けませんでした。",
+  "chat.load.retry": "もう一度試す",
+  "chat.dismiss": "閉じる",
+  "gate.lost": "Relay との接続が切れました。送信は止まっています。",
+  "chat.opening": "会話を開いています",
+  "chat.opening.body": "このコンピューターに保存された内容を読み込んでいます。"
 }

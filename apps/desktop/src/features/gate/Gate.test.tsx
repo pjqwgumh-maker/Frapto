@@ -141,6 +141,17 @@ describe('Gate: announcements', () => {
     expect(await spoken()).toContain(en['gate.connected']);
   });
 
+  it('a lost connection is said once, and the return is said as connected', async () => {
+    const { again } = renderWith(<Gate>{chat}</Gate>, { state: online });
+    expect(await spoken()).toBe('');
+    again({ state: { kind: 'lost', since: 1, lastGood: INFO } });
+    expect(await spoken()).toContain(en['gate.lost']);
+    // What was on screen stays: a lost connection is not a gate.
+    expect(screen.getByText('the chat screen')).toBeInTheDocument();
+    again({ state: online });
+    expect(await spoken()).toContain(en['gate.connected']);
+  });
+
   it('says nothing about the connection when it was never gated (a start with a relay already running)', async () => {
     renderWith(<Gate>{chat}</Gate>, { state: online });
     expect(await spoken()).toBe('');

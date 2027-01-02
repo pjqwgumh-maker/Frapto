@@ -91,6 +91,11 @@ export function ConversationIndex(p: {
   timeZone?: string;
   newId?: () => string;
   refreshToken?: number;
+  /**
+   * The conversation that has an answer coming. It (and "delete all") cannot be deleted until that ends: the
+   * answer is being written into it. Anything else can.
+   */
+  busyId?: string | null;
 }) {
   const { t } = useTranslation();
   const narrow = useNarrow();
@@ -108,6 +113,7 @@ export function ConversationIndex(p: {
   const [editing, setEditing] = useState<{ id: string; draft: string } | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [notice, setNotice] = useState<'busy' | 'busyAll' | null>(null);
 
   const rootRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -212,6 +218,7 @@ export function ConversationIndex(p: {
   // Rename ------------------------------------------------------------------------------------------
   function startRename(c: Conversation) {
     api.clearError();
+    setNotice(null);
     settled.current = false;
     setEditing({ id: c.id, draft: c.title });
   }
@@ -243,13 +250,37 @@ export function ConversationIndex(p: {
   }
 
   // Delete ------------------------------------------------------------------------------------------
+  const busyId = p.busyId ?? null;
+  /** An answer is being written into `id` (or, for `null`, into any conversation: "delete all"). */
+  const blocked = (id: string | null) => busyId !== null && (id === null || id === busyId);
+  const NOTICE_KEY = { busy: 'index.busyDelete', busyAll: 'index.busyDeleteAll' } as const;
+  function refuse(kind: 'busy' | 'busyAll') {
+    setNotice(kind);
+    say(t(NOTICE_KEY[kind]));
+  }
+  // The sentence is about an answer that is coming; once none is, it has nothing left to say.
+  useEffect(() => {
+    if (busyId === null) setNotice(null);
+  }, [busyId]);
+
   function askDelete(c: Conversation) {
     api.clearError();
+    if (blocked(c.id)) {
+      refuse('busy');
+      return;
+    }
+    setNotice(null);
     setAsk({ kind: 'delete', id: c.id, name: nameOf(c) });
   }
 
   async function confirm() {
     if (!ask) return;
+    // An answer may have started while the question was open.
+    if (blocked(ask.kind === 'all' ? null : ask.id)) {
+      setAsk(null);
+      refuse(ask.kind === 'all' ? 'busyAll' : 'busy');
+      return;
+    }
     if (ask.kind === 'all') {
       const ok = await api.removeAll();
       if (ok) {
@@ -304,7 +335,7 @@ export function ConversationIndex(p: {
 
   const failedToLoad = api.status === 'failed';
   const current = api.items.find((c) => c.id === p.selectedId);
-  const errorLine = api.error ? errorText(api.error) : '';
+  const errorLine = notice ? t(NOTICE_KEY[notice]) : api.error ? errorText(api.error) : '';
   const errorInField = editing !== null && errorLine !== '';
   const hidden = narrow && !expanded;
 
@@ -488,6 +519,11 @@ export function ConversationIndex(p: {
             disabled={api.items.length === 0}
             onClick={() => {
               api.clearError();
+              if (blocked(null)) {
+                refuse('busyAll');
+                return;
+              }
+              setNotice(null);
               setAsk({ kind: 'all' });
             }}
           >

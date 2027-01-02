@@ -37,6 +37,11 @@ describe('ledger design refusals', () => {
     );
   });
 
+  it('the scrolling ledger is the containing block of the screen-reader-only spans inside it', () => {
+    // Without it they belong to the page: they escape the ledger's clipping and make the window scroll.
+    expect(decls('.fd-ledger', 'position')).toEqual(['relative']);
+  });
+
   it('no shadow, gradient, capitals, card, bubble or radius above 3px', () => {
     const code = strip(css);
     expect(code).not.toMatch(/box-shadow|drop-shadow|text-shadow/i);

@@ -27,6 +27,7 @@ async function setup(
     onSelect?: (id: string | null) => void;
     newId?: () => string;
     refreshToken?: number;
+    busyId?: string | null;
   } = {},
 ) {
   const store = over.store ?? new MemoryStore();
@@ -47,6 +48,7 @@ async function setup(
     onSelect,
     ...(over.newId ? { newId: over.newId } : {}),
     ...(over.refreshToken !== undefined ? { refreshToken: over.refreshToken } : {}),
+    ...(over.busyId !== undefined ? { busyId: over.busyId } : {}),
   };
   const view = render(<ConversationIndex {...props} />);
   const again = (next: Partial<typeof props>) =>
@@ -642,5 +644,68 @@ describe('ConversationIndex: Japanese', () => {
     expect(screen.getByRole('searchbox', { name: ja['index.filter'] })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: ja['index.deleteAll'] })).toBeInTheDocument();
     expect(document.documentElement.lang).not.toBe('xx');
+  });
+});
+
+const errorLine = () => document.querySelector('[data-part="error"]')?.textContent ?? '';
+
+describe('ConversationIndex: a conversation that has an answer coming (busyId)', () => {
+  it('deleting it is refused with a fixed sentence: nothing is asked and nothing is removed', async () => {
+    const { store, user } = await setup({ selectedId: uuid(1), busyId: uuid(1) });
+    const remove = vi.spyOn(store, 'remove');
+    await user.click(within(rowOf('Release notes')).getByRole('button', { name: /^Delete/ }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(errorLine()).toBe(en['index.busyDelete']);
+    expect(await spoken()).toContain(en['index.busyDelete']);
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('the Delete key on it is refused the same way', async () => {
+    const { store, user } = await setup({ selectedId: uuid(1), busyId: uuid(1) });
+    const remove = vi.spyOn(store, 'remove');
+    open('Release notes').focus();
+    await user.keyboard('{Delete}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(errorLine()).toBe(en['index.busyDelete']);
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('another conversation can still be deleted', async () => {
+    const { store, user } = await setup({ selectedId: uuid(1), busyId: uuid(1) });
+    await user.click(within(rowOf('Regex help')).getByRole('button', { name: /^Delete/ }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: en['index.delete.confirm'] }),
+    );
+    expect((await store.list()).map((c) => c.title)).not.toContain('Regex help');
+  });
+
+  it('delete all is refused while any answer is coming', async () => {
+    const { store, user } = await setup({ selectedId: uuid(1), busyId: uuid(1) });
+    const removeAll = vi.spyOn(store, 'removeAll');
+    await user.click(screen.getByRole('button', { name: en['index.deleteAll'] }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(errorLine()).toBe(en['index.busyDeleteAll']);
+    expect(removeAll).not.toHaveBeenCalled();
+  });
+
+  it('an answer that starts while the question is open stops the delete at the confirmation', async () => {
+    const { store, user, again } = await setup({ selectedId: uuid(1), busyId: null });
+    const remove = vi.spyOn(store, 'remove');
+    await user.click(within(rowOf('Release notes')).getByRole('button', { name: /^Delete/ }));
+    again({ busyId: uuid(1) });
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: en['index.delete.confirm'] }),
+    );
+    expect(remove).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(errorLine()).toBe(en['index.busyDelete']);
+  });
+
+  it('the sentence goes away when the answer has ended', async () => {
+    const { user, again } = await setup({ selectedId: uuid(1), busyId: uuid(1) });
+    await user.click(within(rowOf('Release notes')).getByRole('button', { name: /^Delete/ }));
+    expect(errorLine()).toBe(en['index.busyDelete']);
+    again({ busyId: null });
+    expect(errorLine()).toBe('');
   });
 });

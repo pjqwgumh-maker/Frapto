@@ -1,0 +1,84 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The chat screen (ChatScreen.tsx): the index of conversations beside one open ledger. Two columns at
+ * 901px and wider (the index is its own fixed width, the ledger takes the rest); in a window of 900px or
+ * less the index folds to one line above the ledger. The ledger is the one thing that scrolls: the head,
+ * the notices and the composer keep their places. No card, no shadow; everything starts at the same edge.
+ */
+.fd-chat {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: var(--index-col) minmax(0, 1fr);
+  block-size: 100dvh;
+  color: var(--bakelite);
+}
+
+.fd-chat__index {
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow-y: auto;
+  border-inline-end: 1px solid var(--ruling);
+}
+
+.fd-chat__main {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding-inline: var(--gutter);
+}
+
+.fd-chat__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-block: 12px;
+  border-block-end: 1px solid var(--ruling);
+}
+
+.fd-chat__title {
+  flex: 1 1 12rem;
+  min-inline-size: 0;
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.fd-chat__notices:empty {
+  display: none;
+}
+
+.fd-chat__notices {
+  display: grid;
+  gap: 8px;
+  padding-block: 12px;
+}
+
+/* The ledger needs a definite height: it is the element that scrolls. */
+.fd-chat__ledger {
+  flex: 1 1 0;
+  min-block-size: 0;
+}
+
+.fd-chat__composer {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 900px) {
+  .fd-chat {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .fd-chat__index {
+    max-block-size: 60dvh;
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--ruling);
+  }
+}

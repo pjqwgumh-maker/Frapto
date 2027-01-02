@@ -8,6 +8,12 @@
  */
 
 .fd-ledger {
+  /*
+   * The containing block of the screen-reader-only text inside the entries (position: absolute): without it
+   * those spans belong to the page, escape this box's clipping, and give the whole window a scroll bar
+   * when the ledger is scrolled.
+   */
+  position: relative;
   display: block;
   block-size: 100%;
   min-block-size: 0;

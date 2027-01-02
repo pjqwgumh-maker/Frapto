@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+import { Banner, Button } from '@frapto/ui';
+import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { isStaleState } from '../../app/connection/state';
+import { useConnection } from '../../app/connection/useConnectionState';
+import { PrefControls } from '../../app/shell/Theme';
+import type { RunTurnDeps } from '../../chat/runTurn';
+import { storeErrorKey } from '../../i18n/keys';
+import type { ConversationStore } from '../../store/types';
+import { Composer } from '../composer/Composer';
+import type { RoutesState } from '../composer/useRoutes';
+import { ConversationIndex } from '../index/ConversationIndex';
+import { Ledger } from '../ledger/Ledger';
+import { useChatSession } from './useChatSession';
+
+/**
+ * The chat screen: the index of conversations on the left (folded in a narrow window), and on the right the
+ * open conversation as a ledger with the composer under it.
+ *
+ * Which conversation is open is an id on this screen. When none is selected the screen holds a fresh id of
+ * its own (a draft): nothing is stored until the first line is sent, and then the conversation is created
+ * under that very id, so the turn that starts is not interrupted by the selection that follows.
+ *
+ * While the connection is lost the composer is paused (what was written stays) and nothing is sent; when it
+ * returns nothing is sent by itself either. `createDeps` is asked only at the moment of a send, and never
+ * while the connection is stale.
+ */
+export function ChatScreen(p: {
+  store: ConversationStore;
+  /** The request's dependencies (address, token, fetch), or null when there is no connection to use. */
+  createDeps: () => RunTurnDeps | null;
+  routes: RoutesState;
+  now?: () => number;
+  newId?: () => string;
+  timeZone?: string;
+}) {
+  const { t } = useTranslation();
+  const conn = useConnection();
+  const stale = isStaleState(conn.state);
+  const now = useMemo(() => p.now ?? Date.now, [p.now]);
+  const newId = useMemo(() => p.newId ?? (() => crypto.randomUUID()), [p.newId]);
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draftId, setDraftId] = useState(() => newId());
+  const currentId = selectedId ?? draftId;
+  // Once a conversation is selected the draft id is spent: the next draft is a new one.
+  useEffect(() => {
+    if (selectedId !== null) setDraftId(newId());
+  }, [selectedId, newId]);
+
+  const session = useChatSession(p.store, () => (stale ? null : p.createDeps()), currentId, {
+    now,
+    newId,
+    onCreated: setSelectedId,
+  });
+
+  const title = session.conversation?.title ?? '';
+  const authFailed = session.live.status === 'failed' && session.live.errorCode === 'auth';
+
+  return (
+    <div className="fd-chat">
+      <aside className="fd-chat__index">
+        <ConversationIndex
+          store={p.store}
+          now={now}
+          selectedId={selectedId}
+          onSelect={setSelectedId}
+          busyId={session.busy ? currentId : null}
+          refreshToken={session.version}
+          {...(p.timeZone ? { timeZone: p.timeZone } : {})}
+          newId={newId}
+        />
+      </aside>
+      <main className="fd-chat__main" id="main">
+        <header className="fd-chat__head">
+          <h1 className="fd-chat__title" dir="auto">
+            {title === '' ? t('chat.newTitle') : title}
+          </h1>
+          <PrefControls expanded={false} />
+        </header>
+
+        <div className="fd-chat__notices">
+          {stale && (
+            <Banner
+              tone="warn"
+              silent
+              title={t('chat.lost.title')}
+              actions={
+                <Button variant="secondary" onClick={conn.retry}>
+                  {t('chat.lost.retry')}
+                </Button>
+              }
+            >
+              {t('chat.lost.body')}
+            </Banner>
+          )}
+          {authFailed && (
+            <Banner
+              tone="warn"
+              silent
+              title={t('chat.auth.title')}
+              actions={
+                <Button variant="secondary" onClick={conn.retry}>
+                  {t('chat.auth.retry')}
+                </Button>
+              }
+            >
+              {t('chat.auth.body')}
+            </Banner>
+          )}
+          {session.status === 'failed' && (
+            <Banner
+              tone="error"
+              title={t('chat.load.failed')}
+              actions={
+                <Button variant="secondary" onClick={session.reload}>
+                  {t('chat.load.retry')}
+                </Button>
+              }
+            />
+          )}
+          {session.status !== 'failed' && session.error !== null && (
+            <Banner
+              tone="error"
+              title={t(storeErrorKey(session.error.code))}
+              actions={
+                <Button variant="secondary" onClick={session.clearError}>
+                  {t('chat.dismiss')}
+                </Button>
+              }
+            />
+          )}
+        </div>
+
+        <div className="fd-chat__ledger">
+          <Ledger
+            entries={session.entries}
+            live={session.live}
+            now={now}
+            {...(p.timeZone ? { timeZone: p.timeZone } : {})}
+          />
+        </div>
+
+        <div className="fd-chat__composer">
+          <Composer
+            busy={session.busy}
+            disabled={stale || session.status !== 'ready'}
+            onSend={session.send}
+            onStop={session.stop}
+            route={session.route}
+            routes={p.routes.routes}
+            routesStatus={p.routes.status}
+            onRoute={(r) => void session.setRoute(r)}
+          />
+        </div>
+      </main>
+    </div>
+  );
+}

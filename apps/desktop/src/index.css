@@ -8,3 +8,4 @@
 @import './features/index/conversations.css';
 @import './features/ledger/ledger.css';
 @import './features/composer/composer.css';
+@import './features/chat/chat.css';
