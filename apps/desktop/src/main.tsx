@@ -120,6 +120,24 @@ if (withGallery && window.location.pathname === '/gallery') {
       );
     },
   );
+} else if (withGallery && window.location.pathname === '/gallery-undo') {
+  // The specimen scenarios of Undo (src/features/coding/GalleryUndo.tsx).
+  const params = new URLSearchParams(window.location.search);
+  const lang = params.get('lang') === 'ja' ? 'ja' : 'en';
+  const theme = params.get('theme');
+  if (theme === 'dark' || theme === 'light') document.documentElement.dataset['theme'] = theme;
+  void Promise.all([import('./features/coding/GalleryUndo'), i18n.changeLanguage(lang)]).then(
+    ([{ GalleryUndo, SCENARIOS }]) => {
+      document.documentElement.lang = lang;
+      const s = params.get('s');
+      const scenario = SCENARIOS.find((x) => x === s) ?? 'idle';
+      createRoot(root).render(
+        <StrictMode>
+          <GalleryUndo scenario={scenario} />
+        </StrictMode>,
+      );
+    },
+  );
 } else {
   // The stored theme and language are applied before the first paint.
   initTheme();

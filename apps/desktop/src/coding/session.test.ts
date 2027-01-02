@@ -465,6 +465,28 @@ describe('undo', () => {
     }
   });
 
+  it('what goes out is only ever nothing or ONE confirmed path: force and outside files are dropped, many paths refused', async () => {
+    const rig = await connectRig(scenarios.undoPartial(), 'approve');
+    await opened(rig);
+    const r = await rig.ctl.send('write');
+    if (r.status === 'started') await r.done;
+    const sent = () => rig.fake.calls.filter((f) => f.method === 'session.undo');
+    const sloppy = { force: true, restoreOutsidePaths: ['/etc/x'] } as never;
+    expect((await rig.ctl.undo(sloppy)).kind).toBe('report');
+    expect(sent().at(-1)!.params).not.toHaveProperty('force');
+    expect(sent().at(-1)!.params).not.toHaveProperty('restoreOutsidePaths');
+    const mixed = { confirmPaths: ['.env'], force: true } as never;
+    expect((await rig.ctl.undo(mixed)).kind).toBe('report');
+    expect(sent().at(-1)!.params).toMatchObject({ confirmPaths: ['.env'] });
+    expect(sent().at(-1)!.params).not.toHaveProperty('force');
+    const n = sent().length;
+    expect(await rig.ctl.undo({ confirmPaths: ['.env', 'a.txt'] })).toEqual({ kind: 'refused' });
+    expect(await rig.ctl.undo({ confirmPaths: ['../x'] })).toEqual({ kind: 'refused' });
+    expect(await rig.ctl.undo({ confirmPaths: ['/etc/passwd'] })).toEqual({ kind: 'refused' });
+    expect(await rig.ctl.undo({ confirmPaths: [] })).toEqual({ kind: 'refused' });
+    expect(sent()).toHaveLength(n);
+  });
+
   it('is not sent while a turn runs', async () => {
     const rig = await connectRig(scenarios.interruptInStream());
     await opened(rig);

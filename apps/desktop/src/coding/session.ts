@@ -25,7 +25,13 @@ import {
 } from '@frapto/app-server-client';
 import { RPC_ERRORS, type MethodResult } from '@frapto/app-server-protocol';
 import { isOutcomeUnknown, sameRealCwd } from './errors';
-import { undoFailureOf, undoModelOf, type UndoModel, type UndoRequest } from './undoModel';
+import {
+  safeUndoRequest,
+  undoFailureOf,
+  undoModelOf,
+  type UndoModel,
+  type UndoRequest,
+} from './undoModel';
 import {
   INITIAL_STATE,
   reduce,
@@ -360,6 +366,9 @@ export function createCodingController(deps: CodingSessionDeps): CodingControlle
         return { kind: 'no_session' };
       }
       if (c.send.phase !== 'idle' || lock !== null) return { kind: 'turn_running' };
+      // Only nothing or one confirmed path goes out (never `force`, never an outside file: the host refuses both).
+      const safe = safeUndoRequest(req, state.workspace);
+      if (safe === null) return { kind: 'refused' };
       // An undo holds the same lock as a send: no send and no second undo while it is in flight (review I-2).
       const mine = Symbol('undo');
       lock = mine;
@@ -367,7 +376,7 @@ export function createCodingController(deps: CodingSessionDeps): CodingControlle
       // Still the place the undo began in? Checked after the await, whether it answered or failed.
       const stillHere = (): boolean => visit === at && !disposed && session === s;
       try {
-        const model = undoModelOf(await s.undo(req));
+        const model = undoModelOf(await s.undo(safe), state.workspace);
         if (!stillHere()) return { kind: 'no_session' };
         return model.headline === 'turn_running'
           ? { kind: 'turn_running' }

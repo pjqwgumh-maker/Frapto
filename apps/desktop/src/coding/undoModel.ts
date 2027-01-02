@@ -5,18 +5,18 @@
 // a word of a closed list; `fullyUndone` is said as it is: a "done" is never made up for a partial undo.
 //
 //  - a path that needs a go-ahead is confirmed ONE AT A TIME: there is no request that names all of them at once, and
-//    a request can only name a path the server listed in this very report;
-//  - the server's `force` is one switch for every file changed after the agent wrote it, so `forceRequest` returns the
-//    whole list that would be overwritten: the screen must name every one of them before it sends;
+//    a request can only name a path the server listed in this very report AND that lies inside the folder the person
+//    chose (the host refuses any other);
+//  - there is NO request with `force` and NO request with `restoreOutsidePaths`: the host (appserver_guard.rs) refuses
+//    both, so this model cannot build them. A file changed after the agent wrote it is left as it is, and a file outside
+//    the work folder is never touched by Undo (the screen says both in plain words);
 //  - a shell command that ran is always said (its effects are not undone), and a cut list is always said.
-import {
-  MAX_UNDO_CONFIRM_PATHS,
-  MAX_UNDO_PATHS,
-  MAX_UNDO_PATH_CHARS,
-} from '@frapto/app-server-protocol';
+import { MAX_UNDO_PATHS, MAX_UNDO_PATH_CHARS } from '@frapto/app-server-protocol';
 import type { MethodParams, MethodResult } from '@frapto/app-server-protocol';
 import { AppServerClientError } from '@frapto/app-server-client';
 import { isOutcomeUnknown } from './errors';
+import { HIDDEN_CHAR } from './hidden';
+import { placeOf } from './diffLines';
 
 export type UndoReport = MethodResult<'session.undo'>;
 export type UndoRequest = Omit<MethodParams<'session.undo'>, 'sessionId'>;
@@ -33,7 +33,14 @@ export type PathFlag = string;
 
 /** What the screen says first. */
 export type UndoHeadline =
-  'undone' | 'partly_undone' | 'nothing_to_undo' | 'turn_running' | 'disabled' | 'unreadable';
+  | 'undone'
+  | 'partly_undone'
+  /** The server answered with a report, but restored and removed nothing and did not say it was all undone. */
+  | 'nothing_restored'
+  | 'nothing_to_undo'
+  | 'turn_running'
+  | 'disabled'
+  | 'unreadable';
 
 export interface UndoModel {
   headline: UndoHeadline;
@@ -43,7 +50,8 @@ export interface UndoModel {
   removed: readonly string[];
   conflicts: readonly { path: string; reason: ConflictReason }[];
   outside: readonly { path: string; status: OutsideStatus; copyKept: boolean }[];
-  needsConfirmation: readonly { path: string; flags: readonly PathFlag[] }[];
+  /** `confirmable`: the path may be named in a confirmation (inside the chosen folder, no hidden character). */
+  needsConfirmation: readonly { path: string; flags: readonly PathFlag[]; confirmable: boolean }[];
   /** A command ran in the turn: whatever it did is not undone. */
   shellRan: boolean;
   /** The lists above are not all of it. */
@@ -101,7 +109,7 @@ const EMPTY: Omit<UndoModel, 'headline'> = {
 };
 
 /** The report as the screen's model. Anything that is not a report of the protocol is `unreadable`, never "done". */
-export function undoModelOf(r: unknown): UndoModel {
+export function undoModelOf(r: unknown, workspace?: string): UndoModel {
   if (!isObj(r)) return { ...EMPTY, headline: 'unreadable' };
   const status = r['status'];
   if (status === 'nothing') return { ...EMPTY, headline: 'nothing_to_undo' };
@@ -125,19 +133,23 @@ export function undoModelOf(r: unknown): UndoModel {
         ]
       : [],
   );
-  const needsConfirmation = rows(r['needsConfirmation']).map((n) => ({
-    path: pathOf(n['path']),
-    flags: (Array.isArray(n['flags']) ? n['flags'] : [])
-      .slice(0, 6)
-      .filter((f): f is string => typeof f === 'string' && FLAG_PATTERN.test(f)),
-  }));
+  const needsConfirmation = rows(r['needsConfirmation'])
+    .map((n) => ({
+      path: pathOf(n['path']),
+      flags: (Array.isArray(n['flags']) ? n['flags'] : [])
+        .slice(0, 6)
+        .filter((f): f is string => typeof f === 'string' && FLAG_PATTERN.test(f)),
+      confirmable: false,
+    }))
+    .map((n) => ({ ...n, confirmable: canConfirmPath(n.path, workspace) }));
   const fullyUndone = r['fullyUndone'] === true;
   const turn =
     typeof r['turn'] === 'number' && Number.isSafeInteger(r['turn']) && r['turn'] >= 1
       ? r['turn']
       : undefined;
+  const did = paths(r['restored']).length + paths(r['removed']).length;
   return {
-    headline: fullyUndone ? 'undone' : 'partly_undone',
+    headline: fullyUndone ? 'undone' : did > 0 ? 'partly_undone' : 'nothing_restored',
     turn,
     restored: paths(r['restored']),
     removed: paths(r['removed']),
@@ -156,40 +168,46 @@ export function undoModelOf(r: unknown): UndoModel {
  */
 export function undoNotes(m: UndoModel): readonly ('shell_ran' | 'truncated' | 'partial')[] {
   const notes: ('shell_ran' | 'truncated' | 'partial')[] = [];
-  if (m.headline === 'partly_undone') notes.push('partial');
+  if (m.headline === 'partly_undone' || m.headline === 'nothing_restored') notes.push('partial');
   if (m.shellRan) notes.push('shell_ran');
   if (m.truncated) notes.push('truncated');
   return notes;
 }
 
-/** A request that confirms exactly one path the report listed as needing it; otherwise null. */
-export function confirmRequest(m: UndoModel, path: string): UndoRequest | null {
-  if (!m.needsConfirmation.some((n) => n.path === path)) return null;
-  return { confirmPaths: [path] };
-}
-
-/** A request that restores exactly one outside-the-workspace file the report left alone; otherwise null. */
-export function outsideRequest(m: UndoModel, path: string): UndoRequest | null {
-  if (!m.outside.some((o) => o.path === path && o.status === 'left')) return null;
-  return { restoreOutsidePaths: [path] };
+/** The request of the first press: it names nothing, so the server restores what needs no go-ahead and lists the rest. */
+export function firstRequest(): UndoRequest {
+  return {};
 }
 
 /**
- * The request that overwrites files changed after the agent wrote them. The server has one switch for all of them, so
- * this names every file it would overwrite (`overwrites`): the screen shows them all before it sends. Null when
- * `path` is not such a file in this report.
+ * May a path be named in a confirmation? Inside the folder the person chose (checked by its text, as the host does again),
+ * no hidden or control character, not longer than the protocol allows. Without a known folder only a relative path passes.
  */
-export function forceRequest(
-  m: UndoModel,
-  path: string,
-): { request: UndoRequest; overwrites: readonly string[] } | null {
-  const all = m.conflicts.filter((c) => c.reason === 'modified_after').map((c) => c.path);
-  if (!all.includes(path)) return null;
-  return { request: { force: true }, overwrites: all };
+function canConfirmPath(path: string, workspace: string | undefined): boolean {
+  if (path === '' || path.length > MAX_UNDO_PATH_CHARS || HIDDEN_CHAR.test(path)) return false;
+  return placeOf(path, workspace) === 'inside';
 }
 
-/** How many paths one request may name (the protocol's limit). */
-export const MAX_CONFIRM_PATHS = MAX_UNDO_CONFIRM_PATHS;
+/**
+ * What may be sent, whatever the caller built: nothing, or exactly ONE confirmed path. `force` and `restoreOutsidePaths` are
+ * never copied over (the host refuses them); more or fewer than one path, or a path that may not be confirmed, is null (refused
+ * here, nothing is sent).
+ */
+export function safeUndoRequest(req: unknown, workspace: string | undefined): UndoRequest | null {
+  if (!isObj(req)) return {};
+  const c = req['confirmPaths'];
+  if (c === undefined) return {};
+  if (!Array.isArray(c) || c.length !== 1) return null;
+  const p: unknown = c[0];
+  if (typeof p !== 'string' || !canConfirmPath(p, workspace)) return null;
+  return { confirmPaths: [p] };
+}
+
+/** A request that confirms exactly one path the report listed as needing it and that may be confirmed; otherwise null. */
+export function confirmRequest(m: UndoModel, path: string): UndoRequest | null {
+  if (!m.needsConfirmation.some((n) => n.path === path && n.confirmable)) return null;
+  return { confirmPaths: [path] };
+}
 
 /** A failed undo request as what the screen says: the server said no (known), or nobody can say what happened. */
 export function undoFailureOf(e: unknown): 'refused' | 'unknown' {

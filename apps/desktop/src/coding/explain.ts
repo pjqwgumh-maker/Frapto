@@ -411,7 +411,6 @@ export const UNDO_KEYS = Object.freeze({
   notFull: 'coding.undo.not_full',
   button: 'coding.undo.button',
   confirmOne: 'coding.undo.confirm_one',
-  forceOne: 'coding.undo.force_one',
 });
 
 // ---------- the folder, the modes, the approval card, the announcer ----------

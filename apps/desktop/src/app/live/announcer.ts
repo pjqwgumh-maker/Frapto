@@ -26,6 +26,7 @@ export const TOPICS = [
   'work', // the coding screen's entry: which folder, opening a conversation
   'turn', // the answer: in progress, complete, cut off, stopped, result unknown
   'approval', // a permission: asked, allowed, rejected, ran out of time, result unknown
+  'undo', // an undo: restoring, put back, only partly, nothing, refused, result unknown
   'list', // the conversation list: created, deleted
 ] as const;
 export type Topic = (typeof TOPICS)[number];

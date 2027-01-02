@@ -1,0 +1,257 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * Undo (Phase 4b T18). One ruled column on the sheet, like the list of changed files beside it: no card, no shadow, no gradient.
+ * What stands is in words and shapes (a filled square, a half, a ring, a question mark, a cross), never in colour alone.
+ * The confirmation is the same slip as the approval slip (ui/ticket.css); only its list of files is styled here.
+ */
+.fd-undo {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding-block-start: 14px;
+  border-block-start: 1px solid var(--ruling);
+  color: var(--bakelite);
+}
+
+.fd-undo__title {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.fd-undo__sub {
+  margin: 14px 0 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.fd-undo__note,
+.fd-undo__reason,
+.fd-undo__notes,
+.fd-undo__promises {
+  max-inline-size: var(--measure-en);
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--bakelite-muted);
+}
+
+.fd-undo__note:lang(ja),
+.fd-undo__reason:lang(ja),
+.fd-undo__notes:lang(ja),
+.fd-undo__promises:lang(ja) {
+  max-inline-size: var(--measure-ja);
+}
+
+/* What Undo always says, in the ink of the person and not muted: these are the limits, ruled like the back of a ticket. */
+.fd-undo__promises,
+.fd-undo__notes {
+  padding: 0;
+  list-style: none;
+  color: var(--bakelite);
+  border-block-start: 1px solid var(--ruling);
+}
+
+.fd-undo__promises > li,
+.fd-undo__notes > li {
+  padding-block: 4px;
+  border-block-end: 1px solid var(--ruling);
+}
+
+.fd-undo__promises {
+  margin-block-start: 10px;
+}
+
+.fd-undo > .fd-slip,
+.fd-undo__result > .fd-slip {
+  margin-block-start: 16px;
+}
+
+.fd-undo__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-start: 1px solid var(--ruling);
+}
+
+.fd-undo__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-inline-size: 0;
+  padding-block: 6px;
+  border-block-end: 1px solid var(--ruling);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.fd-undo__path {
+  min-inline-size: 0;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.fd-undo__why {
+  flex-basis: 100%;
+  max-inline-size: var(--measure-en);
+  color: var(--bakelite-muted);
+}
+
+.fd-undo__why:lang(ja) {
+  max-inline-size: var(--measure-ja);
+}
+
+.fd-undo__flags {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  gap: 2px;
+  max-inline-size: var(--measure-en);
+}
+
+.fd-undo__flags:lang(ja) {
+  max-inline-size: var(--measure-ja);
+}
+
+/* A path that cannot be confirmed here keeps a dashed edge, like a path out of the folder elsewhere. */
+.fd-undo__item[data-reason='blocked'] {
+  border-inline-start: 3px dashed var(--lamp-bad);
+  padding-inline-start: 8px;
+}
+
+.fd-undo__outside .fd-undo__item {
+  border-inline-start: 3px dashed var(--ruling);
+  padding-inline-start: 8px;
+}
+
+.fd-undo__item--row > .fd-slip {
+  flex-basis: 100%;
+  margin-block-start: 6px;
+}
+
+.fd-undo__slip-list {
+  max-block-size: 14rem;
+  overflow: auto;
+}
+
+.fd-undo__headline {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  max-inline-size: var(--measure-en);
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.fd-undo__headline:lang(ja) {
+  max-inline-size: var(--measure-ja);
+}
+
+.fd-undo__mark {
+  flex: none;
+  inline-size: 1.1em;
+  font-weight: 700;
+  color: var(--brass);
+}
+
+.fd-undo__result {
+  margin-block-start: 12px;
+}
+
+.fd-undo__result:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+.fd-undo__result[data-outcome='unknown'] .fd-undo__mark,
+.fd-undo__result[data-outcome='refused'] .fd-undo__mark {
+  color: var(--lamp-bad);
+}
+
+.fd-undo__running {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 12px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.fd-undo__ask {
+  margin-block-start: 12px;
+}
+
+.fd-undo__btn {
+  min-block-size: 44px;
+  min-inline-size: 104px;
+  margin-block-start: 8px;
+  padding-inline: 18px;
+  border: 2px solid var(--bakelite);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--bakelite);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.fd-undo__btn:hover {
+  background: color-mix(in srgb, var(--bakelite) 8%, transparent);
+}
+
+.fd-undo__btn[aria-disabled='true'] {
+  border-style: dashed;
+  color: var(--bakelite-muted);
+  cursor: default;
+}
+
+.fd-undo__btn:focus-visible,
+.fd-undo__fold:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+.fd-undo__fold {
+  display: block;
+  box-sizing: border-box;
+  min-block-size: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--bakelite);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+@media (forced-colors: active) {
+  .fd-undo,
+  .fd-undo__list,
+  .fd-undo__item {
+    border-color: CanvasText;
+  }
+
+  .fd-undo__item[data-reason='blocked'],
+  .fd-undo__outside .fd-undo__item {
+    border-inline-start-color: CanvasText;
+  }
+
+  .fd-undo__btn {
+    border-color: ButtonText;
+  }
+
+  .fd-undo__fold {
+    color: LinkText;
+  }
+}

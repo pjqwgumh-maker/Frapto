@@ -4,14 +4,17 @@
 import { AppServerClientError } from '@frapto/app-server-client';
 import { MAX_UNDO_PATH_CHARS, MAX_UNDO_PATHS } from '@frapto/app-server-protocol';
 import { describe, expect, it } from 'vitest';
+import * as model from './undoModel';
 import {
   confirmRequest,
-  forceRequest,
-  outsideRequest,
+  firstRequest,
+  safeUndoRequest,
   undoFailureOf,
   undoModelOf,
   undoNotes,
 } from './undoModel';
+
+const WS = '/home/me/work';
 
 const report = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   status: 'report',
@@ -58,7 +61,7 @@ describe('the headline', () => {
       { status: 'report', fullyUndone: 'yes' },
     ]) {
       const m = undoModelOf(v);
-      expect(m.headline === 'unreadable' || m.headline === 'partly_undone').toBe(true);
+      expect(['unreadable', 'nothing_restored', 'partly_undone']).toContain(m.headline);
       expect(m.fullyUndone).toBe(false);
     }
   });
@@ -113,7 +116,7 @@ describe('the lists', () => {
     );
     expect(m.restored).toHaveLength(MAX_UNDO_PATHS);
     expect(m.restored[0]!.length).toBe(MAX_UNDO_PATH_CHARS);
-    expect(m.needsConfirmation[0]).toEqual({ path: '.env', flags: ['secret'] });
+    expect(m.needsConfirmation[0]).toEqual({ path: '.env', flags: ['secret'], confirmable: true });
   });
 });
 
@@ -126,13 +129,28 @@ describe('the cut of a path', () => {
   });
 });
 
+describe('safeUndoRequest', () => {
+  it('a path longer than the protocol allows is refused, a path of exactly the limit is not', () => {
+    const at = `${'a'.repeat(396)}.txt`;
+    expect(at).toHaveLength(400);
+    expect(safeUndoRequest({ confirmPaths: [at] }, WS)).toEqual({ confirmPaths: [at] });
+    expect(safeUndoRequest({ confirmPaths: [`${at}x`] }, WS)).toBeNull();
+  });
+});
+
 describe('the requests', () => {
   const m = undoModelOf(
     report({
       fullyUndone: false,
+      restored: [],
+      removed: [],
       needsConfirmation: [
-        { path: '.env', flags: ['secret'] },
-        { path: '.git/config', flags: ['git'] },
+        { path: '.env', flags: ['dotenv'] },
+        { path: 'sub/.git/config', flags: ['git_internal'] },
+        { path: '/etc/app.conf', flags: ['outside_workspace'] },
+        { path: `${WS}/abs.txt`, flags: [] },
+        { path: '../up.txt', flags: [] },
+        { path: 'bidi\u202Eexe.txt', flags: [] },
       ],
       outside: [
         { path: '/etc/app.conf', status: 'left', copyKept: false },
@@ -141,31 +159,72 @@ describe('the requests', () => {
       conflicts: [
         { path: 'a.ts', reason: 'modified_after' },
         { path: 'b.ts', reason: 'modified_after' },
-        { path: 'c.ts', reason: 'missing' },
       ],
     }),
+    WS,
   );
+
+  it('the first request names nothing: no path, no force, no outside file', () => {
+    expect(firstRequest()).toEqual({});
+  });
 
   it('a confirmation names exactly one path, and only one the report listed', () => {
     expect(confirmRequest(m, '.env')).toEqual({ confirmPaths: ['.env'] });
-    expect(confirmRequest(m, '.git/config')).toEqual({ confirmPaths: ['.git/config'] });
+    expect(confirmRequest(m, 'sub/.git/config')).toEqual({ confirmPaths: ['sub/.git/config'] });
+    expect(confirmRequest(m, `${WS}/abs.txt`)).toEqual({ confirmPaths: [`${WS}/abs.txt`] });
     expect(confirmRequest(m, 'src/other.ts')).toBeNull();
+    expect(confirmRequest(m, 'a.ts')).toBeNull(); // a conflict is not a path that asks for a go-ahead
     expect(confirmRequest(m, '')).toBeNull();
   });
 
-  it('an outside file can be restored only if the report left it alone', () => {
-    expect(outsideRequest(m, '/etc/app.conf')).toEqual({ restoreOutsidePaths: ['/etc/app.conf'] });
-    expect(outsideRequest(m, '/etc/done.conf')).toBeNull();
-    expect(outsideRequest(m, '/etc/passwd')).toBeNull();
+  it('a path outside the folder, climbing out, or with a hidden character can never be confirmed (the host refuses them)', () => {
+    expect(confirmRequest(m, '/etc/app.conf')).toBeNull();
+    expect(confirmRequest(m, '../up.txt')).toBeNull();
+    expect(confirmRequest(m, 'bidi\u202Eexe.txt')).toBeNull();
+    const byPath = new Map(m.needsConfirmation.map((n) => [n.path, n.confirmable]));
+    expect(byPath.get('.env')).toBe(true);
+    expect(byPath.get('/etc/app.conf')).toBe(false);
+    // without a known folder an absolute path cannot be checked: not confirmable
+    const noWs = undoModelOf(report({ needsConfirmation: [{ path: `${WS}/abs.txt`, flags: [] }] }));
+    expect(confirmRequest(noWs, `${WS}/abs.txt`)).toBeNull();
   });
 
-  it('force is offered for a file changed after, and names every file the one switch would overwrite', () => {
-    expect(forceRequest(m, 'a.ts')).toEqual({
-      request: { force: true },
-      overwrites: ['a.ts', 'b.ts'],
-    });
-    expect(forceRequest(m, 'c.ts')).toBeNull();
-    expect(forceRequest(m, 'nothing.ts')).toBeNull();
+  it('there is no request that forces an overwrite or restores a file outside the folder: the model cannot produce one', () => {
+    expect('forceRequest' in model).toBe(false);
+    expect('outsideRequest' in model).toBe(false);
+    const paths = [
+      ...m.needsConfirmation.map((n) => n.path),
+      ...m.conflicts.map((c) => c.path),
+      ...m.outside.map((o) => o.path),
+      '',
+      'zzz',
+    ];
+    for (const p of paths) {
+      const r = confirmRequest(m, p);
+      if (r === null) continue;
+      expect(Object.keys(r)).toEqual(['confirmPaths']);
+      expect(r.confirmPaths).toEqual([p]);
+      expect(JSON.stringify(r)).not.toMatch(/force|restoreOutsidePaths/);
+    }
+    expect(JSON.stringify(firstRequest())).toBe('{}');
+  });
+});
+
+describe('the headline when nothing came back', () => {
+  it('a report that restored and removed nothing and is not full is "nothing restored", never undone or partly', () => {
+    const m = undoModelOf(
+      report({
+        fullyUndone: false,
+        restored: [],
+        removed: [],
+        conflicts: [{ path: 'a', reason: 'modified_after' }],
+      }),
+    );
+    expect(m.headline).toBe('nothing_restored');
+    expect(undoNotes(m)).toContain('partial');
+  });
+  it('with something restored and not full it is partly undone', () => {
+    expect(undoModelOf(report({ fullyUndone: false })).headline).toBe('partly_undone');
   });
 });
 

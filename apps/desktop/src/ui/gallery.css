@@ -189,3 +189,8 @@
   outline: var(--focus-width) solid var(--brass);
   outline-offset: var(--focus-offset);
 }
+
+/* The Undo specimen page: the panel at the width of the column it will sit in. */
+.fd-gal__undo {
+  max-inline-size: 30rem;
+}
