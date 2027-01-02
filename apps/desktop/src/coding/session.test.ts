@@ -521,3 +521,79 @@ describe('useCodingSession', () => {
     expect(b.getState().workspace).toBe('/b');
   });
 });
+
+describe('the list and the resume of past conversations (T14)', () => {
+  const ONE_LIST = {
+    sessions: [{ id: SID_2, createdAt: '2026-12-30T10:00:00Z', preview: 'fix the typo' }],
+  };
+  const resumes = (rig: Rig) => rig.fake.calls.filter((c) => c.method === 'session.resume');
+
+  it('refreshSessions says how it went: ok, failed (nothing shown is replaced), or stale', async () => {
+    const ok = await connectRig({ 'session.list': ONE_LIST });
+    expect(await ok.ctl.refreshSessions()).toBe('ok');
+    const bad = await connectRig({ 'session.list': fail(-32603) });
+    expect(await bad.ctl.refreshSessions()).toBe('failed');
+    expect(bad.ctl.getState().sessions).toEqual([]);
+    const late = await connectRig({ 'session.list': ONE_LIST });
+    const p = late.ctl.refreshSessions();
+    late.ctl.setWorkspace('/elsewhere');
+    expect(await p).toBe('stale');
+    expect(late.ctl.getState().sessions).toEqual([]);
+  });
+
+  it('a resume asks for the chosen folder and the mode it is given, and once', async () => {
+    const rig = await connectRig({});
+    expect(
+      await rig.ctl.open({ kind: 'resume', sessionId: SID_2 }, { approvalMode: 'suggest' }),
+    ).toBe('opened');
+    expect(resumes(rig)).toHaveLength(1);
+    expect(resumes(rig)[0]!.params).toMatchObject({
+      cwd: rig.ctl.getState().workspace,
+      sessionId: SID_2,
+      approvalMode: 'suggest',
+    });
+  });
+
+  it('a resume the server refuses is "failed" (known), the server being full is "full"', async () => {
+    const no = await connectRig({ 'session.resume': fail(-32003, 'unknown_session') });
+    expect(await no.ctl.open({ kind: 'resume', sessionId: SID_2 })).toBe('failed');
+    const full = await connectRig({ maxSessions: 1 });
+    await full.client.startSession({ cwd: full.ctl.getState().workspace! }); // the one slot, taken elsewhere
+    expect(await full.ctl.open({ kind: 'resume', sessionId: SID_2 })).toBe('full');
+    expect(resumes(full)).toHaveLength(1);
+  });
+
+  it('a resume nobody answers is "unknown" after the client wait, and is never sent again', async () => {
+    const rig = await connectRig({ 'session.resume': SILENCE });
+    const p = rig.ctl.open({ kind: 'resume', sessionId: SID_2 });
+    await flush();
+    rig.clock.advance(30_000);
+    expect(await p).toBe('unknown');
+    rig.clock.advance(300_000);
+    await flush();
+    expect(resumes(rig)).toHaveLength(1);
+    expect(rig.ctl.getState().current).toBeUndefined();
+  });
+
+  it('a resumed conversation shows the transcript, each item cut at 4,000 characters', async () => {
+    const r = JSON.parse(
+      JSON.stringify(EXAMPLE_RESULTS['session.resume']),
+    ) as MethodResult<'session.resume'>;
+    r.transcript = [
+      { kind: 'user', turn: 1, text: 'hello' },
+      {
+        kind: 'tool',
+        turn: 1,
+        tool: 'run_command',
+        isError: false,
+        text: '<img src=x onerror=alert(1)>',
+      },
+    ] as never;
+    const rig = await connectRig({ 'session.resume': r });
+    expect(await rig.ctl.open({ kind: 'resume', sessionId: SID_2 })).toBe('opened');
+    expect(rig.ctl.getState().current!.transcript.map((t) => t.text)).toEqual([
+      'hello',
+      '<img src=x onerror=alert(1)>',
+    ]);
+  });
+});

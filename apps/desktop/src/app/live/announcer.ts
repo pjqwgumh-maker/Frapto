@@ -23,6 +23,7 @@ import { useEffect } from 'react';
 /** Topics in the order they are read when several are due together. */
 export const TOPICS = [
   'state', // the connection
+  'work', // the coding screen's entry: which folder, opening a conversation
   'turn', // the answer: in progress, complete, cut off, stopped, result unknown
   'list', // the conversation list: created, deleted
 ] as const;

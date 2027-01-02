@@ -62,7 +62,7 @@ export function WorkspaceGate(p: { api: WorkspaceApi; onOpen: (folder: OpenedFol
         return t('coding.gate.opening_title', { name: folderName(s.folder) });
     }
   })();
-  useAnnounce('state', s.kind === 'checking' ? '' : title);
+  useAnnounce('work', s.kind === 'checking' ? '' : title);
 
   const recent = ws.recent.length > 0 && (s.kind === 'empty' || s.kind === 'refused') && (
     <section className="fd-ws__recent" aria-labelledby="fd-ws-recent">

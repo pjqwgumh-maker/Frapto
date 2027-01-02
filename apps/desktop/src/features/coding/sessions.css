@@ -1,0 +1,366 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The conversations of a folder (T14): the stubs left in a ledger. Each is a ruled line with a torn (dotted) edge on
+ * its left; the one that is open has the same edge solid, in brass, and says so in words. The edge is the one drawn
+ * thing; the rest is type and rules. No card, no shadow, no bubble. Mono is for a tool's output only (past.css part
+ * below), never for a date or a title. The model's words are the only text in the operator ink.
+ */
+
+.fd-ix {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-inline-size: 0;
+  max-inline-size: 26rem;
+}
+
+.fd-ix__title,
+.fd-past__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.fd-ix__start {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.fd-ix__count {
+  margin: 0;
+  color: var(--bakelite-muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.fd-ix__plain {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.fd-ix__muted {
+  color: var(--bakelite-muted);
+  font-size: 14px;
+}
+
+.fd-ix__failed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  padding-block: 10px;
+  border-block: 1px solid var(--ruling);
+}
+
+.fd-ix__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-start: 1px solid var(--ruling);
+}
+
+.fd-ix__item {
+  border-block-end: 1px solid var(--ruling);
+  min-inline-size: 0;
+}
+
+.fd-ix__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'when state'
+    'what what'
+    'hidden hidden';
+  column-gap: 12px;
+  row-gap: 2px;
+  inline-size: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 10px 6px 10px 12px;
+  border: 0;
+  border-inline-start: 2px dotted var(--bakelite-muted);
+  border-radius: 0;
+  background: transparent;
+  color: var(--bakelite);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.fd-ix__row:hover:not([aria-disabled='true']) {
+  background: color-mix(in srgb, var(--bakelite) 6%, transparent);
+}
+
+.fd-ix__row:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: calc(var(--focus-offset) * -1);
+}
+
+.fd-ix__row[aria-disabled='true'] {
+  color: var(--bakelite-muted);
+  cursor: not-allowed;
+}
+
+.fd-ix__item[data-state='current'] > .fd-ix__row {
+  border-inline-start: 3px solid var(--brass);
+  cursor: default;
+}
+
+.fd-ix__item[data-state='opening'] > .fd-ix__row {
+  border-inline-start: 3px dashed var(--brass);
+  cursor: progress;
+}
+
+.fd-ix__when {
+  grid-area: when;
+  color: var(--bakelite-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.fd-ix__state {
+  grid-area: state;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.fd-ix__what {
+  grid-area: what;
+  font-size: 15px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+  white-space: pre-wrap;
+}
+
+.fd-ix__cut {
+  color: var(--bakelite-muted);
+  font-size: 13px;
+  white-space: normal;
+}
+
+.fd-ix__hidden {
+  grid-area: hidden;
+  color: var(--bakelite-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* What happened to a press that did not open anything: a drawn mark and a sentence, side by side. */
+.fd-ix__note {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: start;
+  margin: 0;
+  padding: 6px 6px 10px 12px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.fd-ix__mark {
+  margin-block-start: 3px;
+  fill: none;
+  stroke: var(--bakelite);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.fd-ix__mark[data-result='unknown'] {
+  stroke-dasharray: 3 2.5;
+}
+
+.fd-ix__item[data-result='unknown'] > .fd-ix__note {
+  border-inline-start: 2px dashed var(--bakelite-muted);
+}
+
+/* What was said before (a resumed conversation): one entry per line of the record ------------------- */
+.fd-past {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.fd-past__note {
+  margin: 0;
+  color: var(--bakelite-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.fd-past__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-start: 1px solid var(--ruling);
+}
+
+.fd-past__item {
+  display: grid;
+  grid-template-columns: minmax(5.5rem, var(--margin-col)) minmax(0, 1fr);
+  column-gap: var(--gutter);
+  padding-block: 10px;
+  border-block-end: 1px solid var(--ruling);
+  min-inline-size: 0;
+}
+
+.fd-past__who {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.fd-past__body {
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.fd-past__sub {
+  display: block;
+  color: var(--bakelite-muted);
+  font-weight: 400;
+}
+
+.fd-past__toggle {
+  margin: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--bakelite);
+  font: inherit;
+  font-size: 14px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.fd-past__toggle:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+.fd-past__text {
+  margin: 0;
+  max-inline-size: 100%;
+  font-size: 15px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
+
+.fd-past__item[data-kind='assistant'] .fd-past__text {
+  color: var(--operator);
+}
+
+.fd-past__item[data-kind='tool'] .fd-past__text {
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--ruling);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.fd-past__item[data-failed='true'] .fd-past__text {
+  border-inline-start: 2px dashed var(--bakelite);
+}
+
+.fd-past__item[data-kind='summary'] .fd-past__text {
+  color: var(--bakelite-muted);
+}
+
+.fd-past__empty {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+@media (max-width: 640px) {
+  .fd-past__item {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 2px;
+  }
+}
+
+/* The folder column: the folder, the settings files, then the conversations ------------------------- */
+.fd-side {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-inline-size: 0;
+  max-inline-size: 26rem;
+}
+
+.fd-side__folder {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fd-side__label {
+  margin: 0;
+  color: var(--bakelite-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.fd-side__plain {
+  margin: 0;
+  color: var(--bakelite-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+@media (forced-colors: active) {
+  .fd-ix__row {
+    border-inline-start-color: CanvasText;
+  }
+
+  .fd-ix__item[data-state='current'] > .fd-ix__row,
+  .fd-ix__item[data-state='opening'] > .fd-ix__row {
+    border-inline-start-color: Highlight;
+  }
+
+  .fd-ix__mark {
+    stroke: CanvasText;
+  }
+
+  .fd-ix__item,
+  .fd-past__item {
+    border-block-end-color: CanvasText;
+  }
+}
+
+/* Specimen pages only (the gallery build) ---------------------------------------------------------- */
+.fd-ixg__title {
+  margin: 0 0 16px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.fd-ixg__cols {
+  display: grid;
+  grid-template-columns: minmax(0, 26rem) minmax(0, 1fr);
+  gap: 32px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .fd-ixg__cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

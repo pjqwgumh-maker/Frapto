@@ -23,7 +23,7 @@ import {
   type SessionEvent,
   type Turn,
 } from '@frapto/app-server-client';
-import type { MethodResult } from '@frapto/app-server-protocol';
+import { RPC_ERRORS, type MethodResult } from '@frapto/app-server-protocol';
 import { isOutcomeUnknown, sameRealCwd } from './errors';
 import { undoFailureOf, undoModelOf, type UndoModel, type UndoRequest } from './undoModel';
 import {
@@ -33,6 +33,8 @@ import {
   type CodingState,
   type SendFailureCode,
 } from './reducer';
+
+const TOO_MANY_SESSIONS = RPC_ERRORS.tooManySessions;
 
 /** What of the client the session needs (the real `AppServerClient` fits; a test may pass less). */
 export interface CodingClient {
@@ -59,7 +61,13 @@ export interface CodingSessionDeps {
 }
 
 export type OpenTarget = { kind: 'new' } | { kind: 'resume'; sessionId: string };
-export type OpenResult = 'opened' | 'stale' | 'refused' | 'failed';
+/**
+ * How an open went. `failed`: the server said no, so nothing was opened. `full`: it has no room for another conversation.
+ * `unknown`: no answer came back (or the connection went): the server may have opened it, and nothing is sent again.
+ * `refused`: it opened in another folder than the one chosen, and was closed again.
+ */
+export type OpenResult = 'opened' | 'stale' | 'refused' | 'failed' | 'full' | 'unknown';
+export type RefreshResult = 'ok' | 'stale' | 'failed';
 
 export type SendResult =
   /** The request went out; `done` settles when the turn is over (and never rejects). */
@@ -83,7 +91,7 @@ export interface CodingController {
   subscribe(listener: () => void): () => void;
   /** The folder changed (or was cleared). Leaves whatever was open. */
   setWorkspace(path: string | undefined): void;
-  refreshSessions(): Promise<void>;
+  refreshSessions(): Promise<RefreshResult>;
   open(target: OpenTarget, o?: { approvalMode?: ApprovalMode }): Promise<OpenResult>;
   send(text: string): Promise<SendResult>;
   /** Asks the server to interrupt the turn. Idempotent; false when there was nothing to interrupt or it failed. */
@@ -215,12 +223,15 @@ export function createCodingController(deps: CodingSessionDeps): CodingControlle
     async refreshSessions() {
       const at = visit;
       const cwd = state.workspace;
-      if (cwd === undefined || disposed) return;
+      if (cwd === undefined || disposed) return 'stale';
       try {
         const r = await deps.client.listSessions({ cwd });
-        if (visit === at) dispatch({ type: 'sessions', sessions: r.sessions });
+        if (visit !== at || disposed || state.workspace !== cwd) return 'stale';
+        dispatch({ type: 'sessions', sessions: r.sessions });
+        return 'ok';
       } catch {
-        // the list is a convenience: what was shown stays
+        // what was shown stays; the caller says so (a fixed sentence, never the server's words)
+        return visit === at ? 'failed' : 'stale';
       }
     },
 
@@ -241,8 +252,16 @@ export function createCodingController(deps: CodingSessionDeps): CodingControlle
           target.kind === 'new'
             ? await deps.client.startSession(p)
             : await deps.client.resumeSession({ ...p, sessionId: target.sessionId });
-      } catch {
-        return visit === at ? 'failed' : 'stale';
+      } catch (e) {
+        if (visit !== at) return 'stale';
+        if (
+          e instanceof AppServerClientError &&
+          e.code === 'rpc' &&
+          e.rpcCode === TOO_MANY_SESSIONS
+        ) {
+          return 'full';
+        }
+        return isOutcomeUnknown(e) ? 'unknown' : 'failed';
       }
       // left meanwhile: the session that was opened is closed again and nothing of it is shown
       if (visit !== at || disposed) {

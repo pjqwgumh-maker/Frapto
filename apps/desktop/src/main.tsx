@@ -48,6 +48,24 @@ if (withGallery && window.location.pathname === '/gallery') {
       );
     },
   );
+} else if (withGallery && window.location.pathname === '/gallery-sessions') {
+  // The specimen scenarios of the past conversations (src/features/coding/GallerySessions.tsx).
+  const params = new URLSearchParams(window.location.search);
+  const lang = params.get('lang') === 'ja' ? 'ja' : 'en';
+  const theme = params.get('theme');
+  if (theme === 'dark' || theme === 'light') document.documentElement.dataset['theme'] = theme;
+  void Promise.all([import('./features/coding/GallerySessions'), i18n.changeLanguage(lang)]).then(
+    ([{ GallerySessions, SCENARIOS }]) => {
+      document.documentElement.lang = lang;
+      const s = params.get('s');
+      const scenario = SCENARIOS.find((x) => x === s) ?? 'list';
+      createRoot(root).render(
+        <StrictMode>
+          <GallerySessions scenario={scenario} />
+        </StrictMode>,
+      );
+    },
+  );
 } else {
   // The stored theme and language are applied before the first paint.
   initTheme();
