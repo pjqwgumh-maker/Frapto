@@ -27,3 +27,7 @@ tauri-plugin-shell = "=2.6.0"
 serde_json = "=1.0.157"
 relay-link = { path = "../../relay-desktop/src-tauri/relay-link" }
 desktop-store = { path = "desktop-store" }
+
+# Absolute `kill(2)` for SIGTERM (no `kill` program from PATH). Already in the lockfile at this version.
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.192"

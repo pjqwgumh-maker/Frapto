@@ -7,10 +7,14 @@
 pub mod appserver_frame;
 // Pure rules the app-server host uses (phase 4b task 3); the host that calls them arrives later.
 #[allow(dead_code)]
+pub mod appserver;
+#[allow(dead_code)]
 pub mod appserver_env;
 #[allow(dead_code)]
 pub mod appserver_guard;
 #[allow(dead_code)]
-pub mod workspace_rules;
+pub mod appserver_sweep;
 pub mod relay;
 pub mod store;
+#[allow(dead_code)]
+pub mod workspace_rules;

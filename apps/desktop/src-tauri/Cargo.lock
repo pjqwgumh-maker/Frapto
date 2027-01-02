@@ -838,6 +838,7 @@ name = "frapto-desktop"
 version = "0.0.0"
 dependencies = [
  "desktop-store",
+ "libc",
  "relay-link",
  "serde_json",
  "tauri",
