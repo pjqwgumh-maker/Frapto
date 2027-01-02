@@ -21,6 +21,10 @@ const ALLOWED: Record<string, { count: number; why: string }> = {
     count: 2,
     why: 'the one ambient region itself (its role and its aria-live)',
   },
+  'features/composer/Composer.tsx': {
+    count: 1,
+    why: 'the refusal of a message over the limit: beside the key the person just pressed, never from a background event',
+  },
 };
 
 function walk(dir: string, out: string[] = []): string[] {

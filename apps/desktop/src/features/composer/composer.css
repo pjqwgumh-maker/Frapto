@@ -1,0 +1,215 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The composer (Composer.tsx, RoutePicker.tsx): the next line of the ledger. It sits on the entries' own
+ * grid (margin column, then one text column), under one ruled line, so the field starts where the text of
+ * the entries above it starts. The field is a plain ruled box, the key at its end is the ledger's Key
+ * (solid to send, outlined with a square to disconnect), and the words about it are small and left aligned.
+ * No card, no fill, no shadow; nothing here moves on its own.
+ */
+
+.fd-composer {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: var(--margin-col) minmax(0, 1fr);
+  column-gap: var(--gutter);
+  row-gap: 8px;
+  align-items: start;
+  padding-block: 12px 16px;
+  border-block-start: 1px solid var(--ruling);
+  color: var(--bakelite);
+}
+
+.fd-composer > * {
+  min-inline-size: 0;
+}
+
+/* Route: one line above the field, in the text column ------------------------------------------------- */
+.fd-composer__route {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.fd-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-inline-size: 0;
+}
+
+.fd-route__label {
+  flex: none;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.fd-route__select {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: 32px;
+  padding: 2px 8px;
+  border: 1px solid var(--bakelite-muted);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--bakelite);
+  font-size: 13px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.fd-route__select:hover:not(:disabled) {
+  border-color: var(--bakelite);
+}
+
+.fd-route__select:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+/* Not available (an answer is coming): dashed and muted, so it is not only paler. */
+.fd-route__select:disabled {
+  border-style: dashed;
+  color: var(--bakelite-muted);
+  cursor: not-allowed;
+}
+
+.fd-route__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bakelite-muted);
+}
+
+.fd-route__status[data-status='failed'] {
+  color: var(--bakelite);
+}
+
+.fd-route__glyph {
+  flex: none;
+}
+
+/* The field and its key ------------------------------------------------------------------------------- */
+.fd-composer__label {
+  grid-column: 1;
+  grid-row: 2;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding-block-start: 8px;
+}
+
+.fd-composer__line {
+  grid-column: 2;
+  grid-row: 2;
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.fd-composer__field {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  max-inline-size: var(--measure-en);
+  min-block-size: 3.4em;
+  max-block-size: 12em;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--bakelite-muted);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--bakelite);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  resize: none;
+}
+
+.fd-composer__field:lang(ja) {
+  max-inline-size: var(--measure-ja);
+  word-break: auto-phrase;
+}
+
+.fd-composer__field:hover {
+  border-color: var(--bakelite);
+}
+
+.fd-composer__field:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+  border-color: var(--bakelite);
+}
+
+/* Over the limit: a heavier border as well as the words and the cross below. */
+.fd-composer__field[aria-invalid='true'] {
+  border-width: 2px;
+  border-color: var(--lamp-bad);
+  padding: 7px 9px;
+}
+
+.fd-composer__key {
+  flex: none;
+  display: inline-flex;
+}
+
+/* Send and disconnect are one key in one place: the same width, so the field does not move when it changes. */
+.fd-composer__key .fd-key {
+  min-inline-size: 136px;
+}
+
+/* Words under the field ------------------------------------------------------------------------------- */
+.fd-composer__foot {
+  grid-column: 2;
+  grid-row: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-inline-size: calc(var(--measure-en) + 120px);
+}
+
+.fd-composer__foot:lang(ja) {
+  max-inline-size: calc(var(--measure-ja) + 120px);
+}
+
+.fd-composer__foot > p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bakelite-muted);
+}
+
+/* What disconnecting does not do: a ledger note, with the brass mark the stamp has. */
+.fd-composer__foot > .fd-composer__note {
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--brass);
+  color: var(--bakelite);
+}
+
+.fd-composer__paused,
+.fd-composer__refusal,
+.fd-composer__count {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.fd-composer__glyph {
+  flex: none;
+  margin-block-start: 2px;
+}
+
+.fd-composer__foot > .fd-composer__refusal,
+.fd-composer__foot > .fd-composer__count[data-over='true'] {
+  color: var(--bakelite);
+  font-weight: 600;
+}

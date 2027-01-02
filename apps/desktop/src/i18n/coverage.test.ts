@@ -26,9 +26,7 @@ const KEYLIKE = /^[a-z][A-Za-z]*(\.[A-Za-z0-9_]+)+$/;
 const SAME_IN_BOTH = new Set(['app.name', 'stamp.target']);
 
 /** Keys with no user yet, by prefix, and the task that will use them. Closed: a new prefix is a decision. */
-const RESERVED: Record<string, string> = {
-  'key.': 'Task 15 (composer)',
-};
+const RESERVED: Record<string, string> = {};
 
 function walk(dir: string, out: string[] = []): string[] {
   if (!existsSync(dir)) return out;
@@ -284,7 +282,7 @@ describe('keys: what the code names and what the files hold', () => {
     // Names, and the literal file, setting and address parts the person has to recognise (relay.json,
     // allowed_origins, http://127.0.0.1, localhost): they are not translated on purpose.
     const allowed =
-      /^(Frapto|Relay|Desktop|target|Relay Desktop|frapto-relay|relay|json|allowed|origins|http|localhost|KiB)$/;
+      /^(Frapto|Relay|Desktop|target|Relay Desktop|frapto-relay|relay|json|allowed|origins|http|localhost|KiB|Enter|Shift|Esc)$/;
     for (const k of KEYS) {
       const words = (JA[k] ?? '').replace(/{{[^}]*}}/g, '').match(/[A-Za-z][A-Za-z-]+/g) ?? [];
       for (const w of words) expect(w, `${k}: ${JA[k]}`).toMatch(allowed);
