@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test as base, expect, type Page } from '@playwright/test';
-import { withRelay, UI_ORIGIN, type Rig } from './relay';
+import { withRelay, UI_ORIGIN, type Rig, type RigOptions } from './relay';
 import { watchContext, type Watch } from './secrets';
 import { installShell, type Shell } from './shell';
 
@@ -41,9 +41,15 @@ export async function send(page: Page, text: string) {
   await page.getByRole('button', { name: 'Send' }).click();
 }
 
-export const test = base.extend<Fixtures>({
-  rig: async ({}, use, testInfo) => {
-    const rig = await withRelay();
+type Options = {
+  /** How the relay and its upstream(s) are set up for the test (`test.use({ rigOptions: { fallback: true } })`). */
+  rigOptions: RigOptions;
+};
+
+export const test = base.extend<Fixtures & Options>({
+  rigOptions: [{}, { option: true }],
+  rig: async ({ rigOptions }, use, testInfo) => {
+    const rig = await withRelay(rigOptions);
     try {
       await use(rig);
     } finally {

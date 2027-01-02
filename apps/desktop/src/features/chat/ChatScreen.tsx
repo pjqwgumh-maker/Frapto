@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Banner, Button } from '@frapto/ui';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isStaleState } from '../../app/connection/state';
+import { connectionInfo, isStaleState } from '../../app/connection/state';
 import { useConnection } from '../../app/connection/useConnectionState';
 import { PrefControls } from '../../app/shell/Theme';
 import type { RunTurnDeps } from '../../chat/runTurn';
@@ -54,7 +54,17 @@ export function ChatScreen(p: {
   });
 
   const title = session.conversation?.title ?? '';
-  const authFailed = session.live.status === 'failed' && session.live.errorCode === 'auth';
+  // The refusal is about the access the page held when it was made. Once the connection layer has read the
+  // details again (a new `info` object: Reconnect, or a relay that came back), the banner has done its job
+  // and goes; the failed answer stays as it is, and nothing is sent by reconnecting.
+  const info = connectionInfo(conn.state);
+  const refused = session.live.status === 'failed' && session.live.errorCode === 'auth';
+  const [refusedWith, setRefusedWith] = useState<{ live: unknown; info: unknown } | null>(null);
+  if (refused && refusedWith?.live !== session.live) setRefusedWith({ live: session.live, info });
+  else if (!refused && refusedWith !== null) setRefusedWith(null);
+  const authFailed =
+    refused &&
+    (refusedWith === null || refusedWith.live !== session.live || refusedWith.info === info);
 
   return (
     <div className="fd-chat">

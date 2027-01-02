@@ -10,8 +10,10 @@ import type { Rig } from './relay';
  * it (the shell has never been run in this environment). It stands where `window.__TAURI_INTERNALS__` does:
  * the page's `invoke` goes to this Node code, which answers the way Rust is documented to
  * (src/app/connection/tauriSource.ts, src/store/tauriStore.ts):
- *   - `relay_connection` / `relay_start`: the real relay's relay.json, read afresh on every call, as
- *     `{ base_url, token, mode: 'attached' }`; `not_found` while `relayMissing` is set;
+ *   - `relay_connection` / `relay_start`: the real relay's relay.json, read afresh on every call, and an
+ *     unauthenticated health probe (a killed relay leaves its relay.json behind), as
+ *     `{ base_url, token, mode: 'attached' }`; `not_found` while `relayMissing` is set or the probe fails;
+ *     `relay_start` does NOT start anything (it only attaches to the relay the test runs);
  *   - `store_*`: the same MemoryStore the contract vectors run against, with every call and reply recorded,
  *     so a test can read what would have been written to desktop.db;
  *   - anything else: rejected with `io`, and remembered in `unknownCommands`.
@@ -24,6 +26,17 @@ export interface Shell {
   storeAvailable: boolean;
   /** `relay_connection` / `relay_start` reject with `not_found` while this is true. */
   relayMissing: boolean;
+  /** When set, the relay commands hand this out as the token (a stale one: what a left-over environment variable would be). */
+  tokenOverride: string | undefined;
+  /** The store behind the stand-in, for a test that needs a row the app did not write (an old one, or another version's). */
+  store: MemoryStore;
+  /** The conversations (with their entries) the store holds now: what a later start of the app would find. */
+  held(): Promise<
+    {
+      c: { id: string; title: string };
+      entries: { role: string; status: string; text: string }[];
+    }[]
+  >;
   /** All the text the store saw or holds: every store call and reply, and the conversations and entries now in it. */
   storeText(): Promise<string>;
 }
@@ -37,9 +50,15 @@ export async function installShell(context: BrowserContext, rig: Rig): Promise<S
     unknownCommands: [],
     storeAvailable: true,
     relayMissing: false,
-    async storeText() {
+    tokenOverride: undefined,
+    store,
+    async held() {
       const held = [];
       for (const c of await store.list()) held.push({ c, entries: await store.entries(c.id) });
+      return held;
+    },
+    async storeText() {
+      const held = await shell.held();
       return JSON.stringify({ calls: shell.calls.filter((c) => c.cmd.startsWith('store_')), held });
     },
   };
@@ -64,7 +83,17 @@ export async function installShell(context: BrowserContext, rig: Rig): Promise<S
       } catch {
         throw 'not_found';
       }
-      return { base_url: d.base_url, token: d.token, mode: 'attached' };
+      // As the Rust command does (commands/relay.rs): relay.json plus an UNAUTHENTICATED health probe. A
+      // relay.json left behind by a killed relay is not a relay: `not_found`.
+      try {
+        const r = await fetch(`${String(d.base_url)}/admin/v1/health`, {
+          signal: AbortSignal.timeout(3_000),
+        });
+        if (!r.ok) throw new Error('unhealthy');
+      } catch {
+        throw 'not_found';
+      }
+      return { base_url: d.base_url, token: shell.tokenOverride ?? d.token, mode: 'attached' };
     }
     try {
       switch (cmd) {

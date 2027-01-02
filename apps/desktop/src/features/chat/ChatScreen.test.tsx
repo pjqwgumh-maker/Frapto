@@ -325,6 +325,29 @@ describe('ChatScreen: the connection', () => {
   });
 });
 
+describe('ChatScreen: the auth banner and reconnecting', () => {
+  it('the banner goes once the connection layer has read the access again, and the refused line is not sent', async () => {
+    // Found by the e2e run (Task 18): Reconnect re-read the token, but "Reconnect to read the current access
+    // again" stayed on screen until the next line was sent.
+    const user = userEvent.setup();
+    const r = await setup({ steps: [[new RelayHttpError(401, 'unauthorized', 'm') as never]] });
+    await typeAndSend(user, 'refused line');
+    expect(await screen.findByText(en['chat.auth.title'])).toBeInTheDocument();
+
+    // A render with the same details (or one more state change of the same access) keeps it.
+    r.again({ state: { ...ONLINE } });
+    expect(screen.getByText(en['chat.auth.title'])).toBeInTheDocument();
+
+    // The details were read again (a new object: what `refreshed` does): the banner has done its job.
+    const fresh = { ...INFO, token: new Secret('frl_y') } as ConnectionInfo;
+    r.again({ state: { kind: 'online', info: fresh, stream: { state: 'open' } as never } });
+    await waitFor(() => expect(screen.queryByText(en['chat.auth.title'])).toBeNull());
+    // The failed answer stays on screen as failed, and nothing was sent by reconnecting.
+    expect(screen.getByText(en['cord.failed'])).toBeInTheDocument();
+    expect(r.requests).toHaveLength(1);
+  });
+});
+
 describe('ChatScreen: deleting while an answer is coming', () => {
   it('the conversation that is being answered cannot be deleted, another one can', async () => {
     const user = userEvent.setup();

@@ -14,6 +14,8 @@ export const UI_ORIGIN = 'http://127.0.0.1:4174';
 export interface Rig {
   relay: RunningRelay;
   upstream: FakeUpstream;
+  /** The second scripted upstream, only with `fallback: true`. */
+  backup?: FakeUpstream;
   dispose(): Promise<void>;
 }
 
@@ -24,6 +26,11 @@ export interface RigOptions {
   routes?: boolean;
   /** The first replies the upstream gives (see `rig.upstream.script`). */
   replies?: ScriptedReply[];
+  /**
+   * Add a second provider "bk" behind a second scripted upstream (`rig.backup`), as the route's second
+   * target: when "up/m" fails the relay falls back to "bk/m" and says so in its response headers.
+   */
+  fallback?: boolean;
 }
 
 /**
@@ -31,7 +38,12 @@ export interface RigOptions {
  * route "main" (up/m) as `[defaults] chat`, and the UI's origin in `allowed_origins`. The relay picks its
  * own free port (`listen = "127.0.0.1:0"`; a restart writes the real one back).
  */
-export function relayConfig(port: number, upstreamBaseUrl: string, o: RigOptions = {}): string {
+export function relayConfig(
+  port: number,
+  upstreamBaseUrl: string,
+  o: RigOptions = {},
+  backupBaseUrl?: string,
+): string {
   const origins = o.origins ?? [UI_ORIGIN];
   const routes =
     o.routes === false
@@ -39,7 +51,7 @@ export function relayConfig(port: number, upstreamBaseUrl: string, o: RigOptions
       : `
 [[routes]]
 name = "main"
-targets = [{ model = "up/m" }]
+targets = [{ model = "up/m" }${backupBaseUrl ? ', { model = "bk/m" }' : ''}]
 
 [defaults]
 chat = "main"
@@ -54,7 +66,17 @@ id = "up"
 type = "openai-compat"
 base_url = ${JSON.stringify(upstreamBaseUrl)}
 keys = []
-${routes}`;
+${
+  backupBaseUrl
+    ? `
+[[providers]]
+id = "bk"
+type = "openai-compat"
+base_url = ${JSON.stringify(backupBaseUrl)}
+keys = []
+`
+    : ''
+}${routes}`;
 }
 
 /**
@@ -65,19 +87,25 @@ ${routes}`;
 export async function withRelay(o: RigOptions = {}): Promise<Rig> {
   const upstream = await startFakeUpstream();
   if (o.replies) upstream.script(o.replies);
+  const backup = o.fallback ? await startFakeUpstream() : undefined;
   let relay: RunningRelay;
   try {
-    relay = await startRealRelay({ config: (port) => relayConfig(port, upstream.baseUrl, o) });
+    relay = await startRealRelay({
+      config: (port) => relayConfig(port, upstream.baseUrl, o, backup?.baseUrl),
+    });
   } catch (e) {
     await upstream.stop();
+    await backup?.stop();
     throw e;
   }
   return {
     relay,
     upstream,
+    ...(backup ? { backup } : {}),
     async dispose() {
       await relay.dispose();
       await upstream.stop();
+      await backup?.stop();
     },
   };
 }
