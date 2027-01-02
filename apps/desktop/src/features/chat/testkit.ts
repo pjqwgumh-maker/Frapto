@@ -36,10 +36,30 @@ export class FlakyStore implements ConversationStore {
     'invalid' | 'too_large' | 'limit' | 'not_found' | 'store_full' | 'io'
   >();
 
-  #go<T>(m: Method, f: () => Promise<T>): Promise<T> {
+  /** Calls that wait for their gate before they run: `hold('append', 2)` holds the second `append`. */
+  readonly #gates = new Map<string, Promise<void>>();
+  readonly #count = new Map<Method, number>();
+
+  /** Holds the nth (default: first) call of `m` until the returned function is called. */
+  hold(m: Method, nth = 1): () => void {
+    let open!: () => void;
+    this.#gates.set(
+      `${m}#${nth}`,
+      new Promise<void>((r) => {
+        open = r;
+      }),
+    );
+    return open;
+  }
+
+  async #go<T>(m: Method, f: () => Promise<T>): Promise<T> {
     this.calls.push(m);
+    const n = (this.#count.get(m) ?? 0) + 1;
+    this.#count.set(m, n);
+    const gate = this.#gates.get(`${m}#${n}`);
+    if (gate) await gate;
     const code = this.failing.get(m);
-    if (code) return Promise.reject(new StoreError(code));
+    if (code) throw new StoreError(code);
     return f();
   }
   list: ConversationStore['list'] = () => this.#go('list', () => this.inner.list());

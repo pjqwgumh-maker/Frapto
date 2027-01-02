@@ -23,6 +23,8 @@ export interface ChatTurnHandle {
   send: (req: ChatRequest) => Promise<TurnState | null>;
   /** Ends the wait for the answer. The relay may still finish (and bill) the call. */
   stop: () => void;
+  /** Clears the state of a turn that has ended (nothing, while one is running), so the next one starts from a blank. */
+  clear: () => void;
 }
 
 /**
@@ -56,11 +58,19 @@ export function useChatTurn(
     // screen left the turn.
     let local = turnReducer(IDLE_TURN, { type: 'send' });
     dispatch({ type: 'send' });
-    await runTurn(req, ctrl.signal, d, (a) => {
+    const apply = (a: TurnAction) => {
       local = turnReducer(local, a);
       if (current.current === ctrl) dispatch(a);
-    });
-    if (current.current === ctrl) current.current = null;
+    };
+    try {
+      await runTurn(req, ctrl.signal, d, apply);
+    } catch (e) {
+      // `runTurn` reports its own failures as states; if it still throws (its dependencies could not even be
+      // made), the turn ends as a failed one, and the screen is not left waiting or locked.
+      apply({ type: 'error', error: e });
+    } finally {
+      if (current.current === ctrl) current.current = null;
+    }
     return isTerminal(local.status) ? local : turnReducer(local, { type: 'stop' });
   }, []);
 
@@ -68,5 +78,9 @@ export function useChatTurn(
     current.current?.abort();
   }, []);
 
-  return { state, send, stop };
+  const clear = useCallback(() => {
+    if (current.current === null) dispatch({ type: 'reset' });
+  }, []);
+
+  return { state, send, stop, clear };
 }

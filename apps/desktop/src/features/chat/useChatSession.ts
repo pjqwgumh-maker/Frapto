@@ -110,7 +110,7 @@ const errorOf = (e: unknown): SessionError => ({
 });
 const isNotFound = (e: unknown): boolean => e instanceof StoreError && e.code === 'not_found';
 
-function entryStatusOf(s: TurnState['status']): EntryStatus {
+export function entryStatusOf(s: TurnState['status']): EntryStatus {
   // `send` only settles with an ended turn; anything else is not a result.
   return isTerminal(s) ? (s as EntryStatus) : 'unknown';
 }
@@ -138,6 +138,8 @@ export function useChatSession(
 
   // Synchronous copies: a send reads them in the same task that changed them.
   const idRef = useRef(conversationId);
+  /** Counts the visits: it moves whenever a conversation is opened (or opened again), so a send can tell it was left. */
+  const visit = useRef(0);
   const statusRef = useRef<SessionStatus>('loading');
   const convRef = useRef<Conversation | undefined>(undefined);
   const entriesRef = useRef<readonly Entry[]>([]);
@@ -180,6 +182,7 @@ export function useChatSession(
   // (it is stopped by useChatTurn) and saves into its own entry; nothing of it is patched in here.
   useEffect(() => {
     idRef.current = conversationId;
+    visit.current += 1;
     lock.current = null;
     let cancelled = false;
     setStatus('loading');
@@ -221,7 +224,12 @@ export function useChatSession(
       lock.current = mine;
       const { now, newId, onCreated } = optsRef.current;
       const st = storeRef.current;
-      const stillHere = () => idRef.current === id;
+      // A send belongs to the visit it began in. If the person goes elsewhere (or goes and comes back) while the
+      // store is still being written, nothing of it is shown or selected in the place they are now, and the
+      // request is not sent: what was already written stays, and the answer row is closed as `stopped`.
+      const visitAtStart = visit.current;
+      const stillHere = () => visit.current === visitAtStart;
+      turn.clear(); // the last turn's answer is in the ledger already: it is not drawn again as this turn
       setError(null);
 
       let answerId: string;
@@ -235,8 +243,10 @@ export function useChatSession(
             { id, title: titleFrom(line), route: draftRouteRef.current },
             now(),
           );
-          if (stillHere()) setConversation(conv);
-          onCreated?.(id);
+          if (stillHere()) {
+            setConversation(conv);
+            onCreated?.(id);
+          }
         } else if (conv.title === '') {
           const title = titleFrom(line);
           if (title !== '') {
@@ -289,13 +299,15 @@ export function useChatSession(
       }
 
       // 4. The request. `send` of the hook starts synchronously; its promise ends with the turn.
-      depsBox.current = deps;
-      const ended = turn.send({ model, messages: history });
+      const here = stillHere();
+      if (here) depsBox.current = deps;
+      const ended = here ? turn.send({ model, messages: history }) : Promise.resolve(null);
 
       // 5. The end of the turn is saved in the background.
       void (async () => {
         const final = await ended;
-        const status: EntryStatus = final === null ? 'failed' : entryStatusOf(final.status);
+        // No turn (it was left before the request went out): nothing was sent, so it ends as stopped.
+        const status: EntryStatus = final === null ? 'stopped' : entryStatusOf(final.status);
         const text = final?.text ?? '';
         const stamp: Stamp | undefined = final?.stamp;
         if (stillHere()) {
@@ -345,7 +357,10 @@ export function useChatSession(
       const id = idRef.current;
       try {
         await storeRef.current.setRoute(id, next, optsRef.current.now());
-        if (idRef.current === id) setConversation({ ...conv, route: next });
+        // The conversation as it is now (a title may have been set while the route was being stored), not as
+        // it was when the key was pressed.
+        const cur = convRef.current;
+        if (idRef.current === id && cur?.id === id) setConversation({ ...cur, route: next });
         bump();
       } catch (e) {
         if (idRef.current === id) setError(errorOf(e));

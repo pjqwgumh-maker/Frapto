@@ -9,7 +9,7 @@ import { MemoryStore } from '../../store/memoryStore';
 import type { ConversationStore, Entry } from '../../store/types';
 import { MAX_CONTEXT_CHARS } from '../../chat/context';
 import { clock, FlakyStore, idOf, ids, T0 } from './testkit';
-import { titleFrom, useChatSession, type ChatSession } from './useChatSession';
+import { entryStatusOf, titleFrom, useChatSession, type ChatSession } from './useChatSession';
 
 beforeEach(() => {
   __setAnnouncerForTest(createAnnouncer(IMMEDIATE));
@@ -302,6 +302,133 @@ describe('useChatSession: sending', () => {
   });
 });
 
+describe('useChatSession: leaving a conversation while its send is still being stored', () => {
+  const OTHER = idOf(501);
+  // Rule: a send belongs to the conversation (and the visit) it began in. Once the person has gone elsewhere
+  // the request is not sent and nothing of it is shown or selected there; what was already written stays,
+  // and the answer row that was written is closed as `stopped` (nothing was sent, nothing is pending).
+  const STAGES: [string, 'create' | 'append', number][] = [
+    ['creating the conversation', 'create', 1],
+    ['storing the line', 'append', 1],
+    ['storing the pending answer', 'append', 2],
+  ];
+
+  it.each(STAGES)('leaving while %s sends nothing and shows nothing of it', async (_n, m, nth) => {
+    const store = new FlakyStore();
+    const r = rig(store);
+    const b = script(r, [text('A-ANSWER'), done()]);
+    const h = mount(r);
+    await ready(h);
+    const release = store.hold(m, nth);
+    let sent: Promise<boolean> | undefined;
+    act(() => {
+      sent = h.result.current.send('from A');
+    });
+    // The store is at the held call: the person leaves now.
+    await waitFor(() => expect(store.calls.filter((c) => c === m)).toHaveLength(nth));
+    h.rerender({ id: OTHER });
+    await ready(h);
+    await act(async () => {
+      release();
+      await sent;
+    });
+    await waitFor(async () => {
+      const rows = await store.entries(DRAFT).catch(() => []);
+      expect(rows.every((e) => e.status !== 'pending')).toBe(true);
+    });
+    // Nothing went out, and the other conversation shows and selects nothing of it.
+    expect(b.calls).toBe(0);
+    expect(h.result.current.live.status).toBe('idle');
+    expect(h.result.current.busy).toBe(false);
+    expect(h.result.current.entries).toEqual([]);
+    expect(h.result.current.conversation).toBeUndefined();
+    expect(r.created).toEqual(m === 'create' ? [] : [DRAFT]);
+    // What was written stays, and no row is left pending.
+    const rows = await store.entries(DRAFT).catch(() => []);
+    for (const e of rows) expect(e.status).not.toBe('pending');
+    if (nth === 2)
+      expect(rows.map((e) => [e.role, e.status])).toEqual([
+        ['user', 'complete'],
+        ['answer', 'stopped'],
+      ]);
+  });
+
+  it('the conversation it was left for can send at once, and only its own line goes out', async () => {
+    const store = new FlakyStore();
+    const r = rig(store);
+    script(r, [text('A-ANSWER'), done()]); // never used
+    script(r, [text('B-ANSWER'), done()]);
+    const h = mount(r);
+    await ready(h);
+    const release = store.hold('append', 1);
+    let sent: Promise<boolean> | undefined;
+    act(() => {
+      sent = h.result.current.send('from A');
+    });
+    h.rerender({ id: OTHER });
+    await ready(h);
+    expect(await sendAndSettle(h, 'from B')).toBe(true);
+    await act(async () => {
+      release();
+      await sent;
+    });
+    expect(r.requests).toHaveLength(1);
+    expect(r.requests[0]?.messages.at(-1)?.content).toBe('from B');
+    expect(h.result.current.entries.map((e) => e.text)).toEqual(['from B', 'B-ANSWER']);
+    expect(JSON.stringify(h.result.current.live)).not.toContain('A-ANSWER');
+  });
+
+  it('coming back to the same conversation does not revive the send that was left', async () => {
+    const store = new FlakyStore();
+    const r = rig(store);
+    const b = script(r, [text('A-ANSWER'), done()]);
+    const h = mount(r);
+    await ready(h);
+    const release = store.hold('append', 1);
+    let sent: Promise<boolean> | undefined;
+    act(() => {
+      sent = h.result.current.send('from A');
+    });
+    h.rerender({ id: OTHER });
+    await ready(h);
+    h.rerender({ id: DRAFT });
+    await ready(h);
+    await act(async () => {
+      release();
+      await sent;
+    });
+    expect(b.calls).toBe(0);
+    expect(h.result.current.busy).toBe(false);
+    expect(h.result.current.live.status).toBe('idle');
+  });
+});
+
+describe('useChatSession: the previous answer is not drawn twice', () => {
+  it('while the next pending answer is being stored the turn shown is idle, not the last answer again', async () => {
+    const store = new FlakyStore();
+    const r = rig(store);
+    script(r, [text('FIRST'), done()]);
+    script(r, [text('SECOND'), done()]);
+    const h = mount(r);
+    await ready(h);
+    await sendAndSettle(h, 'one');
+    expect(h.result.current.live.text).toBe('FIRST');
+    const release = store.hold('append', 4); // the pending answer of the second send
+    let sent: Promise<boolean> | undefined;
+    act(() => {
+      sent = h.result.current.send('two');
+    });
+    await waitFor(() => expect(store.calls.filter((c) => c === 'append')).toHaveLength(4));
+    expect(h.result.current.live.status).toBe('idle');
+    expect(h.result.current.live.text).toBe('');
+    await act(async () => {
+      release();
+      await sent;
+    });
+    await waitFor(() => expect(h.result.current.entries.at(-1)?.text).toBe('SECOND'));
+  });
+});
+
 describe('useChatSession: context', () => {
   it('context sent to the relay excludes non-complete exchanges and trims to 48000 chars', async () => {
     const r = rig();
@@ -499,6 +626,62 @@ describe('useChatSession: conversations and titles', () => {
     const v0 = h.result.current.version;
     await sendAndSettle(h, 'q');
     expect(h.result.current.version).toBeGreaterThan(v0);
+  });
+});
+
+describe('useChatSession: the route', () => {
+  it('a route stored while the first line names the conversation does not undo the title', async () => {
+    const store = new FlakyStore();
+    await store.inner.create({ id: DRAFT, title: '', route: 'frapto/auto' }, T0);
+    const r = rig(store);
+    script(r, [text('ok'), done()]);
+    const h = mount(r);
+    await ready(h);
+    const release = store.hold('setRoute');
+    let routed: Promise<void> | undefined;
+    act(() => {
+      routed = h.result.current.setRoute('route:fast');
+    });
+    await sendAndSettle(h, 'Name this chat');
+    expect(h.result.current.conversation?.title).toBe('Name this chat');
+    await act(async () => {
+      release();
+      await routed;
+    });
+    expect(h.result.current.conversation).toMatchObject({
+      title: 'Name this chat',
+      route: 'route:fast',
+    });
+  });
+});
+
+describe('entryStatusOf', () => {
+  it('keeps the status of a turn that ended, and says unknown for one that did not', () => {
+    for (const s of ['complete', 'partial', 'stopped', 'unknown', 'failed'] as const)
+      expect(entryStatusOf(s)).toBe(s);
+    for (const s of ['idle', 'waiting', 'streaming'] as const)
+      expect(entryStatusOf(s)).toBe('unknown');
+  });
+});
+
+describe('useChatSession: blank lines', () => {
+  it('a line of blank space is refused before anything is stored or started', async () => {
+    const store = new FlakyStore();
+    const r = rig(store);
+    const b = script(r, [text('x'), done()]);
+    const h = mount(r);
+    await ready(h);
+    const before = store.calls.length;
+    let ok: boolean | undefined;
+    await act(async () => {
+      ok = await h.result.current.send(' \n\t  \n');
+    });
+    expect(ok).toBe(false);
+    expect(store.calls).toHaveLength(before);
+    expect(b.calls).toBe(0);
+    expect(h.result.current.busy).toBe(false);
+    // And the lock was not taken: a real line goes through.
+    expect(await sendAndSettle(h, 'real')).toBe(true);
   });
 });
 

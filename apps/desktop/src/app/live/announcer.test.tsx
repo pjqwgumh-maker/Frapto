@@ -205,6 +205,19 @@ describe('timing (by a manual clock, never the wall clock)', () => {
     a.dispose();
   });
 
+  it('offers made while one update is waiting share its timer (a burst is one timer, one update)', () => {
+    const { a, m } = make();
+    a.say('state', 'one');
+    a.say('turn', 'two');
+    a.say('list', 'three');
+    a.say('turn', 'two again');
+    expect(m.delays).toEqual([PRODUCTION_TIMING.batchMs]); // one timer, not one per offer
+    m.advance(PRODUCTION_TIMING.batchMs);
+    expect(a.spoken()).toBe('one. two again. three.');
+    expect(m.delays).toHaveLength(2); // the second is the quiet-period timer, started by the update
+    a.dispose();
+  });
+
   it('empties the region after the quiet period, so old text is not left to be browsed', () => {
     const { a, m } = make();
     a.say('turn', 'one');

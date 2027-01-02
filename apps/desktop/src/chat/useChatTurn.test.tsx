@@ -39,6 +39,30 @@ describe('useChatTurn', () => {
     expect(second.calls).toBe(1);
   });
 
+  it('a turn whose dependencies break ends with an unknown outcome (the safe reading), shows no text of the error, and does not lock the next one', async () => {
+    const good = scripted([text('fine'), done()]);
+    const broken = {
+      ...depsFor(scripted([])),
+      display: () => {
+        throw new Error('boom SECRET-TEXT');
+      },
+    };
+    const make = vi.fn().mockReturnValueOnce(broken).mockReturnValueOnce(depsFor(good));
+    const { result } = renderHook(() => useChatTurn(make, 'c1'));
+    let first: Awaited<ReturnType<typeof result.current.send>> = null;
+    await act(async () => {
+      first = await result.current.send(REQ);
+    });
+    expect(first).not.toBeNull();
+    expect(first!.status).toBe('unknown');
+    expect(result.current.state.status).toBe('unknown');
+    expect(JSON.stringify(result.current.state)).not.toContain('SECRET-TEXT');
+    await act(async () => {
+      await result.current.send(REQ);
+    });
+    expect(result.current.state.text).toBe('fine');
+  });
+
   it('useChatTurn unmounting mid-stream aborts the call', async () => {
     const backend = scripted([text('abc '), { abortable: true }]);
     const { result, unmount } = renderHook(() => useChatTurn(depsFor(backend), 'c1'));
