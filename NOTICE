@@ -22,6 +22,15 @@ Martian Mono
   Bundled files: apps/relay-desktop/dist/assets/martian-mono-*-wght-normal-*.woff2
   (from @fontsource-variable/martian-mono, CSS family "Martian Mono Variable")
 
+Frapto Desktop (apps/desktop, the chat app) bundles the same two fonts, from the
+same packages under the same licences as above, emitted as woff2 files into
+apps/desktop/dist/assets/ at build time. Its Rust conversation store
+(apps/desktop/src-tauri/desktop-store) compiles SQLite into the application
+through the crates rusqlite 0.43.0 (MIT) and libsqlite3-sys 0.40.0 (MIT) with
+the "bundled" feature. SQLite itself is in the public domain
+(https://www.sqlite.org/copyright.html). The Rust dependencies are pinned in
+apps/desktop/src-tauri/Cargo.lock.
+
 ==== BEGIN GENERATED: Frapto CLI third-party packages (scripts/collect-cli-licenses.mjs) ====
 Frapto CLI (apps/cli, the npm package "frapto")
 
