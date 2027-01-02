@@ -71,3 +71,55 @@ describe('design tokens', () => {
     expect(narrow?.decls.find((d) => d.prop === '--margin-col')?.value).toBe('88px');
   });
 });
+
+describe('work-ticket tokens (Phase 4b)', () => {
+  const mix = (a: string, b: string, pct: number) => {
+    const ch = (h: string, i: number) => parseInt(h.slice(1 + i * 2, 3 + i * 2), 16);
+    const out = [0, 1, 2].map((i) =>
+      Math.round((ch(a, i) * pct) / 100 + (ch(b, i) * (100 - pct)) / 100),
+    );
+    return `#${out.map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+  };
+
+  it('--slip has the plan value in light and in dark, and the system-dark block repeats it', () => {
+    expect(get(LIGHT, '--slip').toUpperCase()).toBe('#ECEADD');
+    expect(get(DARK, '--slip').toUpperCase()).toBe('#20272A');
+    expect(get(SYSTEM, '--slip').toUpperCase()).toBe('#20272A');
+  });
+
+  it('--patch-add and --patch-del are a 12% mix of the lamp colours into the logsheet', () => {
+    const base = rules.find((r) => r.selector === LIGHT && r.at.length === 0)!;
+    expect(base.decls.find((d) => d.prop === '--patch-add')?.value).toBe(
+      'color-mix(in srgb, var(--lamp-ok) 12%, var(--logsheet))',
+    );
+    expect(base.decls.find((d) => d.prop === '--patch-del')?.value).toBe(
+      'color-mix(in srgb, var(--lamp-bad) 12%, var(--logsheet))',
+    );
+  });
+
+  it.each(['light', 'dark'] as const)(
+    '%s: ink and muted ink are legible on the slip and the bands',
+    (theme) => {
+      const sel = theme === 'light' ? LIGHT : DARK;
+      const grounds = {
+        slip: get(sel, '--slip'),
+        add: mix(get(sel, '--lamp-ok'), get(sel, '--logsheet'), 12),
+        del: mix(get(sel, '--lamp-bad'), get(sel, '--logsheet'), 12),
+      };
+      for (const [name, ground] of Object.entries(grounds))
+        for (const ink of ['--bakelite', '--bakelite-muted'])
+          expect(
+            contrast(get(sel, ink), ground),
+            `${theme} ${ink} on ${name}`,
+          ).toBeGreaterThanOrEqual(4.5);
+      // The slip is paper a little different from the sheet, not a panel: well under 1.2:1 from it.
+      expect(contrast(grounds.slip, get(sel, '--logsheet'))).toBeLessThan(1.2);
+      // The marks of the slip and the risk shapes on the paper.
+      for (const mark of ['--brass', '--lamp-ok', '--lamp-bad'])
+        expect(
+          contrast(get(sel, mark), grounds.slip),
+          `${theme} ${mark} on the slip`,
+        ).toBeGreaterThanOrEqual(3);
+    },
+  );
+});

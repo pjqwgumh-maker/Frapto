@@ -1,0 +1,527 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The work ticket (Phase 4b Design plan): the approval slip with its perforated top edge, the diff as bands of
+ * text, the risk mark, and the two cord drawings of a piece of work. Same refusals as the ledger: no shadow, no
+ * gradient, no bubble, no capitals, corners at most 3px. A slip is a strip of paper, not a card: no box around it,
+ * only its dotted top, a line at its side that says how it stands, and a rule under it like every entry.
+ * Forced colours and reduced motion are written here from the start; ticket.test.ts reads both from this file.
+ */
+
+/* Risk ------------------------------------------------------------------ */
+.fd-risk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--bakelite);
+}
+
+.fd-risk__shape {
+  flex: none;
+  color: var(--lamp-ok);
+}
+
+.fd-risk[data-level='medium'] .fd-risk__shape {
+  color: var(--brass);
+}
+
+.fd-risk[data-level='high'] .fd-risk__shape {
+  color: var(--lamp-bad);
+}
+
+.fd-risk__line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linejoin: round;
+}
+
+.fd-risk__solid {
+  fill: currentColor;
+  stroke: none;
+}
+
+.fd-risk__word {
+  min-inline-size: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* Patch ------------------------------------------------------------------ */
+.fd-patch {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+/* The legend: the same glyphs as the lines, and the words, in ink. */
+.fd-patch__sum {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bakelite);
+}
+
+.fd-patch__count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.fd-patch__mark {
+  font-weight: 700;
+}
+
+/* The one block that scrolls sideways: a long line moves inside it and the page stays where it is. */
+.fd-patch__scroll {
+  overflow-x: auto;
+  max-inline-size: 100%;
+  border-block: 1px solid var(--ruling);
+}
+
+.fd-patch__lines {
+  display: grid;
+  inline-size: max-content;
+  min-inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fd-patch__row {
+  display: grid;
+  grid-template-columns: 28px max-content;
+  align-items: baseline;
+  padding-inline-end: 14px;
+  border-inline-start: 3px solid transparent;
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre; /* indentation is meaning; nothing wraps */
+  tab-size: 4;
+  color: var(--bakelite);
+}
+
+.fd-patch__row[data-kind='add'] {
+  background-color: var(--patch-add);
+  border-inline-start: 3px solid var(--lamp-ok);
+}
+
+.fd-patch__row[data-kind='del'] {
+  background-color: var(--patch-del);
+  border-inline-start: 3px dashed var(--lamp-bad);
+}
+
+.fd-patch__row[data-kind='ctx'],
+.fd-patch__row[data-kind='meta'] {
+  color: var(--bakelite-muted);
+}
+
+/* The glyph stays at the left edge while a long line is scrolled, on the band's own colour. */
+.fd-patch__sign {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background-color: inherit;
+  text-align: center;
+  font-weight: 700;
+  color: var(--bakelite);
+}
+
+.fd-patch__text {
+  font-size: inherit;
+  direction: ltr;
+  unicode-bidi: isolate; /* a reversing character inside a line cannot reorder what is next to it */
+}
+
+.fd-patch__scroll:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+/* Slip -------------------------------------------------------------------- */
+.fd-slip {
+  position: relative;
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 20px 16px 14px;
+  background: var(--slip);
+  border-block-end: 1px solid var(--ruling);
+  color: var(--bakelite);
+}
+
+.fd-slip:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+/*
+ * How it stands is in its top edge (dotted, closed, cut, faint), the glyph and the word; there is no box and no
+ * coloured side line (a tinted block with a line down its side is a callout, not a slip). Allowed and withdrawn
+ * slips lose their paper and sit in the ledger; a turned-back one keeps its paper and stands a little apart.
+ */
+.fd-slip[data-state='approved'] {
+  background: transparent; /* allowed: the slip closes into the ledger */
+}
+
+.fd-slip[data-state='rejected'] {
+  margin-inline-start: 14px; /* turned back: it stays, a little apart from the ledger's edge */
+}
+
+.fd-slip[data-state='cancelled'] {
+  background: transparent;
+  color: var(--bakelite-muted);
+}
+
+/* The top edge: a row of holes. Notches bite into both ends, in the colour of the sheet. */
+.fd-slip__perf {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  inline-size: 100%;
+  block-size: 10px;
+  overflow: visible;
+}
+
+.fd-slip__perfline {
+  stroke: var(--bakelite-muted);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 0 7; /* zero-length dashes with round caps: holes */
+}
+
+.fd-slip__notch {
+  fill: var(--logsheet);
+}
+
+.fd-slip__perf[data-perf='closed'] .fd-slip__perfline {
+  stroke: var(--bakelite-muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 7 0;
+}
+
+.fd-slip__perf[data-perf='cut'] .fd-slip__perfline {
+  stroke-width: 2;
+  stroke-linecap: butt;
+  stroke-dasharray: 9 6;
+}
+
+.fd-slip__perf[data-perf='faint'] .fd-slip__perfline {
+  stroke-width: 1.5;
+  stroke-dasharray: 0 7;
+  opacity: 0.6;
+}
+
+.fd-slip__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 20px;
+}
+
+.fd-slip__state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.fd-slip__glyph {
+  flex: none;
+  color: var(--brass);
+}
+
+.fd-slip[data-state='approved'] .fd-slip__glyph {
+  color: var(--lamp-ok);
+}
+
+.fd-slip[data-state='rejected'] .fd-slip__glyph {
+  color: var(--lamp-bad);
+}
+
+.fd-slip[data-state='cancelled'] .fd-slip__glyph {
+  color: var(--bakelite-muted);
+}
+
+.fd-slip__stroke {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.fd-slip__word {
+  min-inline-size: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.fd-slip__risk {
+  min-inline-size: 0;
+}
+
+/* What the action is, in the interface's own words (the model's explanation is the caller's, in its own ink). */
+.fd-slip__tool {
+  max-inline-size: var(--measure-en);
+  margin: 8px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.fd-slip__tool:lang(ja) {
+  max-inline-size: var(--measure-ja);
+  word-break: auto-phrase;
+}
+
+.fd-slip__body {
+  min-inline-size: 0;
+  margin-block-start: 10px;
+}
+
+.fd-slip__body > * {
+  margin-block: 0;
+}
+
+.fd-slip__body > * + * {
+  margin-block-start: 0.6em;
+}
+
+.fd-slip__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 28px; /* Allow is well apart from Reject: a slip of the hand does not land on it */
+  margin-block-start: 16px;
+}
+
+.fd-slip__note {
+  margin-inline-start: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bakelite-muted);
+}
+
+.fd-slip__btn {
+  min-block-size: 44px;
+  min-inline-size: 104px;
+  padding-inline: 18px;
+  border: 2px solid var(--bakelite);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+/* Reject is the light act, and a solid key. Allow is the heavy one: outlined in brass, never filled. */
+.fd-slip__btn[data-act='reject'] {
+  background: var(--bakelite);
+  color: var(--slip);
+}
+
+.fd-slip__btn[data-act='reject']:hover {
+  background: color-mix(in srgb, var(--bakelite) 84%, var(--slip));
+}
+
+.fd-slip__btn[data-act='approve'] {
+  background: transparent;
+  border-color: var(--brass);
+  color: var(--bakelite);
+}
+
+.fd-slip__btn[data-act='approve']:hover {
+  background: color-mix(in srgb, var(--brass) 16%, transparent);
+}
+
+.fd-slip__btn:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+/*
+ * The one movement: when a slip is answered, its top edge closes (allowed) or the slip steps aside (turned
+ * back). It plays only when the state changes after the slip was on the page, and only when motion is on.
+ */
+@keyframes fd-slip-close {
+  from {
+    stroke-dasharray: 0 7;
+    stroke-width: 3;
+  }
+  to {
+    stroke-dasharray: 7 0;
+    stroke-width: 1.5;
+  }
+}
+
+@keyframes fd-slip-back {
+  from {
+    transform: translateX(-14px);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.fd-slip[data-motion='full'][data-moved='true'][data-state='approved'] .fd-slip__perfline {
+  animation: fd-slip-close 260ms ease-out 1 both;
+}
+
+.fd-slip[data-motion='full'][data-moved='true'][data-state='rejected'] {
+  animation: fd-slip-back 200ms ease-out 1 both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-slip,
+  .fd-slip__perfline {
+    animation: none !important;
+  }
+}
+
+/* Cord: the two drawings of a piece of work -------------------------------- */
+.fd-cord[data-shape='held'],
+.fd-cord[data-shape='returned'] {
+  min-block-size: 3.75rem; /* the gate and the turn are drawn in the last 44px */
+}
+
+.fd-cord[data-shape='held'] {
+  color: var(--brass);
+}
+
+.fd-cord[data-shape='returned'] {
+  color: var(--lamp-bad);
+}
+
+.fd-cord__bar {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3.5;
+  stroke-linecap: square;
+}
+
+.fd-cord__hole {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.fd-cord__turn {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.fd-cord__head {
+  fill: currentColor;
+  stroke: none;
+}
+
+/* Forced colours: the system decides the colours, so what is left is line, shape and word. ----------- */
+@media (forced-colors: active) {
+  /* The paper is gone here, so the slip gets the edge it does not need otherwise: a side line, in the same three styles. */
+  .fd-slip {
+    background: Canvas;
+    border-block-end: 1px solid CanvasText;
+    border-inline-start: 2px solid CanvasText;
+    color: CanvasText;
+  }
+
+  .fd-slip[data-state='approved'] {
+    border-inline-start: 4px solid CanvasText;
+  }
+
+  .fd-slip[data-state='rejected'] {
+    border-inline-start: 2px dashed CanvasText;
+  }
+
+  .fd-slip[data-state='cancelled'] {
+    border-inline-start: 2px dotted GrayText;
+    color: GrayText;
+  }
+
+  .fd-slip__perfline {
+    stroke: CanvasText;
+  }
+
+  .fd-slip__notch {
+    fill: Canvas;
+  }
+
+  .fd-slip__glyph,
+  .fd-slip__stroke {
+    color: CanvasText;
+    stroke: CanvasText;
+  }
+
+  .fd-slip__btn {
+    background: ButtonFace;
+    border: 2px solid ButtonText;
+    color: ButtonText;
+  }
+
+  .fd-slip__btn[data-act='approve'] {
+    border: 5px double ButtonText; /* the heavy act keeps its weight when the brass is gone */
+  }
+
+  .fd-slip__btn:focus-visible,
+  .fd-slip:focus-visible,
+  .fd-patch__scroll:focus-visible {
+    outline: 2px solid Highlight;
+  }
+
+  .fd-risk__shape {
+    color: CanvasText;
+  }
+
+  .fd-risk__line {
+    stroke: CanvasText;
+  }
+
+  .fd-risk__solid {
+    fill: CanvasText;
+  }
+
+  .fd-patch__scroll {
+    border-block: 1px solid CanvasText;
+  }
+
+  .fd-patch__row[data-kind='add'] {
+    border-inline-start: 4px solid CanvasText;
+  }
+
+  .fd-patch__row[data-kind='del'] {
+    border-inline-start: 4px dashed CanvasText;
+  }
+
+  .fd-patch__row[data-kind='ctx'],
+  .fd-patch__row[data-kind='meta'] {
+    color: GrayText;
+  }
+
+  .fd-patch__sign {
+    background-color: Canvas;
+    color: CanvasText;
+  }
+
+  .fd-cord__bar,
+  .fd-cord__hole,
+  .fd-cord__turn {
+    stroke: CanvasText;
+  }
+
+  .fd-cord__head {
+    fill: CanvasText;
+  }
+}

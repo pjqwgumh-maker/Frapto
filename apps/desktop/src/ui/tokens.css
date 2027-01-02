@@ -19,6 +19,10 @@
   --operator: #5b4b8a; /* what the model wrote */
   --lamp-ok: #2e956b;
   --lamp-bad: #b6422d;
+  --slip: #eceadd; /* the paper of an approval slip: a little off the sheet, no shadow */
+  /* The bands of a diff: the lamp colours at 12% in the sheet. Said once here, so each theme gets its own. */
+  --patch-add: color-mix(in srgb, var(--lamp-ok) 12%, var(--logsheet));
+  --patch-del: color-mix(in srgb, var(--lamp-bad) 12%, var(--logsheet));
 
   --radius: 3px;
   --margin-col: 104px; /* speaker, time and cord of an entry */
@@ -39,6 +43,7 @@
   --operator: #b7abe3;
   --lamp-ok: #4ba882;
   --lamp-bad: #d48172;
+  --slip: #20272a;
   color-scheme: dark;
 }
 
@@ -53,6 +58,7 @@
     --operator: #b7abe3;
     --lamp-ok: #4ba882;
     --lamp-bad: #d48172;
+    --slip: #20272a;
     color-scheme: dark;
   }
 }

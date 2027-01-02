@@ -3,10 +3,17 @@ import type { EntryStatus } from '../store/types';
 import type { TurnStatus } from '../chat/turn';
 import { useReducedMotion } from './useReducedMotion';
 
-/** What the line in the margin looks like. Each is a different drawing, so the state never rests on colour. */
-export type CordShape = 'solid' | 'flowing' | 'cut' | 'unknown';
+/**
+ * What the line in the margin looks like. Each is a different drawing, so the state never rests on colour.
+ * `held` and `returned` are the two of a piece of work (Phase 4b): the line stops at a gate while a person
+ * decides, and the line turns back on itself when the person said no.
+ */
+export type CordShape = 'solid' | 'flowing' | 'cut' | 'unknown' | 'held' | 'returned';
 
-const SHAPE: Record<TurnStatus | EntryStatus, CordShape> = {
+/** The states of a call (4a) and of a piece of work that waits for a person's answer or was turned back. */
+export type CordState = TurnStatus | EntryStatus | 'approving' | 'rejected';
+
+const SHAPE: Record<CordState, CordShape> = {
   idle: 'solid',
   complete: 'solid', // ║ two wires, unbroken
   waiting: 'flowing', // ┆ dots running down the line
@@ -16,10 +23,13 @@ const SHAPE: Record<TurnStatus | EntryStatus, CordShape> = {
   stopped: 'cut',
   failed: 'cut',
   unknown: 'unknown', // a dashed line with a question mark in it
+  approving: 'held', // ┬ two wires that end at a bar: waiting at the gate
+  rejected: 'returned', // ∩ two wires joined by a turn, an arrow going back up
 };
 
-export function cordShapeOf(state: TurnStatus | EntryStatus): CordShape {
-  return SHAPE[state];
+/** A state this file does not know is drawn as `unknown` (never as a finished line). */
+export function cordShapeOf(state: CordState): CordShape {
+  return Object.hasOwn(SHAPE, state) ? SHAPE[state] : 'unknown';
 }
 
 const W = 16; // the drawing is 16px wide; its height is the height of the entry
@@ -44,6 +54,28 @@ function Query({ y }: { y: string }) {
         className="fd-cord__mark fd-cord__mark--thin"
       />
       <path d="M8 7.4v.2" className="fd-cord__mark fd-cord__mark--thin" />
+    </svg>
+  );
+}
+
+/** A bar across the wires, a hand's width above the bottom: the line goes no further until a person says so. */
+function Gate() {
+  return (
+    <svg data-part="gate" x="0" y="100%" width={W} height="1" overflow="visible">
+      <rect x="0" y="-11" width={W} height="11" className="fd-cord__paper" />
+      <path d="M1.5 -12.5H14.5" className="fd-cord__bar" />
+      <path d="M4.5 -4.5H4.6 M11.4 -4.5H11.5" className="fd-cord__hole" />
+    </svg>
+  );
+}
+
+/** The two wires are joined by a turn at the bottom and an arrowhead points back up the right one. */
+function Turn() {
+  return (
+    <svg data-part="turn" x="0" y="100%" width={W} height="1" overflow="visible">
+      <rect x="0" y="-44" width={W} height="44" className="fd-cord__paper" />
+      <path d={`M${X - 3} -44V-14a3 3 0 0 0 6 0V-44`} className="fd-cord__turn" />
+      <path d={`M${X + 3} -30 ${X + 6.6} -23.4H${X - 0.6}Z`} className="fd-cord__head" />
     </svg>
   );
 }
@@ -74,6 +106,13 @@ function Drawing({ shape }: { shape: CordShape }) {
           </svg>
         </>
       )}
+      {(shape === 'held' || shape === 'returned') && (
+        <>
+          <line data-part="wire" className="fd-cord__wire" x1={X - 3} x2={X - 3} y1="0" y2="100%" />
+          <line data-part="wire" className="fd-cord__wire" x1={X + 3} x2={X + 3} y1="0" y2="100%" />
+          {shape === 'held' ? <Gate /> : <Turn />}
+        </>
+      )}
       {shape === 'unknown' && (
         <>
           <line data-part="dashes" className="fd-cord__dashes" x1={X} x2={X} y1="0" y2="100%" />
@@ -90,8 +129,8 @@ function Drawing({ shape }: { shape: CordShape }) {
  * Motion is a line drawn once when a call starts and dots running down it while it is answering; both stop
  * under prefers-reduced-motion, and the dotted line is still a different drawing from the others.
  */
-export function Cord(p: { state: TurnStatus | EntryStatus; label: string }) {
-  const shape = SHAPE[p.state];
+export function Cord(p: { state: CordState; label: string }) {
+  const shape = cordShapeOf(p.state);
   const reduce = useReducedMotion();
   return (
     <span

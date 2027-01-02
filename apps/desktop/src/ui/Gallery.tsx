@@ -4,6 +4,7 @@ import type { FallbackReason } from '../chat/stamp';
 import type { EntryStatus } from '../store/types';
 import { Cord } from './Cord';
 import { Entry } from './Entry';
+import { GalleryTickets } from './GalleryTickets';
 import { Key } from './Key';
 import { Stamp, type StampLabels } from './Stamp';
 import './gallery.css';
@@ -289,6 +290,8 @@ export function Gallery({ lang }: { lang: GalleryLang }) {
           />
         </div>
       </section>
+
+      <GalleryTickets lang={lang} />
     </main>
   );
 }

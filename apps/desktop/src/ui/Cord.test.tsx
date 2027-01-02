@@ -145,3 +145,59 @@ describe('Cord', () => {
     expect(m.listenerCount()).toBe(0);
   });
 });
+
+describe('Cord, the states of a piece of work', () => {
+  const NEW = ['approving', 'rejected'] as const;
+
+  it('approving is held at a gate and rejected is turned back; neither is one of the four old drawings', () => {
+    expect(cordShapeOf('approving')).toBe('held');
+    expect(cordShapeOf('rejected')).toBe('returned');
+    const parts = (state: 'approving' | 'rejected' | 'complete' | 'partial') => {
+      const { container, unmount } = render(<Cord state={state} label="x" />);
+      const p = [...container.querySelectorAll('svg [data-part]')]
+        .map((e) => e.getAttribute('data-part'))
+        .sort()
+        .join(',');
+      unmount();
+      return p;
+    };
+    expect(parts('approving')).toContain('gate');
+    expect(parts('rejected')).toContain('turn');
+    const all = [parts('complete'), parts('partial'), parts('approving'), parts('rejected')];
+    expect(new Set(all).size).toBe(4);
+  });
+
+  it('each new state has its word on screen and a drawing that is hidden from assistive technology', () => {
+    for (const state of NEW) {
+      const { container, unmount } = render(<Cord state={state} label={`the word for ${state}`} />);
+      const word = screen.getByText(`the word for ${state}`);
+      expect(container.contains(word)).toBe(true);
+      expect(word.closest('.fr-sr')).toBeNull();
+      expect(container.querySelector('svg')!.getAttribute('aria-hidden')).toBe('true');
+      expect(root(container).dataset['state']).toBe(state);
+      unmount();
+    }
+  });
+
+  it('the old four keep their drawing', () => {
+    const shapes = (['complete', 'streaming', 'partial', 'unknown'] as const).map(cordShapeOf);
+    expect(shapes).toEqual(['solid', 'flowing', 'cut', 'unknown']);
+  });
+
+  it('a state it does not know is drawn as unknown, never as complete', () => {
+    for (const bad of ['', 'done', '__proto__', 'constructor', undefined]) {
+      const { container, unmount } = render(
+        <Cord state={bad as unknown as 'complete'} label="x" />,
+      );
+      expect(root(container).dataset['shape'], String(bad)).toBe('unknown');
+      unmount();
+    }
+  });
+
+  it('the gate and the turn are measured from the bottom, like the cut', () => {
+    const { container } = render(<Cord state="approving" label="x" />);
+    expect(container.querySelector('[data-part="gate"]')!.getAttribute('y')).toBe('100%');
+    const { container: c2 } = render(<Cord state="rejected" label="x" />);
+    expect(c2.querySelector('[data-part="turn"]')!.getAttribute('y')).toBe('100%');
+  });
+});

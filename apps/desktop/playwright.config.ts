@@ -24,7 +24,8 @@ export default defineConfig({
     command:
       'pnpm exec vite build --outDir dist-e2e --emptyOutDir && pnpm exec vite preview --outDir dist-e2e --host 127.0.0.1 --port 4174 --strictPort',
     url: 'http://127.0.0.1:4174',
-    env: { VITE_WEB_MODE: '1' },
+    // VITE_GALLERY: the specimen page /gallery (src/ui/Gallery.tsx) exists in this test build only.
+    env: { VITE_WEB_MODE: '1', VITE_GALLERY: '1' },
     reuseExistingServer: false,
     timeout: 120_000,
   },
