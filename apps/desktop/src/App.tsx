@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
+import { useTranslation } from 'react-i18next';
+import { PrefControls } from './app/shell/Theme';
 
-// Placeholder. The literal below is a temporary stand-in: Task 11 (i18n) replaces it with t() and
-// the ja / en catalogues, and the ESLint hardcoded-text rule then applies to it.
-/* eslint-disable no-restricted-syntax */
+/** The screens arrive in Tasks 12 to 16; until then this holds the name and the two preference keys. */
 export function App() {
-  return <main>Frapto Desktop</main>;
+  const { t } = useTranslation();
+  return (
+    <main>
+      <h1>{t('app.name')}</h1>
+      <PrefControls expanded />
+    </main>
+  );
 }

@@ -3,6 +3,8 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { ConnectionProvider } from './app/connection/ConnectionProvider';
+import { initTheme } from './app/shell/Theme';
+import { i18n } from './i18n';
 import './index.css';
 
 const root = document.getElementById('root');
@@ -29,6 +31,9 @@ if (withGallery && window.location.pathname === '/gallery') {
     ),
   );
 } else {
+  // The stored theme and language are applied before the first paint.
+  initTheme();
+  document.documentElement.lang = i18n.language === 'ja' ? 'ja' : 'en';
   createRoot(root).render(
     <StrictMode>
       <ConnectionProvider>

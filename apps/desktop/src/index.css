@@ -3,3 +3,4 @@
 @import '@frapto/ui/styles.css';
 @import './ui/tokens.css';
 @import './ui/ledger.css';
+@import './app/shell/prefs.css';

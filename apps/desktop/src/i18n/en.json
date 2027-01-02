@@ -1,0 +1,55 @@
+{
+  "app.name": "Frapto Desktop",
+
+  "shell.lang.button": "Language: {{current}}. Switch to {{next}}",
+  "shell.theme.button": "Theme: {{current}}. Press to change",
+  "shell.theme.system": "System",
+  "shell.theme.light": "Light",
+  "shell.theme.dark": "Dark",
+
+  "error.auth": "Relay did not accept the connection. Reconnect to Relay, then try again.",
+  "error.no_route": "That route is not available. Choose another route.",
+  "error.rate_limited": "Too many requests at once. Wait a moment, then send again.",
+  "error.too_large": "The message, or the conversation so far, is too long for this route. Shorten it or start a new conversation.",
+  "error.upstream": "The provider answered with an error.",
+  "error.unavailable": "Relay cannot serve this request right now. Try again later.",
+  "error.interrupted": "The connection dropped before the answer was finished.",
+  "error.timeout": "Relay did not answer in time.",
+  "error.unexpected": "Unexpected error.",
+  "error.unknown_outcome": "The result is unknown: the request may have been handled, and billed. It was not sent again automatically.",
+  "error.store_full": "The store is full. Delete conversations to make room.",
+  "error.store_invalid": "This conversation could not be saved because its content is not valid.",
+  "error.store_too_large": "This text is too long to be saved.",
+  "error.store_limit": "The limit for saved conversations or entries has been reached. Delete some first.",
+  "error.store_not_found": "That conversation no longer exists.",
+  "error.store_io": "The conversation store could not be read or written.",
+
+  "fallback.rate_limited": "fell back: rate limited",
+  "fallback.timeout": "fell back: timed out",
+  "fallback.upstream_error": "fell back: provider error",
+  "fallback.unavailable": "fell back: unavailable",
+  "fallback.other": "fell back: other reason",
+
+  "cord.idle": "Ready",
+  "cord.waiting": "Sending",
+  "cord.pending": "Sending",
+  "cord.streaming": "Answering",
+  "cord.complete": "Complete",
+  "cord.partial": "Cut off",
+  "cord.stopped": "Stopped",
+  "cord.failed": "Failed",
+  "cord.unknown": "Result unknown",
+
+  "stamp.route": "Route",
+  "stamp.target": "target",
+  "stamp.attemptsOne": "1 attempt",
+  "stamp.attemptsMany": "{{count, number}} attempts",
+  "stamp.elapsed": "{{seconds}} s",
+
+  "entry.you": "You",
+  "entry.answer": "Answer",
+
+  "key.send": "Send",
+  "key.disconnect": "Disconnect",
+  "key.disconnectHint": "Stops waiting only. Relay may keep working, and the request may still be billed."
+}

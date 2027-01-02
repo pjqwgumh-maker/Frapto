@@ -1,0 +1,55 @@
+{
+  "app.name": "Frapto Desktop",
+
+  "shell.lang.button": "言語: {{current}}。{{next}}に切り替える",
+  "shell.theme.button": "テーマ: {{current}}。押すと切り替わります",
+  "shell.theme.system": "システムに合わせる",
+  "shell.theme.light": "ライト",
+  "shell.theme.dark": "ダーク",
+
+  "error.auth": "Relay が接続を受け付けませんでした。Relay に接続し直してから、もう一度お試しください。",
+  "error.no_route": "その経路は使えません。別の経路を選んでください。",
+  "error.rate_limited": "一度のリクエストが多すぎます。少し待ってから、もう一度送ってください。",
+  "error.too_large": "メッセージ、またはここまでの会話が、この経路には長すぎます。短くするか、新しい会話を始めてください。",
+  "error.upstream": "提供元がエラーを返しました。",
+  "error.unavailable": "Relay はいま、このリクエストを処理できません。しばらくしてからお試しください。",
+  "error.interrupted": "応答が終わる前に、接続が切れました。",
+  "error.timeout": "Relay からの応答が時間内に届きませんでした。",
+  "error.unexpected": "予期しないエラーです。",
+  "error.unknown_outcome": "結果が分かりません。リクエストは処理され、課金された可能性があります。自動では再送していません。",
+  "error.store_full": "保存領域がいっぱいです。会話を削除して空きを作ってください。",
+  "error.store_invalid": "内容が正しくないため、この会話を保存できませんでした。",
+  "error.store_too_large": "この文章は長すぎて保存できません。",
+  "error.store_limit": "保存できる会話またはエントリの上限に達しました。先にいくつか削除してください。",
+  "error.store_not_found": "その会話はもう存在しません。",
+  "error.store_io": "会話の保存領域を読み書きできませんでした。",
+
+  "fallback.rate_limited": "切替: 制限",
+  "fallback.timeout": "切替: 時間切れ",
+  "fallback.upstream_error": "切替: 提供元の不具合",
+  "fallback.unavailable": "切替: 利用不可",
+  "fallback.other": "切替: その他",
+
+  "cord.idle": "待機",
+  "cord.waiting": "送信中",
+  "cord.pending": "送信中",
+  "cord.streaming": "応答中",
+  "cord.complete": "完了",
+  "cord.partial": "切断",
+  "cord.stopped": "停止",
+  "cord.failed": "失敗",
+  "cord.unknown": "結果不明",
+
+  "stamp.route": "経路",
+  "stamp.target": "target",
+  "stamp.attemptsOne": "1 回",
+  "stamp.attemptsMany": "{{count, number}} 回",
+  "stamp.elapsed": "{{seconds}} 秒",
+
+  "entry.you": "あなた",
+  "entry.answer": "応答",
+
+  "key.send": "送信",
+  "key.disconnect": "切断",
+  "key.disconnectHint": "待つのを止めるだけです。Relay 側の処理は続くことがあり、課金される場合もあります。"
+}

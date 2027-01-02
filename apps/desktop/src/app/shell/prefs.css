@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * Language and theme keys (Theme.tsx). Plain keys on the paper: a hairline border, 3px corners, no shadow,
+ * no fill. Every key has a visible word when `expanded`, and the glyph alone is never the only label
+ * (the accessible name says what pressing it does).
+ */
+.fd-prefs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fd-prefs__button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 32px;
+  min-inline-size: 32px;
+  padding-inline: 8px;
+  border: 1px solid var(--ruling);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--bakelite);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.fd-prefs__button:hover {
+  border-color: var(--bakelite);
+}
+
+.fd-prefs__button:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+.fd-prefs__code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
