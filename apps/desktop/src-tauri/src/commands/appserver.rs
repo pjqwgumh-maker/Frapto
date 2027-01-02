@@ -142,6 +142,7 @@ pub struct ExitInfo {
 
 /// The controls of a running child.
 pub trait ChildCtl: Send + Sync {
+    #[allow(dead_code)] // not used today; the host signals through `term`/`kill`
     fn pid(&self) -> Option<u32>;
     /// Not blocking. `Some` once the child is gone (and stays `Some`).
     fn try_wait(&self) -> Option<ExitInfo>;
@@ -418,6 +419,8 @@ pub enum StartError {
 }
 
 impl StartError {
+    /// The word the command layer sends is `cmd_error::Code`'s; this one is kept in step by its tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn code(self) -> &'static str {
         match self {
             StartError::AlreadyRunning => "already_running",
@@ -438,6 +441,7 @@ pub enum WriteError {
 }
 
 impl WriteError {
+    #[cfg_attr(not(test), allow(dead_code))] // see StartError::code
     pub fn code(self) -> &'static str {
         match self {
             WriteError::NotRunning => "not_running",
@@ -660,6 +664,7 @@ impl AppServerHost {
 
     /// The child is gone (called by the waiter thread, and by `stop` when it saw the exit first).
     /// Reads the last output, sends `close` once, and frees the slot for a new start.
+    #[allow(dead_code)] // the waiter thread finishes through `finish`; tests drive this
     pub fn on_exit(&self, run_id: u64) {
         let run = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(run) = run.filter(|r| r.id == run_id) {

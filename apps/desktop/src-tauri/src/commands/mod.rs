@@ -3,18 +3,16 @@
 //! list the same names (capabilities.test.mjs keeps them in step).
 
 // Pure framing; the host that uses it arrives in a later phase 4b task.
-#[allow(dead_code)]
 pub mod appserver_frame;
 // Pure rules the app-server host uses (phase 4b task 3); the host that calls them arrives later.
-#[allow(dead_code)]
 pub mod appserver;
-#[allow(dead_code)]
+pub mod appserver_cmd;
 pub mod appserver_env;
-#[allow(dead_code)]
 pub mod appserver_guard;
-#[allow(dead_code)]
 pub mod appserver_sweep;
+pub mod cmd_error;
+pub mod node_check;
 pub mod relay;
 pub mod store;
-#[allow(dead_code)]
+pub mod workspace;
 pub mod workspace_rules;

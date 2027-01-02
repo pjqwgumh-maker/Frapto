@@ -73,7 +73,9 @@ pub enum GuardError {
 }
 
 impl GuardError {
-    /// The fixed code for the page (`not_running` belongs to the host, not to the guard).
+    /// The fixed code for the page (`not_running` belongs to the host, not to the guard). The command layer
+    /// sends `cmd_error::Code`'s word; a test there keeps the two in step.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn code(self) -> &'static str {
         match self {
             GuardError::Invalid => "invalid",

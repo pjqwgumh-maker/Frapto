@@ -29,7 +29,54 @@ const STORE_COMMANDS = [
   'store_status',
 ];
 const RELAY_COMMANDS = ['relay_connection', 'relay_start', 'relay_quit'];
-const EXPECTED_COMMANDS = [...STORE_COMMANDS, ...RELAY_COMMANDS];
+// Phase 4b (D6): the app-server child and the folders it may work in. `node_check` has no workspace_
+// prefix (the plan names it so); its permission is `allow-node-check`.
+const APPSERVER_COMMANDS = ['appserver_start', 'appserver_write', 'appserver_stop'];
+const WORKSPACE_COMMANDS = [
+  'workspace_pick',
+  'workspace_check',
+  'node_check',
+  'workspace_list',
+  'workspace_touch',
+  'workspace_forget',
+];
+const EXPECTED_COMMANDS = [
+  ...STORE_COMMANDS,
+  ...RELAY_COMMANDS,
+  ...APPSERVER_COMMANDS,
+  ...WORKSPACE_COMMANDS,
+];
+
+// The complete permission list of the main window, written out: adding ANYTHING (a plugin permission, a
+// scope, a wildcard such as `allow-appserver-*` or `core:default`) fails the test below until a person
+// edits this list on purpose.
+const EXACT_PERMISSIONS = [
+  'core:event:allow-listen',
+  'core:event:allow-unlisten',
+  'allow-store-list',
+  'allow-store-create',
+  'allow-store-rename',
+  'allow-store-set-route',
+  'allow-store-remove',
+  'allow-store-remove-all',
+  'allow-store-entries',
+  'allow-store-append',
+  'allow-store-finish',
+  'allow-store-recover-pending',
+  'allow-store-status',
+  'allow-relay-connection',
+  'allow-relay-start',
+  'allow-relay-quit',
+  'allow-appserver-start',
+  'allow-appserver-write',
+  'allow-appserver-stop',
+  'allow-workspace-pick',
+  'allow-workspace-check',
+  'allow-node-check',
+  'allow-workspace-list',
+  'allow-workspace-touch',
+  'allow-workspace-forget',
+];
 
 const FORBIDDEN_PREFIX =
   /^(fs|shell|http|opener|dialog|process|os|clipboard|updater|sql|store)[:-]/;
@@ -82,11 +129,132 @@ test('capability lists exactly the allowed permissions', () => {
     ...EXPECTED_COMMANDS.map((c) => `allow-${c.replaceAll('_', '-')}`),
   ].sort();
   assert.deepEqual([...cap.permissions].sort(), wanted);
+  assert.deepEqual([...cap.permissions], EXACT_PERMISSIONS, 'the literal list, in order');
+  assert.equal(new Set(cap.permissions).size, cap.permissions.length, 'no duplicate permission');
+  // Nothing the page is granted comes from a plugin: the only namespaced entries are the two event ones.
+  assert.deepEqual(
+    cap.permissions.filter((p) => p.includes(':')),
+    ['core:event:allow-listen', 'core:event:allow-unlisten'],
+  );
   assert.deepEqual(cap.windows, ['main']);
   // A remote origin or extra webviews would hand the commands to another page.
   assert.equal(cap.remote, undefined);
   assert.equal(cap.webviews, undefined);
   assert.equal(cap.identifier, 'default');
+});
+
+test('the page gets no shell, fs, dialog, http, opener or sql permission, by name or by wildcard', () => {
+  const cap = readJson('capabilities/default.json');
+  const text = JSON.stringify(cap);
+  for (const word of ['shell', 'fs', 'dialog', 'http', 'opener', 'sql', 'process', 'updater']) {
+    assert.doesNotMatch(
+      text,
+      new RegExp(`(^|[^a-z])${word}[:-]`, 'i'),
+      `${word}: in the capability`,
+    );
+  }
+  assert.doesNotMatch(text, /\*/, 'no wildcard permission');
+  assert.doesNotMatch(text, /:default/, 'no `<plugin>:default` bundle');
+  // The native folder dialog is opened by Rust (`workspace_pick`); the page holds no handle to it.
+  const pkg = readFileSync(join(here, '..', 'package.json'), 'utf8');
+  assert.doesNotMatch(pkg, /@tauri-apps\/plugin-/, 'no JS plugin package in the page');
+});
+
+test('the appserver and workspace commands take only what they must from the page', () => {
+  const ws = read('src/commands/workspace.rs');
+  const app = read('src/commands/appserver_cmd.rs');
+  const sig = (src, name) => {
+    const m = new RegExp(
+      String.raw`#\[tauri::command\]\s*pub (?:async )?fn ${name}\(([^)]*)\)`,
+    ).exec(src);
+    assert.ok(m, `${name} is a #[tauri::command]`);
+    return m[1].replace(/\s+/g, ' ').trim().replace(/,$/, '');
+  };
+  // Not one of them takes a program, an argument list, an environment or a working directory:
+  // the child is always `node <bundled frapto.mjs> app-server ...` with fixed arguments (D2).
+  assert.equal(
+    sig(app, 'appserver_start'),
+    "app: AppHandle, state: State<'_, AppServerState>, on_event: Channel<Value>",
+  );
+  assert.equal(sig(app, 'appserver_write'), "state: State<'_, AppServerState>, line: String");
+  assert.equal(sig(app, 'appserver_stop'), "state: State<'_, AppServerState>");
+  assert.equal(sig(ws, 'workspace_pick'), "app: AppHandle, state: State<'_, WorkspaceState>");
+  assert.equal(sig(ws, 'workspace_check'), "state: State<'_, WorkspaceState>, path: String");
+  assert.equal(sig(ws, 'node_check'), '');
+  assert.equal(sig(ws, 'workspace_list'), "state: State<'_, WorkspaceState>");
+  assert.equal(sig(ws, 'workspace_touch'), "state: State<'_, WorkspaceState>, path: String");
+  assert.equal(sig(ws, 'workspace_forget'), "state: State<'_, WorkspaceState>, path: String");
+  assert.equal((app.match(/#\[tauri::command\]/g) ?? []).length, APPSERVER_COMMANDS.length);
+  assert.equal((ws.match(/#\[tauri::command\]/g) ?? []).length, WORKSPACE_COMMANDS.length);
+  // Errors cross IPC as `{ code }` with the fixed codes of the plan only.
+  const codes = /pub const CODES: \[&str; 7\] = \[([^\]]*)\];/.exec(
+    read('src/commands/cmd_error.rs'),
+  );
+  assert.ok(codes, 'cmd_error.rs declares CODES');
+  assert.deepEqual(
+    [...codes[1].matchAll(/"([a-z_]+)"/g)].map((m) => m[1]),
+    ['not_found', 'refused', 'invalid', 'too_large', 'not_running', 'already_running', 'io'],
+  );
+});
+
+test('the native folder dialog is opened from Rust in one place; processes are started in known places only', () => {
+  const dir = join(here, 'src/commands');
+  const files = readdirSync(dir).filter((f) => f.endsWith('.rs'));
+  const nonTest = (f) => read(`src/commands/${f}`).split('#[cfg(test)]\nmod tests')[0];
+  const holding = (re) => files.filter((f) => re.test(nonTest(f))).sort();
+  assert.deepEqual(holding(/blocking_pick_folder/), ['workspace.rs']);
+  assert.deepEqual(holding(/DialogExt/), ['workspace.rs']);
+  // (relay.rs: the 4a relay stop calls `kill`; the two new places run fixed programs with fixed arguments)
+  assert.deepEqual(holding(/Command::new\(/), ['appserver.rs', 'node_check.rs', 'relay.rs']);
+  assert.deepEqual(holding(/\.sidecar\(/), ['relay.rs']);
+  assert.doesNotMatch(read('src/lib.rs'), /blocking_pick_folder|DialogExt|Command::new/);
+  // The relay token never reaches the code that starts or talks to the app-server child.
+  for (const f of ['appserver.rs', 'appserver_cmd.rs', 'node_check.rs', 'workspace.rs']) {
+    assert.doesNotMatch(nonTest(f), /FRAPTO_RELAY_TOKEN|reveal\(\)/, `${f}: no relay token`);
+  }
+  // No output macro prints anything in the new code.
+  for (const f of [
+    'appserver.rs',
+    'appserver_cmd.rs',
+    'node_check.rs',
+    'workspace.rs',
+    'cmd_error.rs',
+  ]) {
+    assert.doesNotMatch(nonTest(f), /\b(e?println|dbg|eprint|print)!/, `${f}: prints nothing`);
+  }
+});
+
+test('appserver_write judges the line first and writes on a blocking thread', () => {
+  const src = read('src/commands/appserver_cmd.rs').split('#[cfg(test)]\nmod tests')[0];
+  // the guard runs exactly once, before the only write to the child
+  assert.equal((src.match(/check_write\(/g) ?? []).length, 1);
+  assert.equal((src.match(/\.write_line\(/g) ?? []).length, 1);
+  assert.ok(src.indexOf('check_write(') < src.indexOf('.write_line('), 'guard before write');
+  const i = src.indexOf('pub async fn appserver_write(');
+  assert.ok(i >= 0);
+  const body = src.slice(i, src.indexOf('\n}\n', i));
+  assert.match(body, /spawn_blocking\(/, 'a stuck pipe must not stall the async runtime');
+  assert.match(body, /svc\.write\(/);
+  // and the command never touches the host or the child itself
+  assert.doesNotMatch(body, /write_line|Command|spawn\(/);
+  // the start command takes no text to run: only the bundled CLI path is used
+  const start = src.slice(src.indexOf('pub async fn appserver_start('));
+  assert.match(start.slice(0, start.indexOf('\n}\n')), /cli_path\(&app\)/);
+});
+
+test('the app exit stops the app-server child (same hook as the relay)', () => {
+  const lib = read('src/lib.rs');
+  assert.match(lib, /RunEvent::Exit/);
+  assert.match(lib, /appserver_cmd::stop_for_exit\(app\)/);
+  assert.match(lib, /tauri_plugin_dialog::init\(\)/);
+  const body = read('src/commands/appserver_cmd.rs');
+  assert.match(body, /\.stop_for_exit\(\)/);
+});
+
+test('the bundled CLI is the only resource and the relay stays the only external binary', () => {
+  const conf = readJson('tauri.conf.json');
+  assert.deepEqual(conf.bundle.externalBin, ['binaries/frapto-relay']);
+  assert.deepEqual(conf.bundle.resources, { 'resources/frapto.mjs': 'frapto.mjs' });
 });
 
 test('every command in lib.rs has a permission entry and every permission has a command', () => {
@@ -244,8 +412,12 @@ test('tauri.conf.json names the app, has no asset protocol and no dangerous flag
 
 test('the Cargo manifests pin every dependency exactly and add no fs/http/dialog/opener/sql plugin', () => {
   const toml = read('Cargo.toml');
-  assert.doesNotMatch(toml, /tauri-plugin-(fs|http|dialog|opener|process|os|sql|store|clipboard)/);
+  assert.doesNotMatch(toml, /tauri-plugin-(fs|http|opener|process|os|sql|store|clipboard)/);
   assert.match(toml, /tauri-plugin-shell\s*=\s*"=2\.6\.0"/); // Rust-side sidecar start only
+  // The one crate Phase 4b adds (D6): the folder picker, used from Rust only, exact pin, no features.
+  assert.match(toml, /^tauri-plugin-dialog\s*=\s*"=2\.9\.0"$/m);
+  assert.equal((toml.match(/tauri-plugin-dialog/g) ?? []).length, 1);
+  assert.match(toml, /^libc\s*=\s*"=0\.2\.192"$/m);
   assert.match(toml, /^tauri\s*=\s*\{\s*version\s*=\s*"=2\.13\.1"/m);
   assert.match(toml, /tauri-build\s*=\s*\{\s*version\s*=\s*"=2\.8\.1"/);
   assert.match(
@@ -255,8 +427,10 @@ test('the Cargo manifests pin every dependency exactly and add no fs/http/dialog
   assert.match(toml, /desktop-store\s*=\s*\{\s*path\s*=\s*"desktop-store"\s*\}/);
   assert.match(toml, /members\s*=\s*\[\s*"\.",\s*"desktop-store"\s*\]/);
   // Every registry dependency is `=x.y.z` (D20); path dependencies have no version.
-  const deps = toml.split(/^\[/m).filter((s) => /^(build-)?dependencies\]/.test(s));
-  assert.equal(deps.length, 2, 'a [dependencies] and a [build-dependencies] table');
+  const deps = toml
+    .split(/^\[/m)
+    .filter((s) => /^(build-)?dependencies\]|^target\.'cfg\(unix\)'\.dependencies\]/.test(s));
+  assert.equal(deps.length, 3, 'a [dependencies], a [build-dependencies] and a unix-only table');
   for (const table of deps) {
     for (const line of table.split('\n').slice(1)) {
       const t = line.trim();
@@ -272,6 +446,11 @@ test('the shell source prints no interpolated text and registers the shell plugi
   // Output macros may print fixed text only: no interpolation, no conversation text.
   assert.doesNotMatch(lib, /dbg!|e?println!\([^)]*(\{|token|path)/i);
   assert.match(lib, /tauri_plugin_shell::init\(\)/);
+  assert.equal(
+    (lib.match(/tauri_plugin_/g) ?? []).length,
+    2,
+    'exactly the shell and dialog plugins',
+  );
   // main.rs only starts the library.
   assert.match(read('src/main.rs'), /frapto_desktop_lib::run\(\)/);
 });

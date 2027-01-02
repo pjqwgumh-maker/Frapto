@@ -95,6 +95,7 @@ export default tseslint.config(
       '**/dist-e2e/**',
       '**/generated/**',
       '**/src-tauri/target/**',
+      '**/src-tauri/resources/**',
       '**/e2e/__shots__/**',
       '**/test-results/**',
       '**/playwright-report/**',

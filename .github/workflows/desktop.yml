@@ -225,9 +225,11 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Build the relay as the sidecar
+      - name: Build the CLI bundle (the app-server Desktop runs on the person's Node.js)
+        run: pnpm --filter frapto build
+      - name: Build the relay as the sidecar and put the CLI bundle in resources/
         run: node apps/desktop/scripts/prepare-sidecar.mjs
-      - name: The shell compiles on this OS (needs the sidecar file)
+      - name: The shell compiles on this OS (needs the sidecar file and resources/frapto.mjs)
         run: pnpm check:shell:desktop
       - name: desktop-store tests (SQLite, limits, the shared contract vectors; file modes are checked on Unix only)
         run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml -p desktop-store
