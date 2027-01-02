@@ -32,6 +32,10 @@ export interface Shell {
   hold: Promise<void> | undefined;
   /** The store behind the stand-in, for a test that needs a row the app did not write (an old one, or another version's). */
   store: MemoryStore;
+  /** The next call of each listed command is refused with this store code (`io`, `invalid` ...), once. */
+  failNext: Map<string, string>;
+  /** The next call of each listed command waits for its promise before it is answered (once): a slow store. */
+  holdNext: Map<string, Promise<void>>;
   /** The conversations (with their entries) the store holds now: what a later start of the app would find. */
   held(): Promise<{ c: Conversation; entries: Entry[] }[]>;
   /** All the text the store saw or holds: every store call and reply, and the conversations and entries now in it. */
@@ -50,6 +54,8 @@ export async function installShell(context: BrowserContext, rig: Rig): Promise<S
     tokenOverride: undefined,
     hold: undefined,
     store,
+    failNext: new Map(),
+    holdNext: new Map(),
     async held() {
       const held = [];
       for (const c of await store.list()) held.push({ c, entries: await store.entries(c.id) });
@@ -93,6 +99,16 @@ export async function installShell(context: BrowserContext, rig: Rig): Promise<S
         throw 'not_found';
       }
       return { base_url: d.base_url, token: shell.tokenOverride ?? d.token, mode: 'attached' };
+    }
+    const held = shell.holdNext.get(cmd);
+    if (held !== undefined) {
+      shell.holdNext.delete(cmd);
+      await held;
+    }
+    const refused = shell.failNext.get(cmd);
+    if (refused !== undefined) {
+      shell.failNext.delete(cmd);
+      throw refused;
     }
     try {
       switch (cmd) {

@@ -323,6 +323,32 @@ describe('ChatScreen: the connection', () => {
     expect(r.api.retry).toHaveBeenCalledTimes(1);
     expect(r.requests).toHaveLength(1);
   });
+
+  it.each([
+    [429, 'rate_limited'],
+    [500, 'internal_error'],
+    [503, 'all_targets_failed'],
+    [400, 'bad_request'],
+  ])(
+    'a %i is a failed answer and not an auth problem: no auth banner, the composer still works',
+    async (status, type) => {
+      const user = userEvent.setup();
+      const r = await setup({
+        steps: [[new RelayHttpError(status, type, 'm') as never], [text('next'), done()]],
+      });
+      await typeAndSend(user, 'first');
+      await waitFor(async () => {
+        const list = await r.store.list();
+        const e = await r.store.entries(list[0]!.id);
+        expect(e.at(-1)?.status).toBe('failed');
+      });
+      expect(screen.queryByText(en['chat.auth.title'])).toBeNull();
+      expect(screen.queryByRole('button', { name: en['chat.auth.retry'] })).toBeNull();
+      expect(field()).toBeEnabled();
+      await typeAndSend(user, 'second');
+      await waitFor(() => expect(r.requests).toHaveLength(2)); // sent by the person, not by the screen
+    },
+  );
 });
 
 describe('ChatScreen: the auth banner and reconnecting', () => {

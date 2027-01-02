@@ -218,3 +218,28 @@ describe('createRunTurnDeps: a 401 (decision: no refresh on the browser chat pat
     expect(state.errorCode).toBe('auth');
   });
 });
+
+describe('createRunTurnDeps: a refusal from the relay is never sent again', () => {
+  // 429, 500 and 503 are answers the relay itself gives (rate limited, internal error, every target failed).
+  // The request may have cost money or been partly handled, and a resend is the person's choice, never ours:
+  // exactly one POST per status, and the turn ends as failed (the outcome is known), not as unknown.
+  it.each([
+    [429, 'rate_limited'],
+    [500, 'internal_error'],
+    [503, 'all_targets_failed'],
+    [400, 'bad_request'],
+  ])('%i is sent once and ends as failed', async (status, type) => {
+    const { fetch: f, seen } = fakeFetch(
+      () =>
+        new Response(JSON.stringify({ error: { type, message: 'PEER WORDS' } }), {
+          status,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    const { state } = await turn(f);
+    expect(seen).toHaveLength(1);
+    expect(state.status).toBe('failed');
+    expect(state.errorCode).not.toBe('auth');
+    expect(JSON.stringify(state)).not.toContain('PEER WORDS');
+  });
+});

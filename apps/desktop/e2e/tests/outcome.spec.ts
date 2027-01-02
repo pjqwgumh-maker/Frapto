@@ -141,6 +141,62 @@ test('a request that never reached the relay is unknown as well, and is not sent
   expect(chatCalls(rig.upstream)).toHaveLength(1);
 });
 
+// Answers the relay itself gives (rate limited, internal error, every target failed): the outcome is known,
+// so the turn FAILED (not unknown), nothing is sent again, and it is not an access problem (no auth banner,
+// the composer stays usable).
+for (const status of [429, 500, 503] as const) {
+  test(`a ${status} from the relay is a failed answer, sent once, and is not shown as an access problem`, async ({
+    web: page,
+    rig,
+    watch,
+  }) => {
+    const gw = await gateway(page, rig, {
+      failures: [{ kind: 'status', status, forward: false }, undefined],
+    });
+    rig.upstream.script([{ kind: 'text', text: 'Second line answered.' }]);
+    await send(page, 'first line');
+
+    const answer = answers(page).first();
+    await expect(answer.locator('[data-state="failed"]')).toBeVisible();
+    await expect(answer).toContainText('Failed');
+    await expect(answer.locator('[data-state="unknown"]')).toHaveCount(0);
+    await expect(answer.locator('[data-state="complete"]')).toHaveCount(0);
+    await expect(page.getByText('Relay did not accept the last message.')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Reconnect' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+    await expect(composer(page)).toBeEnabled();
+    expect(pagePosts(watch)).toHaveLength(1);
+    expect(gw.calls).toHaveLength(1);
+    expect(chatCalls(rig.upstream)).toHaveLength(0);
+
+    await send(page, 'second line');
+    await expect(answers(page).nth(1).locator('[data-state="complete"]')).toBeVisible();
+    expect(pagePosts(watch)).toHaveLength(2);
+    expect(chatCalls(rig.upstream)).toHaveLength(1);
+  });
+}
+
+test('an upstream 429 comes back through the real relay as one failed answer, and the page sends once', async ({
+  web: page,
+  rig,
+  watch,
+}) => {
+  rig.upstream.script([
+    { kind: 'http_error', status: 429, body: { error: { message: 'slow down' } } },
+  ]);
+  await send(page, 'first line');
+  const answer = answers(page).first();
+  await expect(answer.locator('[data-state="failed"]')).toBeVisible();
+  await expect(answer.locator('[data-state="unknown"]')).toHaveCount(0);
+  await expect(page.getByText('Relay did not accept the last message.')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+  // The page sent one request. (What the relay does with its own providers is the relay's business.)
+  expect(pagePosts(watch)).toHaveLength(1);
+  // And it stays one: nothing on the page sends it again.
+  await expect(answer.locator('[data-state="failed"]')).toBeVisible();
+  expect(pagePosts(watch)).toHaveLength(1);
+});
+
 test('stop ends the wait, keeps the text so far and says the relay may still finish', async ({
   web: page,
   rig,

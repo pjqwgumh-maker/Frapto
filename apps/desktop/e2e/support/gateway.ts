@@ -23,7 +23,7 @@ export interface Gateway {
 }
 
 export type Failure =
-  | { kind: 'status'; status: 408 | 502 | 504; forward?: boolean }
+  | { kind: 'status'; status: 408 | 429 | 500 | 502 | 503 | 504; forward?: boolean }
   | { kind: 'network'; forward?: boolean };
 
 export interface GatewayPlan {
