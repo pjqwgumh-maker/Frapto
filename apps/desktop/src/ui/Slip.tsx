@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { realClock, useArm, useKeys, type SlipClock } from './guard';
 import { Risk, type RiskLevel } from './Risk';
 import { useReducedMotion } from './useReducedMotion';
 
@@ -67,6 +68,8 @@ function Perforation({ state }: { state: SlipState }) {
   );
 }
 
+export type { SlipClock };
+
 export interface SlipProps {
   state: SlipState;
   risk: RiskLevel;
@@ -88,6 +91,14 @@ export interface SlipProps {
   more?: ReactNode;
   /** Move the keyboard focus to Reject when the slip appears (default). Turn off only where it would jump the page. */
   autoFocus?: boolean;
+  clock?: SlipClock;
+  /**
+   * How long the buttons wait before they answer (default 0). While waiting, Allow is marked `aria-disabled` and a key press
+   * on either button is ignored, so a key the person was holding when the slip appeared cannot answer it.
+   */
+  armMs?: number;
+  /** `off`: the slip is pending but has no buttons (answer sent, or waiting behind another). */
+  actions?: 'on' | 'off';
   children: ReactNode;
 }
 
@@ -135,6 +146,23 @@ export function Slip(p: SlipProps) {
     wasPending.current = pending;
   }, [pending]);
 
+  const clock = p.clock ?? realClock;
+  const armMs = p.armMs ?? 0;
+  const buttons = pending && p.actions !== 'off';
+  const { armed, armedRef } = useArm(clock, armMs, buttons);
+  const rejectKeys = useKeys(armedRef, clock, 'armed');
+  const approveKeys = useKeys(armedRef, clock, 'never');
+
+  // Buttons taken away (answered, or queued behind another): the focus goes to the slip, not to the page.
+  const hadButtons = useRef(buttons);
+  useEffect(() => {
+    if (hadButtons.current && !buttons) {
+      const a = document.activeElement;
+      if (!a || a === document.body) root.current?.focus();
+    }
+    hadButtons.current = buttons;
+  }, [buttons]);
+
   const press = (fn: () => void) => () => {
     if (answered.current || !pending) return;
     answered.current = true;
@@ -146,11 +174,6 @@ export function Slip(p: SlipProps) {
     }
   };
 
-  const noEnter = (e: KeyboardEvent<HTMLButtonElement>) => {
-    // Enter is what a person presses to send the form they were typing in: never to allow a change.
-    if (e.key === 'Enter') e.preventDefault();
-  };
-
   return (
     <div
       ref={root}
@@ -160,6 +183,7 @@ export function Slip(p: SlipProps) {
       tabIndex={-1}
       data-state={p.state}
       data-risk={p.risk}
+      data-armed={buttons ? String(armed) : undefined}
       data-moved={moved}
       data-motion={reduce ? 'reduce' : 'full'}
     >
@@ -177,7 +201,7 @@ export function Slip(p: SlipProps) {
         {p.tool}
       </p>
       <div className="fd-slip__body">{p.children}</div>
-      {pending && (
+      {buttons && (
         <div className="fd-slip__actions">
           <button
             ref={reject}
@@ -185,7 +209,12 @@ export function Slip(p: SlipProps) {
             className="fd-slip__btn"
             data-act="reject"
             aria-describedby={`${ids.tool} ${ids.risk}`}
-            onClick={press(p.onReject)}
+            onKeyDown={rejectKeys.onKeyDown}
+            onKeyUp={rejectKeys.onKeyUp}
+            onBlur={rejectKeys.onBlur}
+            onClick={(e) => {
+              if (rejectKeys.take(e)) press(p.onReject)();
+            }}
           >
             {p.labels.reject}
           </button>
@@ -194,8 +223,14 @@ export function Slip(p: SlipProps) {
             className="fd-slip__btn"
             data-act="approve"
             aria-describedby={`${ids.tool} ${ids.risk}`}
-            onKeyDown={noEnter}
-            onClick={press(p.onApprove)}
+            aria-disabled={armed ? undefined : true}
+            onKeyDown={approveKeys.onKeyDown}
+            onKeyUp={approveKeys.onKeyUp}
+            onBlur={approveKeys.onBlur}
+            onClick={(e) => {
+              // Allow answers only when armed, and then only from the pointer or a whole Space press.
+              if (approveKeys.take(e) && armedRef.current) press(p.onApprove)();
+            }}
           >
             {p.labels.approve}
           </button>

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
+import type { Ending } from './approvalEnding';
 import { useTranslation } from 'react-i18next';
 import type { ApprovalRequest } from '@frapto/app-server-client';
-import { compose, useAnnounce } from '../../app/live/announcer';
+import { compose, currentAnnouncer, useAnnounce } from '../../app/live/announcer';
 import type { CancelReason } from '../../coding/approval/controller';
-import type { SendState, TranscriptView, TurnView } from '../../coding/reducer';
+import type { SendState, ToolView, TranscriptView, TurnView } from '../../coding/reducer';
 import { Cord } from '../../ui/Cord';
 import { Entry } from '../../ui/Entry';
 import { AnswerText } from '../ledger/AnswerText';
@@ -29,6 +30,7 @@ function Turn(p: {
   current: boolean;
   requestFor?: ((toolCallId: string) => ApprovalRequest | undefined) | undefined;
   pendingSlip?: ((parts: PendingSlipParts) => ReactNode) | undefined;
+  slipWord?: ((tool: ToolView) => string | undefined) | undefined;
 }) {
   const { t } = useTranslation();
   const tn = p.turn;
@@ -55,6 +57,7 @@ function Turn(p: {
           turnRunning={running}
           request={tool.approval === 'pending' ? p.requestFor?.(tool.toolCallId) : undefined}
           pendingSlip={p.pendingSlip}
+          slipWord={p.slipWord}
         />
       ))}
       <Entry
@@ -80,6 +83,23 @@ function Turn(p: {
   );
 }
 
+function endedKey(a: ToolView['approval'], ending: Ending | undefined): string | undefined {
+  switch (a) {
+    case 'approved':
+      return 'coding.announce.approval_allowed';
+    case 'rejected':
+      return 'coding.announce.approval_rejected';
+    case 'cancelled':
+      return ending === 'expired'
+        ? 'coding.announce.approval_expired'
+        : ending === 'answered'
+          ? 'coding.announce.approval_unknown'
+          : 'coding.announce.approval_cancelled';
+    default:
+      return undefined;
+  }
+}
+
 /**
  * The ledger of the coding screen: for every request, the person's words, the work (one entry for every action the model
  * proposed) and the answer, in a single column (Phase 4b T15).
@@ -101,6 +121,10 @@ export function Ledger(p: {
   transcript?: readonly TranscriptView[] | undefined;
   requestFor?: ((toolCallId: string) => ApprovalRequest | undefined) | undefined;
   pendingSlip?: ((parts: PendingSlipParts) => ReactNode) | undefined;
+  /** The word of a settled slip when the screen knows how it really ended (time ran out, outcome unknown). */
+  slipWord?: ((tool: ToolView) => string | undefined) | undefined;
+  /** How a withdrawn request ended, for the one announcer. */
+  endingOf?: ((toolCallId: string) => Ending | undefined) | undefined;
   approvals?: { rejectAll(reason: CancelReason): void } | undefined;
   /** The conversation is over (closed, or the connection was lost). */
   ended?: boolean | undefined;
@@ -125,6 +149,24 @@ export function Ledger(p: {
     return compose(parts);
   }, [current, t]);
   useAnnounce('turn', sentence);
+
+  // A permission that was waiting and has ended is said once, in a fixed sentence (never the text of the tool).
+  const seen = useRef(new Map<string, ToolView['approval']>());
+  const endingOf = useRef(p.endingOf);
+  endingOf.current = p.endingOf;
+  useEffect(() => {
+    let said: string | undefined;
+    const now = new Map<string, ToolView['approval']>();
+    for (const tn of p.turns)
+      for (const tool of tn.tools) {
+        now.set(tool.toolCallId, tool.approval);
+        if (seen.current.get(tool.toolCallId) !== 'pending') continue;
+        const key = endedKey(tool.approval, endingOf.current?.(tool.toolCallId));
+        if (key !== undefined) said = key;
+      }
+    seen.current = now;
+    if (said !== undefined) currentAnnouncer().say('approval', t(said));
+  }, [p.turns, t]);
 
   // Nobody is left waiting when the screen goes away or the conversation is over: the answer is "no".
   const approvals = useRef(p.approvals);
@@ -155,6 +197,7 @@ export function Ledger(p: {
           current={tn.sendId === currentId}
           requestFor={p.requestFor}
           pendingSlip={p.pendingSlip}
+          slipWord={p.slipWord}
         />
       ))}
       {sendingNow && (

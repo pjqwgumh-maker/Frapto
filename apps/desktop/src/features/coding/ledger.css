@@ -174,6 +174,14 @@
   line-height: 1.6;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+  /* a very long command scrolls inside its own box (it can be reached with the keyboard), the page does not grow */
+  max-block-size: 14em;
+  overflow: auto;
+}
+
+.fd-work__cmd:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
 }
 
 /* The model's own description: a box of its own, in its ink, under a line that says whose words they are. */

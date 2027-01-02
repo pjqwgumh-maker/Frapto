@@ -2,7 +2,8 @@
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ApprovalRequest } from '@frapto/app-server-client';
-import { explainAction } from '../../coding/explain';
+import { explainAction, sanitizeShown } from '../../coding/explain';
+import { MAX_ACTION_COMMAND_CHARS } from '@frapto/app-server-protocol';
 import type { ToolView } from '../../coding/reducer';
 import { riskKey, riskNoteKey, RISK_LABEL_KEY, type RiskLevel } from '../../coding/risk';
 import { Cord } from '../../ui/Cord';
@@ -135,6 +136,8 @@ export function ToolEntry(p: {
   /** The live request of a waiting approval (the settled entries read the tool as the reducer kept it). */
   request?: ApprovalRequest | undefined;
   pendingSlip?: ((parts: PendingSlipParts) => ReactNode) | undefined;
+  /** The word for the state of a settled slip, when the screen knows more than the reducer (time ran out, outcome unknown). */
+  slipWord?: ((tool: ToolView) => string | undefined) | undefined;
 }) {
   const { t } = useTranslation();
   const labelId = useId();
@@ -146,6 +149,20 @@ export function ToolEntry(p: {
   const name = t(x.tool.nameKey);
   const riskLabel = `${t(RISK_LABEL_KEY)}: ${t(riskKey(x.risk))}`;
   const pending = tool.approval === 'pending';
+  // The command is shown whole (up to the protocol's cap), cleaned: the person is asked to allow exactly this text.
+  const command = useMemo(() => {
+    const c: unknown =
+      req.summary !== undefined ? (req.summary as { command?: unknown }).command : undefined;
+    return typeof c === 'string' ? sanitizeShown(c, MAX_ACTION_COMMAND_CHARS) : undefined;
+  }, [req]);
+  const warnings = x.warnings.filter(
+    (k) =>
+      k !== 'coding.warn.cut' ||
+      x.paths.more > 0 ||
+      x.modelSummary.cut ||
+      x.paths.items.some((i) => i.cut) ||
+      (command?.cut ?? false),
+  );
 
   const body = (
     <>
@@ -166,10 +183,17 @@ export function ToolEntry(p: {
           )}
         </div>
       )}
-      {x.command !== undefined && (
+      {command !== undefined && (
         <div className="fd-work__field">
           <p className="fd-work__k">{t('coding.work.command')}</p>
-          <code className="fd-work__cmd fr-mono">{x.command.text}</code>
+          <code
+            className="fd-work__cmd fr-mono"
+            role="group"
+            aria-label={t('coding.work.command')}
+            tabIndex={0}
+          >
+            {command.text}
+          </code>
         </div>
       )}
       {x.modelSummary.text !== '' && (
@@ -178,9 +202,9 @@ export function ToolEntry(p: {
           <p className="fd-work__model-t">{x.modelSummary.text}</p>
         </div>
       )}
-      {x.warnings.length > 0 && (
+      {warnings.length > 0 && (
         <ul className="fd-work__warns">
-          {x.warnings.map((k) => (
+          {warnings.map((k) => (
             <li key={k} className="fd-work__warn">
               {t(k)}
             </li>
@@ -210,7 +234,7 @@ export function ToolEntry(p: {
         risk={x.risk}
         riskLabel={riskLabel}
         tool={name}
-        stateLabel={t(slip.key)}
+        stateLabel={p.slipWord?.(tool) ?? t(slip.key)}
         labels={{ reject: t('coding.approval.reject'), approve: t('coding.approval.allow') }}
         onReject={noop}
         onApprove={noop}

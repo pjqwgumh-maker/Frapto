@@ -428,6 +428,99 @@
   stroke: none;
 }
 
+/* The approval screen's parts of the slip (Phase 4b T16). ------------------------------------------- */
+.fd-slip-wrap {
+  min-inline-size: 0;
+}
+
+.fd-slip-wrap + .fd-slip-wrap {
+  margin-block-start: 12px;
+}
+
+.fd-slip__time {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.fd-slip__fine {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--bakelite-muted);
+}
+
+/* Allow waits a moment after it appears: while it waits it is drawn dashed and plain (and says so to a screen reader). */
+.fd-slip__btn[data-act='approve'][aria-disabled='true'] {
+  border-style: dashed;
+  color: var(--bakelite-muted);
+  cursor: default;
+}
+
+/* "Every time in this conversation" is its own, quieter control on a row of its own: never beside the two answers. */
+.fd-slip__btn[data-act='always'] {
+  flex: 0 0 100%;
+  max-inline-size: max-content;
+  margin-block-start: 6px;
+  min-block-size: 36px;
+  border: 1px solid var(--ruling);
+  background: transparent;
+  color: var(--bakelite);
+  font-size: 13px;
+  font-weight: 400;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.fd-slip__always {
+  min-inline-size: 0;
+  margin-block-start: 14px;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--bakelite);
+  border-radius: var(--radius);
+  background: var(--logsheet);
+}
+
+.fd-slip__always p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.fd-slip__always p + p,
+.fd-slip__always ul + p {
+  margin-block-start: 8px;
+}
+
+.fd-slip__always p.fd-slip__always-title {
+  font-weight: 600;
+  margin-block-end: 8px;
+}
+
+.fd-slip__always p.fd-slip__always-k {
+  font-size: 12px;
+  color: var(--bakelite-muted);
+}
+
+.fd-slip__always-what {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fd-slip__always-what code {
+  display: block;
+  padding: 6px 10px;
+  border: 1px solid var(--ruling);
+  border-radius: var(--radius);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-block-size: 10em;
+  overflow: auto;
+}
+
 /* Forced colours: the system decides the colours, so what is left is line, shape and word. ----------- */
 @media (forced-colors: active) {
   /* The paper is gone here, so the slip gets the edge it does not need otherwise: a side line, in the same three styles. */
@@ -469,6 +562,15 @@
     background: ButtonFace;
     border: 2px solid ButtonText;
     color: ButtonText;
+  }
+
+  .fd-slip__btn[data-act='approve'][aria-disabled='true'] {
+    border-style: dashed;
+    color: GrayText;
+  }
+
+  .fd-slip__always {
+    border: 2px solid CanvasText;
   }
 
   .fd-slip__btn[data-act='approve'] {
