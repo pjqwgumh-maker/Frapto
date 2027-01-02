@@ -23,6 +23,20 @@ const lines: PatchLine[] = [
 const rows = (c: HTMLElement) => [...c.querySelectorAll<HTMLElement>('.fd-patch__row')];
 
 describe('Patch', () => {
+  it('totals: the legend counts the whole diff when only its first lines are drawn', () => {
+    render(<Patch lines={lines.slice(0, 2)} labels={labels} totals={{ added: 40, removed: 7 }} />);
+    expect(screen.getByText('40 added')).toBeInTheDocument();
+    expect(screen.getByText('7 removed')).toBeInTheDocument();
+  });
+
+  it('totals that are not counts are ignored, and the drawn lines are counted instead', () => {
+    render(
+      <Patch lines={lines} labels={labels} totals={{ added: -1, removed: Number.NaN } as never} />,
+    );
+    expect(screen.getByText('1 added')).toBeInTheDocument();
+    expect(screen.getByText('1 removed')).toBeInTheDocument();
+  });
+
   it('an added line says Added and a removed line says Removed, in words a screen reader reads', () => {
     const { container } = render(<Patch lines={lines} labels={labels} />);
     const [meta, ctx, del, add] = rows(container);

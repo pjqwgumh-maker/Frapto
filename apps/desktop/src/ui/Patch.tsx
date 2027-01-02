@@ -35,7 +35,15 @@ function kindOf(v: unknown): PatchKind {
  * this block (which a keyboard can reach), the glyph stays at the left edge while it does.
  * Every line is a React text node: nothing from the diff is parsed, decoded, linked or run.
  */
-export function Patch(p: { lines: readonly PatchLine[]; labels: PatchLabels }) {
+export function Patch(p: {
+  lines: readonly PatchLine[];
+  labels: PatchLabels;
+  /**
+   * How many lines the whole diff added and removed, when only its first lines are given here (the rest is
+   * behind a button). A value that is not a count is ignored and the lines given are counted.
+   */
+  totals?: { added: number; removed: number };
+}) {
   let added = 0;
   let removed = 0;
   const rows = p.lines.map((line, i) => {
@@ -52,6 +60,10 @@ export function Patch(p: { lines: readonly PatchLine[]; labels: PatchLabels }) {
       </li>
     );
   });
+  const count = (v: unknown, own: number): number =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : own;
+  added = count(p.totals?.added, added);
+  removed = count(p.totals?.removed, removed);
   return (
     <div className="fd-patch">
       {(added > 0 || removed > 0) && (

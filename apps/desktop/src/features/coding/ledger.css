@@ -1,0 +1,324 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The ledger of the coding screen (Phase 4b T15): the same sheet as the call ledger (margin column, cord, one rule above each
+ * entry), with one entry per action the model proposed. A request and its answer keep the 4a entry; an action sits between
+ * them with a DOTTED rule above it (lighter than the rule of a request: it belongs to the request above). The request of NOW has
+ * a 2px brass rule, the others have the ordinary one and say "Earlier request" in words.
+ *
+ * What is drawn: the ink of the model is the answer text and the box of the model's own description, and nothing else. Mono is
+ * for paths, commands, the output of a tool and the diff, and nothing else. An output that is folded ends in a dotted line
+ * (the fold of a printout, the same dots as the slip's perforation). No shadow, no gradient, no card, no bubble, no capitals,
+ * no coloured side line; corners are 3px. Every state has a drawing and a word; colour only repeats them.
+ */
+
+.fd-cl {
+  position: relative;
+  display: block;
+  min-inline-size: 0;
+  padding-block-end: 24px;
+}
+
+.fd-cl__empty {
+  margin: 0;
+  padding-block: 24px;
+  max-inline-size: var(--measure-en);
+  color: var(--bakelite-muted);
+}
+
+.fd-cl__empty:lang(ja) {
+  max-inline-size: var(--measure-ja);
+}
+
+/* "This request": the rule above the person's words is brass and twice as thick. Everything earlier keeps the plain one. */
+.fd-cl__turn[data-current='true'] > .fd-entry[data-role='user'] {
+  border-block-start: 2px solid var(--brass);
+}
+
+/* The mark in the time slot is a few words of the interface, not a time: not in Mono. */
+.fd-cl .fd-entry__time.fr-mono {
+  font-family: inherit;
+}
+
+/* Action ----------------------------------------------------------------- */
+.fd-work {
+  display: grid;
+  grid-template-columns: var(--margin-col) minmax(0, 1fr);
+  column-gap: var(--gutter);
+  padding-block: 12px 16px;
+  border-block-start: 1px dotted var(--bakelite-muted);
+}
+
+.fd-work__margin {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-inline-size: 0;
+}
+
+.fd-work__label {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.fd-work__col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.fd-work__col > .fd-slip,
+.fd-work__ticket {
+  max-inline-size: 40rem;
+}
+
+.fd-work__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 20px;
+}
+
+.fd-work__name {
+  margin: 0;
+  min-inline-size: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.fd-work__body {
+  min-inline-size: 0;
+  margin-block-start: 8px;
+}
+
+.fd-work__body > *,
+.fd-work__col .fd-slip__body > * {
+  margin-block: 0;
+}
+
+.fd-work__body > * + *,
+.fd-work__col .fd-slip__body > * + * {
+  margin-block-start: 10px;
+}
+
+/* What the interface says the action does: always its own words, in body ink. */
+.fd-work__explain {
+  max-inline-size: var(--measure-en);
+  font-size: 15px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.fd-work__explain:lang(ja),
+.fd-work__plain:lang(ja),
+.fd-work__wait:lang(ja) {
+  max-inline-size: var(--measure-ja);
+  word-break: auto-phrase;
+}
+
+.fd-work__plain,
+.fd-work__wait {
+  max-inline-size: var(--measure-en);
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.fd-work__wait {
+  margin-block-start: 10px;
+  padding-block-start: 8px;
+  border-block-start: 2px dotted var(--brass);
+}
+
+/* The small words above a field: plain type, muted, never capitals. */
+.fd-work__k {
+  margin: 0 0 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bakelite-muted);
+}
+
+.fd-work__field {
+  min-inline-size: 0;
+}
+
+.fd-work__paths {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fd-work__path {
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* A command is shown whole, wrapped, so nothing of it sits out of sight to the right. */
+.fd-work__cmd {
+  display: block;
+  padding: 6px 10px;
+  border: 1px solid var(--ruling);
+  border-radius: var(--radius);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* The model's own description: a box of its own, in its ink, under a line that says whose words they are. */
+.fd-work__model {
+  max-inline-size: var(--measure-en);
+  padding: 8px 12px 10px;
+  border: 1px solid var(--ruling);
+  border-radius: var(--radius);
+}
+
+.fd-work__model:lang(ja) {
+  max-inline-size: var(--measure-ja);
+}
+
+.fd-work__model-k {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bakelite-muted);
+}
+
+.fd-work__model-t {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--operator);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+/* Fixed warnings: in body ink (they are about what the person is looking at), one per line. */
+.fd-work__warns {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fd-work__warn {
+  max-inline-size: var(--measure-en);
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.fd-work__warn:lang(ja) {
+  max-inline-size: var(--measure-ja);
+}
+
+.fd-work__diff {
+  min-inline-size: 0;
+}
+
+/* Result ------------------------------------------------------------------ */
+.fd-work__result {
+  min-inline-size: 0;
+  max-inline-size: 40rem;
+}
+
+/* The output is a printout: two rules and plain lines between them. A failed one has a dashed upper rule as well as the word. */
+.fd-work__out {
+  padding-block: 6px;
+  border-block: 1px solid var(--ruling);
+}
+
+.fd-work__result[data-failed='true'] .fd-work__out {
+  border-block-start: 2px dashed var(--lamp-bad);
+}
+
+.fd-work__out-line {
+  display: block;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* "Show all": the fold of the printout, a dotted line and a word. */
+.fd-work__fold {
+  display: block;
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: 40px;
+  margin: 0;
+  padding: 8px 0 0;
+  border: 0;
+  border-block-start: 3px dotted var(--bakelite-muted);
+  background: none;
+  color: var(--bakelite);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.fd-work__fold:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+/* The fold sits directly under the printout; an open one has no dotted edge of its own over the rule. */
+.fd-work__out + .fd-work__warn,
+.fd-work__out + .fd-work__fold {
+  margin-block-start: 0;
+}
+
+@media (forced-colors: active) {
+  .fd-work {
+    border-block-start-color: CanvasText;
+  }
+
+  .fd-work__out,
+  .fd-work__model,
+  .fd-work__cmd {
+    border-color: CanvasText;
+  }
+
+  .fd-work__result[data-failed='true'] .fd-work__out {
+    border-block-start-color: CanvasText;
+  }
+
+  .fd-work__fold {
+    border-block-start-color: CanvasText;
+    color: LinkText;
+  }
+
+  .fd-cl__turn[data-current='true'] > .fd-entry[data-role='user'] {
+    border-block-start-color: Highlight;
+  }
+
+  .fd-work__wait {
+    border-block-start-color: CanvasText;
+  }
+}
+
+/* Specimen pages only (the gallery build) */
+.fd-cl__title {
+  margin: 0 0 16px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+}

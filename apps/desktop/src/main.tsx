@@ -66,6 +66,24 @@ if (withGallery && window.location.pathname === '/gallery') {
       );
     },
   );
+} else if (withGallery && window.location.pathname === '/gallery-ledger') {
+  // The specimen scenarios of the ledger flow (src/features/coding/GalleryLedger.tsx).
+  const params = new URLSearchParams(window.location.search);
+  const lang = params.get('lang') === 'ja' ? 'ja' : 'en';
+  const theme = params.get('theme');
+  if (theme === 'dark' || theme === 'light') document.documentElement.dataset['theme'] = theme;
+  void Promise.all([import('./features/coding/GalleryLedger'), i18n.changeLanguage(lang)]).then(
+    ([{ GalleryLedger, SCENARIOS }]) => {
+      document.documentElement.lang = lang;
+      const s = params.get('s');
+      const scenario = SCENARIOS.find((x) => x === s) ?? 'done';
+      createRoot(root).render(
+        <StrictMode>
+          <GalleryLedger scenario={scenario} />
+        </StrictMode>,
+      );
+    },
+  );
 } else {
   // The stored theme and language are applied before the first paint.
   initTheme();
