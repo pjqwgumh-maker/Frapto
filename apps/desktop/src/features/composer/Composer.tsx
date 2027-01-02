@@ -68,7 +68,9 @@ const isThenable = (v: unknown): v is PromiseLike<unknown> =>
  * `onSend(text)` gets the text without blank space at its ends. It may return `false` (or a promise of
  * `false`, or throw, or reject) when the message could not be started: the draft then comes back, in front
  * of anything written meanwhile. A send that is still being handed over blocks the next one. The draft lives
- * in this component only: it is not stored anywhere, and it is not announced.
+ * in this component (it is not announced); a caller that wants it to outlive the component gives
+ * `initialDraft` and hears every change in `onDraftChange` (the chat screen keeps one draft per conversation,
+ * in memory only).
  *
  * The limit of 32,000 characters (code points, as the store counts) is checked on the text as sent; above
  * it the send is refused with a fixed sentence and the text stays exactly as it is.
@@ -87,6 +89,10 @@ export function Composer(p: {
   routes: readonly string[];
   routesStatus?: RoutesStatus;
   onRoute: (route: string) => void;
+  /** The text the field starts with. */
+  initialDraft?: string;
+  /** Every change of the text, as it is in the field (blank space included). */
+  onDraftChange?: (text: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   const fieldId = useId();
@@ -95,12 +101,13 @@ export function Composer(p: {
   const refusalId = useId();
   const pausedId = useId();
 
-  const [draft, setDraftState] = useState('');
+  const [draft, setDraftState] = useState(p.initialDraft ?? '');
   /** The text as of the last keystroke, readable before the screen has caught up (two Enters in a row). */
-  const draftRef = useRef('');
+  const draftRef = useRef(p.initialDraft ?? '');
   const setDraft = (v: string) => {
     draftRef.current = v;
     setDraftState(v);
+    p.onDraftChange?.(v);
   };
   const [refused, setRefused] = useState(false);
   const composing = useRef(false);

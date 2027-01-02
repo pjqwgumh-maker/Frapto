@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Banner, Button } from '@frapto/ui';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isStaleState } from '../../app/connection/state';
 import { useConnection } from '../../app/connection/useConnectionState';
@@ -12,15 +12,17 @@ import { Composer } from '../composer/Composer';
 import type { RoutesState } from '../composer/useRoutes';
 import { ConversationIndex } from '../index/ConversationIndex';
 import { Ledger } from '../ledger/Ledger';
+import type { ChatNav } from './useChatNav';
 import { useChatSession } from './useChatSession';
 
 /**
  * The chat screen: the index of conversations on the left (folded in a narrow window), and on the right the
  * open conversation as a ledger with the composer under it.
  *
- * Which conversation is open is an id on this screen. When none is selected the screen holds a fresh id of
- * its own (a draft): nothing is stored until the first line is sent, and then the conversation is created
- * under that very id, so the turn that starts is not interrupted by the selection that follows.
+ * Which conversation is open is an id (`nav`, kept above the gate so it survives the gate taking this screen
+ * away). When none is selected the screen holds a fresh id of its own (a draft): nothing is stored until the
+ * first line is sent, and then the conversation is created under that very id, so the turn that starts is
+ * not interrupted by the selection that follows. Each conversation keeps its own unsent text.
  *
  * While the connection is lost the composer is paused (what was written stays) and nothing is sent; when it
  * returns nothing is sent by itself either. `createDeps` is asked only at the moment of a send, and never
@@ -31,6 +33,7 @@ export function ChatScreen(p: {
   /** The request's dependencies (address, token, fetch), or null when there is no connection to use. */
   createDeps: () => RunTurnDeps | null;
   routes: RoutesState;
+  nav: ChatNav;
   now?: () => number;
   newId?: () => string;
   timeZone?: string;
@@ -41,18 +44,13 @@ export function ChatScreen(p: {
   const now = useMemo(() => p.now ?? Date.now, [p.now]);
   const newId = useMemo(() => p.newId ?? (() => crypto.randomUUID()), [p.newId]);
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [draftId, setDraftId] = useState(() => newId());
-  const currentId = selectedId ?? draftId;
-  // Once a conversation is selected the draft id is spent: the next draft is a new one.
-  useEffect(() => {
-    if (selectedId !== null) setDraftId(newId());
-  }, [selectedId, newId]);
+  const { nav } = p;
+  const { selectedId, currentId } = nav;
 
   const session = useChatSession(p.store, () => (stale ? null : p.createDeps()), currentId, {
     now,
     newId,
-    onCreated: setSelectedId,
+    onCreated: nav.created,
   });
 
   const title = session.conversation?.title ?? '';
@@ -65,7 +63,7 @@ export function ChatScreen(p: {
           store={p.store}
           now={now}
           selectedId={selectedId}
-          onSelect={setSelectedId}
+          onSelect={nav.select}
           busyId={session.busy ? currentId : null}
           refreshToken={session.version}
           {...(p.timeZone ? { timeZone: p.timeZone } : {})}
@@ -144,6 +142,9 @@ export function ChatScreen(p: {
 
         <div className="fd-chat__composer">
           <Composer
+            key={currentId}
+            initialDraft={nav.drafts.get(currentId)}
+            onDraftChange={(text) => nav.drafts.set(currentId, text)}
             busy={session.busy}
             disabled={stale || session.status !== 'ready'}
             onSend={session.send}

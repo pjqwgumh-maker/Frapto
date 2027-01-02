@@ -5,6 +5,7 @@ import { connectionInfo } from './app/connection/state';
 import { useConnection } from './app/connection/useConnectionState';
 import { createRunTurnDeps } from './chat/runTurn';
 import { ChatScreen } from './features/chat/ChatScreen';
+import { useChatNav } from './features/chat/useChatNav';
 import { useStoreStartup, type StoreEnv } from './features/chat/startup';
 import { defaultStoreEnv } from './features/chat/storeEnv';
 import { useRoutes } from './features/composer/useRoutes';
@@ -24,6 +25,8 @@ export function App(p: { env?: StoreEnv }) {
   const env = p.env ?? fallback;
   if (env === null) throw new Error('no store');
 
+  // Above the gate: the open conversation and the unsent lines outlive the screen being taken away.
+  const nav = useChatNav();
   const startup = useStoreStartup(env, Date.now);
   const routes = useRoutes(conn.client);
   const { reload: reloadRoutes } = routes;
@@ -57,7 +60,7 @@ export function App(p: { env?: StoreEnv }) {
   return (
     <Gate {...(gate ? { gate } : {})} onRecheck={recheck}>
       {startup.state === 'ready' ? (
-        <ChatScreen store={env.store} createDeps={createDeps} routes={routes} />
+        <ChatScreen store={env.store} createDeps={createDeps} routes={routes} nav={nav} />
       ) : (
         <GateFrame cord="waiting" word={t('gate.cord.looking')} title={t('chat.opening')}>
           <p>{t('chat.opening.body')}</p>

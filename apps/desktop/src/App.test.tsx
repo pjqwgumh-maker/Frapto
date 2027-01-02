@@ -49,12 +49,17 @@ function mount(over: {
     state: over.state ?? ONLINE,
     client: over.state && over.state.kind !== 'online' ? null : clientOf(over.routes ?? ['alpha']),
   });
-  render(
-    <ConnectionContext.Provider value={api}>
+  const tree = (a: typeof api) => (
+    <ConnectionContext.Provider value={a}>
       <App env={env} />
-    </ConnectionContext.Provider>,
+    </ConnectionContext.Provider>
   );
-  return { store, env, api };
+  const view = render(tree(api));
+  const again = (next: Partial<typeof api>) => {
+    Object.assign(api, next);
+    view.rerender(tree({ ...api }));
+  };
+  return { store, env, api, again };
 }
 
 describe('App', () => {
@@ -132,6 +137,30 @@ describe('App', () => {
     await waitFor(() =>
       expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(en['gate.missing.title']),
     );
+  });
+
+  it('the open conversation and its unsent text survive the gate taking the screen away', async () => {
+    const user = userEvent.setup();
+    const store = new FlakyStore();
+    await store.inner.create({ id: idOf(1), title: 'Alpha', route: 'frapto/auto' }, T0);
+    const m = mount({ store });
+    await user.click(await screen.findByRole('button', { name: (n) => n.startsWith('Alpha') }));
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Alpha'),
+    );
+    await user.click(screen.getByRole('textbox', { name: en['composer.message'] }));
+    await user.paste('an unsent thought');
+    // The relay goes away: the gate replaces the chat screen.
+    act(() => m.again({ state: { kind: 'relay_missing' }, client: null }));
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(en['gate.missing.title']),
+    );
+    expect(screen.queryByRole('textbox', { name: en['composer.message'] })).toBeNull();
+    // It comes back: the same conversation is open, with the same unsent text.
+    act(() => m.again({ state: ONLINE, client: clientOf(['alpha']) }));
+    const field = await screen.findByRole('textbox', { name: en['composer.message'] });
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Alpha');
+    expect(field).toHaveValue('an unsent thought');
   });
 
   it('keeps the language and theme keys on the chat screen', async () => {

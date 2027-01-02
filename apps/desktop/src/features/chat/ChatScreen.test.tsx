@@ -3,6 +3,7 @@ import { Secret, type ConnectionInfo } from '@frapto/api-client';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { RelayHttpError } from '@frapto/relay-client/browser';
+import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectionContext, type ConnectionApi } from '../../app/connection/useConnectionState';
 import type { ConnState } from '../../app/connection/state';
@@ -13,10 +14,12 @@ import { i18n } from '../../i18n';
 import en from '../../i18n/en.json';
 import ja from '../../i18n/ja.json';
 import { MemoryStore } from '../../store/memoryStore';
+import type { ConversationStore } from '../../store/types';
 import { apiOf } from '../gate/testkit';
 import type { RoutesState } from '../composer/useRoutes';
 import { ChatScreen } from './ChatScreen';
-import { clock, idOf, ids, T0 } from './testkit';
+import { useChatNav } from './useChatNav';
+import { clock, FlakyStore, idOf, ids, T0 } from './testkit';
 
 beforeEach(async () => {
   __setAnnouncerForTest(createAnnouncer(IMMEDIATE));
@@ -40,8 +43,16 @@ const routesOf = (names: string[] = ['alpha']): RoutesState => ({
   reload: vi.fn(),
 });
 
+/** What App does: the navigation state lives in the parent, and the screen can be taken away and put back. */
+function Host(p: {
+  screen: (nav: ReturnType<typeof useChatNav>) => ReactNode;
+  newId: () => string;
+}) {
+  const nav = useChatNav(p.newId);
+  return <>{p.screen(nav)}</>;
+}
 interface Rig {
-  store: MemoryStore;
+  store: ConversationStore;
   api: ConnectionApi;
   /** Every request the scripted backends received. */
   requests: { messages: { role: string; content: string }[]; model: string }[];
@@ -62,7 +73,12 @@ function script(r: Pick<Rig, 'queue' | 'requests'>, steps: Step[]) {
 }
 
 async function setup(
-  over: { state?: ConnState; store?: MemoryStore; routes?: RoutesState; steps?: Step[][] } = {},
+  over: {
+    state?: ConnState;
+    store?: ConversationStore;
+    routes?: RoutesState;
+    steps?: Step[][];
+  } = {},
 ): Promise<Rig> {
   const store = over.store ?? new MemoryStore();
   const api = apiOf({ state: over.state ?? ONLINE });
@@ -74,13 +90,19 @@ async function setup(
   const newId = ids(800);
   const tree = (a: ConnectionApi) => (
     <ConnectionContext.Provider value={a}>
-      <ChatScreen
-        store={store}
-        createDeps={r.createDeps as () => RunTurnDeps | null}
-        routes={over.routes ?? routesOf()}
-        now={now}
+      <Host
         newId={newId}
-        timeZone="UTC"
+        screen={(nav) => (
+          <ChatScreen
+            store={store}
+            createDeps={r.createDeps as () => RunTurnDeps | null}
+            routes={over.routes ?? routesOf()}
+            nav={nav}
+            now={now}
+            newId={newId}
+            timeZone="UTC"
+          />
+        )}
       />
     </ConnectionContext.Provider>
   );
@@ -103,7 +125,7 @@ async function typeAndSend(user: ReturnType<typeof userEvent.setup>, line: strin
   await user.click(sendKey());
 }
 
-async function seedConversation(store: MemoryStore, n: number, title: string, at = T0) {
+async function seedConversation(store: ConversationStore, n: number, title: string, at = T0) {
   await store.create({ id: idOf(n), title, route: 'frapto/auto' }, at);
 }
 
@@ -333,6 +355,141 @@ describe('ChatScreen: deleting while an answer is coming', () => {
     await waitFor(() =>
       expect(within(screen.getByRole('navigation')).queryByText(en['index.busyDelete'])).toBeNull(),
     );
+  });
+});
+
+describe('ChatScreen: leaving while the first line is being stored', () => {
+  it('another conversation chosen meanwhile keeps the screen, shows nothing of the left send, and can send', async () => {
+    const user = userEvent.setup();
+    const store = new FlakyStore();
+    await seedConversation(store, 2, 'Other', T0 - 1000);
+    const r = await setup({
+      store,
+      steps: [
+        [text('A-ANSWER'), done()],
+        [text('B-ANSWER'), done()],
+      ],
+    });
+    const creates = store.calls.filter((c) => c === 'create').length; // the seeding above
+    const release = store.hold('create', creates + 1);
+    await typeAndSend(user, 'from the draft');
+    await waitFor(() =>
+      expect(store.calls.filter((c) => c === 'create')).toHaveLength(creates + 1),
+    );
+    await user.click(open('Other'));
+    await waitFor(() => expect(open('Other')).toHaveAttribute('aria-current', 'true'));
+    await act(async () => {
+      release();
+    });
+    await waitFor(async () =>
+      expect((await store.inner.list()).map((c) => c.title)).toContain('from the draft'),
+    );
+    // The selection was not pulled back, nothing went out, and nothing of the left send is on this screen.
+    expect(open('Other')).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Other');
+    expect(r.requests).toHaveLength(0);
+    expect(screen.queryByText('A-ANSWER')).toBeNull();
+    const ledger = screen.getByRole('region', { name: en['ledger.label'] });
+    expect(within(ledger).queryByText('from the draft')).toBeNull();
+    // The conversation that is open can send at once; only its line goes out.
+    await typeAndSend(user, 'from B');
+    await waitFor(() => expect(screen.getByText('B-ANSWER')).toBeInTheDocument());
+    expect(r.requests).toHaveLength(1);
+    expect(r.requests[0]?.messages.at(-1)?.content).toBe('from B');
+    expect(screen.queryByText('A-ANSWER')).toBeNull();
+  });
+});
+
+describe('ChatScreen: the answer before is not drawn twice', () => {
+  it('while the next answer is being stored, the last answer is on screen once', async () => {
+    const user = userEvent.setup();
+    const store = new FlakyStore();
+    await setup({
+      store,
+      steps: [
+        [text('FIRST-ANSWER'), done()],
+        [text('SECOND'), done()],
+      ],
+    });
+    await typeAndSend(user, 'one');
+    await waitFor(() => expect(screen.getByText('FIRST-ANSWER')).toBeInTheDocument());
+    await waitFor(() => expect(store.calls.filter((c) => c === 'finish')).toHaveLength(1));
+    const appends = store.calls.filter((c) => c === 'append').length;
+    const release = store.hold('append', appends + 2); // the pending answer of the second line
+    await typeAndSend(user, 'two');
+    await waitFor(() =>
+      expect(store.calls.filter((c) => c === 'append')).toHaveLength(appends + 2),
+    );
+    expect(screen.getAllByText('FIRST-ANSWER')).toHaveLength(1);
+    await act(async () => {
+      release();
+    });
+    await waitFor(() => expect(screen.getByText('SECOND')).toBeInTheDocument());
+    expect(screen.getAllByText('FIRST-ANSWER')).toHaveLength(1);
+  });
+});
+
+describe('ChatScreen: one unsent text per conversation', () => {
+  it('switching conversations neither carries the text over nor loses it', async () => {
+    const user = userEvent.setup();
+    const store = new MemoryStore();
+    await seedConversation(store, 1, 'Alpha', T0);
+    await seedConversation(store, 2, 'Beta', T0 - 1000);
+    await setup({ store });
+    await user.click(open('Alpha'));
+    await waitFor(() => expect(field()).toBeEnabled());
+    await user.click(field());
+    await user.paste('half a thought for Alpha');
+    await user.click(open('Beta'));
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Beta'),
+    );
+    expect(field()).toHaveValue('');
+    await user.click(field());
+    await user.paste('Beta words');
+    await user.click(open('Alpha'));
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Alpha'),
+    );
+    expect(field()).toHaveValue('half a thought for Alpha');
+    await user.click(open('Beta'));
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Beta'),
+    );
+    expect(field()).toHaveValue('Beta words');
+  });
+
+  it('the text written in a new conversation is there when the screen comes back to it', async () => {
+    const user = userEvent.setup();
+    const store = new MemoryStore();
+    await seedConversation(store, 1, 'Alpha', T0);
+    await setup({ store });
+    await user.click(field());
+    await user.paste('not sent yet');
+    await user.click(open('Alpha'));
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Alpha'),
+    );
+    expect(field()).toHaveValue('');
+    // Deleting the open conversation leaves no conversation selected: the new one, as it was left.
+    await user.click(
+      within(open('Alpha').closest('li') as HTMLElement).getByRole('button', { name: /^Delete/ }),
+    );
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: en['index.delete.confirm'] }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(en['chat.newTitle']),
+    );
+    expect(field()).toHaveValue('not sent yet');
+  });
+
+  it('a line that went out is not put back, and what is written next is the next line', async () => {
+    const user = userEvent.setup();
+    await setup({ steps: [[text('ok'), done()]] });
+    await typeAndSend(user, 'sent line');
+    await waitFor(() => expect(screen.getByText('ok')).toBeInTheDocument());
+    expect(field()).toHaveValue('');
   });
 });
 
