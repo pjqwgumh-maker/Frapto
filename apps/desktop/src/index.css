@@ -1,3 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Scaffold only. The design tokens (tokens.css) and the ledger components arrive in Task 10. */
 @import 'tailwindcss';
+@import '@frapto/ui/styles.css';
+@import './ui/tokens.css';
+@import './ui/ledger.css';

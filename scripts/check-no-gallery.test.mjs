@@ -33,6 +33,12 @@ test('fails when the gallery lede is in a chunk', () => {
   assert.equal(r.status, 1);
 });
 
+test('fails when the Desktop ledger gallery is in a chunk', () => {
+  const r = run(dist({ 'assets/gallery-2.js': 'n={"data-gallery":"frapto:ledger-gallery"}' }));
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /gallery-2\.js/);
+});
+
 test('refuses an empty directory instead of passing', () => {
   const r = run(dist({}));
   assert.equal(r.status, 2);

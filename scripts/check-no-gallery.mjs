@@ -4,8 +4,11 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-/** Text that only the gallery's sample data contains. */
-const MARKERS = ['api.example.test', 'Every state of every primitive'];
+/**
+ * Text that only a gallery contains: the patch-panel gallery of @frapto/ui (sample data, lede) and the ledger
+ * gallery of apps/desktop (GALLERY_MARK in src/ui/Gallery.tsx).
+ */
+const MARKERS = ['api.example.test', 'Every state of every primitive', 'frapto:ledger-gallery'];
 
 function* walk(dir) {
   for (const name of readdirSync(dir)) {

@@ -1,0 +1,272 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The call ledger: entries with a margin column, a cord whose shape is the state of the call, a stamp line,
+ * and the send / disconnect key. No shadow, no gradient, no bubble, no avatar, no capitals; corners are 3px.
+ * One column, everything starts at the same left edge. design.test.ts checks these refusals on this file.
+ */
+
+/* Entry ---------------------------------------------------------------- */
+.fd-entry {
+  display: grid;
+  grid-template-columns: var(--margin-col) minmax(0, 1fr);
+  column-gap: var(--gutter);
+  padding-block: 14px 18px;
+  border-block-start: 1px solid var(--ruling); /* the only rule: one line above each entry */
+}
+
+.fd-entry__margin {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-inline-size: 0;
+}
+
+.fd-entry__speaker {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.fd-entry__time {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bakelite-muted);
+}
+
+.fd-entry__col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-inline-size: 0;
+}
+
+/* One column of text: at most 68 characters a line (34 full-width characters in Japanese). */
+.fd-entry__body {
+  max-inline-size: var(--measure-en);
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.fd-entry__body:lang(ja) {
+  max-inline-size: var(--measure-ja);
+  word-break: auto-phrase;
+}
+
+.fd-entry__body > * {
+  margin-block: 0;
+}
+
+.fd-entry__body > * + * {
+  margin-block-start: 0.7em;
+}
+
+/* Ink: the person and the interface in Bakelite, what the model wrote in Operator ink. Nothing else differs. */
+.fd-entry[data-role='user'] > .fd-entry__col > .fd-entry__body {
+  color: var(--bakelite);
+}
+
+.fd-entry[data-role='answer'] > .fd-entry__col > .fd-entry__body {
+  color: var(--operator);
+}
+
+/* Cord ------------------------------------------------------------------ */
+.fd-cord {
+  position: relative;
+  align-self: stretch;
+  flex: 1 1 auto;
+  min-block-size: 2.75rem; /* room for the cross and the question mark */
+  margin-block-start: 6px;
+  padding-inline-start: 22px; /* the drawing is 16px wide, the word follows it */
+  color: var(--bakelite);
+}
+
+.fd-cord[data-shape='flowing'] {
+  color: var(--lamp-ok);
+}
+
+.fd-cord[data-shape='cut'] {
+  color: var(--lamp-bad);
+}
+
+/* Out of the flow: the line is as tall as the entry, and never makes the entry taller. */
+.fd-cord__line {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 16px;
+  block-size: 100%;
+  overflow: visible;
+}
+
+/* The word beside the line: always on screen, always in ink (the colour of the line only repeats it). */
+.fd-cord__word {
+  min-inline-size: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--bakelite);
+  overflow-wrap: anywhere;
+}
+
+.fd-cord__wire {
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+.fd-cord__stub,
+.fd-cord__dashes {
+  stroke: currentColor;
+  stroke-width: 1.75;
+}
+
+.fd-cord__stub {
+  stroke-dasharray: 2 4;
+}
+
+.fd-cord__dashes {
+  stroke-dasharray: 6 5;
+}
+
+.fd-cord__dots {
+  stroke: currentColor;
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 0 9; /* zero-length dashes with round caps: dots */
+}
+
+.fd-cord__mark {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.25;
+  stroke-linecap: square;
+}
+
+.fd-cord__mark--thin {
+  stroke-width: 1.9;
+  stroke-linecap: round;
+}
+
+.fd-cord__paper {
+  fill: var(--logsheet);
+  stroke: none;
+}
+
+/* Motion: the line is drawn once when a call starts (200ms), then dots run down it while it answers. */
+@keyframes fd-cord-draw {
+  from {
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes fd-cord-flow {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -9;
+  }
+}
+
+.fd-cord[data-motion='full'][data-shape='flowing'] .fd-cord__line {
+  animation: fd-cord-draw 200ms ease-out 1 both;
+}
+
+.fd-cord[data-motion='full'][data-shape='flowing'] .fd-cord__dots {
+  animation: fd-cord-flow 900ms linear infinite;
+}
+
+/* The same switch, asked of the system directly, in case the script that sets data-motion has not run. */
+@media (prefers-reduced-motion: reduce) {
+  .fd-cord__line,
+  .fd-cord__dots {
+    animation: none !important;
+  }
+}
+
+/* Stamp ------------------------------------------------------------------ */
+/* A line, not a box: a short brass mark at its start, Mono for names, its own ink (never the model's). */
+.fd-stamp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  margin: 0;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--brass);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bakelite-muted);
+}
+
+.fd-stamp__part {
+  display: inline-flex;
+}
+
+.fd-stamp__name {
+  color: var(--bakelite);
+  overflow-wrap: anywhere;
+}
+
+.fd-stamp__arrow {
+  flex: none;
+  margin-inline: -4px;
+}
+
+/* Key -------------------------------------------------------------------- */
+.fd-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-block-size: 40px;
+  min-inline-size: 96px;
+  padding-inline: 16px;
+  border: 2px solid var(--bakelite);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fd-key__glyph {
+  flex: none;
+}
+
+/* Send: a solid key. Disconnect: the same key drawn as an outline, with a square for its glyph. */
+.fd-key[data-kind='send'] {
+  background: var(--bakelite);
+  color: var(--logsheet);
+}
+
+.fd-key[data-kind='disconnect'] {
+  background: transparent;
+  color: var(--bakelite);
+}
+
+.fd-key[data-kind='send']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bakelite) 84%, var(--logsheet));
+}
+
+.fd-key[data-kind='disconnect']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bakelite) 10%, transparent);
+}
+
+.fd-key:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+/* Not available: a dashed outline and the muted ink, so it is not only paler. */
+.fd-key:disabled {
+  border-style: dashed;
+  border-color: var(--bakelite-muted);
+  background: transparent;
+  color: var(--bakelite-muted);
+  cursor: not-allowed;
+}

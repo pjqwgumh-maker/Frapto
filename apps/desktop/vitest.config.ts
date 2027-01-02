@@ -8,5 +8,8 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
     include: ['csp.test.ts', 'src/**/*.test.{ts,tsx}'],
+    // Vitest swaps every stylesheet for an empty one unless told otherwise. The design tests read the real
+    // stylesheets as text (`./x.css?raw`), so they must come through.
+    css: { include: [/\.css(\?.*)?$/] },
   },
 });

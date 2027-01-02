@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+import { act, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { EntryStatus } from '../store/types';
+import type { TurnStatus } from '../chat/turn';
+import { Cord, cordShapeOf, type CordShape } from './Cord';
+
+const ALL: (TurnStatus | EntryStatus)[] = [
+  'idle',
+  'waiting',
+  'streaming',
+  'pending',
+  'complete',
+  'partial',
+  'stopped',
+  'failed',
+  'unknown',
+];
+
+/** What each status must look like. The four shapes are the plan's 実線 / 流れる点線 / 切れた線 / ？付きの破線. */
+const SHAPE: Record<TurnStatus | EntryStatus, CordShape> = {
+  idle: 'solid',
+  complete: 'solid',
+  waiting: 'flowing',
+  streaming: 'flowing',
+  pending: 'flowing',
+  partial: 'cut',
+  stopped: 'cut',
+  failed: 'cut',
+  unknown: 'unknown',
+};
+
+function stubMotion(reduce: boolean) {
+  const listeners = new Set<() => void>();
+  const mq = {
+    matches: reduce,
+    media: '(prefers-reduced-motion: reduce)',
+    addEventListener: (_: string, l: () => void) => listeners.add(l),
+    removeEventListener: (_: string, l: () => void) => listeners.delete(l),
+  };
+  vi.stubGlobal('matchMedia', () => mq);
+  return {
+    set(next: boolean) {
+      mq.matches = next;
+      act(() => listeners.forEach((l) => l()));
+    },
+    listenerCount: () => listeners.size,
+  };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+const root = (c: HTMLElement) => c.querySelector<HTMLElement>('.fd-cord')!;
+
+describe('Cord', () => {
+  it('Cord exposes a distinct data-shape for each of the four states', () => {
+    const seen = new Set<string>();
+    for (const state of ALL) {
+      const { container, unmount } = render(<Cord state={state} label={`word ${state}`} />);
+      expect(root(container).dataset['shape'], state).toBe(SHAPE[state]);
+      expect(root(container).dataset['state'], state).toBe(state);
+      expect(cordShapeOf(state)).toBe(SHAPE[state]);
+      seen.add(root(container).dataset['shape']!);
+      unmount();
+    }
+    expect([...seen].sort()).toEqual(['cut', 'flowing', 'solid', 'unknown']);
+  });
+
+  it('the four shapes are drawn differently, not only coloured differently', () => {
+    const parts = (state: TurnStatus) => {
+      const { container, unmount } = render(<Cord state={state} label="x" />);
+      const p = [...container.querySelectorAll('svg [data-part]')]
+        .map((e) => e.getAttribute('data-part'))
+        .sort()
+        .join(',');
+      unmount();
+      return p;
+    };
+    const drawn = [parts('complete'), parts('streaming'), parts('partial'), parts('unknown')];
+    expect(new Set(drawn).size).toBe(4);
+    expect(drawn[0]).toBe('wire,wire'); // two parallel wires: ║
+    expect(drawn[1]).toBe('dots'); // dots that flow
+    expect(drawn[2]).toContain('break'); // ╳ where it was cut
+    expect(drawn[3]).toContain('query'); // ？ in a dashed line
+  });
+
+  it('Cord always renders its label text', () => {
+    for (const state of ALL) {
+      const { container, unmount } = render(<Cord state={state} label={`the word for ${state}`} />);
+      const word = screen.getByText(`the word for ${state}`);
+      expect(container.contains(word)).toBe(true);
+      // Visible: not the screen-reader-only class, not hidden from assistive technology.
+      expect(word.closest('.fr-sr')).toBeNull();
+      expect(word.closest('[aria-hidden="true"]')).toBeNull();
+      unmount();
+    }
+  });
+
+  it('the drawing is decoration for assistive technology; the word carries the meaning', () => {
+    const { container } = render(<Cord state="partial" label="Cut off" />);
+    const svg = container.querySelector('svg')!;
+    expect(svg.getAttribute('aria-hidden')).toBe('true');
+    expect(svg.getAttribute('focusable')).toBe('false');
+    expect(container.querySelector('[role="img"]')).toBeNull();
+  });
+
+  it('Cord animation is off under prefers-reduced-motion', () => {
+    const m = stubMotion(true);
+    const { container } = render(<Cord state="streaming" label="Answering" />);
+    expect(root(container).dataset['motion']).toBe('reduce');
+    m.set(false);
+    expect(root(container).dataset['motion']).toBe('full');
+    m.set(true);
+    expect(root(container).dataset['motion']).toBe('reduce');
+  });
+
+  it('Cord animation is on when the person has no motion preference', () => {
+    stubMotion(false);
+    const { container } = render(<Cord state="streaming" label="Answering" />);
+    expect(root(container).dataset['motion']).toBe('full');
+  });
+
+  it('an unknown preference (no matchMedia) is treated as reduced motion', () => {
+    vi.stubGlobal('matchMedia', undefined);
+    const { container } = render(<Cord state="streaming" label="Answering" />);
+    expect(root(container).dataset['motion']).toBe('reduce');
+  });
+
+  it('stops listening for the preference when it unmounts', () => {
+    const m = stubMotion(false);
+    const { unmount } = render(<Cord state="complete" label="Done" />);
+    expect(m.listenerCount()).toBeGreaterThan(0);
+    unmount();
+    expect(m.listenerCount()).toBe(0);
+  });
+});

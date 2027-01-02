@@ -8,10 +8,32 @@ import './index.css';
 const root = document.getElementById('root');
 if (!root) throw new Error('missing #root');
 
-createRoot(root).render(
-  <StrictMode>
-    <ConnectionProvider>
-      <App />
-    </ConnectionProvider>
-  </StrictMode>,
-);
+// /gallery is the specimen page of the design primitives (src/ui/Gallery.tsx). It needs no connection and is
+// not part of the product: only a build made with VITE_GALLERY=1 (screenshots, the UI e2e suite) has it.
+// The flag is replaced at build time, so the branch and the lazy import behind it are removed from a normal
+// build (scripts/check-no-gallery.mjs fails the build check if they are not). ?lang= and ?theme= exist for
+// screenshots only.
+const withGallery = import.meta.env.VITE_GALLERY === '1';
+
+if (withGallery && window.location.pathname === '/gallery') {
+  const params = new URLSearchParams(window.location.search);
+  const lang = params.get('lang') === 'ja' ? 'ja' : 'en';
+  document.documentElement.lang = lang;
+  const theme = params.get('theme');
+  if (theme === 'dark' || theme === 'light') document.documentElement.dataset['theme'] = theme;
+  void import('./ui/Gallery').then(({ Gallery }) =>
+    createRoot(root).render(
+      <StrictMode>
+        <Gallery lang={lang} />
+      </StrictMode>,
+    ),
+  );
+} else {
+  createRoot(root).render(
+    <StrictMode>
+      <ConnectionProvider>
+        <App />
+      </ConnectionProvider>
+    </StrictMode>,
+  );
+}

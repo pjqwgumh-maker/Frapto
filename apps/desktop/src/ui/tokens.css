@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * Frapto Desktop design tokens (Phase 4a Design plan: the call ledger). Same names in both themes.
+ * Logsheet is one sheet of paper; there are no panels or cards. Bakelite is the ink of the person and of
+ * the interface, Operator ink is what the model wrote (and nothing else), Lamp is a state that is always
+ * also a shape and a word. tokens.test.ts pins these values to the plan and checks the contrast:
+ * text >= 4.5:1, marks (focus ring, state lines) >= 3:1, both on the Logsheet.
+ * Bakelite-muted is the one tone the plan does not name: the same value as @frapto/ui's ink-muted, for
+ * times and the words of the stamp.
+ */
+
+:root {
+  --logsheet: #f3f4ee;
+  --bakelite: #1d2326;
+  --bakelite-muted: #4a5659;
+  --ruling: #b7c2bc; /* a line between entries; never text */
+  --brass: #a67e37; /* the mark of a stamp and the focus ring */
+  --operator: #5b4b8a; /* what the model wrote */
+  --lamp-ok: #2e956b;
+  --lamp-bad: #b6422d;
+
+  --radius: 3px;
+  --margin-col: 104px; /* speaker, time and cord of an entry */
+  --gutter: 20px;
+  --measure-en: 31em; /* about 66 characters of English a line (measured in Chromium), never more than 68 */
+  --measure-ja: 34em; /* at most 34 full-width characters a line */
+  --focus-width: 2px;
+  --focus-offset: 2px;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --logsheet: #171c1e;
+  --bakelite: #e3e8e5;
+  --bakelite-muted: #a9b6b2;
+  --ruling: #38433f;
+  --brass: #c29a4f;
+  --operator: #b7abe3;
+  --lamp-ok: #4ba882;
+  --lamp-bad: #d48172;
+  color-scheme: dark;
+}
+
+/* "system" (and no attribute at all) follows the OS. Keep the values identical to the dark block. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']):not([data-theme='dark']) {
+    --logsheet: #171c1e;
+    --bakelite: #e3e8e5;
+    --bakelite-muted: #a9b6b2;
+    --ruling: #38433f;
+    --brass: #c29a4f;
+    --operator: #b7abe3;
+    --lamp-ok: #4ba882;
+    --lamp-bad: #d48172;
+    color-scheme: dark;
+  }
+}
+
+/* A narrower window (900px) shrinks the margin column; it never scrolls sideways. */
+@media (max-width: 1099px) {
+  :root {
+    --margin-col: 88px;
+    --gutter: 16px;
+  }
+}
+
+/* The sheet itself. */
+html {
+  background: var(--logsheet);
+  color: var(--bakelite);
+}
+
+body {
+  margin: 0;
+  background: var(--logsheet);
+  color: var(--bakelite);
+  font-family: var(--font-ui);
+  font-size: 16px;
+  line-height: 1.7;
+}

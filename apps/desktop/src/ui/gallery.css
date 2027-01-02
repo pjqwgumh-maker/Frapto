@@ -1,0 +1,108 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* The specimen page only (VITE_GALLERY=1). It is not part of the product and is not in a normal build. */
+.fd-gal {
+  box-sizing: border-box;
+  max-inline-size: 1040px;
+  margin-inline: auto;
+  padding: 32px 24px 64px;
+}
+
+.fd-gal h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.fd-gal h2 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.fd-gal section {
+  margin-block-start: 48px;
+}
+
+.fd-gal__head p,
+.fd-gal__note {
+  max-inline-size: var(--measure-en);
+  margin: 8px 0 0;
+  color: var(--bakelite-muted);
+}
+
+.fd-gal:lang(ja) .fd-gal__head p,
+.fd-gal:lang(ja) .fd-gal__note {
+  max-inline-size: var(--measure-ja);
+}
+
+.fd-gal__ledger {
+  margin-block-start: 16px;
+  border-block-end: 1px solid var(--ruling);
+}
+
+.fd-gal__composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  padding-block: 16px;
+}
+
+.fd-gal__field {
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  min-inline-size: 0;
+  padding: 8px 0;
+  border: 0;
+  border-block-end: 1px solid var(--bakelite);
+  border-radius: 0;
+  background: transparent;
+  color: var(--bakelite);
+  font: inherit;
+  resize: none;
+}
+
+.fd-gal__cords {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 24px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fd-gal__cell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--ruling);
+}
+
+.fd-gal__cordbox {
+  display: flex;
+  block-size: 120px;
+}
+
+.fd-gal__caption {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--bakelite-muted);
+}
+
+.fd-gal__stamps {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-block-start: 16px;
+}
+
+.fd-gal__keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-block-start: 16px;
+}
