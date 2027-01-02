@@ -13,8 +13,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const read = (rel) => readFileSync(join(here, rel), 'utf8');
 const readJson = (rel) => JSON.parse(read(rel));
 
-// The commands the WebView may call. Tasks 8 and 9 add theirs here AND in build.rs, lib.rs and the
-// capability; the cross-checks below fail if any of the four drifts from the others.
+// The commands the WebView may call (Task 8: store_*, Task 9: relay_*). A new one goes here AND in
+// build.rs, lib.rs and the capability; the cross-checks below fail if any of the four drifts.
 const STORE_COMMANDS = [
   'store_list',
   'store_create',
@@ -28,7 +28,8 @@ const STORE_COMMANDS = [
   'store_recover_pending',
   'store_status',
 ];
-const EXPECTED_COMMANDS = [...STORE_COMMANDS];
+const RELAY_COMMANDS = ['relay_connection', 'relay_start', 'relay_quit'];
+const EXPECTED_COMMANDS = [...STORE_COMMANDS, ...RELAY_COMMANDS];
 
 const FORBIDDEN_PREFIX =
   /^(fs|shell|http|opener|dialog|process|os|clipboard|updater|sql|store)[:-]/;
@@ -154,6 +155,53 @@ test('every store command runs the operation its name says, and takes no path, s
   // Exactly the eleven command attributes, no more.
   assert.equal((src.match(/#\[tauri::command\]/g) ?? []).length, STORE_COMMANDS.length);
   assert.match(src, /pub fn store_status\(state: State<'_, StoreState>\) -> Value/);
+});
+
+test('the relay commands are exactly discovery, start and quit, and take nothing from the page', () => {
+  const src = read('src/commands/relay.rs');
+  const code = src.split('#[cfg(test)]\nmod tests')[0];
+  const cmdRe = /#\[tauri::command\]\s*pub (?:async )?fn (\w+)\(([^)]*)\)/g;
+  assert.deepEqual(
+    [...code.matchAll(cmdRe)].map((m) => m[1]),
+    RELAY_COMMANDS,
+    'the #[tauri::command] functions of relay.rs, in order',
+  );
+  for (const m of code.matchAll(cmdRe)) {
+    // The only parameter is the app handle: no address, token, path or program name from the page.
+    assert.equal(m[2].replace(/\s+/g, ' ').trim(), 'app: AppHandle', `${m[1]} parameters`);
+  }
+  assert.equal((code.match(/#\[tauri::command\]/g) ?? []).length, RELAY_COMMANDS.length);
+  // relay_connection is discovery only: its body neither names start nor spawn.
+  const body = (name) => {
+    const i = code.indexOf(`pub async fn ${name}(`);
+    assert.ok(i >= 0, name);
+    return code.slice(i, code.indexOf('\n}\n', i));
+  };
+  assert.doesNotMatch(body('relay_connection'), /\bstart\b|\bspawn\(|sidecar|shell/);
+  assert.match(body('relay_start'), /start\(/);
+  // The sidecar is named in exactly one place and is started with a fixed argument list.
+  assert.equal((code.match(/\.sidecar\(/g) ?? []).length, 1);
+  assert.match(code, /\.sidecar\("frapto-relay"\)/);
+  assert.match(code, /\.args\(\["serve"\]\)/);
+  // The client-side address and token variables are not handed to the relay it starts.
+  assert.match(code, /env_clear\(\)/);
+  assert.match(code, /\.envs\(std::env::vars\(\)\.filter\(\|\(k, _\)\| inherit_env\(k\)\)\)/);
+  // Errors cross IPC as the four fixed codes only.
+  assert.match(
+    code,
+    /pub const CODES: \[&str; 4\] = \["not_found", "auth", "start_failed", "timeout"\];/,
+  );
+});
+
+test('the page-side source calls only relay commands and only those without arguments', () => {
+  const ts = readFileSync(join(here, '..', 'src', 'app', 'connection', 'tauriSource.ts'), 'utf8');
+  const table = /const CMD = \{([^}]*)\} as const;/.exec(ts);
+  assert.ok(table, 'tauriSource.ts declares its commands in `const CMD = {...} as const`');
+  const named = [...table[1].matchAll(/'(relay_[a-z_]+)'/g)].map((m) => m[1]).sort();
+  assert.deepEqual(named, ['relay_connection', 'relay_start'], 'tauriSource.ts calls');
+  for (const n of named) assert.ok(RELAY_COMMANDS.includes(n), `${n} is a known relay command`);
+  // `invoke(cmd)`: never a second argument that could carry an address or a token to Rust.
+  assert.doesNotMatch(ts, /invoke\([^)]*,/);
 });
 
 test('sidecar name matches externalBin', () => {

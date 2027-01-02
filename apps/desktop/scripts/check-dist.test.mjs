@@ -81,3 +81,34 @@ test('check-dist refuses an empty or missing directory instead of passing', () =
   assert.equal(run(join(tmpdir(), 'desktop-dist-does-not-exist')).status, 2);
   assert.equal(spawnSync(process.execPath, [script], { encoding: 'utf8' }).status, 2);
 });
+
+const MARK = 'frapto:web-mode-manual-connection';
+
+test('check-dist rejects a bundle that still holds the web-mode manual connection form', () => {
+  const dir = dist({ 'assets/a.js': `const m="${MARK}";export{m}` });
+  const r = run(dir);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /web-mode/);
+  assert.match(r.stderr, /a\.js/);
+});
+
+test('check-dist --web-mode allows the form (the E2E build) but still rejects Node-only code', () => {
+  const ok = spawnSync(
+    process.execPath,
+    [script, dist({ 'assets/a.js': `const m="${MARK}"` }), '--web-mode'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(ok.status, 0, ok.stderr);
+  const bad = spawnSync(
+    process.execPath,
+    [script, dist({ 'assets/a.js': `const m="${MARK}";import"node:fs"` }), '--web-mode'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /node:/);
+  // The flag is the only way: an unknown flag is refused, not ignored.
+  const unknown = spawnSync(process.execPath, [script, dist({ 'assets/a.js': 'x=1' }), '--nope'], {
+    encoding: 'utf8',
+  });
+  assert.equal(unknown.status, 2);
+});

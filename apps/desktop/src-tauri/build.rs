@@ -5,7 +5,7 @@
 // The commands the WebView may call. Listing them here makes Tauri generate an
 // `allow-<command>` permission for each, which capabilities/default.json grants
 // by name: nothing else the app defines is reachable from the page.
-// Task 8 added store_*, Task 9 adds relay_*: each goes here, in lib.rs's handler list, in the
+// Task 8 added store_*, Task 9 relay_*: each goes here, in lib.rs's handler list, in the
 // capability and in EXPECTED_COMMANDS (capabilities.test.mjs keeps the four in step).
 const COMMANDS: &[&str] = &[
     "store_list",
@@ -19,6 +19,9 @@ const COMMANDS: &[&str] = &[
     "store_finish",
     "store_recover_pending",
     "store_status",
+    "relay_connection",
+    "relay_start",
+    "relay_quit",
 ];
 
 fn main() {
