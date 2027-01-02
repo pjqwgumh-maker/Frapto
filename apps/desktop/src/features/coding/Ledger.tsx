@@ -31,6 +31,7 @@ function Turn(p: {
   requestFor?: ((toolCallId: string) => ApprovalRequest | undefined) | undefined;
   pendingSlip?: ((parts: PendingSlipParts) => ReactNode) | undefined;
   slipWord?: ((tool: ToolView) => string | undefined) | undefined;
+  workspace?: string | undefined;
 }) {
   const { t } = useTranslation();
   const tn = p.turn;
@@ -58,6 +59,7 @@ function Turn(p: {
           request={tool.approval === 'pending' ? p.requestFor?.(tool.toolCallId) : undefined}
           pendingSlip={p.pendingSlip}
           slipWord={p.slipWord}
+          workspace={p.workspace}
         />
       ))}
       <Entry
@@ -128,6 +130,8 @@ export function Ledger(p: {
   approvals?: { rejectAll(reason: CancelReason): void } | undefined;
   /** The conversation is over (closed, or the connection was lost). */
   ended?: boolean | undefined;
+  /** The folder the person chose: the paths of a proposed change are checked against it. */
+  workspace?: string | undefined;
 }) {
   const { t } = useTranslation();
   const currentId = p.send.sendId;
@@ -198,6 +202,7 @@ export function Ledger(p: {
           requestFor={p.requestFor}
           pendingSlip={p.pendingSlip}
           slipWord={p.slipWord}
+          workspace={p.workspace}
         />
       ))}
       {sendingNow && (

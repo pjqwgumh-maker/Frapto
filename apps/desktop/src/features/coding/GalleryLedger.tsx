@@ -60,7 +60,7 @@ const LONG_DIFF = [
   '--- a/docs/guide.md',
   '+++ b/docs/guide.md',
   '@@ -1,60 +1,60 @@',
-  ...Array.from({ length: 70 }, (_, i) => (i % 3 === 0 ? `-old line ${i}` : `+new line ${i}`)),
+  ...Array.from({ length: 120 }, (_, i) => (i % 3 === 0 ? `-old line ${i}` : `+new line ${i}`)),
 ].join('\n');
 
 const HOSTILE =

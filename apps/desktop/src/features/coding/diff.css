@@ -1,0 +1,223 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * The proposed change (DiffView) and the list of changed files (ChangeRail), Phase 4b T17.
+ * Same rules as the ledger: no shadow, no gradient, no capitals, radius at most 3px, nothing centred. The state of a file is a
+ * word first, then a mark with a shape of its own; the colour only repeats it. Paths and lines are the only Mono.
+ */
+.fd-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.fd-diff__none {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--bakelite-muted);
+}
+
+/* The lines of the change scroll inside their own block, also up and down, so a very long change does not make the slip long. */
+.fd-diff .fd-patch__scroll {
+  max-block-size: min(30rem, 70vh);
+  overflow-y: auto;
+}
+
+/* The files: one row each, a word for what happened to it, its path, and the flag when it points out of the folder. */
+.fd-diff__files,
+.fd-rail__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-start: 1px solid var(--ruling);
+}
+
+.fd-diff__file,
+.fd-rail__file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-inline-size: 0;
+  padding-block: 6px;
+  border-block-end: 1px solid var(--ruling);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--bakelite);
+}
+
+.fd-diff__change,
+.fd-rail__state {
+  font-weight: 600;
+}
+
+.fd-diff__path {
+  min-inline-size: 0;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.fd-diff__was {
+  color: var(--bakelite-muted);
+}
+
+.fd-diff__nums,
+.fd-rail__nums {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  color: var(--bakelite-muted);
+}
+
+/* A path out of the folder: a word and a mark, in a dashed frame so it does not depend on colour. */
+.fd-diff__flag {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 0 6px;
+  border: 1px dashed var(--lamp-bad);
+  border-radius: 2px;
+  font-weight: 600;
+  color: var(--bakelite);
+}
+
+.fd-diff__flag-mark {
+  font-weight: 700;
+}
+
+.fd-diff__file[data-place]:not([data-place='inside']),
+.fd-rail__file[data-place]:not([data-place='inside']) {
+  border-inline-start: 3px dashed var(--lamp-bad);
+  padding-inline-start: 8px;
+}
+
+.fd-diff__count {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--bakelite-muted);
+}
+
+.fd-diff__fold {
+  display: block;
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: 40px;
+  margin: 0;
+  padding: 8px 0 0;
+  border: 0;
+  border-block-start: 3px dotted var(--bakelite-muted);
+  background: none;
+  color: var(--bakelite);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.fd-diff__fold:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+.fd-diff__notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fd-diff__note {
+  max-inline-size: var(--measure-en);
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.fd-diff__note:lang(ja) {
+  max-inline-size: var(--measure-ja);
+}
+
+/* ChangeRail ------------------------------------------------------------- */
+.fd-rail {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.fd-rail__title {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--bakelite);
+}
+
+.fd-rail__empty,
+.fd-rail__note {
+  max-inline-size: var(--measure-en);
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--bakelite-muted);
+}
+
+.fd-rail__empty:lang(ja),
+.fd-rail__note:lang(ja) {
+  max-inline-size: var(--measure-ja);
+}
+
+/* The state of a file has a shape of its own in front of the word (a filled square, a ring, a dashed ring, a cross, a question). */
+.fd-rail__state {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.fd-rail__mark {
+  display: inline-block;
+  inline-size: 10px;
+  text-align: start;
+  font-weight: 700;
+}
+
+.fd-rail__file[data-state='changed'] {
+  color: var(--bakelite);
+}
+
+.fd-rail__file[data-state='kept'] .fd-rail__path {
+  color: var(--bakelite-muted);
+}
+
+@media (forced-colors: active) {
+  .fd-diff__files,
+  .fd-rail__list,
+  .fd-diff__file,
+  .fd-rail__file {
+    border-color: CanvasText;
+  }
+
+  .fd-diff__flag {
+    border-color: CanvasText;
+  }
+
+  .fd-diff__file[data-place]:not([data-place='inside']),
+  .fd-rail__file[data-place]:not([data-place='inside']) {
+    border-inline-start-color: CanvasText;
+  }
+
+  .fd-diff__fold {
+    border-block-start-color: CanvasText;
+    color: LinkText;
+  }
+}

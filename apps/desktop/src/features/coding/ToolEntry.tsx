@@ -2,23 +2,16 @@
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ApprovalRequest } from '@frapto/app-server-client';
+import { markIncomplete } from '../../coding/diffLines';
 import { explainAction, sanitizeShown } from '../../coding/explain';
 import { MAX_ACTION_COMMAND_CHARS } from '@frapto/app-server-protocol';
 import type { ToolView } from '../../coding/reducer';
 import { riskKey, riskNoteKey, RISK_LABEL_KEY, type RiskLevel } from '../../coding/risk';
 import { Cord } from '../../ui/Cord';
-import { Patch, type PatchLabels } from '../../ui/Patch';
 import { Risk } from '../../ui/Risk';
 import { Slip } from '../../ui/Slip';
-import {
-  clipOutput,
-  DIFF_FIRST_LINES,
-  diffLinesOf,
-  outputLinesOf,
-  requestOf,
-  slipOf,
-  toolCord,
-} from './ledgerModel';
+import { clipOutput, outputLinesOf, requestOf, slipOf, toolCord } from './ledgerModel';
+import { DiffView } from './DiffView';
 import './ledger.css';
 
 /** What the screen that answers a waiting approval (the slip with its two buttons, Task 16) is given to draw. */
@@ -74,48 +67,6 @@ function Output(p: { preview: string; failed: boolean }) {
   );
 }
 
-function Diff(p: { diff: string }) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const view = useMemo(() => diffLinesOf(p.diff), [p.diff]);
-  const id = useId();
-  if (view.lines.length === 0) return null;
-  const shown = open ? view.lines : view.lines.slice(0, DIFF_FIRST_LINES);
-  let added = 0;
-  let removed = 0;
-  for (const l of view.lines) {
-    if (l.kind === 'add') added++;
-    else if (l.kind === 'del') removed++;
-  }
-  const labels: PatchLabels = {
-    region: t('coding.work.diff_region'),
-    add: t('coding.patch.add'),
-    del: t('coding.patch.del'),
-    ctx: t('coding.patch.ctx'),
-    meta: t('coding.patch.meta'),
-    added: (n) => (n === 1 ? t('coding.patch.added_one') : t('coding.patch.added_many', { n })),
-    removed: (n) =>
-      n === 1 ? t('coding.patch.removed_one') : t('coding.patch.removed_many', { n }),
-  };
-  return (
-    <div className="fd-work__diff" id={id}>
-      <Patch lines={shown} labels={labels} totals={{ added, removed }} />
-      {view.total > DIFF_FIRST_LINES && (
-        <button
-          type="button"
-          className="fd-work__fold"
-          aria-expanded={open}
-          aria-controls={id}
-          onClick={() => setOpen((v) => !v)}
-        >
-          {open ? t('coding.work.diff_less') : t('coding.work.diff_more', { n: view.total })}
-        </button>
-      )}
-      {view.total > view.lines.length && <p className="fd-work__warn">{t('coding.warn.cut')}</p>}
-    </div>
-  );
-}
-
 /**
  * One action the model proposed, as one entry of the ledger: the line in the margin says how far it got, and the body says
  * what it is, in this order: the tool in the interface's own words, the FIXED sentence of what it does, the target and the
@@ -138,11 +89,14 @@ export function ToolEntry(p: {
   pendingSlip?: ((parts: PendingSlipParts) => ReactNode) | undefined;
   /** The word for the state of a settled slip, when the screen knows more than the reducer (time ran out, outcome unknown). */
   slipWord?: ((tool: ToolView) => string | undefined) | undefined;
+  /** The folder the person chose: the paths of a change are checked against it. */
+  workspace?: string | undefined;
 }) {
   const { t } = useTranslation();
   const labelId = useId();
   const tool = p.tool;
-  const req = p.request ?? requestOf(tool);
+  // A diff this screen cannot show whole makes the request read as incomplete (one step more risk, the fixed warning).
+  const req = useMemo(() => markIncomplete(p.request ?? requestOf(tool)), [p.request, tool]);
   const x = useMemo(() => explainAction(req), [req]);
   const cord = toolCord(tool, p.turnRunning);
   const slip = slipOf(tool);
@@ -211,8 +165,10 @@ export function ToolEntry(p: {
           ))}
         </ul>
       )}
-      {tool.summary.diff !== undefined && tool.summary.diff !== '' && (
-        <Diff diff={tool.summary.diff} />
+      {tool.summary.diff !== undefined && (
+        <div className="fd-work__diff">
+          <DiffView diff={tool.summary.diff} workspace={p.workspace} />
+        </div>
       )}
     </>
   );

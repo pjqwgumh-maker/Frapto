@@ -164,8 +164,8 @@ test('keyboard: the folds are stops, Enter and Space open them, the ring is draw
     'true',
   );
   await open(page, 'long-diff', 'en', 'light');
-  await expect(page.getByRole('button', { name: /Show all \d+ lines/ })).toBeVisible();
-  const diff = page.locator('.fd-work__diff .fd-work__fold');
+  await expect(page.getByRole('button', { name: /Show the other \d+ lines/ })).toBeVisible();
+  const diff = page.locator('.fd-work__diff .fd-diff__fold');
   await diff.focus();
   await page.keyboard.press('Space');
   await expect(diff).toHaveAttribute('aria-expanded', 'true');

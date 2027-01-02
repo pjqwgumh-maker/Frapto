@@ -84,6 +84,24 @@ if (withGallery && window.location.pathname === '/gallery') {
       );
     },
   );
+} else if (withGallery && window.location.pathname === '/gallery-diff') {
+  // The specimen scenarios of the diff display (src/features/coding/GalleryDiff.tsx).
+  const params = new URLSearchParams(window.location.search);
+  const lang = params.get('lang') === 'ja' ? 'ja' : 'en';
+  const theme = params.get('theme');
+  if (theme === 'dark' || theme === 'light') document.documentElement.dataset['theme'] = theme;
+  void Promise.all([import('./features/coding/GalleryDiff'), i18n.changeLanguage(lang)]).then(
+    ([{ GalleryDiff, SCENARIOS }]) => {
+      document.documentElement.lang = lang;
+      const s = params.get('s');
+      const scenario = SCENARIOS.find((x) => x === s) ?? 'basic';
+      createRoot(root).render(
+        <StrictMode>
+          <GalleryDiff scenario={scenario} />
+        </StrictMode>,
+      );
+    },
+  );
 } else if (withGallery && window.location.pathname === '/gallery-slip') {
   // The specimen scenarios of the approval slip (src/features/coding/GallerySlip.tsx).
   const params = new URLSearchParams(window.location.search);

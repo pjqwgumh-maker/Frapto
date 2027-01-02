@@ -9,8 +9,7 @@
 //    never carries a word of completion;
 //  - the risk is computed from the tool's name and from fields the Desktop itself can check (coding/risk.ts), never from
 //    what the model wrote about it;
-//  - a diff is cut into lines with a kind. A line it cannot place is a NOTE, never an addition or a removal, and a
-//    removed line that happens to start with "-- " is a removal, not a header.
+//  - a diff is read by coding/diffLines.ts (T17) and drawn by DiffView.
 import type { ApprovalRequest } from '@frapto/app-server-client';
 import { hasOwn } from './own';
 import {
@@ -26,7 +25,6 @@ import {
 } from '../../coding/explain';
 import type { ToolView, TurnView } from '../../coding/reducer';
 import type { CordState } from '../../ui/Cord';
-import type { PatchKind, PatchLine } from '../../ui/Patch';
 import type { SlipState } from '../../ui/Slip';
 
 // ---------- the cord ----------
@@ -135,57 +133,9 @@ export function requestOf(tool: ToolView): ApprovalRequest {
   } as unknown as ApprovalRequest;
 }
 
-// ---------- a diff ----------
-
-/** Lines of a diff that are looked at; the rest are counted (`total`) and not drawn. */
-export const MAX_DIFF_LINES = 2000;
-/** Characters of one diff line that are shown. */
-export const MAX_DIFF_LINE_CHARS = 1000;
-/** Lines of a diff shown before "show all". */
-export const DIFF_FIRST_LINES = 24;
-
-export interface DiffView {
-  lines: PatchLine[];
-  /** Lines in the diff, drawn or not. */
-  total: number;
-  /** Hidden or control characters that were turned into visible codes. */
-  hidden: number;
-}
+// ---------- the output of a tool ----------
 
 const NEWLINE = /\r\n|\r|\n/;
-
-function line(kind: PatchKind, raw: string): { l: PatchLine; hidden: number } {
-  const s = sanitizeShown(raw, MAX_DIFF_LINE_CHARS);
-  return { l: { kind, text: s.text }, hidden: s.hidden };
-}
-
-/** A unified diff as lines with a kind. Total: anything that is not a string is an empty diff. */
-export function diffLinesOf(diff: string): DiffView {
-  if (typeof diff !== 'string' || diff === '') return { lines: [], total: 0, hidden: 0 };
-  const all = diff.split(NEWLINE);
-  if (all[all.length - 1] === '') all.pop();
-  const lines: PatchLine[] = [];
-  let hidden = 0;
-  // The two header lines are notes only when they come as a pair at the very top; after that, "--- x" is a removal.
-  const header = (all[0] ?? '').startsWith('--- ') && (all[1] ?? '').startsWith('+++ ');
-  const n = Math.min(all.length, MAX_DIFF_LINES);
-  for (let i = 0; i < n; i++) {
-    const raw = all[i] ?? '';
-    let r: { l: PatchLine; hidden: number };
-    if (header && i < 2) r = line('meta', raw);
-    else if (raw.startsWith('@@') || raw.startsWith('\\')) r = line('meta', raw);
-    else if (raw.startsWith('+')) r = line('add', raw.slice(1));
-    else if (raw.startsWith('-')) r = line('del', raw.slice(1));
-    else if (raw.startsWith(' ')) r = line('ctx', raw.slice(1));
-    else if (raw === '') r = line('ctx', '');
-    else r = line('meta', raw); // not a line of a diff it knows: a note, never a change
-    lines.push(r.l);
-    hidden += r.hidden;
-  }
-  return { lines, total: all.length, hidden };
-}
-
-// ---------- the output of a tool ----------
 
 /** Lines of an output that are kept (a preview is at most 500 characters, so this is never reached by an honest server). */
 const MAX_OUTPUT_LINES = 500;

@@ -308,9 +308,19 @@ describe('ToolEntry: the proposed change', () => {
     const { container } = draw(tool({ summary: { ...tool().summary, diff } }));
     // the legend counts every line, not only the ones drawn
     expect(screen.getByText('100 lines added')).toBeInTheDocument();
-    expect(container.querySelectorAll('.fd-patch__row').length).toBeLessThan(40);
-    await u.click(screen.getByRole('button', { name: 'Show all 101 lines' }));
+    expect(container.querySelectorAll('.fd-patch__row')).toHaveLength(80);
+    expect(screen.getByText('Showing 80 of 101 lines')).toBeInTheDocument();
+    await u.click(screen.getByRole('button', { name: 'Show the other 21 lines' }));
     expect(container.querySelectorAll('.fd-patch__row')).toHaveLength(101);
+  });
+
+  it('a diff this screen cannot show whole makes the request read as incomplete (warning and a step more risk)', () => {
+    const cut = '@@ -1 +1 @@\n+' + 'x'.repeat(5000);
+    const { container } = draw(tool({ summary: { ...tool().summary, diff: cut } }));
+    expect(screen.getByText(EN['coding.warn.incomplete']!)).toBeInTheDocument();
+    expect(container.querySelector('.fd-risk')?.getAttribute('data-level')).toBe('high');
+    const whole = draw(tool({ summary: { ...tool().summary, diff: DIFF } }));
+    expect(whole.container.querySelector('.fd-risk')?.getAttribute('data-level')).toBe('medium');
   });
 
   it('a diff that was left out to fit the budget says so', () => {
@@ -323,7 +333,7 @@ describe('ToolEntry: the proposed change', () => {
       tool({ summary: { ...tool().summary, diff: '@@ -1 +1 @@\n+a\u202Eb' } }),
     );
     expect(container.querySelector('.fd-patch__row[data-kind="add"]')?.textContent).toContain(
-      'a\\u{202E}b',
+      'a⟦U+202E⟧b',
     );
   });
 });

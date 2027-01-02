@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { riskOf } from '../../coding/risk';
 import {
   clipOutput,
-  diffLinesOf,
   outputLinesOf,
   requestOf,
   slipOf,
@@ -11,7 +10,7 @@ import {
   turnCord,
   turnNotes,
 } from './ledgerModel';
-import { DIFF, tool, turn } from './testkit.ledger';
+import { tool, turn } from './testkit.ledger';
 
 describe('toolCord: what the line of one action looks like', () => {
   it('waiting for a person is "approving", never a working line', () => {
@@ -141,46 +140,6 @@ describe('requestOf / risk', () => {
         ),
       ),
     ).toBe('medium');
-  });
-});
-
-describe('diffLinesOf', () => {
-  it('reads a unified diff: header and hunk lines are notes, + and - are changes', () => {
-    const d = diffLinesOf(DIFF);
-    expect(d.lines.map((l) => l.kind)).toEqual([
-      'meta',
-      'meta',
-      'meta',
-      'ctx',
-      'del',
-      'add',
-      'ctx',
-    ]);
-    expect(d.lines[4]!.text).toBe('Teh quick brown fox');
-    expect(d.lines[5]!.text).toBe('The quick brown fox');
-  });
-  it('a removed line that starts with "-- " inside a hunk is still a removal, never a header', () => {
-    const d = diffLinesOf('@@ -1 +1 @@\n--- old comment\n+++ new comment');
-    expect(d.lines.map((l) => l.kind)).toEqual(['meta', 'del', 'add']);
-  });
-  it('a line it cannot place is a note, never a change', () => {
-    expect(diffLinesOf('@@ -1 +1 @@\nsomething else').lines[1]!.kind).toBe('meta');
-  });
-  it('hidden and reversing characters become visible codes before they reach the band', () => {
-    const d = diffLinesOf('@@ -1 +1 @@\n+evil\u202Egpj.exe\u200B');
-    expect(d.lines[1]!.text).toBe('evil\\u{202E}gpj.exe\\u{200B}');
-    expect(d.hidden).toBe(2);
-  });
-  it('is bounded in lines and in the length of a line', () => {
-    const many = Array.from({ length: 5000 }, (_, i) => `+line ${i}`).join('\n');
-    expect(diffLinesOf(many).lines.length).toBeLessThanOrEqual(2000);
-    expect(diffLinesOf(many).total).toBe(5000);
-    const long = diffLinesOf('@@ @@\n+' + 'x'.repeat(100_000));
-    expect(long.lines[1]!.text.length).toBeLessThanOrEqual(1001);
-  });
-  it('is total: nothing that is not a string throws', () => {
-    expect(diffLinesOf(undefined as never).lines).toEqual([]);
-    expect(diffLinesOf('').lines).toEqual([]);
   });
 });
 
