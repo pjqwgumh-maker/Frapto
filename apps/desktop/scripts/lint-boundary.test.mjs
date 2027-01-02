@@ -9,9 +9,14 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const eslint = new ESLint({ cwd: root });
 
+const BOUNDARY_RULES = [
+  'no-restricted-imports',
+  'no-restricted-globals',
+  'no-restricted-properties',
+];
 async function messages(code, file) {
   const [r] = await eslint.lintText(code, { filePath: `${root}${file}` });
-  return r.messages.filter((m) => m.ruleId === 'no-restricted-imports');
+  return r.messages.filter((m) => BOUNDARY_RULES.includes(m.ruleId));
 }
 
 test('the Node entry of @frapto/relay-client is rejected in the WebView source', async () => {
@@ -69,4 +74,59 @@ test('other apps are not affected by the WebView restriction', async () => {
     await messages("import fs from 'node:fs';\nexport { fs };\n", 'apps/cli/src/a.ts'),
     [],
   );
+});
+
+// Review M7: the ban is not only `node:*`. A bare `import 'fs'` is the same Node module, and the Node
+// globals do not exist in a WebView either.
+test('bare Node builtins are rejected in the WebView source, with and without sub-paths', async () => {
+  for (const spec of [
+    'fs',
+    'fs/promises',
+    'http',
+    'https',
+    'crypto',
+    'child_process',
+    'buffer',
+    'process',
+    'path',
+    'os',
+  ]) {
+    const m = await messages(
+      `import * as x from '${spec}';\nexport { x };\n`,
+      'apps/desktop/src/a.ts',
+    );
+    assert.equal(m.length, 1, spec);
+  }
+});
+
+test('Node globals are rejected in the WebView source', async () => {
+  for (const code of [
+    'export const a = process.platform;',
+    'export const a = process.env.X;',
+    "export const a = Buffer.from('x');",
+    'export const a = new Buffer(1);',
+    "export const a = require('x');",
+    'export const a = __dirname;',
+    'export const a = globalThis.process;',
+    'export const a = globalThis.Buffer;',
+  ]) {
+    const m = await messages(code, 'apps/desktop/src/a.ts');
+    assert.ok(m.length >= 1, code);
+  }
+});
+
+test('the same globals are fine in a test file and in a package that runs in Node', async () => {
+  assert.deepEqual(
+    await messages('export const a = process.platform;', 'apps/desktop/src/a.test.ts'),
+    [],
+  );
+  assert.deepEqual(await messages("export const a = Buffer.from('x');", 'apps/cli/src/a.ts'), []);
+});
+
+test('ordinary browser code and look-alike names pass', async () => {
+  const m = await messages(
+    "import { useState } from 'react';\nexport const a = [useState, import.meta.env.VITE_WEB_MODE, typeof window, new Uint8Array(1), globalThis.crypto];\n",
+    'apps/desktop/src/a.ts',
+  );
+  assert.deepEqual(m, []);
 });

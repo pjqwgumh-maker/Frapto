@@ -1,20 +1,54 @@
 // SPDX-License-Identifier: Apache-2.0
-// Fails when the built WebView bundle contains Node-only code: a `node:` import, `Buffer.` or
-// `process.env`. The WebView cannot run any of them, and the ESLint boundary only sees our own
+// Fails when the built WebView bundle contains Node-only code: a `node:` or bare builtin import, `Buffer`,
+// `process.env` or another Node-only `process` member, `require(`. The WebView cannot run any of them, and the ESLint boundary only sees our own
 // source, not what a dependency drags in. It also fails a bundle that still holds the web-mode form for
 // typing in a relay address and token (manualSource.ts): that is for development and E2E builds only, and
 // `--web-mode` says this is such a build.
 // Usage: node apps/desktop/scripts/check-dist.mjs <dist-dir> [--web-mode]
 // Exit: 0 clean, 1 forbidden text found, 2 unusable input (no directory, no built JS, unknown flag).
+import { builtinModules } from 'node:module';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+
+// Every Node builtin, with and without the `node:` prefix and with sub-paths (`fs/promises`).
+const BUILTINS = builtinModules
+  .filter((m) => !m.startsWith('_'))
+  .map((m) => m.replace(/[/\\^$*+?.()|[\]{}]/g, '\\$&'))
+  .join('|');
+const Q = '["\'`]';
 
 /** What must not appear in shipped JS. Each pattern stands alone so the report names the rule. */
 const FORBIDDEN = [
   // A module specifier is always a string literal; a bare `node:` is also an object key (react-dom has {node:n}).
   { name: 'node: import', re: /["'`]node:[a-z][\w/]*["'`]/ },
-  { name: 'Buffer.', re: /(?<![\w$])Buffer\./ },
-  { name: 'process.env', re: /(?<![\w$])process\.env(?![\w$])/ },
+  // An `import`/`require` whose specifier is a builtin without the prefix. A bundler resolves or stubs every
+  // other specifier, so such a string left in a chunk means Node code reached the WebView.
+  {
+    name: 'bare builtin import',
+    re: new RegExp(
+      `(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|(?<![\\w$.])require\\s*\\(\\s*)${Q}(?:${BUILTINS})${Q}`,
+    ),
+  },
+  // Vite 8 (rolldown) replaces an unbundlable builtin by an empty module and leaves no marker in the output;
+  // the build itself is stopped by `noNodeBuiltins` in vite.config.ts. These two are what older Vite
+  // versions and the dev server leave behind, kept so a change of bundler cannot quietly lose the check.
+  { name: 'Vite browser-external stub', re: /__vite-browser-external/ },
+  { name: 'externalized-for-browser text', re: /externalized for browser compatibility/ },
+  // `Buffer.from`, `new Buffer(`, `typeof Buffer`, `globalThis.Buffer`. Not `MyBuffer` or `BufferSource`.
+  {
+    name: 'Buffer (global)',
+    re: /(?<![\w$])Buffer\.|new\s+Buffer\s*\(|typeof\s+Buffer(?![\w$])|globalThis\.Buffer(?![\w$])/,
+  },
+  { name: 'process.env', re: /(?<![\w$.])process\.env(?![\w$])/ },
+  // `process.platform`, `process.cwd()` and so on. A browser has no `process`; `process.env.NODE_ENV` is
+  // replaced by Vite and not listed here (the rule above catches a leftover).
+  {
+    name: 'process (Node-only member)',
+    re: /(?<![\w$.])process\.(?:platform|cwd|chdir|nextTick|versions|version|argv|argv0|execPath|exit|stdout|stderr|stdin|hrtime|memoryUsage|pid|arch|binding|emitWarning|umask|uptime)(?![\w$])/,
+  },
+  // `require(...)`, `require.resolve(...)`: CommonJS does not exist in the WebView. Not `x.require(` or
+  // `myrequire(`. A string that spells `require(` is flagged too (fail closed; a regex cannot tell).
+  { name: 'require(', re: /(?<![\w$.])require(?:\.resolve)?\s*\(/ },
   // MANUAL_SOURCE_MARK in src/app/connection/manualSource.ts. Present only if the form was compiled in.
   {
     name: 'web-mode manual connection form',

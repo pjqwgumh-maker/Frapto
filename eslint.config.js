@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { builtinModules } from 'node:module';
 import tseslint from 'typescript-eslint';
 
 // i18n floor: user-visible text must go through t(). JSX text and the common
@@ -57,6 +58,22 @@ const webviewNoNode = {
   ],
   patterns: [{ group: ['node:*'], message: 'The WebView has no Node modules (node:*).' }],
 };
+// The same Node modules without the prefix (`fs`, `http`, `crypto`, `child_process`, `buffer`, `fs/promises`...).
+const bareBuiltins = builtinModules
+  .filter((m) => !m.startsWith('_'))
+  .map((name) => ({ name, message: `The WebView has no Node modules ("${name}").` }));
+webviewNoNode.paths.push(...bareBuiltins);
+// Node globals do not exist in a WebView either: using one is a crash, or a polyfill by accident.
+const nodeGlobals = ['process', 'Buffer', 'require', '__dirname', '__filename', 'global'];
+const webviewNoNodeGlobals = nodeGlobals.map((name) => ({
+  name,
+  message: `"${name}" is a Node global; the WebView has none.`,
+}));
+const webviewNoNodeProperties = ['process', 'Buffer', 'require'].map((property) => ({
+  object: 'globalThis',
+  property,
+  message: `globalThis.${property} is a Node global; the WebView has none.`,
+}));
 
 export default tseslint.config(
   {
@@ -105,7 +122,11 @@ export default tseslint.config(
   {
     files: ['apps/desktop/src/**/*.{ts,tsx}'],
     ignores: ['**/*.test.{ts,tsx}'],
-    rules: { 'no-restricted-imports': ['error', webviewNoNode] },
+    rules: {
+      'no-restricted-imports': ['error', webviewNoNode],
+      'no-restricted-globals': ['error', ...webviewNoNodeGlobals],
+      'no-restricted-properties': ['error', ...webviewNoNodeProperties],
+    },
   },
   {
     files: ['**/*.test.{ts,tsx}', '**/e2e/**', '**/gallery/**'],
