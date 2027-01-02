@@ -3,7 +3,7 @@
 // wired together (review I3). The other tests build their own deps; these go through the real wiring, with a
 // fake `fetch` standing in for the relay.
 import { Secret } from '@frapto/api-client';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createRunTurnDeps, MAX_ANSWER_BYTES, runTurn } from './runTurn';
 import { REQ, fold } from './testkit';
 import { utf8Length, type TurnAction } from './turn';
@@ -154,9 +154,8 @@ describe('createRunTurnDeps: the real wiring', () => {
       return f(input, init);
     }) as typeof fetch;
     const done = turn(wrapped, ac.signal);
-    await Promise.resolve();
-    await new Promise((r) => setTimeout(r, 0));
-    expect(fetchSignal).toBeDefined();
+    // Until fetch has been called the page holds no signal: wait for that event, not for a moment.
+    await vi.waitFor(() => expect(fetchSignal).toBeDefined());
     expect(fetchSignal!.aborted).toBe(false);
     ac.abort();
     const { state } = await done;

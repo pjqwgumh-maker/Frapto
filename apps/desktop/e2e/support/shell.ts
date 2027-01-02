@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import type { BrowserContext } from '@playwright/test';
 import { MemoryStore } from '../../src/store/memoryStore';
-import { StoreError } from '../../src/store/types';
+import { StoreError, type Conversation, type Entry } from '../../src/store/types';
 import type { Rig } from './relay';
 
 /**
@@ -28,15 +28,12 @@ export interface Shell {
   relayMissing: boolean;
   /** When set, the relay commands hand this out as the token (a stale one: what a left-over environment variable would be). */
   tokenOverride: string | undefined;
+  /** While set, `relay_connection` / `relay_start` wait for it before they answer (a slow discovery, a slow start). */
+  hold: Promise<void> | undefined;
   /** The store behind the stand-in, for a test that needs a row the app did not write (an old one, or another version's). */
   store: MemoryStore;
   /** The conversations (with their entries) the store holds now: what a later start of the app would find. */
-  held(): Promise<
-    {
-      c: { id: string; title: string };
-      entries: { role: string; status: string; text: string }[];
-    }[]
-  >;
+  held(): Promise<{ c: Conversation; entries: Entry[] }[]>;
   /** All the text the store saw or holds: every store call and reply, and the conversations and entries now in it. */
   storeText(): Promise<string>;
 }
@@ -51,6 +48,7 @@ export async function installShell(context: BrowserContext, rig: Rig): Promise<S
     storeAvailable: true,
     relayMissing: false,
     tokenOverride: undefined,
+    hold: undefined,
     store,
     async held() {
       const held = [];
@@ -76,6 +74,7 @@ export async function installShell(context: BrowserContext, rig: Rig): Promise<S
   async function answer(cmd: string, raw: unknown): Promise<unknown> {
     const a = ((raw as { args?: unknown } | null)?.args ?? {}) as Args;
     if (RELAY_COMMANDS.has(cmd)) {
+      await shell.hold;
       if (shell.relayMissing) throw 'not_found';
       let d: { base_url?: unknown; token?: unknown };
       try {

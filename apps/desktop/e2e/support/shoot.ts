@@ -30,14 +30,14 @@ const LANG_BUTTON = 'button[aria-label^="Language:"], button[aria-label^="言語
 const THEME_BUTTON = 'button[aria-label^="Theme:"], button[aria-label^="テーマ"]';
 
 /** Pressed like a person would, so the stored choice and the document attributes end up as theirs. No reload: the screen keeps its state. */
-async function setLang(page: Page, lang: Lang): Promise<void> {
+export async function setLang(page: Page, lang: Lang): Promise<void> {
   if ((await page.locator('html').getAttribute('lang')) === lang) return;
   await page.locator(LANG_BUTTON).first().click();
   await page.waitForFunction((l) => document.documentElement.lang === l, lang);
 }
 
 /** The theme key cycles system, light, dark: at most three presses reach any of them. */
-async function setTheme(page: Page, theme: Theme): Promise<void> {
+export async function setTheme(page: Page, theme: Theme): Promise<void> {
   for (let i = 0; i < 3; i++) {
     if ((await page.locator('html').getAttribute('data-theme')) === theme) return;
     await page.locator(THEME_BUTTON).first().click();

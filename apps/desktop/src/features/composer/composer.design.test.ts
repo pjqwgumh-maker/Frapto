@@ -82,6 +82,11 @@ describe('composer design refusals', () => {
     expect(decl('.fd-composer__field', 'overflow-wrap')).toContain('anywhere');
   });
 
+  it('at a very narrow width the key goes under the field, and the field keeps a width it can be written in', () => {
+    expect(decl('.fd-composer__line', 'flex-wrap')).toContain('wrap');
+    expect(decl('.fd-composer__field', 'min-inline-size').join(' ')).toMatch(/min\(100%,\s*12em\)/);
+  });
+
   it('the field grows with its text up to a height of its own, and then scrolls inside itself', () => {
     expect(decl('.fd-composer__field', 'max-block-size').length).toBeGreaterThan(0);
     expect(decl('.fd-composer__field', 'overflow-y')).toContain('auto');

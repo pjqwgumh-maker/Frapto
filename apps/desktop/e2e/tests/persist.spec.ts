@@ -180,6 +180,8 @@ test('a stored pending row with no request behind it is drawn as unknown outcome
   await expect(answers(page).first().locator('[data-state="complete"]')).toBeVisible();
   const [conv] = await shell.held();
   const id = conv!.c.id;
+  // Just after the last thing the store knows (no clock is read: the time of a seeded row is not what is tested).
+  const at = Math.max(...conv!.entries.map((e) => e.createdAt)) + 1;
   await shell.store.append(
     {
       id: '00000000-0000-4000-8000-00000000a001',
@@ -187,9 +189,9 @@ test('a stored pending row with no request behind it is drawn as unknown outcome
       role: 'user',
       text: 'a line whose request is gone',
       status: 'complete',
-      createdAt: Date.now(),
+      createdAt: at,
     },
-    Date.now(),
+    at,
   );
   await shell.store.append(
     {
@@ -198,9 +200,9 @@ test('a stored pending row with no request behind it is drawn as unknown outcome
       role: 'answer',
       text: '',
       status: 'pending',
-      createdAt: Date.now(),
+      createdAt: at,
     },
-    Date.now(),
+    at,
   );
   // Away and back: the conversation is read from the store again.
   await page.getByRole('button', { name: 'New conversation' }).first().click();

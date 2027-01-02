@@ -41,7 +41,12 @@
   min-inline-size: 0;
 }
 
-/* One column of text: at most 68 characters a line (34 full-width characters in Japanese). */
+/*
+ * One column of text: at most 68 characters a line (34 full-width characters in Japanese). The body is what a
+ * person or a model wrote, in any script: a Japanese screen shows English messages too (73 characters a line at
+ * 34em). So the body keeps the narrower measure in both languages: 31em is 66 characters of English and 31
+ * full-width ones, inside both limits. The interface's own sentences (notes, gates) keep 34em in Japanese.
+ */
 .fd-entry__body {
   max-inline-size: var(--measure-en);
   font-size: 16px;
@@ -50,7 +55,6 @@
 }
 
 .fd-entry__body:lang(ja) {
-  max-inline-size: var(--measure-ja);
   word-break: auto-phrase;
 }
 
@@ -152,6 +156,13 @@
 .fd-cord__paper {
   fill: var(--logsheet);
   stroke: none;
+}
+
+/* Forced colours: the page's own paper is not the system's, and a patch of it would show behind each mark. */
+@media (forced-colors: active) {
+  .fd-cord__paper {
+    fill: Canvas;
+  }
 }
 
 /* Motion: the line is drawn once when a call starts (200ms), then dots run down it while it answers. */
