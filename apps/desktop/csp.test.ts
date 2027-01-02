@@ -34,6 +34,14 @@ describe('csp', () => {
     expect(directives(csp).get('style-src')).toEqual(["'self'"]);
   });
 
+  // Review M8, decided: both stay.
+  //  - `ws://`: the connection layer's status stream (`openEventStream` of @frapto/api-client, used by
+  //    ConnectionProvider) is a WebSocket to the relay's /admin/v1/events. Remove it and the page cannot see
+  //    the relay go down or come back.
+  //  - Any loopback port (`:*`): the relay's port is not fixed. The shell discovers it at runtime (relay.json
+  //    or the environment), so it cannot be written into a policy that is a build-time string. The host part
+  //    is what keeps the token on this machine, and the page additionally refuses a non-loopback address
+  //    before it sends anything (parseLoopbackUrl and the Rust side agree).
   it('denies everything not listed and allows only loopback and ipc connections', () => {
     const d = directives(csp);
     expect(d.get('default-src')).toEqual(["'none'"]);

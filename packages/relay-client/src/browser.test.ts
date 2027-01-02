@@ -168,6 +168,8 @@ describe('@frapto/relay-client/browser: createRelayBackend', () => {
     const headers = rec.init?.headers as Record<string, string>;
     expect(headers['authorization']).toBe('Bearer frl_unit_token');
     expect(String(rec.init?.body)).not.toContain('frl_unit_token');
+    // The injected fetch is the page's own and follows redirects unless told not to (review R03).
+    expect(rec.init?.redirect).toBe('error');
     expect(JSON.parse(String(rec.init?.body))).toMatchObject({
       model: 'frapto/auto',
       stream: true,
