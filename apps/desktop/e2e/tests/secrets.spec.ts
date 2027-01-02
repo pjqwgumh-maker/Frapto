@@ -2,7 +2,7 @@
 import type { Page } from '@playwright/test';
 import { composer, expect, manualConnect, send, test } from '../support/fixtures';
 import { withRelay, type Rig, type RigOptions } from '../support/relay';
-import { CANARY_TOKEN, scanForSecrets } from '../support/secrets';
+import { CANARY_TOKEN, scanForSecrets, watchContext } from '../support/secrets';
 
 /** A second relay for one step of a test, gone when the step ends. */
 async function withExtra<T>(o: RigOptions, f: (r: Rig) => Promise<T>): Promise<T> {
@@ -214,7 +214,8 @@ test('a model reply that echoes the token is masked on screen', async ({
   shell,
   watch,
 }) => {
-  void watch;
+  // The model is made to say the token here, so the chat stream is not read for it (the page must mask it).
+  watch.chatStreamMayEcho();
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto('/');
   await expect(composer(page)).toBeVisible();
@@ -297,6 +298,303 @@ test('the scan reports a planted token in every place it looks (control)', async
     expect((await scanForSecrets(other, ['not-this-one'])).length).toBeGreaterThan(0);
     expect(await scanForSecrets(other, ['not-this-one'], { shape: false })).toEqual([]);
   } finally {
+    await context.close();
+  }
+});
+
+// One fresh browser context per plant: a clean page is clean, then the secret goes to ONE place, and the
+// watch (the same one every test runs under) must name it. The last group writes the secret and takes it
+// away again before the end: only the recording made while the test ran can still see those.
+const PLANTED = 'frl_PLANTED0123456789abcdefghijklmnopqrstu'; // 4 + 37 (not a real token: no relay issued it)
+const REAL_SHAPED = 'frl_' + 'aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD2fG4hJ6kL8nP0r'; // 4 + 43, what a relay issues
+const BARE = REAL_SHAPED.slice(4);
+
+interface Plant {
+  /** What `verify` must say (a part of one of its lines). */
+  expect: string;
+  /** The secrets the watch is given (default: PLANTED). */
+  secrets?: string[];
+  do: (p: Page, origin: string) => Promise<unknown>;
+  /** A response the page gets from this path, for the plants that read one. */
+  serve?: { path: string; type: string; body: string };
+}
+
+const SNAPSHOT_PLANTS: Record<string, Plant> = {
+  'cache storage CONTENT': {
+    expect: 'cache contents',
+    do: (p) =>
+      p.evaluate(async (t) => {
+        await (await caches.open('c')).put('/x', new Response(t));
+      }, PLANTED),
+  },
+  'a property on window': {
+    expect: 'window properties',
+    do: (p) =>
+      p.evaluate(
+        (t) => ((window as unknown as Record<string, unknown>)['__x'] = { a: [t] }),
+        PLANTED,
+      ),
+  },
+  'console.log of a Map': {
+    expect: 'console.log',
+    do: (p) => p.evaluate((t) => console.log(new Map([['k', t]])), PLANTED),
+  },
+  'console.log of a Set': {
+    expect: 'console.log',
+    do: (p) => p.evaluate((t) => console.log(new Set([t])), PLANTED),
+  },
+  'console.log of the bare random part (no frl_)': {
+    expect: 'console.log',
+    secrets: [REAL_SHAPED],
+    do: (p) => p.evaluate((t) => console.log(t), BARE),
+  },
+  'the bare random part in localStorage, not a watched value': {
+    expect: 'token-shaped',
+    secrets: ['something-else'],
+    do: (p) => p.evaluate((t) => localStorage.setItem('leak', t), BARE),
+  },
+  'a 24-character prefix of a token': {
+    expect: 'token-shaped',
+    secrets: ['something-else'],
+    do: (p) => p.evaluate((t) => localStorage.setItem('leak', t), REAL_SHAPED.slice(0, 24)),
+  },
+  'the token in hex': {
+    expect: 'localStorage',
+    do: (p) =>
+      p.evaluate((t) => localStorage.setItem('leak', t), Buffer.from(PLANTED).toString('hex')),
+  },
+  'the token reversed': {
+    expect: 'localStorage',
+    do: (p) => p.evaluate((t) => localStorage.setItem('leak', t), [...PLANTED].reverse().join('')),
+  },
+  'the token inside base64 of "user:token" (shifted alignment)': {
+    expect: 'localStorage',
+    do: (p) => p.evaluate((t) => localStorage.setItem('leak', btoa('user:' + t)), PLANTED),
+  },
+};
+
+const TRANSIENT_PLANTS: Record<string, Plant> = {
+  'localStorage set, then removed': {
+    expect: 'localStorage.setItem',
+    do: (p) =>
+      p.evaluate((t) => {
+        localStorage.setItem('leak', t);
+        localStorage.removeItem('leak');
+      }, PLANTED),
+  },
+  'sessionStorage set, then removed': {
+    expect: 'sessionStorage.setItem',
+    do: (p) =>
+      p.evaluate((t) => {
+        sessionStorage.setItem('leak', t);
+        sessionStorage.removeItem('leak');
+      }, PLANTED),
+  },
+  'a cookie written, then expired': {
+    expect: 'document.cookie',
+    do: (p) =>
+      p.evaluate((t) => {
+        document.cookie = `leak=${t}`;
+        document.cookie = 'leak=; max-age=0';
+      }, PLANTED),
+  },
+  'a DOM node added, then removed': {
+    expect: 'DOM node',
+    do: (p) =>
+      p.evaluate((t) => {
+        const e = document.createElement('i');
+        e.textContent = t;
+        document.body.append(e);
+        e.remove();
+      }, PLANTED),
+  },
+  'an attribute set, then removed': {
+    expect: 'DOM attribute',
+    do: (p) =>
+      p.evaluate((t) => {
+        document.body.setAttribute('data-leak', t);
+        document.body.removeAttribute('data-leak');
+      }, PLANTED),
+  },
+  'the clipboard': {
+    expect: 'clipboard.writeText',
+    do: (p) => p.evaluate((t) => navigator.clipboard.writeText(t).catch(() => {}), PLANTED),
+  },
+  postMessage: {
+    expect: 'postMessage',
+    do: (p) => p.evaluate((t) => window.postMessage({ deep: [t] }, '*'), PLANTED),
+  },
+  BroadcastChannel: {
+    expect: 'BroadcastChannel.postMessage',
+    do: (p) =>
+      p.evaluate((t) => new BroadcastChannel('c').postMessage(new Map([['k', t]])), PLANTED),
+  },
+  'history state, then replaced': {
+    expect: 'history.replaceState',
+    do: (p) =>
+      p.evaluate((t) => {
+        history.replaceState({ t }, '');
+        history.replaceState(null, '');
+      }, PLANTED),
+  },
+  'cache.put, then deleted': {
+    expect: 'cache.put body',
+    do: (p) =>
+      p.evaluate(async (t) => {
+        const c = await caches.open('c');
+        await c.put('/x', new Response(t));
+        await caches.delete('c');
+      }, PLANTED),
+  },
+  'indexedDB put, then deleted': {
+    expect: 'indexedDB.put',
+    do: (p) =>
+      p.evaluate(
+        (t) =>
+          new Promise<void>((done) => {
+            const rq = indexedDB.open('leak', 1);
+            rq.onupgradeneeded = () => rq.result.createObjectStore('s').put({ t }, 'k');
+            rq.onsuccess = () => {
+              rq.result.close();
+              indexedDB.deleteDatabase('leak').onsuccess = () => done();
+            };
+          }),
+        PLANTED,
+      ),
+  },
+  'a fetch body (binary, UTF-16)': {
+    expect: 'fetch request body',
+    do: (p, origin) =>
+      p.evaluate(
+        ([t, o]) =>
+          fetch(`${o}/nowhere`, {
+            method: 'POST',
+            body: new Uint16Array([...t].map((c) => c.charCodeAt(0))),
+          }).catch(() => {}),
+        [PLANTED, origin] as const,
+      ),
+  },
+  'a fetch URL': {
+    expect: 'fetch request url',
+    do: (p, origin) =>
+      p.evaluate(([t, o]) => fetch(`${o}/nowhere?x=${t}`).catch(() => {}), [
+        PLANTED,
+        origin,
+      ] as const),
+  },
+  'an XHR body': {
+    expect: 'XHR body',
+    do: (p, origin) =>
+      p.evaluate(
+        ([t, o]) =>
+          new Promise<void>((done) => {
+            const x = new XMLHttpRequest();
+            x.open('POST', `${o}/nowhere`);
+            x.onloadend = () => done();
+            x.send(new Blob([t]));
+          }),
+        [PLANTED, origin] as const,
+      ),
+  },
+  'a beacon': {
+    expect: 'sendBeacon body',
+    do: (p, origin) =>
+      p.evaluate(([t, o]) => navigator.sendBeacon(`${o}/nowhere`, t), [PLANTED, origin] as const),
+  },
+  'an object URL': {
+    expect: 'URL.createObjectURL',
+    do: (p) => p.evaluate((t) => URL.revokeObjectURL(URL.createObjectURL(new Blob([t]))), PLANTED),
+  },
+  'a text/event-stream response body (read by the page)': {
+    expect: 'fetch response /leak-sse',
+    serve: { path: '/leak-sse', type: 'text/event-stream', body: `data: ${PLANTED}\n\n` },
+    do: (p, origin) => p.evaluate((o) => fetch(`${o}/leak-sse`).then((r) => r.text()), origin),
+  },
+  'an octet-stream response body': {
+    expect: 'fetch response /leak-bin',
+    serve: { path: '/leak-bin', type: 'application/octet-stream', body: PLANTED },
+    do: (p, origin) =>
+      p.evaluate((o) => fetch(`${o}/leak-bin`).then((r) => r.arrayBuffer().then(() => 0)), origin),
+  },
+  'a script response body': {
+    expect: 'response body /leak.js',
+    serve: { path: '/leak.js', type: 'text/javascript', body: `/* ${PLANTED} */` },
+    do: (p) =>
+      p.evaluate(
+        () =>
+          new Promise<void>((done) => {
+            const s = document.createElement('script');
+            s.src = '/leak.js';
+            s.onload = s.onerror = () => done();
+            document.head.append(s);
+          }),
+      ),
+  },
+};
+
+for (const [group, plants] of [
+  ['state the scan opens at the end', SNAPSHOT_PLANTS],
+  ['a leak that is taken away again (only the recording sees it)', TRANSIENT_PLANTS],
+] as const) {
+  test(`the watch names each planted leak: ${group} (control)`, async ({ browser }) => {
+    const origin = 'http://127.0.0.1:4174';
+    const fresh = async (p: Plant) => {
+      const context = await browser.newContext({ baseURL: origin });
+      const watch = await watchContext(context, p.secrets ?? [PLANTED]);
+      if (p.serve) {
+        const s = p.serve;
+        await context.route(`**${s.path}`, (r) =>
+          r.fulfill({ status: 200, contentType: s.type, body: s.body }),
+        );
+      }
+      const page = await context.newPage();
+      await page.goto('/');
+      await expect(page.getByLabel('Relay address')).toBeVisible();
+      return { context, watch, page };
+    };
+    // A page where nothing is planted is clean (so a name below is the plant's, not the page's).
+    const clean = await fresh({ expect: '', do: async () => {} });
+    try {
+      expect(await clean.watch.verify(), 'a clean page').toEqual([]);
+    } finally {
+      await clean.context.close();
+    }
+    for (const [name, plant] of Object.entries(plants)) {
+      const { context, watch, page } = await fresh(plant);
+      try {
+        await plant.do(page, origin);
+        const found = await watch.verify();
+        expect(
+          found.some((f) => f.includes(plant.expect)),
+          `${name}: expected a line with "${plant.expect}", got ${JSON.stringify(found)}`,
+        ).toBe(true);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+}
+
+test('a chat stream that carries a token is reported, unless the test says it makes the model say it', async ({
+  browser,
+}) => {
+  const origin = 'http://127.0.0.1:4174';
+  for (const echo of [false, true]) {
+    const context = await browser.newContext({ baseURL: origin });
+    const watch = await watchContext(context, [PLANTED]);
+    if (echo) watch.chatStreamMayEcho();
+    await context.route('**/v1/chat/completions', (r) =>
+      r.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${PLANTED}\n\n` }),
+    );
+    const page = await context.newPage();
+    await page.goto('/');
+    await page.evaluate(
+      (o) =>
+        fetch(`${o}/v1/chat/completions`, { method: 'POST', body: '{}' }).then((r) => r.text()),
+      origin,
+    );
+    const found = await watch.verify();
+    expect(found.length > 0, `echo ${echo}`).toBe(!echo);
     await context.close();
   }
 });

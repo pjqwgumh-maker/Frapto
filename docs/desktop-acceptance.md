@@ -35,7 +35,7 @@
 - [ ] **ヘッダーではなく `tauri.conf.json` から配られている。** Console と Network を開いて、アプリを操作する（Relay につなぐ、会話を作る、送る）。
   - 期待: Console に `Content Security Policy` の違反が 0 件。画面が崩れない（フォントが同梱のものになっている）。
 - [ ] **CSP が本当に効いている。** Console で `document.body.insertAdjacentHTML('beforeend','<img src="https://example.com/x.png">')` を実行する。
-  - 期待: ブロックされ、違反のメッセージが出る（外部の画像は読み込まれない）。`tauri dev` は開発サーバーの CSP（`'unsafe-inline'` つき）に変わるため、**ビルドしたアプリでも同じことをやる**（本番ビルドで開発者ツールが使えない場合は、その旨を書いて、この項目は「未確認」のままにする）。
+  - 期待: ブロックされ、違反のメッセージが出る（外部の画像は読み込まれない）。`tauri dev` でどの CSP が使われるか（`csp.ts` の開発用 CSP が Tauri に渡るか）は**確かめていない**ので、**ビルドしたアプリでも同じことをやる**（本番ビルドで開発者ツールが使えない場合は、その旨を書いて、この項目は「未確認」のままにする）。
 - [ ] **ページがトークンを持ち出していない。** 開発者ツールで、Elements（DOM を検索）、Application / Storage（localStorage、sessionStorage、IndexedDB、Cookie）、Network（URL とヘッダー）、Console を見る。トークンは `relay.json` の `token` の値で探す（全部を検索する）。
   - 期待: `Authorization` ヘッダー以外のどこにも無い。URL に無い。localStorage にあるのは `frapto.ui`（`{"lang":..,"theme":..}`）だけ。
 - [ ] **本番ビルドに、アドレスとトークンの入力欄が無い。** Relay が見つからない状態で起動する。
@@ -51,8 +51,8 @@
   - 期待: 数秒で「Relay につながりました」になる。`ps` に `frapto-relay serve` が 1 つある。
 - [ ] **owned の Relay がアプリの終了で止まる。** 上の状態で、アプリを普通に閉じる。
   - 期待: **[Linux / macOS]** `frapto-relay` のプロセスが消える（SIGTERM。最大 10 秒で強制終了）。**[Windows]** 消える。ただし Windows は強制終了なので、`relay.json` が古いまま残ることがある（次の起動で「古い」として無視されるか確かめる）。
-- [ ] **sidecar が最小限の環境で起動する。** owned の Relay のプロセスの環境変数を見る（Linux は `tr '\0' '\n' < /proc/<PID>/environ`）。
-  - 期待: `FRAPTO_RELAY_TOKEN` など、Desktop 自身の接続用の値が入っていない（`env_clear` のあと、許可した変数だけ）。
+- [ ] **sidecar の環境変数から、Desktop 自身の接続用の 2 つが落ちている。** owned の Relay のプロセスの環境変数を見る（Linux は `tr '\0' '\n' < /proc/<PID>/environ`）。
+  - 期待: `FRAPTO_RELAY_URL` と `FRAPTO_RELAY_TOKEN` の 2 つが**入っていない**。それ以外の変数（`PATH`、プロバイダーの鍵、プロキシなど、アプリの環境にあったもの）は**入っている**のが正しい（拒否リスト方式。`env_clear` のあとに、この 2 つ以外を戻している）。「最小限の環境」ではないので、そうなっていないことを不具合にしない。
 - [ ] **アプリの強制終了（SIGKILL）。** owned の状態で、アプリのプロセスを `kill -9` する。
   - 期待（**予想**。試していない）: Relay の子プロセスが**残る**ことがある。残ったかどうかと、次に起動したときの挙動（残った Relay を attached として見つけるか）を書き留める。残っても、これは既知の限界（followups 参照）。
 - [ ] **Relay を止める、つなぎ直す。** 会話を開いた状態で、Relay を止める。そのあと Relay を起動し直す。

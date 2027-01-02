@@ -51,7 +51,8 @@ pnpm --filter frapto-desktop e2e            # Playwright（下）
 `pnpm --filter frapto-desktop e2e` は Playwright（Chromium、`workers: 2`、トレースなし）です。`globalSetup` が本物の `frapto-relay` を `go build` し（`FRAPTO_E2E_RELAY_BIN` があればそれを使う）、テストごとに自分の Relay と偽の上流プロバイダーを立てます。ページは web モードのビルド（`dist-e2e/`）を `vite preview` で **:4174** に、本番と同じ厳格な CSP のヘッダー付きで出します（Relay Desktop は :4173）。
 
 - 検査の内容: ストリーミング、フォールバックの刻印、途中切断、504 / 502 / 408 / ネットワーク断（結果不明）、停止、Relay の停止と再起動、トークンのローテーション、会話の削除、`pending` の回復、axe（wcag2a / 2aa / 21aa）、キーボード、表示の規則（影なし・グラデーションなし・吹き出しなし・1 本の左端）、日本語の行長、強制カラー（エミュレーション）、200% / 400% 相当の幅、全画面の 900 / 1280 / 1600 px、秘密情報の走査、CSP 違反 0、固定の待ち（`waitForTimeout` など）の禁止。
-- **秘密情報の走査**: すべてのテストの最後に、Relay のトークンと「`frl_` の形の文字列」が、URL・DOM・アクセシビリティツリー・入力値・localStorage / sessionStorage / Cookie / IndexedDB / CacheStorage・コンソール・リクエストの URL・ヘッダー・本文・WebSocket・レスポンス本文に無いことを確かめます。
+- **秘密情報の走査**（`e2e/support/secrets.ts`）: すべてのテストで、Relay のトークンと「トークンの形の文字列」（`frl_` + 16 文字以上、または `frl_` なしの 43 文字の乱数部分）が、次の場所に無いことを確かめます。(a) 最後の**スナップショット**: URL・DOM・アクセシビリティツリー・入力値・localStorage / sessionStorage / Cookie / IndexedDB の中身 / CacheStorage の中身・`window` に足されたプロパティ・コンソール（Map / Set / Error / 型付き配列の中も）・ページのエラー・リクエストの URL・ヘッダー・本文・WebSocket・レスポンス本文（JSON、テキスト、HTML、スクリプト、octet-stream）。(b) テスト中の**記録**: ページが書いたり送ったりした値（storage、Cookie、history、クリップボード、postMessage、BroadcastChannel、Cache / IndexedDB の書き込み、`fetch` / XHR / beacon / WebSocket の本文と URL、DOM の変更、`fetch` のレスポンス本文（イベントストリームも、届く順に））。書いてすぐ消した値も、ここで見つかります。チャットのストリーム本文も走査しますが、モデルにトークンを言わせる（マスクされることを確かめる）テストだけは `chatStreamMayEcho()` で外しています。
+  - **走査の限界**（見えないもの）: 暗号化・ハッシュ化された値、秘密を複数の場所に分けたもの、接続していないまま切り離された `<a download>`、`execCommand('copy')`、ドラッグ、印刷、service worker のスクリプト、`EventSource` の本文（ネットワーク層では見ない）、入力中のフィールドの値（最後のスナップショットだけ）、`frl_` の後ろが 16 文字より短い切れ端（監視している値そのものなら見つかる）。プラントした漏えいごとに「この場所を見ている」ことを `secrets.spec.ts` の対照テストが確かめています。
 - **Tauri は出てきません。** シェルの `invoke` は、Node 側の代役（`e2e/support/shell.ts`）で、単体テストと同じメモリ上の `MemoryStore` につながっています。つまり E2E は「ページが正しいコマンド名と引数を使うか」を見るもので、Rust、SQLite のファイル、sidecar の起動、実 WebView は何も検証していません。
 - サンドボックスでは、`HOME` / `XDG_*` / `TMPDIR` を `/tmp` の外にし、`PLAYWRIGHT_BROWSERS_PATH` を設定して実行していました。CI では `playwright install --with-deps chromium` です。止めてしまった実行は `:4174` の `vite preview` と `/tmp/frapto-e2e-bin-*` を残すことがあります。自分が起動したものだけを消してください。
 
@@ -68,7 +69,7 @@ Relay が必要とするもの: Relay 側の `allowed_origins` は、`tauri://lo
 
 ## セキュリティモデル
 
-- **トークン。** Relay のトークンは、Rust の `relay_connection` の戻り値としてページに渡り、`Secret`（印字すると `[redacted]` になる）に包まれます。トークンを開ける場所は、Rust の `Connection::to_json`（`reveal()` が 1 か所）と、`relay-client` の `authHeaders` などに限られ、`src/app/tokenReads.scan.test.ts` が、読み出しの許可リストを固定しています。URL、`localStorage`、`sessionStorage`、IndexedDB、Cookie、console、コマンドライン引数、ログ、エラーメッセージ、DOM、DB のどこにも出しません。ネットワークに出るのは、ループバックの Relay への `Authorization` ヘッダー（と、イベント用 WebSocket のサブプロトコル）だけです。E2E の走査が、テストした画面で 0 件を確かめています。
+- **トークン。** Relay のトークンは、Rust の `relay_connection` の戻り値としてページに渡り、`Secret`（印字すると `[redacted]` になる）に包まれます。トークンを開ける場所は、Rust の `Connection::to_json`（アプリ側の `reveal()` は 1 か所。`relay-link` の空チェックにも 1 か所ある）と、`relay-client` の `authHeaders` などに限られ、`src/app/tokenReads.scan.test.ts` が、読み出しの許可リストを固定しています。URL、`localStorage`、`sessionStorage`、IndexedDB、Cookie、console、コマンドライン引数、ログ、エラーメッセージ、DOM、DB のどこにも出しません。ネットワークに出るのは、ループバックの Relay への `Authorization` ヘッダー（と、イベント用 WebSocket のサブプロトコル）だけです。E2E の走査が、テストした画面で 0 件を確かめています。
 - **CSP。** 出どころは `apps/desktop/csp.ts` の 1 か所です。`vite preview`（E2E）はヘッダーで、Tauri は `tauri.conf.json` の `app.security.csp` で出します。両者が一致することは `csp.test.ts` が見ます。インラインのスクリプトとスタイル、`eval`、外部のフォント・画像・スクリプトは禁止です。`vite dev` だけ、`'unsafe-inline'` を足した別の CSP です。**実 WebView に CSP が実際に効いているかは未確認**です。
 
   ```
@@ -86,7 +87,7 @@ Relay が必要とするもの: Relay 側の `allowed_origins` は、`tauri://lo
 - **自動承認はありません。** 4a には承認という概念自体がありません。設定を書き換える経路もありません（Desktop は Relay の設定を読むだけで、ルート一覧だけを使います）。
 - **結果不明は再試行しません。** 408・502・504、ネットワーク断、ストリームの途中切断は「結果不明」として、自動では送り直しません（二重に課金されうるため）。401 も、チャットの送信では送り直さず、「つなぎ直してください」と案内します。**停止は、ページ側の待ちを切るだけです。** Relay と上流プロバイダーは処理を続け、課金されうることを、画面に固定の文で出します。
 - **テレメトリも自動更新もありません。** ネットワークは、ループバックの Relay だけです。
-- **sidecar の起動。** Relay は `env_clear()` の上で、必要な環境変数だけを渡して起動します（`FRAPTO_RELAY_URL` / `FRAPTO_RELAY_TOKEN` は渡しません）。引数は `serve` だけです。
+- **sidecar の起動。** Relay は `env_clear()` のあと、現在の環境変数を**`FRAPTO_RELAY_URL` と `FRAPTO_RELAY_TOKEN` の 2 つを除いてすべて**戻して起動します（拒否リスト方式。許可リストではありません。プロバイダーの鍵、クラウドの認証情報、プロキシ設定などは sidecar に渡ります）。引数は `serve` だけです。許可リストにするかどうかは followups の未解決項目です。
 
 ## 会話の保存場所と削除（平文で保存されます）
 
@@ -99,7 +100,7 @@ Relay が必要とするもの: Relay 側の `allowed_origins` は、`tauri://lo
 
 **会話の内容（あなたの入力とモデルの応答）は、暗号化されずに、そのまま SQLite のファイルに入ります。** 守りは OS のユーザー権限だけです。
 
-- Unix では、ディレクトリを 0700、ファイルを 0600 で作ります（`-wal` と `-shm` も 0600）。**Linux では `cargo test` で確認済み**です。Windows と macOS では未確認で、Windows は、プロファイルのフォルダーの ACL に従います（同じ OS ユーザーだけが読める前提）。
+- Unix では、ディレクトリを（**アプリが作ったときだけ**。すでにあるディレクトリの権限は変えません）0700、ファイルを 0600 で作ります（`-wal` と `-shm` も 0600）。**Linux では `cargo test` で確認済み**です。Windows と macOS では未確認で、Windows は、プロファイルのフォルダーの ACL に従います（同じ OS ユーザーだけが読める前提）。
 - 同じ OS ユーザーで動く別のプログラム、ディスク全体を読める人、バックアップ（Time Machine、クラウドのバックアップなど）、スワップは、この平文を読めます。必要なら、OS のディスク暗号化（FileVault、BitLocker、LUKS）を使ってください。
 - DB に**入れないもの**: Relay のトークン、プロバイダーの鍵。入れるもの: 会話のタイトル（最初の行の先頭 120 文字まで）、入力と応答の全文、経路の刻印（ルート名、target 名、試行回数、フォールバック理由の種類、リクエスト ID）、時刻、状態。
 - 会話は、あなたが使うプロバイダーにも送られます（Relay 経由。文脈として、完了した往復を新しい順に最大 48,000 文字）。Relay 自身のログは、ルート・状態・遅延などのメタデータを持ちます。`log_bodies` をオンにした Relay は本文も記録しうるので、Relay の設定を確認してください。これらは Desktop の「削除」では消えません。
@@ -136,7 +137,7 @@ Relay が必要とするもの: Relay 側の `allowed_origins` は、`tauri://lo
 
 **検証済み**（実行して確かめたもの。Linux x86_64、Node 22、root、Chromium / jsdom / Node での検証）:
 
-- ページの単体テスト（Vitest、jsdom）と、Playwright の E2E（Chromium、実 `frapto-relay` + 偽の上流）。E2E は、実 Relay に対する CORS（`allowed_origins` に載せた Origin から）、SSE のストリーム、504 などの結果不明（5xx / 408 は Relay が転送しないので、ページの手前の差し込みで再現）、停止、Relay の停止と再起動、トークンのローテーションを含みます。
+- ページの単体テスト（Vitest、jsdom）と、Playwright の E2E（Chromium、実 `frapto-relay` + 偽の上流）。E2E は、実 Relay に対する CORS（E2E では `allowed_origins` に載せた `http://127.0.0.1:4174` / `http://localhost:4174` から。実際のアプリの Origin `tauri://localhost` ではありません）、SSE のストリーム、504 などの結果不明（5xx / 408 は Relay が転送しないので、ページの手前の差し込みで再現）、停止、Relay の停止と再起動、トークンのローテーションを含みます。
 - `desktop-store`（Rust、SQLite）の `cargo test`: 上限、形式、削除の痕跡、ファイルの権限（Unix）、マイグレーション、TS の `MemoryStore` と同じ契約ベクタ。
 - Tauri シェルの Rust ロジック（`cargo test -p frapto-desktop`）: `store_*` コマンドの層と、Relay の探し方・起動の判断の純粋な部分（実際の起動は含みません）。シェルは Linux で **コンパイルとリンク**（WebKitGTK）まで。
 - 表示: axe、キーボード、強制カラーと 200% / 400% 相当の幅（Chromium のエミュレーション）、表示規則の機械検査。
@@ -146,7 +147,7 @@ Relay が必要とするもの: Relay 側の `allowed_origins` は、`tauri://lo
 - **Tauri の実行**（`tauri dev` / `tauri build`、窓、IPC の往復、capability が実行時に効くか、`args` の受け渡し）。E2E の `invoke` は Node の代役です。
 - **実 SQLite ファイルでの再起動の回復**（`desktop.db` の中身、0600 の実機確認、`app_data_dir()` の場所）。E2E の保存は `MemoryStore` です。
 - **実 WebView（WebKitGTK / WKWebView / WebView2）**での表示、CSP が `tauri.conf.json` から実際に配られて効くこと、実 Origin（`tauri://localhost`）での CORS。
-- **実 sidecar の起動と終了**（`env_clear` の起動、SIGTERM と強制終了、Windows の強制終了）。
+- **実 sidecar の起動と終了**（`env_clear` のあと、`FRAPTO_RELAY_URL` / `FRAPTO_RELAY_TOKEN` 以外の環境変数をすべて戻す起動（拒否リスト方式）、SIGTERM と強制終了、Windows の強制終了）。
 - **実 IME**（日本語の変換中の Enter。Safari / WKWebView の `keyCode 229` の経路）、**スクリーンリーダー**（VoiceOver / NVDA）、**Windows の高コントラスト**、実ブラウザ / OS のズーム。
 - **日本語の文面のネイティブの読み**（用語と語調）、**実プロバイダーでの応答の質**。
 - Windows と macOS のすべて（コンパイルも含む）。CI の `desktop-tauri` ジョブが最初のビルドになります（GitHub 上では、まだ一度も動いていません）。

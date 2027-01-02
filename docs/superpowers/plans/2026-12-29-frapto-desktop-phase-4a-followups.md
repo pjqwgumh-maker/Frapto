@@ -19,7 +19,7 @@ Phase 4a はチャット画面だけです。ここには、**Phase 4a の終了
   4. スクリーンリーダー（VoiceOver / NVDA）
   5. 実際の強制カラー / Windows の高コントラスト（Chromium のエミュレーションだけ）
   6. 実際のブラウザ / OS のズーム（E2E は幅 640 / 320 px のビューポートで代用）
-  7. 実 sidecar の起動と終了（`env_clear`、SIGTERM / 強制終了、Windows）
+  7. 実 sidecar の起動と終了（環境変数の受け渡し（拒否リスト）、SIGTERM / 強制終了、Windows）
   8. 実 Relay への、実 Origin（`tauri://localhost`）での CORS（E2E は `allowed_origins` に `http://127.0.0.1:4174` を足して確認）
   9. 実 SQLite ファイルでの再起動の回復と 0600 / 0700（Rust のテストは Linux の一時ディレクトリでは確認済み。アプリの実行では未確認）
   10. 日本語の文面のネイティブの読み
@@ -112,11 +112,18 @@ Phase 4a はチャット画面だけです。ここには、**Phase 4a の終了
 
 **Phase 2b（Relay Desktop）から持ち越す未解決**（`docs/superpowers/plans/2026-12-28-relay-phase-2b-desktop-polish-followups.md` の §3 と §5 に詳細）
 
-- [ ] Relay Desktop の E2E に、`waitForTimeout`（固定の待ち）が残っている（whole-app で 2、simulate で 1、2a-2 のもの）。`apps/desktop` の E2E には無い（`e2e/no-fixed-sleeps.test.ts` が走査する。`AbortSignal.timeout` は 2 か所だけ名前つきで許している）。
+- [ ] Relay Desktop の E2E に、`waitForTimeout`（固定の待ち）が **13 か所・9 ファイル**に残っている（routes-edit 4、whole-app 2、ui-gallery 1、routes 1、simulate 1、config 1、keys 1、`support/audit.ts` 1、`support/app.ts` 1）。`apps/desktop` の E2E には無い。この Phase では `apps/relay-desktop` を凍結していたので触っていない。
 - [ ] 2b のフレーク: relay-desktop の `logs-scrubber.spec.ts`。
 - [ ] アシスタントの項目: 401 の更新で `chat` の POST が再送される（api-client）、提案から削除ができない、リダクターの過剰な伏せ、複数行 TOML が伏せられる、形の伏せが英数字の隣では効かない、キャンセルがページの待ちを切るだけ、ほか（2b の §3 に一覧）。
 - [ ] 2a-2 の画面が、ピアの文字列をまだそのまま表示する（閉じた一覧が `i18n/peerText.test.ts` にある）。
 - [ ] スコープ外にしたもの: 使用量のグラフ、モデル画面、自動起動 / 自動更新、**サードパーティのライセンス全文の同梱（v1.0 までのリリースブロッカー）**、Go 側の followups、暫定の `identifier`。
+
+- [ ] **環境変数の許可リスト化を検討する（実 Relay での確認が必要）**: sidecar の起動は `env_clear()` のあと、`FRAPTO_RELAY_URL` / `FRAPTO_RELAY_TOKEN` **以外の環境変数をすべて戻す拒否リスト**（`relay.rs` の `inherit_env`）。プロバイダーのキー、クラウドの認証情報、プロキシの設定は sidecar に渡る（Relay が使うものもあるため）。必要な名前だけの許可リストにすると、Relay が依存する変数（`HOME`、`XDG_*`、プロキシ、プロバイダーのキー、Windows の `SystemRoot` など）を落として動かなくなるおそれがあり、**実 Relay での確認なしには変えられない**。`docs/desktop.md` と受け入れチェックリストは、この実際の挙動に合わせて直した（T20 レビュー I3）。
+- [ ] **秘密情報の走査の限界**（`e2e/support/secrets.ts` の `watchContext` のコメントが正）: 暗号化・ハッシュ化・分割された秘密、接続していない `<a download>`、`execCommand('copy')`、ドラッグ、印刷、service worker のスクリプト、`EventSource` の本文（ネットワーク層では見ていない）、`frl_` の後ろが 16 文字未満の切れ端は見えない。入力中のフィールドは最後のスナップショットだけ。`fetch` のレスポンス本文は届く順に記録するが、チャットのストリームは、モデルにトークンを言わせるテスト（`chatStreamMayEcho()`）でだけ外している。「プラントした漏えいを見つける」ことは `secrets.spec.ts` の対照テスト（スナップショット 10、記録 20、ストリーム 1）で示しているが、これは見つからない形が無いことの証明ではない。
+- [ ] **固定の待ちの走査（`e2e/no-fixed-sleeps.test.ts`）の限界**: 静的な走査は、名前・ブラケット・別名・分割代入・`timers` の import・文字列の中のタイマー・`eval` / `Function`・`waitUntil` / `waitForLoadState` の非リテラルまで見る（迂回 33 例のテストつき）。**見えないもの**: `Reflect.get(globalThis, ...)`、`globalThis` の別名（`const g = globalThis; g.setTimeout`）、変数の `import()`、マイクロタスクの空回し、時計を読まないビジー・ループ、別パッケージの中のタイマー。`packages/relay-testkit` には 40 か所のタイマー / 時計の使用があり（偽の上流の停止、Relay の起動待ち）、走査の対象外（テストの待ちではなく、テストキットの仕組みのため）。`src-tauri/*.test.mjs`、`playwright.config.ts`、`vitest.config.ts` は対象に入れた。
+- [ ] **変異テストの生き残り（同値、または別のテストで守るもの）**: (a) Composer の「同期で下書きを戻す」枝は、`session.send` が常に非同期なので到達できない（同値の変異）。非同期の失敗で戻す枝は `switch.spec.ts` が守る。(b) `unknown-no-502`（結果不明のとき 502 を出さない）は同値。(c) `context-includes-unknown`: 結果不明の答えは本文が空で、文脈の絞り込みがどのみち落とすので、E2E では見えない（単体テストだけが守る）。
+- [ ] **E2E で未確認の流れ**: Relay が**ストリームの途中で死ぬ**場合と、`finish_reason: error` の終わり方は、E2E にない（単体テストと、途中切断のシナリオが近い所を守る）。T19 の「強制カラーの cord-paper の修正」には単独の RED が無い（progress.md の T19 に記載。後から視覚の検査が守っている）。T8 の「形の検査より先にガードを置く」の注意は、そのまま残る。
+- [ ] **レビュー（T17-20）の Minor の扱い**: progress.md の M1〜M13 と、この文書の M 番号（3.1 / 3.2）は別の番号付けなので混同しないこと。このラウンドで直した: 0700 の注記、`reveal()` の箇所の数、`tauri dev` の CSP の推測、空の `e2e/scratch`。**直していない**: CI の細かい指摘（M5。実 CI で見るまで決めない）、`shell.ts` の eslint-disable 1 か所（M8。Node 側の代役の型のため）、未使用かもしれない export（M11。`ts-prune` 相当を入れていない）、`postData()` が 2 進のリクエスト本文を `null` と読むこと（M12。走査はテキストの本文だけを見ると上に書いた）、M4 / M9 / M10（価値に対して大きいので次の機会）。
 
 ### 3.5 ライセンスと配布
 

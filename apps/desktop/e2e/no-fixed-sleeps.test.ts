@@ -18,6 +18,23 @@ import { describe, expect, it } from 'vitest';
  *     `page.clock`, or count events instead);
  *   - `AbortSignal.timeout(...)` (a deadline) except the ones named in ALLOWED below, each with a reason.
  * `test.setTimeout(...)` (the budget of a Playwright test) is not a wait and passes.
+ *
+ * Also refused, because they are how the list above is gone around: the same names by bracket access
+ * (`globalThis['setTimeout']`, `Date['now']`), any bracket access on a clock or timer host that is not a string
+ * literal, a timer name taken out by destructuring (`const { setTimeout: w } = globalThis`), an alias of `Date`,
+ * `performance`, `Atomics` or `AbortSignal` (`const D = Date`), a namespace or any import of `timers` /
+ * `node:timers`, `requestAnimationFrame` / `requestIdleCallback` (a frame is a pause), `eval` and `Function`
+ * (code from a string is not read), a string that contains a timer call (a `waitForFunction('... setTimeout(')`),
+ * `waitForLoadState` with an argument that is not a literal `load` / `domcontentloaded`, a non-literal
+ * `waitUntil`, `process.hrtime` / `process.uptime`, and `Date()` called without `new`.
+ *
+ * WHAT A STATIC SCAN CANNOT DO, and this one does not claim to: follow a value through a variable or a function
+ * that is not a plain alias (`const k = 'set' + 'Timeout'; globalThis[k]` is caught only because the access is
+ * not a literal; `Reflect.get(globalThis, k)`, `import(variable)`, a timer hidden in another package, a
+ * microtask loop (`queueMicrotask`, a promise chain that spins) and a CPU loop that reads no clock are not).
+ * It is a lint that keeps the natural spellings out, not a proof that no test waits for a time. The sources
+ * outside `apps/desktop/src`, `e2e`, `scripts` and `src-tauri/*.test.mjs` that the e2e runs (the relay testkit,
+ * the relay itself) are NOT scanned; see the note at `EXTERNAL` below.
  */
 
 export interface Finding {
@@ -27,6 +44,11 @@ export interface Finding {
 }
 
 const CLOCK_HOSTS = new Set(['window', 'globalThis', 'self', 'global']);
+/** Objects whose members read the clock or set a deadline. */
+const CLOCK_OBJECTS = new Set(['Date', 'performance', 'Atomics', 'AbortSignal']);
+const CLOCK_MEMBERS = new Set(['now', 'wait', 'timeout', 'hrtime', 'uptime']);
+const TIMER_WORDS =
+  /\b(setTimeout|setInterval|setImmediate|requestAnimationFrame|requestIdleCallback)\s*\(/;
 
 /** The scan of one source text. Pure: `name` only picks the parser's mode (.mjs/.js as JavaScript). */
 export function scanSource(name: string, text: string): Finding[] {
@@ -42,6 +64,8 @@ export function scanSource(name: string, text: string): Finding[] {
     out.push({ rule, line, text: n.getText(sf).split('\n')[0]!.slice(0, 80) });
   };
   const TIMERS = new Set(['setTimeout', 'setInterval', 'setImmediate']);
+  const BUDGET_HOSTS = new Set(['test', 'vi', 'page', 'browser', 'context', 'expect']);
+  const TIMER_NAMES_EXTRA = new Set(['waitForTimeout']);
 
   const visit = (n: ts.Node): void => {
     // A name that is a wait, wherever it stands as a value or a call: `setTimeout(r, 5)`, `const w = setTimeout`.
@@ -98,6 +122,98 @@ export function scanSource(name: string, text: string): Finding[] {
       (n.arguments?.length ?? 0) === 0
     )
       add('new Date()', n);
+    // Bracket access: `globalThis['setTimeout']`, `Date['now']`; and a non-literal key on a host (`globalThis[k]`).
+    if (ts.isElementAccessExpression(n) && ts.isIdentifier(n.expression)) {
+      const host = n.expression.text;
+      const arg = n.argumentExpression;
+      const lit = ts.isStringLiteralLike(arg) ? arg.text : undefined;
+      const hostIsClock = CLOCK_HOSTS.has(host) || CLOCK_OBJECTS.has(host) || host === 'process';
+      if (lit !== undefined) {
+        if (TIMERS.has(lit) && !BUDGET_HOSTS.has(host)) add(lit, n);
+        else if (lit === 'waitForTimeout') add('waitForTimeout', n);
+        else if (CLOCK_OBJECTS.has(host) && CLOCK_MEMBERS.has(lit)) add(`${host}['${lit}']`, n);
+        else if (host === 'process' && (lit === 'hrtime' || lit === 'uptime'))
+          add(`process.${lit}`, n);
+        else if (TIMER_NAMES_EXTRA.has(lit)) add(lit, n);
+      } else if (hostIsClock) add(`${host}[non-literal]`, n);
+    }
+    // A timer name taken out of an object: `const { setTimeout: w } = globalThis`.
+    if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent)) {
+      const key = n.propertyName ?? n.name;
+      const k = ts.isIdentifier(key) || ts.isStringLiteralLike(key) ? key.text : '';
+      if (TIMERS.has(k) || TIMER_NAMES_EXTRA.has(k)) add(`${k} (destructured)`, n);
+      if (CLOCK_MEMBERS.has(k) && ts.isVariableDeclaration(n.parent.parent)) {
+        const init = n.parent.parent.initializer;
+        if (init && ts.isIdentifier(init) && CLOCK_OBJECTS.has(init.text))
+          add(`${init.text}.${k} (destructured)`, n);
+      }
+    }
+    // An alias of a clock object: `const D = Date; D.now()`.
+    if (ts.isVariableDeclaration(n) && n.initializer) {
+      const init = ts.isAsExpression(n.initializer) ? n.initializer.expression : n.initializer;
+      if (ts.isIdentifier(init) && CLOCK_OBJECTS.has(init.text) && ts.isIdentifier(n.name))
+        add(`alias of ${init.text}`, n);
+    }
+    if (
+      ts.isBinaryExpression(n) &&
+      n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(n.right) &&
+      CLOCK_OBJECTS.has(n.right.text)
+    )
+      add(`alias of ${n.right.text}`, n);
+    // `Date()` without `new` is the clock as text; `eval` and `Function` run code that is not read here.
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) {
+      const f = n.expression.text;
+      if (f === 'Date') add('Date()', n);
+      else if (f === 'eval') add('eval', n);
+      else if (f === 'Function') add('Function()', n);
+    }
+    if (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'Function')
+      add('new Function', n);
+    // `waitForLoadState(x)` with anything but a literal that does not wait for quiet; `waitUntil: x` likewise.
+    if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      n.expression.name.text === 'waitForLoadState' &&
+      n.arguments.length > 0
+    ) {
+      const a = n.arguments[0]!;
+      if (!(ts.isStringLiteralLike(a) && ['load', 'domcontentloaded'].includes(a.text)))
+        if (!(ts.isStringLiteralLike(a) && a.text === 'networkidle'))
+          add('waitForLoadState(non-literal)', n);
+    }
+    if (ts.isPropertyAssignment(n) && ts.isIdentifier(n.name) && n.name.text === 'waitUntil') {
+      const v = n.initializer;
+      if (!ts.isStringLiteralLike(v)) add('waitUntil (non-literal)', n);
+    }
+    // Timers and frames as words of code inside a string or a template (`waitForFunction('... setTimeout(...')`).
+    if (
+      (ts.isStringLiteralLike(n) ||
+        ts.isTemplateExpression(n) ||
+        ts.isTemplateHead(n) ||
+        ts.isTemplateMiddle(n) ||
+        ts.isTemplateTail(n)) &&
+      TIMER_WORDS.test(ts.isTemplateExpression(n) ? n.getText(sf) : n.text)
+    )
+      add('a timer in a string', n);
+    // Modules that hold timers.
+    if (ts.isStringLiteralLike(n) && /^(node:)?(timers|vm)$/.test(n.text))
+      add(`import of ${n.text}`, n);
+    // `process.hrtime()` and `process.uptime()` read the clock.
+    if (
+      ts.isPropertyAccessExpression(n) &&
+      ts.isIdentifier(n.expression) &&
+      n.expression.text === 'process' &&
+      (n.name.text === 'hrtime' || n.name.text === 'uptime')
+    )
+      add(`process.${n.name.text}`, n);
+    // A frame is a pause.
+    if (
+      ts.isIdentifier(n) &&
+      (n.text === 'requestAnimationFrame' || n.text === 'requestIdleCallback') &&
+      !(ts.isPropertyAssignment(n.parent) && n.parent.name === n)
+    )
+      add(n.text, n);
     ts.forEachChild(n, visit);
   };
   visit(sf);
@@ -119,6 +235,13 @@ function walk(dir: string, keep: (rel: string) => boolean, out: string[] = []): 
   return out;
 }
 
+/**
+ * EXTERNAL: what the e2e runs but this scan does not read. `packages/relay-testkit` (the fake upstream, the
+ * relay launcher) has 40 timer or clock uses of its own, on purpose (it makes a provider stall, polls for a
+ * relay to come up); they are that package's and are not part of a test's own waiting, but a test can be made
+ * to sleep through them (`stallAfterChunks`, `hang`), and nothing here would say so. `src-tauri/target`, the
+ * relay binary and the browser are not read either. `node_modules` is not.
+ */
 const THIS = 'e2e/no-fixed-sleeps.test.ts';
 const SOURCE = /\.(ts|tsx|mjs)$/;
 /** Every source that runs in a test: the e2e suite and its support, the unit tests and their helpers, the script tests. */
@@ -130,7 +253,10 @@ export function testSources(): string[] {
       (r) => /\.test\.(ts|tsx)$/.test(r) || /^src\/test\//.test(r) || /\/testkit\.tsx?$/.test(r),
     ),
     ...walk(join(root, 'scripts'), (r) => /\.test\.mjs$/.test(r)),
+    ...walk(join(root, 'src-tauri'), (r) => /^src-tauri\/[^/]+\.test\.mjs$/.test(r)),
     join(root, 'csp.test.ts'),
+    join(root, 'playwright.config.ts'),
+    join(root, 'vitest.config.ts'),
   ];
   return files
     .map((f) => relative(root, f).split(sep).join('/'))
@@ -216,6 +342,88 @@ describe('the scan itself', () => {
   });
 });
 
+describe('the scan against the ways round it', () => {
+  const fires = (src: string, name = 'x.ts') => scanSource(name, src).length > 0;
+
+  // Every one of these was written by the reviewer of Tasks 17-20 as a way to wait or read the clock that the
+  // first version of the scan did not see. Each must now be a finding.
+  const BYPASSES: Record<string, string> = {
+    'bracket access on globalThis': "await globalThis['setTimeout'](f, 5);",
+    'bracket access on window': "window['setInterval'](f, 5);",
+    'bracket access on self': "self['setInterval'](f, 5);",
+    'bracket access on global': "global['setImmediate'](f);",
+    'bracket access on an alias of a value': "const g: any = thing; g['setTimeout'](f, 1);",
+    'destructured and renamed': 'const { setTimeout: w } = globalThis; w(f, 1);',
+    'destructured with its own name': 'const { setTimeout } = globalThis; setTimeout(f, 1);',
+    'namespace import of node:timers': "import * as t from 'node:timers'; t.setTimeout(f, 1);",
+    'named import of timers': "import { setTimeout as w } from 'timers'; w(f, 1);",
+    'require of timers': "const t = require('timers'); t.setTimeout(f, 1);",
+    'dynamic import of node:timers': "const t = await import('node:timers');",
+    'timer inside a waitForFunction string':
+      "await page.waitForFunction('new Promise((r) => setTimeout(r, 50))');",
+    'timer inside a template': 'await page.evaluate(`new Promise((r) => setTimeout(r, ${ms}))`);',
+    'double requestAnimationFrame in evaluate':
+      'await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));',
+    requestIdleCallback: 'await page.evaluate(() => new Promise((r) => requestIdleCallback(r)));',
+    'Date alias': 'const D = Date; const t = D.now();',
+    'Date bracket': "const t = Date['now']();",
+    'Date destructured': 'const { now } = Date; now();',
+    'Date called as a function': 'const s = Date();',
+    'performance alias': 'const p = performance; p.now();',
+    'performance bracket': "performance['now']();",
+    eval: "eval('setTimeout(f, 1)');",
+    'new Function': "new Function('return Date.now()')();",
+    'Function call': "Function('return 1')();",
+    'Atomics bracket': "Atomics['wait'](a, 0, 0, 5);",
+    'AbortSignal alias': 'const A = AbortSignal; A.timeout(5);',
+    'AbortSignal bracket': "AbortSignal['timeout'](5);",
+    'AbortSignal destructured': 'const { timeout } = AbortSignal; timeout(5);',
+    'waitForLoadState with a variable': 'await page.waitForLoadState(state);',
+    'waitUntil with a variable': 'await page.goto(u, { waitUntil: mode });',
+    'dynamic key on globalThis': 'await globalThis[name](f, 5);',
+    'dynamic key on Date': 'Date[m]();',
+    'process.hrtime': 'const t = process.hrtime();',
+    'process.uptime': 'const t = process.uptime();',
+    'bracket waitForTimeout': "await page['waitForTimeout'](5);",
+  };
+  for (const [name, src] of Object.entries(BYPASSES))
+    it(`refuses: ${name}`, () => expect(fires(src), src).toBe(true));
+
+  it('has a case for every spelling the reviewer listed (27 or more)', () => {
+    expect(Object.keys(BYPASSES).length).toBeGreaterThanOrEqual(27);
+  });
+
+  it('still lets through what is not a wait', () => {
+    expect(
+      scanSource(
+        'x.ts',
+        `
+        test.setTimeout(60_000); test['setTimeout'](1);
+        await page.waitForLoadState('load'); await page.waitForLoadState('domcontentloaded');
+        await p.goto(u, { waitUntil: 'commit' });
+        const when = new Date(0); const later = new Date(when.getTime() + 1);
+        if (x instanceof Date) {}
+        const s = 'the timer is set in the setTimeout docs';
+        const note = \`a \${x} with no call\`;
+      `,
+      ),
+    ).toEqual([]);
+  });
+
+  // What the scan does NOT see. Written down as tests so that nobody reads "passes" as "proved": if one of
+  // these ever starts to fire, the scan got better and the entry moves to BYPASSES.
+  const KNOWN_GAPS: Record<string, string> = {
+    'a microtask loop that spins':
+      'const spin = async () => { for (let i = 0; i < 1e9; i++) await null; };',
+    'Reflect.get on a host': "const f = Reflect.get(globalThis, 'set' + 'Timeout'); f(g, 1);",
+    'an alias of globalThis': 'const g = globalThis; g.setTimeout(f, 1);',
+    'a variable module name': 'const t = await import(name);',
+    'a busy loop that reads no clock': 'for (let i = 0; i < 1e10; i++) {}',
+  };
+  for (const [name, src] of Object.entries(KNOWN_GAPS))
+    it(`does not see, and says so: ${name}`, () => expect(fires(src), src).toBe(false));
+});
+
 describe('the test sources', () => {
   const files = testSources();
 
@@ -226,6 +434,9 @@ describe('the test sources', () => {
     expect(files).toContain('csp.test.ts');
     expect(files.some((f) => f.startsWith('src/') && f.endsWith('.test.tsx'))).toBe(true);
     expect(files.some((f) => f.startsWith('scripts/') && f.endsWith('.test.mjs'))).toBe(true);
+    expect(files).toContain('src-tauri/capabilities.test.mjs');
+    expect(files).toContain('playwright.config.ts');
+    expect(files).toContain('vitest.config.ts');
   });
 
   it('e2e sources contain no waitForTimeout and no setTimeout-based sleep', () => {
