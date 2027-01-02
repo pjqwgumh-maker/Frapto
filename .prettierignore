@@ -17,3 +17,7 @@ NOTICE
 CLAUDE.md
 README.md
 apps/relay-desktop/playwright-report
+apps/desktop/dist-e2e
+apps/desktop/e2e/__shots__
+apps/desktop/test-results
+apps/desktop/playwright-report

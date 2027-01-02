@@ -15,6 +15,7 @@ apps/relay-desktop/playwright-report/
 
 # Frapto Desktop (same layout as Relay Desktop)
 apps/desktop/dist/
+apps/desktop/dist-e2e/
 apps/desktop/__shots__/
 apps/desktop/e2e/__shots__/
 apps/desktop/test-results/

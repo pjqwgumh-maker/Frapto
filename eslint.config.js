@@ -80,6 +80,7 @@ export default tseslint.config(
     ignores: [
       '**/node_modules/**',
       '**/dist/**',
+      '**/dist-e2e/**',
       '**/generated/**',
       '**/src-tauri/target/**',
       '**/e2e/__shots__/**',

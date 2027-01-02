@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@frapto/agent-core": "workspace:*",
@@ -24,6 +25,7 @@
     "react-i18next": "18.0.4"
   },
   "devDependencies": {
+    "@frapto/relay-testkit": "workspace:*",
     "@playwright/test": "1.63.0",
     "@tailwindcss/vite": "4.3.5",
     "@tauri-apps/cli": "2.13.1",

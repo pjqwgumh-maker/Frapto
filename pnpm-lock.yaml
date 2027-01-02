@@ -96,6 +96,9 @@ importers:
         specifier: 18.0.4
         version: 18.0.4(@types/react@19.3.4)(i18next@27.2.15(typescript@5.9.3))(react@19.3.1)(typescript@5.9.3)
     devDependencies:
+      '@frapto/relay-testkit':
+        specifier: workspace:*
+        version: link:../../packages/relay-testkit
       '@playwright/test':
         specifier: 1.63.0
         version: 1.63.0
