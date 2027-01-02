@@ -1,0 +1,338 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The index of the ledger (ConversationIndex.tsx): a ruled list, one line per conversation, grouped by day.
+ * No card, no fill, no shadow. The conversation on screen has a short brass tick at its left edge and a
+ * heavier title; the other marks on a row (its time, its two small keys) are words. Everything is left
+ * aligned and nothing here moves on its own.
+ */
+:root {
+  --index-col: 248px; /* the width the screen gives the index at 1100px and wider */
+}
+
+.fd-index {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  block-size: 100%;
+  min-block-size: 0;
+  padding-block: 16px 12px;
+  color: var(--bakelite);
+}
+
+/* Head: the name of the list, and the key that starts a conversation ------------------------------- */
+.fd-index__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding-inline: var(--gutter);
+}
+
+.fd-index__heading {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.fd-index__new {
+  flex: 1 1 100%;
+  justify-content: flex-start;
+  border-color: var(--bakelite);
+  color: var(--bakelite);
+}
+
+.fd-index__new:hover {
+  background: color-mix(in srgb, var(--bakelite) 8%, transparent);
+}
+
+.fd-index .fr-button:focus-visible,
+.fd-index .fr-control:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+/* The fold (a window of 900px or less): the heading is a key ---------------------------------------- */
+.fd-index__toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.fd-index__toggle:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+.fd-index__fold {
+  flex: none;
+}
+
+.fd-index__toggle-word {
+  flex: none;
+}
+
+.fd-index__toggle-current {
+  flex: 1 1 0;
+  inline-size: 0;
+  min-inline-size: 0;
+  overflow: hidden;
+  font-weight: 400;
+  color: var(--bakelite-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Panel: filter, list, delete all --------------------------------------------------------------------- */
+.fd-index__panel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.fd-index__panel[hidden] {
+  display: none;
+}
+
+.fd-index__search {
+  padding: 12px var(--gutter) 0;
+}
+
+.fd-index__filter {
+  min-block-size: 32px;
+  font-size: 14px;
+}
+
+.fd-index__filter::-webkit-search-cancel-button {
+  appearance: none; /* Escape clears it; the browser's own cross is a second, unlabelled way */
+}
+
+.fd-index__list {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  margin-block: 8px;
+  overflow-y: auto;
+}
+
+.fd-index__note {
+  margin: 0;
+  padding: 10px var(--gutter);
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--bakelite-muted);
+}
+
+.fd-index__error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px var(--gutter) 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.fd-index__error svg {
+  flex: none;
+  margin-block-start: 3px;
+  color: var(--lamp-bad);
+}
+
+.fd-index__foot {
+  padding-inline: calc(var(--gutter) - 8px);
+}
+
+/* The one destructive key of the list is the quietest thing on it: a small underlined word. */
+.fd-index__foot .fr-button {
+  min-block-size: 28px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--bakelite-muted);
+}
+
+.fd-index__foot .fr-button:hover:not(:disabled) {
+  color: var(--bakelite);
+}
+
+/* Days and rows ------------------------------------------------------------------------------------ */
+.fd-index__day {
+  margin: 0;
+  padding: 14px var(--gutter) 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--bakelite-muted);
+}
+
+.fd-index__items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-start: 1px solid var(--ruling);
+}
+
+.fd-index__item {
+  position: relative;
+  border-block-end: 1px solid var(--ruling); /* the rule between two conversations: the only one */
+}
+
+.fd-index__open {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: 9px var(--gutter) 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--bakelite);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.fd-index__open:hover .fd-index__title {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+/* Inside the row: the list scrolls, and a ring drawn outside would be cut at its edge. */
+.fd-index__open:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: -2px;
+}
+
+.fd-index__title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-inline-size: 100%;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.fd-index__when {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bakelite-muted);
+}
+
+/* The current conversation: a tick of brass, and a heavier title. Not a fill. */
+.fd-index__tick {
+  position: absolute;
+  inset-block: 8px;
+  inset-inline-start: 0;
+  inline-size: 3px;
+  background: var(--brass);
+}
+
+.fd-index__open[aria-current='true'] .fd-index__title {
+  font-weight: 600;
+}
+
+/* The two small keys of a row are shown where a person is: under the pointer, with the cursor in the row, on the open one. */
+.fd-index__actions {
+  position: absolute;
+  inset-block-end: 6px;
+  inset-inline-end: calc(var(--gutter) - 6px);
+  display: flex;
+  gap: 2px;
+  visibility: hidden;
+}
+
+.fd-index__item:hover .fd-index__actions,
+.fd-index__item:focus-within .fd-index__actions,
+.fd-index__item[data-current='true'] .fd-index__actions {
+  visibility: visible;
+}
+
+.fd-index__act {
+  min-block-size: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--bakelite-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.fd-index__act:hover {
+  color: var(--bakelite);
+}
+
+.fd-index__act:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: 0;
+}
+
+/* Rename, in the row */
+.fd-index__edit {
+  padding: 8px var(--gutter);
+}
+
+.fd-index__rename {
+  min-block-size: 32px;
+  font-size: 14px;
+}
+
+.fd-index__edit .fd-index__error {
+  margin: 6px 0 0;
+}
+
+/* The questions (the dialog is @frapto/ui's; these are its contents) ------------------------------------ */
+.fd-index__named {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.fd-index__ask {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+/* A window of 900px or less: the index folds under its heading and shares the page with the ledger ------ */
+@media (max-width: 900px) {
+  .fd-index {
+    block-size: auto;
+    padding-block: 8px;
+  }
+
+  .fd-index__head {
+    flex-wrap: nowrap;
+  }
+
+  .fd-index__new {
+    flex: none;
+    inline-size: auto;
+  }
+
+  .fd-index__panel {
+    max-block-size: min(60vh, 30rem);
+  }
+}

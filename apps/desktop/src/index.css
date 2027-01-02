@@ -5,3 +5,4 @@
 @import './ui/ledger.css';
 @import './app/shell/prefs.css';
 @import './features/gate/gate.css';
+@import './features/index/conversations.css';
