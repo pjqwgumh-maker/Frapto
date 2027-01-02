@@ -839,6 +839,7 @@ version = "0.0.0"
 dependencies = [
  "desktop-store",
  "relay-link",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-shell",

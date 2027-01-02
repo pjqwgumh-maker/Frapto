@@ -1,7 +1,21 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window may listen for Tauri events and call Frapto Desktop's own commands (none yet in the skeleton). No fs, shell, http, opener, dialog or sql plugin permission, and no remote origin.",
+  "description": "The main window may listen for Tauri events and call Frapto Desktop's own commands (the store_* group so far). No fs, shell, http, opener, dialog or sql plugin permission, and no remote origin.",
   "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-store-list",
+    "allow-store-create",
+    "allow-store-rename",
+    "allow-store-set-route",
+    "allow-store-remove",
+    "allow-store-remove-all",
+    "allow-store-entries",
+    "allow-store-append",
+    "allow-store-finish",
+    "allow-store-recover-pending",
+    "allow-store-status"
+  ]
 }

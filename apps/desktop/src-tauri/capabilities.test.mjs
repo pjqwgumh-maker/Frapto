@@ -15,7 +15,20 @@ const readJson = (rel) => JSON.parse(read(rel));
 
 // The commands the WebView may call. Tasks 8 and 9 add theirs here AND in build.rs, lib.rs and the
 // capability; the cross-checks below fail if any of the four drifts from the others.
-const EXPECTED_COMMANDS = [];
+const STORE_COMMANDS = [
+  'store_list',
+  'store_create',
+  'store_rename',
+  'store_set_route',
+  'store_remove',
+  'store_remove_all',
+  'store_entries',
+  'store_append',
+  'store_finish',
+  'store_recover_pending',
+  'store_status',
+];
+const EXPECTED_COMMANDS = [...STORE_COMMANDS];
 
 const FORBIDDEN_PREFIX =
   /^(fs|shell|http|opener|dialog|process|os|clipboard|updater|sql|store)[:-]/;
@@ -105,9 +118,42 @@ test('the capability check is not vacuous: it sees a permission without a comman
   );
 });
 
-test('the command list and the handler list are empty in the skeleton (Tasks 8 and 9 add theirs)', () => {
-  assert.deepEqual(buildRsCommands(), []);
-  assert.deepEqual(handlerCommands(), []);
+test('the store commands are exactly the ten operations of ConversationStore plus store_status', () => {
+  // The same names as the methods in src/store/tauriStore.ts (its test pins the calls).
+  const wire = readFileSync(join(here, '..', 'src', 'store', 'tauriStore.ts'), 'utf8');
+  const table = /const CMD = \{([^}]*)\} as const;/.exec(wire);
+  assert.ok(table, 'tauriStore.ts declares its commands in `const CMD = {...} as const`');
+  const named = [...table[1].matchAll(/'(store_[a-z_]+)'/g)].map((m) => m[1]).sort();
+  assert.deepEqual(named, [...STORE_COMMANDS].sort(), 'tauriStore.ts vs STORE_COMMANDS');
+  assert.deepEqual(
+    buildRsCommands().filter((c) => c.startsWith('store_')),
+    [...STORE_COMMANDS].sort(),
+  );
+  for (const c of STORE_COMMANDS) {
+    assert.doesNotMatch(c, /sql|query|exec|path|file|pragma|raw/, `${c}: no way to say "SQL"`);
+  }
+});
+
+test('every store command runs the operation its name says, and takes no path, sql or file argument', () => {
+  const src = read('src/commands/store.rs');
+  const op = (c) => c.slice('store_'.length).replace(/_([a-z])/g, (_, ch) => ch.toUpperCase());
+  for (const c of STORE_COMMANDS.filter((x) => x !== 'store_status')) {
+    const m = new RegExp(
+      String.raw`#\[tauri::command\]\s*pub async fn ${c}\(([^)]*)\)[^{]*\{\s*call\(state, "([A-Za-z]+)"`,
+    ).exec(src);
+    assert.ok(m, `${c} is a #[tauri::command] that calls call(state, "<op>", ...)`);
+    assert.equal(m[2], op(c), `${c} runs ${op(c)}`);
+    // Only the managed state and one JSON value: nothing that names a path, a file or a statement.
+    const params = m[1].replace(/\s+/g, ' ').trim().replace(/,$/, '');
+    assert.match(
+      params,
+      /^state: State<'_, StoreState>(, args: Option<Value>)?$/,
+      `${c} parameters: ${params}`,
+    );
+  }
+  // Exactly the eleven command attributes, no more.
+  assert.equal((src.match(/#\[tauri::command\]/g) ?? []).length, STORE_COMMANDS.length);
+  assert.match(src, /pub fn store_status\(state: State<'_, StoreState>\) -> Value/);
 });
 
 test('sidecar name matches externalBin', () => {

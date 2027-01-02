@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Frapto Desktop shell: skeleton (Phase 4a, Task 7).
+//! Frapto Desktop shell (Phase 4a, Tasks 7 and 8).
 //!
-//! The shell is a window around the WebView plus, in later tasks, two groups of narrow commands:
-//! `store_*` (Task 8, over the `desktop-store` crate) and `relay_*` (Task 9, over `relay-link`).
-//! This file only builds the application: no command exists yet, so the WebView can reach
-//! nothing of the shell except Tauri's own event listening (see capabilities/default.json).
+//! The shell is a window around the WebView plus two groups of narrow commands:
+//! `store_*` (Task 8, over the `desktop-store` crate, in `commands/store.rs`) and `relay_*` (Task 9,
+//! over `relay-link`, not yet present). Besides its own commands the WebView can reach nothing of the
+//! shell except Tauri's event listening (see capabilities/default.json).
 //!
 //! Secret and conversation hygiene for everything added here later:
 //! - no conversation text, relay token, path or URL goes to a log line or an error;
@@ -13,12 +13,36 @@
 //!
 //! The Tauri-independent logic is in `desktop-store` and `relay-link`, which have their own tests.
 
+mod commands;
+
+use tauri::Manager;
+
+use commands::store::{self, now_ms, StoreState};
+
 pub fn run() {
     tauri::Builder::default()
         // Used from Rust only (Task 9 starts the bundled relay). No `shell:` permission is
         // granted to the page: capabilities.test.mjs fails if one appears.
         .plugin(tauri_plugin_shell::init())
-        .invoke_handler(tauri::generate_handler![])
+        .setup(|app| {
+            // A store that cannot be opened must not stop the app: the page learns it from `store_status`.
+            let dir = app.path().app_data_dir().ok();
+            app.manage(StoreState::open(dir.as_deref(), now_ms()));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            store::store_list,
+            store::store_create,
+            store::store_rename,
+            store::store_set_route,
+            store::store_remove,
+            store::store_remove_all,
+            store::store_entries,
+            store::store_append,
+            store::store_finish,
+            store::store_recover_pending,
+            store::store_status
+        ])
         .run(tauri::generate_context!())
         .expect("error while running the Frapto Desktop shell");
 }
