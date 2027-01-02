@@ -16,6 +16,8 @@
   "dependencies": {
     "@frapto/agent-core": "workspace:*",
     "@frapto/api-client": "workspace:*",
+    "@frapto/app-server-client": "workspace:*",
+    "@frapto/app-server-protocol": "workspace:*",
     "@frapto/relay-client": "workspace:*",
     "@frapto/ui": "workspace:*",
     "@tauri-apps/api": "2.13.0",

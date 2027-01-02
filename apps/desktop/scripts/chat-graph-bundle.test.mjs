@@ -31,6 +31,7 @@ const src = join(app, 'src');
 const vite = join(app, 'node_modules', 'vite', 'bin', 'vite.js');
 const checkDist = join(app, 'scripts', 'check-dist.mjs');
 const made = [];
+const nodeEntry = join(app, '..', '..', 'packages', 'app-server-client', 'src', 'node.ts');
 after(() => {
   for (const d of made) rmSync(d, { recursive: true, force: true });
 });
@@ -108,6 +109,7 @@ test('the chat and store modules bundle for a browser with no Node code', () => 
     'chat/useChatTurn.ts',
     'store/tauriStore.ts',
     'store/memoryStore.ts',
+    'coding/appserver.ts',
   ]) {
     assert.ok(names.includes(must), `the probe covers ${must}`);
   }
@@ -121,6 +123,9 @@ test('the chat and store modules bundle for a browser with no Node code', () => 
     'StreamInterrupted',
     'relay_connection',
     'frapto-desktop',
+    // The app-server client and protocol (the main entry) really are in the graph, so the scan is not vacuous.
+    'AppServerClientError',
+    '524288',
   ]) {
     assert.ok(text.includes(marker), `the bundle holds ${marker}`);
   }
@@ -151,4 +156,13 @@ test('the same probe stops at build time when one of the modules imports a Node 
   const { r } = build(root);
   assert.notEqual(r.status, 0);
   assert.match(r.stderr + r.stdout, /Node builtin "node:fs"/);
+});
+
+test('the same probe stops at build time when a module imports the Node entry of the app-server client', () => {
+  const { root } = probe({
+    'bad.ts': `import { spawnAppServer } from ${JSON.stringify(nodeEntry)}; export const f = spawnAppServer;`,
+  });
+  const { r } = build(root);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr + r.stdout, /Node builtin "node:child_process"/);
 });

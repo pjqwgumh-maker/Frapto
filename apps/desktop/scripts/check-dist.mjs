@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Fails when the built WebView bundle contains Node-only code: a `node:` or bare builtin import, `Buffer`,
-// `process.env` or another Node-only `process` member, `require(`. The WebView cannot run any of them, and the ESLint boundary only sees our own
+// `process.env` or any other `process` member, `require(`. The WebView cannot run any of them, and the ESLint boundary only sees our own
 // source, not what a dependency drags in. It also fails a bundle that still holds the web-mode form for
 // typing in a relay address and token (manualSource.ts): that is for development and E2E builds only, and
 // `--web-mode` says this is such a build.
@@ -40,11 +40,17 @@ const FORBIDDEN = [
     re: /(?<![\w$])Buffer\.|new\s+Buffer\s*\(|typeof\s+Buffer(?![\w$])|globalThis\.Buffer(?![\w$])/,
   },
   { name: 'process.env', re: /(?<![\w$.])process\.env(?![\w$])/ },
-  // `process.platform`, `process.cwd()` and so on. A browser has no `process`; `process.env.NODE_ENV` is
-  // replaced by Vite and not listed here (the rule above catches a leftover).
+  // Any member of `process` (`process.platform`, `process.cwd()`, `process.on`, `process.binding`...). A browser
+  // has no `process`; `process.env.NODE_ENV` is replaced by Vite and the rule above catches a leftover. Not
+  // `unprocess.x`, `a.process.x` or `process:`/`process(` (a function or key named process). `process.emit` is
+  // exempt: react-dom reads it behind `typeof process=="object"` (reportError), so it is in every React bundle.
+  { name: 'process (Node-only member)', re: /(?<![\w$.])process\.(?!emit(?![\w$]))[A-Za-z_$]/ },
+  // The Node entry of the app-server client and the agent-core shell internals are Node code. A bundler
+  // resolves the specifier away, so the only trace of a leaked one is its text (e.g. a source-map comment or
+  // a string left by an external), and the child_process import it drags in (covered by the rules above).
   {
-    name: 'process (Node-only member)',
-    re: /(?<![\w$.])process\.(?:platform|cwd|chdir|nextTick|versions|version|argv|argv0|execPath|exit|stdout|stderr|stdin|hrtime|memoryUsage|pid|arch|binding|emitWarning|umask|uptime)(?![\w$])/,
+    name: 'Node-only Frapto entry',
+    re: /@frapto\/app-server-client\/node(?![\w$-])|@frapto\/agent-core\/shell\//,
   },
   // `require(...)`, `require.resolve(...)`: CommonJS does not exist in the WebView. Not `x.require(` or
   // `myrequire(`. A string that spells `require(` is flagged too (fail closed; a regex cannot tell).

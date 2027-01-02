@@ -210,3 +210,17 @@ test('check-dist keeps real-bundle code that only looks like those patterns', ()
     assert.equal(r.status, 0, `${src}\n${r.stderr}`);
   }
 });
+
+test('check-dist rejects any process member and the Node entry names, but not react-dom guarded process.emit', () => {
+  rejected('process.on("exit",f)', 'process (Node-only member)');
+  rejected('process.binding("fs")', 'process (Node-only member)');
+  rejected('import"@frapto/app-server-client/node"', 'Node-only Frapto entry');
+  rejected('import"@frapto/agent-core/shell/marker"', 'Node-only Frapto entry');
+  const ok = run(
+    dist({
+      'assets/a.js':
+        'typeof process==`object`&&typeof process.emit==`function`&&process.emit(`uncaughtException`,e);const unprocess={x:1};unprocess.x',
+    }),
+  );
+  assert.equal(ok.status, 0, ok.stderr);
+});

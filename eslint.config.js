@@ -56,7 +56,19 @@ const webviewNoNode = {
         'The Node entry of @frapto/agent-core cannot run in the WebView. Import @frapto/agent-core/browser.',
     },
   ],
-  patterns: [{ group: ['node:*'], message: 'The WebView has no Node modules (node:*).' }],
+  patterns: [
+    { group: ['node:*'], message: 'The WebView has no Node modules (node:*).' },
+    {
+      group: ['@frapto/agent-core/shell', '@frapto/agent-core/shell/*'],
+      message:
+        'agent-core shell internals (process marks, sweeping) are Node code, not for the WebView.',
+    },
+    {
+      group: ['@frapto/app-server-client/*'],
+      message:
+        'Only the main entry of @frapto/app-server-client is browser-safe; its sub-paths (/node) are not.',
+    },
+  ],
 };
 // The same Node modules without the prefix (`fs`, `http`, `crypto`, `child_process`, `buffer`, `fs/promises`...).
 const bareBuiltins = builtinModules

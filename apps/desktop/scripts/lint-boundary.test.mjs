@@ -130,3 +130,32 @@ test('ordinary browser code and look-alike names pass', async () => {
   );
   assert.deepEqual(m, []);
 });
+
+test('the Node entry of @frapto/app-server-client is rejected in the WebView source', async () => {
+  for (const spec of ['@frapto/app-server-client/node']) {
+    const m = await messages(
+      `import { x } from '${spec}';\nexport { x };\n`,
+      'apps/desktop/src/coding/a.ts',
+    );
+    assert.equal(m.length, 1, spec);
+    assert.match(m[0].message, /app-server-client/);
+  }
+});
+
+test('agent-core shell internals are rejected in the WebView source', async () => {
+  for (const spec of ['@frapto/agent-core/shell/marker', '@frapto/agent-core/shell/anything']) {
+    const m = await messages(
+      `import { x } from '${spec}';\nexport { x };\n`,
+      'apps/desktop/src/coding/a.ts',
+    );
+    assert.equal(m.length, 1, spec);
+  }
+});
+
+test('the main entries of the app-server packages and agent-core/browser are allowed', async () => {
+  const m = await messages(
+    "import { a } from '@frapto/app-server-client';\nimport { b } from '@frapto/app-server-protocol';\nimport { c } from '@frapto/agent-core/browser';\nexport { a, b, c };\n",
+    'apps/desktop/src/coding/a.ts',
+  );
+  assert.deepEqual(m, []);
+});
