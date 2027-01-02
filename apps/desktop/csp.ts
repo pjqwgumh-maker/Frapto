@@ -5,7 +5,7 @@
  *   - vite.config.ts serves it as a response header from `vite preview` (the
  *     policy the E2E suite runs under);
  *   - src-tauri/tauri.conf.json `app.security.csp` must equal it (csp.test.ts enforces
- *     that once the shell exists, Task 7);
+ *     that);
  *   - docs/desktop.md quotes it.
  * No inline script, no eval, no remote script / font / image / style.
  * Connections go to the loopback relay and to Tauri's IPC only.

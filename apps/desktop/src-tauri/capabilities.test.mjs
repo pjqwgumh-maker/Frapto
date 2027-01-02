@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+// Static checks of the Tauri shell's permission surface. The shell itself is not run in CI here,
+// so the files that decide what the WebView may reach are pinned by text: the capability, the
+// command list in build.rs, the handler list in lib.rs, tauri.conf.json and the Cargo manifest.
+import assert from 'node:assert/strict';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { sidecarFileName, sidecarOutDir } from '../scripts/prepare-sidecar.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const read = (rel) => readFileSync(join(here, rel), 'utf8');
+const readJson = (rel) => JSON.parse(read(rel));
+
+// The commands the WebView may call. Tasks 8 and 9 add theirs here AND in build.rs, lib.rs and the
+// capability; the cross-checks below fail if any of the four drifts from the others.
+const EXPECTED_COMMANDS = [];
+
+const FORBIDDEN_PREFIX =
+  /^(fs|shell|http|opener|dialog|process|os|clipboard|updater|sql|store)[:-]/;
+
+function buildRsCommands() {
+  const m = /const COMMANDS: &\[&str\] = &\[([^\]]*)\];/.exec(read('build.rs'));
+  assert.ok(m, 'build.rs must declare `const COMMANDS: &[&str] = &[...]`');
+  return [...m[1].matchAll(/"([a-z][a-z0-9_]*)"/g)].map((x) => x[1]).sort();
+}
+
+function handlerCommands() {
+  const m = /generate_handler!\[([^\]]*)\]/.exec(read('src/lib.rs'));
+  assert.ok(m, 'lib.rs must register its handlers with tauri::generate_handler![...]');
+  return m[1]
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => s.split('::').pop())
+    .sort();
+}
+
+function rustSources() {
+  const dir = join(here, 'src/commands');
+  const files = existsSync(dir)
+    ? readdirSync(dir)
+        .filter((f) => f.endsWith('.rs'))
+        .map((f) => `src/commands/${f}`)
+    : [];
+  return ['src/lib.rs', ...files].map(read).join('\n');
+}
+
+function grantedCommands(cap) {
+  return cap.permissions
+    .filter((p) => p.startsWith('allow-'))
+    .map((p) => p.slice('allow-'.length).replaceAll('-', '_'))
+    .sort();
+}
+
+test('capability lists exactly the allowed permissions', () => {
+  const cap = readJson('capabilities/default.json');
+  assert.ok(Array.isArray(cap.permissions));
+  for (const p of cap.permissions) {
+    assert.equal(typeof p, 'string', 'no scoped (object) permission entries');
+    assert.doesNotMatch(p, FORBIDDEN_PREFIX);
+    assert.doesNotMatch(p, /shell|execute|spawn|scope|sidecar/);
+  }
+  const wanted = [
+    'core:event:allow-listen',
+    'core:event:allow-unlisten',
+    ...EXPECTED_COMMANDS.map((c) => `allow-${c.replaceAll('_', '-')}`),
+  ].sort();
+  assert.deepEqual([...cap.permissions].sort(), wanted);
+  assert.deepEqual(cap.windows, ['main']);
+  // A remote origin or extra webviews would hand the commands to another page.
+  assert.equal(cap.remote, undefined);
+  assert.equal(cap.webviews, undefined);
+  assert.equal(cap.identifier, 'default');
+});
+
+test('every command in lib.rs has a permission entry and every permission has a command', () => {
+  const cap = readJson('capabilities/default.json');
+  const declared = buildRsCommands();
+  const registered = handlerCommands();
+  const granted = grantedCommands(cap);
+  assert.deepEqual(registered, declared, 'lib.rs handlers vs build.rs COMMANDS');
+  assert.deepEqual(granted, declared, 'capability permissions vs build.rs COMMANDS');
+  assert.deepEqual(
+    declared,
+    [...EXPECTED_COMMANDS].sort(),
+    'the fixed list at the top of this file',
+  );
+  const rust = rustSources();
+  for (const c of declared) assert.match(rust, new RegExp(`fn ${c}\\(`), `fn ${c} exists`);
+});
+
+test('the capability check is not vacuous: it sees a permission without a command and the reverse', () => {
+  // The same comparison the test above makes, run on made-up inputs, so that an empty list
+  // today cannot hide a broken comparison tomorrow.
+  const compare = (granted, declared) =>
+    JSON.stringify([...granted].sort()) === JSON.stringify([...declared].sort());
+  assert.equal(compare(['a_b'], ['a_b']), true);
+  assert.equal(compare(['a_b'], []), false);
+  assert.equal(compare([], ['a_b']), false);
+  assert.deepEqual(
+    grantedCommands({ permissions: ['core:event:allow-listen', 'allow-store-list'] }),
+    ['store_list'],
+  );
+});
+
+test('the command list and the handler list are empty in the skeleton (Tasks 8 and 9 add theirs)', () => {
+  assert.deepEqual(buildRsCommands(), []);
+  assert.deepEqual(handlerCommands(), []);
+});
+
+test('sidecar name matches externalBin', () => {
+  const conf = readJson('tauri.conf.json');
+  assert.deepEqual(conf.bundle.externalBin, ['binaries/frapto-relay']);
+  const ext = conf.bundle.externalBin[0];
+  const triple = 'x86_64-unknown-linux-gnu';
+  // Tauri looks for `<externalBin>-<triple>[.exe]`; prepare-sidecar must produce exactly that file
+  // in the directory tauri.conf.json names.
+  assert.equal(sidecarFileName(triple), `${basename(ext)}-${triple}`);
+  assert.equal(
+    sidecarFileName('x86_64-pc-windows-msvc'),
+    `${basename(ext)}-x86_64-pc-windows-msvc.exe`,
+  );
+  const out = sidecarOutDir(join(here, '..', '..', '..'));
+  assert.equal(out, join(here, dirname(ext)));
+  // The Go main package it builds exists.
+  assert.ok(existsSync(join(here, '..', '..', '..', 'relay', 'cmd', basename(ext), 'main.go')));
+});
+
+test('tauri.conf.json names the app, has no asset protocol and no dangerous flags', () => {
+  const conf = readJson('tauri.conf.json');
+  assert.equal(conf.productName, 'Frapto Desktop');
+  assert.equal(conf.identifier, 'dev.frapto.desktop');
+  assert.equal(conf.app.withGlobalTauri, false);
+  assert.deepEqual(conf.app.security.assetProtocol, { enable: false });
+  assert.doesNotMatch(JSON.stringify(conf), /dangerous/i);
+  assert.equal(conf.app.security.dangerousDisableAssetCspModification, undefined);
+  assert.equal(conf.app.security.devCsp, undefined, 'one policy only: the strict one');
+  assert.equal(typeof conf.app.security.csp, 'string');
+  assert.deepEqual(
+    conf.app.windows.map((w) => w.label),
+    ['main'],
+  );
+  assert.equal(conf.bundle.targets, 'all');
+  // The bundled web view files come from the Vite build, not from a URL.
+  assert.equal(conf.build.frontendDist, '../dist');
+  assert.equal(conf.plugins, undefined, 'no plugin configuration (no shell scope)');
+});
+
+test('the Cargo manifests pin every dependency exactly and add no fs/http/dialog/opener/sql plugin', () => {
+  const toml = read('Cargo.toml');
+  assert.doesNotMatch(toml, /tauri-plugin-(fs|http|dialog|opener|process|os|sql|store|clipboard)/);
+  assert.match(toml, /tauri-plugin-shell\s*=\s*"=2\.6\.0"/); // Rust-side sidecar start only
+  assert.match(toml, /^tauri\s*=\s*\{\s*version\s*=\s*"=2\.13\.1"/m);
+  assert.match(toml, /tauri-build\s*=\s*\{\s*version\s*=\s*"=2\.8\.1"/);
+  assert.match(
+    toml,
+    /relay-link\s*=\s*\{\s*path\s*=\s*"\.\.\/\.\.\/relay-desktop\/src-tauri\/relay-link"\s*\}/,
+  );
+  assert.match(toml, /desktop-store\s*=\s*\{\s*path\s*=\s*"desktop-store"\s*\}/);
+  assert.match(toml, /members\s*=\s*\[\s*"\.",\s*"desktop-store"\s*\]/);
+  // Every registry dependency is `=x.y.z` (D20); path dependencies have no version.
+  const deps = toml.split(/^\[/m).filter((s) => /^(build-)?dependencies\]/.test(s));
+  assert.equal(deps.length, 2, 'a [dependencies] and a [build-dependencies] table');
+  for (const table of deps) {
+    for (const line of table.split('\n').slice(1)) {
+      const t = line.trim();
+      if (!t || t.startsWith('#') || t.includes('path =')) continue;
+      assert.match(t, /"=\d+\.\d+\.\d+"/, `exact pin: ${t}`);
+    }
+  }
+  for (const f of ['Cargo.lock', 'desktop-store/Cargo.toml']) assert.ok(existsSync(join(here, f)));
+});
+
+test('the shell source prints no interpolated text and registers the shell plugin for Rust use only', () => {
+  const lib = read('src/lib.rs');
+  // Output macros may print fixed text only: no interpolation, no conversation text.
+  assert.doesNotMatch(lib, /dbg!|e?println!\([^)]*(\{|token|path)/i);
+  assert.match(lib, /tauri_plugin_shell::init\(\)/);
+  // main.rs only starts the library.
+  assert.match(read('src/main.rs'), /frapto_desktop_lib::run\(\)/);
+});

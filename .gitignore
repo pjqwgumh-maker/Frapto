@@ -22,6 +22,7 @@ apps/desktop/playwright-report/
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/binaries/
 apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/permissions/
 
 # Frapto CLI
 apps/cli/dist/

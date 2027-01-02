@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window may listen for Tauri events and call Frapto Desktop's own commands (none yet in the skeleton). No fs, shell, http, opener, dialog or sql plugin permission, and no remote origin.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

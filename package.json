@@ -12,7 +12,7 @@
     "format": "prettier --write .",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "test:scripts": "node --test scripts/*.test.mjs apps/desktop/scripts/*.test.mjs",
+    "test:scripts": "node --test scripts/*.test.mjs apps/desktop/scripts/*.test.mjs apps/desktop/src-tauri/*.test.mjs",
     "gen:api": "node scripts/gen-api-types.mjs",
     "gen:check": "pnpm gen:api && git diff --exit-code -- packages/api-client/src/generated",
     "gen:appserver": "FRAPTO_UPDATE_SCHEMA=1 pnpm --filter @frapto/app-server-protocol exec vitest run src/schema.snapshot.test.ts",

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { csp, devCsp } from './csp';
 import config from './vite.config';
-
-// The tauri.conf.json equality check and the capability checks arrive with the shell (Task 7), which is
-// the task that creates src-tauri/tauri.conf.json. Until then there is no second copy of the policy to compare.
 
 function directives(policy: string): Map<string, string[]> {
   const m = new Map<string, string[]>();
@@ -16,6 +15,14 @@ function directives(policy: string): Map<string, string[]> {
 }
 
 describe('csp', () => {
+  it('tauri.conf.json csp equals csp.ts', () => {
+    // Fails (does not skip) when the file is missing, so the shell cannot lose its policy unnoticed.
+    const conf = JSON.parse(
+      readFileSync(join(import.meta.dirname, 'src-tauri', 'tauri.conf.json'), 'utf8'),
+    ) as { app?: { security?: { csp?: unknown } } };
+    expect(conf.app?.security?.csp).toBe(csp);
+  });
+
   it('csp has no unsafe-inline, unsafe-eval, wasm-unsafe-eval or remote hosts', () => {
     expect(csp).not.toContain('unsafe-inline');
     expect(csp).not.toContain('unsafe-eval'); // also covers 'wasm-unsafe-eval'
