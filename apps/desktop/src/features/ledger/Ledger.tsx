@@ -27,7 +27,7 @@ interface Overlay {
   truncated: boolean;
 }
 
-const RUNNING = new Set<string>(['waiting', 'streaming', 'pending']);
+const RUNNING = new Set<string>(['waiting', 'streaming']);
 const NOT_FINISHED_WELL = new Set<string>(['partial', 'stopped', 'unknown', 'failed']);
 
 // One formatter per (language, zone, shape): building one is not free and a ledger can hold 2,000 entries.
@@ -105,7 +105,13 @@ const EntryRow = memo(function EntryRow({ entry, overlay, today, timeZone, now }
     );
   }
 
-  const status: TurnStatus | EntryStatus = overlay ? overlay.status : entry.status;
+  // A stored `pending` row is running only while a live turn is writing it (the overlay). With none it is an
+  // answer nobody is waiting for: the request may have been sent, so its outcome is unknown, never "running".
+  const status: TurnStatus | EntryStatus = overlay
+    ? overlay.status
+    : entry.status === 'pending'
+      ? 'unknown'
+      : entry.status;
   const stamp = overlay?.stamp ?? entry.stamp;
   const notes = noteKeys(status, overlay);
   const running = RUNNING.has(status);
@@ -284,7 +290,7 @@ export function Ledger(props: {
         overlay={isLast && onLast ? overlay : undefined}
         today={today}
         timeZone={timeZone}
-        now={isLast && (RUNNING.has(entry.status) || (onLast && liveRunning)) ? now : undefined}
+        now={isLast && onLast && liveRunning ? now : undefined}
       />,
     );
   });

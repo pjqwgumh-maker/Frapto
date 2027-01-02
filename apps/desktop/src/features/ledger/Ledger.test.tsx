@@ -133,9 +133,11 @@ describe('Ledger: the cord', () => {
     expect(shapes(turn({ status: 'stopped', text: 'abc' }))).toBe('cut');
     expect(shapes(turn({ status: 'failed' }))).toBe('cut');
     expect(shapes(turn({ status: 'unknown' }))).toBe('unknown');
+    // A stored pending row is flowing only while a live turn is writing it.
+    expect(shapes(turn({ status: 'waiting' }), state('pending', ''))).toBe('flowing');
     // And the same from what is stored.
     for (const [status, shape] of [
-      ['pending', 'flowing'],
+      ['pending', 'unknown'], // stored as pending, and nobody is waiting for it
       ['complete', 'solid'],
       ['partial', 'cut'],
       ['stopped', 'cut'],
@@ -154,7 +156,7 @@ describe('Ledger: the cord', () => {
       await setLang(lang);
       const dict = lang === 'en' ? en : ja;
       const expected = {
-        pending: dict['cord.pending'],
+        pending: dict['cord.unknown'], // stored as pending with no live turn: the outcome is not known
         complete: dict['cord.complete'],
         partial: dict['cord.partial'],
         stopped: dict['cord.stopped'],
@@ -207,8 +209,25 @@ describe('Ledger: what is said under an answer', () => {
   });
 
   it('a running answer says nothing about context (it is not finished)', () => {
-    const { container } = show({ entries: one('pending') });
+    const { container } = show({
+      entries: one('pending'),
+      live: turn({ status: 'waiting' }),
+    });
     expect(notes(container)).toEqual([]);
+  });
+
+  it('a stored pending answer with no live turn is not shown as running: its outcome is unknown', () => {
+    const { container } = show({ entries: one('pending') });
+    const cord = container.querySelector('.fd-cord')!;
+    expect(cord.getAttribute('data-shape')).toBe('unknown');
+    expect(cord.querySelector('.fd-cord__word')!.textContent).toBe(en['cord.unknown']);
+    expect(notes(container)).toContain(en['error.unknown_outcome']);
+    expect(notes(container)).toContain(en['entry.notContext']);
+    expect(container.querySelector('.fd-note--elapsed')).toBeNull();
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+    // An idle live turn changes nothing about it.
+    const view = show({ entries: one('pending'), live: turn({ status: 'idle' }) });
+    expect(view.container.querySelector('.fd-cord')!.getAttribute('data-shape')).toBe('unknown');
   });
 
   it('an unknown-outcome answer says the relay may have completed the request', () => {

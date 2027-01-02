@@ -55,7 +55,7 @@ describe('conversation index design refusals', () => {
   });
 
   it('the current conversation is a brass tick of its own, not a filled row', () => {
-    expect(decl('.fd-index__tick', 'background')).toEqual(['var(--brass)']);
+    expect(decl('.fd-index__tick', 'background')).toEqual(['var(--brass)', 'CanvasText']); // normal, forced colours
     const width = decl('.fd-index__tick', 'inline-size')[0] ?? '';
     expect(Number.parseFloat(width)).toBeGreaterThan(0);
     expect(Number.parseFloat(width)).toBeLessThanOrEqual(4);
@@ -115,5 +115,17 @@ describe('conversation index design refusals', () => {
     expect(
       narrow.flatMap((r) => r.decls).some((d) => /max-block-size|max-height/.test(d.prop)),
     ).toBe(true);
+  });
+
+  it('the open conversation keeps its tick in forced colours: a system colour, not a background the mode removes', () => {
+    const forced = rules.filter(
+      (r) =>
+        r.selector.includes('.fd-index__tick') && r.at.some((a) => a.includes('forced-colors')),
+    );
+    expect(forced.length).toBeGreaterThan(0);
+    const d = forced.flatMap((r) => r.decls);
+    const bg = d.find((x) => x.prop === 'background' || x.prop === 'background-color');
+    expect(bg?.value).toMatch(/^(CanvasText|Highlight|LinkText|ButtonText)$/);
+    expect(d.find((x) => x.prop === 'forced-color-adjust')?.value).toBe('none');
   });
 });

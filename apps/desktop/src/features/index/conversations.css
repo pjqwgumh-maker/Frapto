@@ -249,6 +249,15 @@
   font-weight: 600;
 }
 
+/* Forced colours (Windows high contrast) replace every background with the page's: a tick that is only a
+   background would vanish. Keep it, in the system's text colour, so the open conversation still has its mark. */
+@media (forced-colors: active) {
+  .fd-index__tick {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
 /* The two small keys of a row are shown where a person is: under the pointer, with the cursor in the row, on the open one. */
 .fd-index__actions {
   position: absolute;
