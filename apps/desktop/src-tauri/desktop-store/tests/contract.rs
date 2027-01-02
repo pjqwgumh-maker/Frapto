@@ -3,92 +3,19 @@
 //! SQLite store. The TypeScript `MemoryStore` runs the very same file (`contract.test.ts`), so the two
 //! implementations cannot drift apart. The format of the file is written in `src/store/testkit.ts`.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+mod common;
 
+use common::{expand, get, load as load_file, TempDir};
 use desktop_store::{Store, StoreError};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 const VECTORS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/store/vectors/store-vectors.json"
 );
 
-/// A directory under the system temp dir that is removed when the guard drops (also on a panic).
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> TempDir {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        loop {
-            let n = NEXT.fetch_add(1, Ordering::SeqCst);
-            let p = std::env::temp_dir()
-                .join(format!("desktop-store-contract-{}-{n}", std::process::id()));
-            if fs::create_dir(&p).is_ok() {
-                return TempDir(p);
-            }
-        }
-    }
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn hex12(n: u64) -> String {
-    format!("{n:012x}")
-}
-
-/// Resolves `$fill` / `$cat` templates and, when `n` is given, the `{n}` counter in every string.
-fn expand(v: &Value, n: Option<u64>) -> Value {
-    match v {
-        Value::String(s) => match n {
-            Some(n) => Value::String(s.replace("{n}", &hex12(n))),
-            None => v.clone(),
-        },
-        Value::Array(a) => Value::Array(a.iter().map(|x| expand(x, n)).collect()),
-        Value::Object(o) => {
-            if let (Some(Value::String(s)), Some(Value::Number(count))) =
-                (o.get("$fill"), o.get("count"))
-            {
-                return Value::String(s.repeat(count.as_u64().expect("fill count") as usize));
-            }
-            if let Some(Value::Array(parts)) = o.get("$cat") {
-                let joined: String = parts
-                    .iter()
-                    .map(|p| match expand(p, n) {
-                        Value::String(s) => s,
-                        other => panic!("$cat part is not a string: {other}"),
-                    })
-                    .collect();
-                return Value::String(joined);
-            }
-            Value::Object(
-                o.iter()
-                    .map(|(k, x)| (k.clone(), expand(x, n)))
-                    .collect::<Map<_, _>>(),
-            )
-        }
-        _ => v.clone(),
-    }
-}
-
 fn load() -> Vec<Value> {
-    let raw = fs::read_to_string(VECTORS).expect("the vector file is readable");
-    match serde_json::from_str::<Value>(&raw).expect("the vector file is JSON") {
-        Value::Array(a) => a,
-        _ => panic!("the vector file is an array"),
-    }
-}
-
-fn get<'a>(v: &'a Value, key: &str) -> &'a Value {
-    v.get(key).unwrap_or(&Value::Null)
+    load_file(VECTORS)
 }
 
 fn run_vector(vector: &Value) {

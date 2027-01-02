@@ -1,0 +1,3246 @@
+[
+  {
+    "name": "touch-new-creates-and-derives-label",
+    "note": "A new path is stored with the last folder name as its label; both times are now.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/home/u/blog",
+          "now": 100
+        },
+        "returns": {
+          "path": "/home/u/blog",
+          "label": "blog",
+          "lastUsed": 100,
+          "createdAt": 100
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/home/u/blog",
+          "label": "blog",
+          "lastUsed": 100,
+          "createdAt": 100
+        }
+      ]
+    }
+  },
+  {
+    "name": "touch-existing-updates-last-used-and-keeps-the-rest",
+    "note": "Touching a known path moves lastUsed only; createdAt and label stay, and no second row appears.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/home/u/blog",
+          "now": 100
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/home/u/blog",
+          "now": 250
+        },
+        "returns": {
+          "path": "/home/u/blog",
+          "label": "blog",
+          "lastUsed": 250,
+          "createdAt": 100
+        }
+      },
+      {
+        "op": "workspaceList",
+        "args": {},
+        "returnsCount": 1
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/home/u/blog",
+          "label": "blog",
+          "lastUsed": 250,
+          "createdAt": 100
+        }
+      ]
+    }
+  },
+  {
+    "name": "list-orders-by-last-used-newest-first",
+    "note": "lastUsed descending, whatever the order of the touches.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/b",
+          "now": 20
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/c",
+          "now": 30
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": 10
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/c",
+          "label": "c",
+          "lastUsed": 30,
+          "createdAt": 30
+        },
+        {
+          "path": "/w/b",
+          "label": "b",
+          "lastUsed": 20,
+          "createdAt": 20
+        },
+        {
+          "path": "/w/a",
+          "label": "a",
+          "lastUsed": 10,
+          "createdAt": 10
+        }
+      ]
+    }
+  },
+  {
+    "name": "list-ties-break-by-created-at-newest-first",
+    "note": "Equal lastUsed: the one created later comes first.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": 10
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/b",
+          "now": 20
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": 20
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/b",
+          "label": "b",
+          "lastUsed": 20,
+          "createdAt": 20
+        },
+        {
+          "path": "/w/a",
+          "label": "a",
+          "lastUsed": 20,
+          "createdAt": 10
+        }
+      ]
+    }
+  },
+  {
+    "name": "list-ties-break-by-path-descending-in-code-point-order",
+    "note": "Equal lastUsed and createdAt: the larger path first, compared by Unicode code point (= UTF-8 byte order; not UTF-16 order: U+1F600 sorts after U+FF5E).",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/😀",
+          "now": 5
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/～",
+          "now": 5
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/b",
+          "now": 5
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": 5
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/😀",
+          "label": "😀",
+          "lastUsed": 5,
+          "createdAt": 5
+        },
+        {
+          "path": "/w/～",
+          "label": "～",
+          "lastUsed": 5,
+          "createdAt": 5
+        },
+        {
+          "path": "/w/b",
+          "label": "b",
+          "lastUsed": 5,
+          "createdAt": 5
+        },
+        {
+          "path": "/w/a",
+          "label": "a",
+          "lastUsed": 5,
+          "createdAt": 5
+        }
+      ]
+    }
+  },
+  {
+    "name": "twenty-workspaces-fit",
+    "note": "The twentieth workspace is kept and nothing is dropped.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/01",
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/02",
+          "now": 2
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/03",
+          "now": 3
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/04",
+          "now": 4
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/05",
+          "now": 5
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/06",
+          "now": 6
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/07",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/08",
+          "now": 8
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/09",
+          "now": 9
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/10",
+          "now": 10
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/11",
+          "now": 11
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/12",
+          "now": 12
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/13",
+          "now": 13
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/14",
+          "now": 14
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/15",
+          "now": 15
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/16",
+          "now": 16
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/17",
+          "now": 17
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/18",
+          "now": 18
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/19",
+          "now": 19
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/20",
+          "now": 20
+        }
+      },
+      {
+        "op": "workspaceList",
+        "args": {},
+        "returnsCount": 20
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/20",
+          "label": "20",
+          "lastUsed": 20,
+          "createdAt": 20
+        },
+        {
+          "path": "/w/19",
+          "label": "19",
+          "lastUsed": 19,
+          "createdAt": 19
+        },
+        {
+          "path": "/w/18",
+          "label": "18",
+          "lastUsed": 18,
+          "createdAt": 18
+        },
+        {
+          "path": "/w/17",
+          "label": "17",
+          "lastUsed": 17,
+          "createdAt": 17
+        },
+        {
+          "path": "/w/16",
+          "label": "16",
+          "lastUsed": 16,
+          "createdAt": 16
+        },
+        {
+          "path": "/w/15",
+          "label": "15",
+          "lastUsed": 15,
+          "createdAt": 15
+        },
+        {
+          "path": "/w/14",
+          "label": "14",
+          "lastUsed": 14,
+          "createdAt": 14
+        },
+        {
+          "path": "/w/13",
+          "label": "13",
+          "lastUsed": 13,
+          "createdAt": 13
+        },
+        {
+          "path": "/w/12",
+          "label": "12",
+          "lastUsed": 12,
+          "createdAt": 12
+        },
+        {
+          "path": "/w/11",
+          "label": "11",
+          "lastUsed": 11,
+          "createdAt": 11
+        },
+        {
+          "path": "/w/10",
+          "label": "10",
+          "lastUsed": 10,
+          "createdAt": 10
+        },
+        {
+          "path": "/w/09",
+          "label": "09",
+          "lastUsed": 9,
+          "createdAt": 9
+        },
+        {
+          "path": "/w/08",
+          "label": "08",
+          "lastUsed": 8,
+          "createdAt": 8
+        },
+        {
+          "path": "/w/07",
+          "label": "07",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/06",
+          "label": "06",
+          "lastUsed": 6,
+          "createdAt": 6
+        },
+        {
+          "path": "/w/05",
+          "label": "05",
+          "lastUsed": 5,
+          "createdAt": 5
+        },
+        {
+          "path": "/w/04",
+          "label": "04",
+          "lastUsed": 4,
+          "createdAt": 4
+        },
+        {
+          "path": "/w/03",
+          "label": "03",
+          "lastUsed": 3,
+          "createdAt": 3
+        },
+        {
+          "path": "/w/02",
+          "label": "02",
+          "lastUsed": 2,
+          "createdAt": 2
+        },
+        {
+          "path": "/w/01",
+          "label": "01",
+          "lastUsed": 1,
+          "createdAt": 1
+        }
+      ]
+    }
+  },
+  {
+    "name": "the-twenty-first-drops-the-oldest",
+    "note": "Inserting a 21st path removes the one with the oldest lastUsed, in the same call.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/01",
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/02",
+          "now": 2
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/03",
+          "now": 3
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/04",
+          "now": 4
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/05",
+          "now": 5
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/06",
+          "now": 6
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/07",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/08",
+          "now": 8
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/09",
+          "now": 9
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/10",
+          "now": 10
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/11",
+          "now": 11
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/12",
+          "now": 12
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/13",
+          "now": 13
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/14",
+          "now": 14
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/15",
+          "now": 15
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/16",
+          "now": 16
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/17",
+          "now": 17
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/18",
+          "now": 18
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/19",
+          "now": 19
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/20",
+          "now": 20
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/21",
+          "now": 21
+        },
+        "returns": {
+          "path": "/w/21",
+          "label": "21",
+          "lastUsed": 21,
+          "createdAt": 21
+        }
+      },
+      {
+        "op": "workspaceList",
+        "args": {},
+        "returnsCount": 20
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/21",
+          "label": "21",
+          "lastUsed": 21,
+          "createdAt": 21
+        },
+        {
+          "path": "/w/20",
+          "label": "20",
+          "lastUsed": 20,
+          "createdAt": 20
+        },
+        {
+          "path": "/w/19",
+          "label": "19",
+          "lastUsed": 19,
+          "createdAt": 19
+        },
+        {
+          "path": "/w/18",
+          "label": "18",
+          "lastUsed": 18,
+          "createdAt": 18
+        },
+        {
+          "path": "/w/17",
+          "label": "17",
+          "lastUsed": 17,
+          "createdAt": 17
+        },
+        {
+          "path": "/w/16",
+          "label": "16",
+          "lastUsed": 16,
+          "createdAt": 16
+        },
+        {
+          "path": "/w/15",
+          "label": "15",
+          "lastUsed": 15,
+          "createdAt": 15
+        },
+        {
+          "path": "/w/14",
+          "label": "14",
+          "lastUsed": 14,
+          "createdAt": 14
+        },
+        {
+          "path": "/w/13",
+          "label": "13",
+          "lastUsed": 13,
+          "createdAt": 13
+        },
+        {
+          "path": "/w/12",
+          "label": "12",
+          "lastUsed": 12,
+          "createdAt": 12
+        },
+        {
+          "path": "/w/11",
+          "label": "11",
+          "lastUsed": 11,
+          "createdAt": 11
+        },
+        {
+          "path": "/w/10",
+          "label": "10",
+          "lastUsed": 10,
+          "createdAt": 10
+        },
+        {
+          "path": "/w/09",
+          "label": "09",
+          "lastUsed": 9,
+          "createdAt": 9
+        },
+        {
+          "path": "/w/08",
+          "label": "08",
+          "lastUsed": 8,
+          "createdAt": 8
+        },
+        {
+          "path": "/w/07",
+          "label": "07",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/06",
+          "label": "06",
+          "lastUsed": 6,
+          "createdAt": 6
+        },
+        {
+          "path": "/w/05",
+          "label": "05",
+          "lastUsed": 5,
+          "createdAt": 5
+        },
+        {
+          "path": "/w/04",
+          "label": "04",
+          "lastUsed": 4,
+          "createdAt": 4
+        },
+        {
+          "path": "/w/03",
+          "label": "03",
+          "lastUsed": 3,
+          "createdAt": 3
+        },
+        {
+          "path": "/w/02",
+          "label": "02",
+          "lastUsed": 2,
+          "createdAt": 2
+        }
+      ]
+    }
+  },
+  {
+    "name": "eviction-spares-a-recently-touched-path",
+    "note": "Touching the oldest path makes the next oldest the one that is dropped.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/01",
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/02",
+          "now": 2
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/03",
+          "now": 3
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/04",
+          "now": 4
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/05",
+          "now": 5
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/06",
+          "now": 6
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/07",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/08",
+          "now": 8
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/09",
+          "now": 9
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/10",
+          "now": 10
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/11",
+          "now": 11
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/12",
+          "now": 12
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/13",
+          "now": 13
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/14",
+          "now": 14
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/15",
+          "now": 15
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/16",
+          "now": 16
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/17",
+          "now": 17
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/18",
+          "now": 18
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/19",
+          "now": 19
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/20",
+          "now": 20
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/01",
+          "now": 100
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/21",
+          "now": 101
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/21",
+          "label": "21",
+          "lastUsed": 101,
+          "createdAt": 101
+        },
+        {
+          "path": "/w/01",
+          "label": "01",
+          "lastUsed": 100,
+          "createdAt": 1
+        },
+        {
+          "path": "/w/20",
+          "label": "20",
+          "lastUsed": 20,
+          "createdAt": 20
+        },
+        {
+          "path": "/w/19",
+          "label": "19",
+          "lastUsed": 19,
+          "createdAt": 19
+        },
+        {
+          "path": "/w/18",
+          "label": "18",
+          "lastUsed": 18,
+          "createdAt": 18
+        },
+        {
+          "path": "/w/17",
+          "label": "17",
+          "lastUsed": 17,
+          "createdAt": 17
+        },
+        {
+          "path": "/w/16",
+          "label": "16",
+          "lastUsed": 16,
+          "createdAt": 16
+        },
+        {
+          "path": "/w/15",
+          "label": "15",
+          "lastUsed": 15,
+          "createdAt": 15
+        },
+        {
+          "path": "/w/14",
+          "label": "14",
+          "lastUsed": 14,
+          "createdAt": 14
+        },
+        {
+          "path": "/w/13",
+          "label": "13",
+          "lastUsed": 13,
+          "createdAt": 13
+        },
+        {
+          "path": "/w/12",
+          "label": "12",
+          "lastUsed": 12,
+          "createdAt": 12
+        },
+        {
+          "path": "/w/11",
+          "label": "11",
+          "lastUsed": 11,
+          "createdAt": 11
+        },
+        {
+          "path": "/w/10",
+          "label": "10",
+          "lastUsed": 10,
+          "createdAt": 10
+        },
+        {
+          "path": "/w/09",
+          "label": "09",
+          "lastUsed": 9,
+          "createdAt": 9
+        },
+        {
+          "path": "/w/08",
+          "label": "08",
+          "lastUsed": 8,
+          "createdAt": 8
+        },
+        {
+          "path": "/w/07",
+          "label": "07",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/06",
+          "label": "06",
+          "lastUsed": 6,
+          "createdAt": 6
+        },
+        {
+          "path": "/w/05",
+          "label": "05",
+          "lastUsed": 5,
+          "createdAt": 5
+        },
+        {
+          "path": "/w/04",
+          "label": "04",
+          "lastUsed": 4,
+          "createdAt": 4
+        },
+        {
+          "path": "/w/03",
+          "label": "03",
+          "lastUsed": 3,
+          "createdAt": 3
+        }
+      ]
+    }
+  },
+  {
+    "name": "touching-a-known-path-at-the-limit-drops-nothing",
+    "note": "With 20 stored, touching one of them is an update, not an insert.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/01",
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/02",
+          "now": 2
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/03",
+          "now": 3
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/04",
+          "now": 4
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/05",
+          "now": 5
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/06",
+          "now": 6
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/07",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/08",
+          "now": 8
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/09",
+          "now": 9
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/10",
+          "now": 10
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/11",
+          "now": 11
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/12",
+          "now": 12
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/13",
+          "now": 13
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/14",
+          "now": 14
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/15",
+          "now": 15
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/16",
+          "now": 16
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/17",
+          "now": 17
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/18",
+          "now": 18
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/19",
+          "now": 19
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/20",
+          "now": 20
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/05",
+          "now": 99
+        }
+      },
+      {
+        "op": "workspaceList",
+        "args": {},
+        "returnsCount": 20
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/05",
+          "label": "05",
+          "lastUsed": 99,
+          "createdAt": 5
+        },
+        {
+          "path": "/w/20",
+          "label": "20",
+          "lastUsed": 20,
+          "createdAt": 20
+        },
+        {
+          "path": "/w/19",
+          "label": "19",
+          "lastUsed": 19,
+          "createdAt": 19
+        },
+        {
+          "path": "/w/18",
+          "label": "18",
+          "lastUsed": 18,
+          "createdAt": 18
+        },
+        {
+          "path": "/w/17",
+          "label": "17",
+          "lastUsed": 17,
+          "createdAt": 17
+        },
+        {
+          "path": "/w/16",
+          "label": "16",
+          "lastUsed": 16,
+          "createdAt": 16
+        },
+        {
+          "path": "/w/15",
+          "label": "15",
+          "lastUsed": 15,
+          "createdAt": 15
+        },
+        {
+          "path": "/w/14",
+          "label": "14",
+          "lastUsed": 14,
+          "createdAt": 14
+        },
+        {
+          "path": "/w/13",
+          "label": "13",
+          "lastUsed": 13,
+          "createdAt": 13
+        },
+        {
+          "path": "/w/12",
+          "label": "12",
+          "lastUsed": 12,
+          "createdAt": 12
+        },
+        {
+          "path": "/w/11",
+          "label": "11",
+          "lastUsed": 11,
+          "createdAt": 11
+        },
+        {
+          "path": "/w/10",
+          "label": "10",
+          "lastUsed": 10,
+          "createdAt": 10
+        },
+        {
+          "path": "/w/09",
+          "label": "09",
+          "lastUsed": 9,
+          "createdAt": 9
+        },
+        {
+          "path": "/w/08",
+          "label": "08",
+          "lastUsed": 8,
+          "createdAt": 8
+        },
+        {
+          "path": "/w/07",
+          "label": "07",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/06",
+          "label": "06",
+          "lastUsed": 6,
+          "createdAt": 6
+        },
+        {
+          "path": "/w/04",
+          "label": "04",
+          "lastUsed": 4,
+          "createdAt": 4
+        },
+        {
+          "path": "/w/03",
+          "label": "03",
+          "lastUsed": 3,
+          "createdAt": 3
+        },
+        {
+          "path": "/w/02",
+          "label": "02",
+          "lastUsed": 2,
+          "createdAt": 2
+        },
+        {
+          "path": "/w/01",
+          "label": "01",
+          "lastUsed": 1,
+          "createdAt": 1
+        }
+      ]
+    }
+  },
+  {
+    "name": "a-new-path-older-than-all-the-rest-is-kept-and-the-oldest-existing-one-is-dropped",
+    "note": "The dropped row is chosen among the stored ones, so the path just touched is always stored, even with a time older than every other.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/01",
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/02",
+          "now": 2
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/03",
+          "now": 3
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/04",
+          "now": 4
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/05",
+          "now": 5
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/06",
+          "now": 6
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/07",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/08",
+          "now": 8
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/09",
+          "now": 9
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/10",
+          "now": 10
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/11",
+          "now": 11
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/12",
+          "now": 12
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/13",
+          "now": 13
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/14",
+          "now": 14
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/15",
+          "now": 15
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/16",
+          "now": 16
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/17",
+          "now": 17
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/18",
+          "now": 18
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/19",
+          "now": 19
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/20",
+          "now": 20
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/00",
+          "now": 0
+        },
+        "returns": {
+          "path": "/w/00",
+          "label": "00",
+          "lastUsed": 0,
+          "createdAt": 0
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/20",
+          "label": "20",
+          "lastUsed": 20,
+          "createdAt": 20
+        },
+        {
+          "path": "/w/19",
+          "label": "19",
+          "lastUsed": 19,
+          "createdAt": 19
+        },
+        {
+          "path": "/w/18",
+          "label": "18",
+          "lastUsed": 18,
+          "createdAt": 18
+        },
+        {
+          "path": "/w/17",
+          "label": "17",
+          "lastUsed": 17,
+          "createdAt": 17
+        },
+        {
+          "path": "/w/16",
+          "label": "16",
+          "lastUsed": 16,
+          "createdAt": 16
+        },
+        {
+          "path": "/w/15",
+          "label": "15",
+          "lastUsed": 15,
+          "createdAt": 15
+        },
+        {
+          "path": "/w/14",
+          "label": "14",
+          "lastUsed": 14,
+          "createdAt": 14
+        },
+        {
+          "path": "/w/13",
+          "label": "13",
+          "lastUsed": 13,
+          "createdAt": 13
+        },
+        {
+          "path": "/w/12",
+          "label": "12",
+          "lastUsed": 12,
+          "createdAt": 12
+        },
+        {
+          "path": "/w/11",
+          "label": "11",
+          "lastUsed": 11,
+          "createdAt": 11
+        },
+        {
+          "path": "/w/10",
+          "label": "10",
+          "lastUsed": 10,
+          "createdAt": 10
+        },
+        {
+          "path": "/w/09",
+          "label": "09",
+          "lastUsed": 9,
+          "createdAt": 9
+        },
+        {
+          "path": "/w/08",
+          "label": "08",
+          "lastUsed": 8,
+          "createdAt": 8
+        },
+        {
+          "path": "/w/07",
+          "label": "07",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/06",
+          "label": "06",
+          "lastUsed": 6,
+          "createdAt": 6
+        },
+        {
+          "path": "/w/05",
+          "label": "05",
+          "lastUsed": 5,
+          "createdAt": 5
+        },
+        {
+          "path": "/w/04",
+          "label": "04",
+          "lastUsed": 4,
+          "createdAt": 4
+        },
+        {
+          "path": "/w/03",
+          "label": "03",
+          "lastUsed": 3,
+          "createdAt": 3
+        },
+        {
+          "path": "/w/02",
+          "label": "02",
+          "lastUsed": 2,
+          "createdAt": 2
+        },
+        {
+          "path": "/w/00",
+          "label": "00",
+          "lastUsed": 0,
+          "createdAt": 0
+        }
+      ]
+    }
+  },
+  {
+    "name": "eviction-tie-drops-the-smallest-path-last-in-list-order",
+    "note": "Twenty rows with the same times: the 21st insert (same time) drops the row that sorts last (smallest path).",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/01",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/02",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/03",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/04",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/05",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/06",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/07",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/08",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/09",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/10",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/11",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/12",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/13",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/14",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/15",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/16",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/17",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/18",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/19",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/20",
+          "now": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/99",
+          "now": 7
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/99",
+          "label": "99",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/20",
+          "label": "20",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/19",
+          "label": "19",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/18",
+          "label": "18",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/17",
+          "label": "17",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/16",
+          "label": "16",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/15",
+          "label": "15",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/14",
+          "label": "14",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/13",
+          "label": "13",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/12",
+          "label": "12",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/11",
+          "label": "11",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/10",
+          "label": "10",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/09",
+          "label": "09",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/08",
+          "label": "08",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/07",
+          "label": "07",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/06",
+          "label": "06",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/05",
+          "label": "05",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/04",
+          "label": "04",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/03",
+          "label": "03",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/w/02",
+          "label": "02",
+          "lastUsed": 7,
+          "createdAt": 7
+        }
+      ]
+    }
+  },
+  {
+    "name": "paths-are-not-normalised",
+    "note": "Two spellings of one folder are two workspaces: the Rust picker hands over the canonical one, the store keeps text as it is.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/a/b",
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/a/b/",
+          "now": 2
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/a/./b",
+          "now": 3
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/a/./b",
+          "label": "b",
+          "lastUsed": 3,
+          "createdAt": 3
+        },
+        {
+          "path": "/a/b/",
+          "label": "b",
+          "lastUsed": 2,
+          "createdAt": 2
+        },
+        {
+          "path": "/a/b",
+          "label": "b",
+          "lastUsed": 1,
+          "createdAt": 1
+        }
+      ]
+    }
+  },
+  {
+    "name": "forget-removes-and-is-idempotent",
+    "note": "forget returns nothing, a second forget and a forget of a path never stored succeed.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/b",
+          "now": 2
+        }
+      },
+      {
+        "op": "workspaceForget",
+        "args": {
+          "path": "/w/a"
+        },
+        "returns": null
+      },
+      {
+        "op": "workspaceForget",
+        "args": {
+          "path": "/w/a"
+        }
+      },
+      {
+        "op": "workspaceForget",
+        "args": {
+          "path": "/never/stored"
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/b",
+          "label": "b",
+          "lastUsed": 2,
+          "createdAt": 2
+        }
+      ]
+    }
+  },
+  {
+    "name": "forget-then-touch-is-a-new-workspace",
+    "note": "A forgotten path comes back as new: createdAt is the new time.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceForget",
+        "args": {
+          "path": "/w/a"
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": 9
+        },
+        "returns": {
+          "path": "/w/a",
+          "label": "a",
+          "lastUsed": 9,
+          "createdAt": 9
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/a",
+          "label": "a",
+          "lastUsed": 9,
+          "createdAt": 9
+        }
+      ]
+    }
+  },
+  {
+    "name": "forget-checks-its-argument",
+    "note": "forget takes the same path rules as touch, so a hostile value is refused, not silently ignored.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceForget",
+        "args": {
+          "path": "/w/a\n"
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceForget",
+        "args": {
+          "path": "relative"
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceForget",
+        "args": {
+          "path": 5
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceForget",
+        "args": {},
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceForget",
+        "args": {
+          "path": {
+            "$cat": [
+              "/w/",
+              {
+                "$fill": "a",
+                "count": 1025
+              }
+            ]
+          }
+        },
+        "error": "too_large"
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/a",
+          "label": "a",
+          "lastUsed": 1,
+          "createdAt": 1
+        }
+      ]
+    }
+  },
+  {
+    "name": "path-length-is-counted-in-code-points",
+    "note": "At most 1024 code points (MAX_CWD_CHARS): 1024 fit whatever their width, 1025 are too_large.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "/",
+              {
+                "$fill": "a",
+                "count": 1023
+              }
+            ]
+          },
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "/",
+              {
+                "$fill": "a",
+                "count": 1024
+              }
+            ]
+          },
+          "now": 2
+        },
+        "error": "too_large"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "/",
+              {
+                "$fill": "あ",
+                "count": 1023
+              }
+            ]
+          },
+          "now": 3
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "/",
+              {
+                "$fill": "あ",
+                "count": 1024
+              }
+            ]
+          },
+          "now": 4
+        },
+        "error": "too_large"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "/",
+              {
+                "$fill": "😀",
+                "count": 1023
+              }
+            ]
+          },
+          "now": 5
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "/",
+              {
+                "$fill": "😀",
+                "count": 1024
+              }
+            ]
+          },
+          "now": 6
+        },
+        "error": "too_large"
+      },
+      {
+        "op": "workspaceList",
+        "args": {},
+        "returnsCount": 3
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": {
+            "$cat": [
+              "/",
+              {
+                "$fill": "😀",
+                "count": 1023
+              }
+            ]
+          },
+          "label": {
+            "$fill": "😀",
+            "count": 120
+          },
+          "lastUsed": 5,
+          "createdAt": 5
+        },
+        {
+          "path": {
+            "$cat": [
+              "/",
+              {
+                "$fill": "あ",
+                "count": 1023
+              }
+            ]
+          },
+          "label": {
+            "$fill": "あ",
+            "count": 120
+          },
+          "lastUsed": 3,
+          "createdAt": 3
+        },
+        {
+          "path": {
+            "$cat": [
+              "/",
+              {
+                "$fill": "a",
+                "count": 1023
+              }
+            ]
+          },
+          "label": {
+            "$fill": "a",
+            "count": 120
+          },
+          "lastUsed": 1,
+          "createdAt": 1
+        }
+      ]
+    }
+  },
+  {
+    "name": "path-with-a-control-or-bidi-character-is-invalid",
+    "note": "C0, DEL, C1, bidi controls, line separators, zero-width space and BOM are refused anywhere in the path (the same set as the folder rules of the shell).",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/ok",
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a\nb",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a\rb",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a\tb",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a\u0000b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a\u001bb",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/ab",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/ab",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/ab",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a؜b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a​b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a‎b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a‏b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a‪b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a‮b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a⁠b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a⁦b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a⁩b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a﻿b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a￹b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a￻b",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "\n/w/a",
+          "now": 2
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a\n",
+          "now": 2
+        },
+        "error": "invalid"
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/ok",
+          "label": "ok",
+          "lastUsed": 1,
+          "createdAt": 1
+        }
+      ]
+    }
+  },
+  {
+    "name": "path-must-be-an-absolute-path-of-the-protocol",
+    "note": "Same shape as the protocol cwd: / or a drive letter with a separator or two backslashes. Anything else is invalid.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": " ",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "relative/x",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "./x",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "../x",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "~/x",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "C:",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "C:x",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "\\x",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "file:///x",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": " /x",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "1:\\x",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "ab:\\x",
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/",
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "C:\\",
+          "now": 2
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "c:/x/y",
+          "now": 3
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "\\\\srv\\share\\dir",
+          "now": 4
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "//",
+          "now": 5
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/ ",
+          "now": 6
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/ ",
+          "label": " ",
+          "lastUsed": 6,
+          "createdAt": 6
+        },
+        {
+          "path": "//",
+          "label": "//",
+          "lastUsed": 5,
+          "createdAt": 5
+        },
+        {
+          "path": "\\\\srv\\share\\dir",
+          "label": "dir",
+          "lastUsed": 4,
+          "createdAt": 4
+        },
+        {
+          "path": "c:/x/y",
+          "label": "y",
+          "lastUsed": 3,
+          "createdAt": 3
+        },
+        {
+          "path": "C:\\",
+          "label": "C:",
+          "lastUsed": 2,
+          "createdAt": 2
+        },
+        {
+          "path": "/",
+          "label": "/",
+          "lastUsed": 1,
+          "createdAt": 1
+        }
+      ]
+    }
+  },
+  {
+    "name": "labels-come-from-the-last-folder-name",
+    "note": "The label is the last non-empty name of the path (separators: / on a POSIX path, / and \\ on a drive or UNC path), cut to 120 code points; a path with no name is its own label.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/home/u/proj/",
+          "now": 1
+        },
+        "returns": {
+          "path": "/home/u/proj/",
+          "label": "proj",
+          "lastUsed": 1,
+          "createdAt": 1
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/a//b//",
+          "now": 2
+        },
+        "returns": {
+          "path": "/a//b//",
+          "label": "b",
+          "lastUsed": 2,
+          "createdAt": 2
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "C:\\Users\\a\\blog",
+          "now": 3
+        },
+        "returns": {
+          "path": "C:\\Users\\a\\blog",
+          "label": "blog",
+          "lastUsed": 3,
+          "createdAt": 3
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "C:/x/y",
+          "now": 4
+        },
+        "returns": {
+          "path": "C:/x/y",
+          "label": "y",
+          "lastUsed": 4,
+          "createdAt": 4
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "\\\\srv\\share\\x\\",
+          "now": 5
+        },
+        "returns": {
+          "path": "\\\\srv\\share\\x\\",
+          "label": "x",
+          "lastUsed": 5,
+          "createdAt": 5
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/home/u/a\\b",
+          "now": 6
+        },
+        "returns": {
+          "path": "/home/u/a\\b",
+          "label": "a\\b",
+          "lastUsed": 6,
+          "createdAt": 6
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/",
+          "now": 7
+        },
+        "returns": {
+          "path": "/",
+          "label": "/",
+          "lastUsed": 7,
+          "createdAt": 7
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "\\\\",
+          "now": 8
+        },
+        "returns": {
+          "path": "\\\\",
+          "label": "\\\\",
+          "lastUsed": 8,
+          "createdAt": 8
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "/x/",
+              {
+                "$fill": "n",
+                "count": 200
+              }
+            ]
+          },
+          "now": 9
+        },
+        "returns": {
+          "path": {
+            "$cat": [
+              "/x/",
+              {
+                "$fill": "n",
+                "count": 200
+              }
+            ]
+          },
+          "label": {
+            "$fill": "n",
+            "count": 120
+          },
+          "lastUsed": 9,
+          "createdAt": 9
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "/x/",
+              {
+                "$fill": "😀",
+                "count": 121
+              }
+            ]
+          },
+          "now": 10
+        },
+        "returns": {
+          "path": {
+            "$cat": [
+              "/x/",
+              {
+                "$fill": "😀",
+                "count": 121
+              }
+            ]
+          },
+          "label": {
+            "$fill": "😀",
+            "count": 120
+          },
+          "lastUsed": 10,
+          "createdAt": 10
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/x/ 　 /",
+          "now": 11
+        },
+        "returns": {
+          "path": "/x/ 　 /",
+          "label": " 　 ",
+          "lastUsed": 11,
+          "createdAt": 11
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/x/ 　 /",
+          "label": " 　 ",
+          "lastUsed": 11,
+          "createdAt": 11
+        },
+        {
+          "path": {
+            "$cat": [
+              "/x/",
+              {
+                "$fill": "😀",
+                "count": 121
+              }
+            ]
+          },
+          "label": {
+            "$fill": "😀",
+            "count": 120
+          },
+          "lastUsed": 10,
+          "createdAt": 10
+        },
+        {
+          "path": {
+            "$cat": [
+              "/x/",
+              {
+                "$fill": "n",
+                "count": 200
+              }
+            ]
+          },
+          "label": {
+            "$fill": "n",
+            "count": 120
+          },
+          "lastUsed": 9,
+          "createdAt": 9
+        },
+        {
+          "path": "\\\\",
+          "label": "\\\\",
+          "lastUsed": 8,
+          "createdAt": 8
+        },
+        {
+          "path": "/",
+          "label": "/",
+          "lastUsed": 7,
+          "createdAt": 7
+        },
+        {
+          "path": "/home/u/a\\b",
+          "label": "a\\b",
+          "lastUsed": 6,
+          "createdAt": 6
+        },
+        {
+          "path": "\\\\srv\\share\\x\\",
+          "label": "x",
+          "lastUsed": 5,
+          "createdAt": 5
+        },
+        {
+          "path": "C:/x/y",
+          "label": "y",
+          "lastUsed": 4,
+          "createdAt": 4
+        },
+        {
+          "path": "C:\\Users\\a\\blog",
+          "label": "blog",
+          "lastUsed": 3,
+          "createdAt": 3
+        },
+        {
+          "path": "/a//b//",
+          "label": "b",
+          "lastUsed": 2,
+          "createdAt": 2
+        },
+        {
+          "path": "/home/u/proj/",
+          "label": "proj",
+          "lastUsed": 1,
+          "createdAt": 1
+        }
+      ]
+    }
+  },
+  {
+    "name": "times-are-safe-integers",
+    "note": "now must be a non-negative integer a JavaScript number holds exactly.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": -1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": 1.5
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": "5"
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": null
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": 9007199254740992
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a"
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": 9007199254740991
+        },
+        "returns": {
+          "path": "/w/a",
+          "label": "a",
+          "lastUsed": 9007199254740991,
+          "createdAt": 9007199254740991
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/b",
+          "now": 0
+        },
+        "returns": {
+          "path": "/w/b",
+          "label": "b",
+          "lastUsed": 0,
+          "createdAt": 0
+        }
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/a",
+          "label": "a",
+          "lastUsed": 9007199254740991,
+          "createdAt": 9007199254740991
+        },
+        {
+          "path": "/w/b",
+          "label": "b",
+          "lastUsed": 0,
+          "createdAt": 0
+        }
+      ]
+    }
+  },
+  {
+    "name": "path-must-be-a-string",
+    "note": "Any other type is invalid, including missing.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": 5,
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": null,
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": true,
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": ["/w/a"],
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "a": 1
+          },
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "now": 1
+        },
+        "error": "invalid"
+      }
+    ],
+    "expect": {
+      "workspaces": []
+    }
+  },
+  {
+    "name": "invalid-comes-before-too-large",
+    "note": "Order of checks: every shape and content rule (invalid) before the length (too_large).",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "/w/",
+              {
+                "$fill": "a",
+                "count": 1100
+              },
+              "\n"
+            ]
+          },
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "/w/",
+              {
+                "$fill": "a",
+                "count": 1100
+              }
+            ]
+          },
+          "now": -1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "w/",
+              {
+                "$fill": "a",
+                "count": 1100
+              }
+            ]
+          },
+          "now": 1
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "/w/",
+              {
+                "$fill": "a",
+                "count": 1100
+              }
+            ]
+          },
+          "now": 1
+        },
+        "error": "too_large"
+      }
+    ],
+    "expect": {
+      "workspaces": []
+    }
+  },
+  {
+    "name": "a-refused-touch-stores-nothing",
+    "note": "A refused call leaves the existing rows exactly as they were.",
+    "steps": [
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": 1
+        }
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a\n",
+          "now": 5
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": {
+            "$cat": [
+              "/w/a",
+              {
+                "$fill": "b",
+                "count": 2000
+              }
+            ]
+          },
+          "now": 5
+        },
+        "error": "too_large"
+      },
+      {
+        "op": "workspaceTouch",
+        "args": {
+          "path": "/w/a",
+          "now": -5
+        },
+        "error": "invalid"
+      }
+    ],
+    "expect": {
+      "workspaces": [
+        {
+          "path": "/w/a",
+          "label": "a",
+          "lastUsed": 1,
+          "createdAt": 1
+        }
+      ]
+    }
+  }
+]

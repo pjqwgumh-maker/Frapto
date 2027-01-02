@@ -13,6 +13,12 @@ pub const ANSWER_BYTES: usize = 262_144;
 pub const TITLE_CHARS: usize = 120;
 pub const CONVERSATIONS: usize = 1000;
 pub const ENTRIES_PER_CONVERSATION: usize = 2000;
+/// Phase 4b D9: the folders the coding screen remembers; a 21st drops the one used longest ago.
+pub const WORKSPACES: usize = 20;
+/// A workspace path has at most this many Unicode code points (the protocol's `MAX_CWD_CHARS`).
+pub const WORKSPACE_PATH_CHARS: usize = 1024;
+/// A workspace label (the last folder name) is cut to this many Unicode code points.
+pub const WORKSPACE_LABEL_CHARS: usize = 120;
 /// The soft limit for everything the store holds: writes that would take the database past it fail with `store_full`.
 pub const SOFT_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
 /// The largest time value (a JavaScript safe integer): what the WebView can hold without loss.
@@ -139,4 +145,64 @@ pub fn check_stamp(stamp: Option<&Stamp>) -> Result<Option<Stamp>, StoreError> {
         read_request_id(id)?;
     }
     Ok(Some(s.clone()))
+}
+
+/// Never allowed in a workspace path: C0, DEL, C1 (`char::is_control`), the bidi controls, the line and
+/// paragraph separators, the zero-width space, the word joiner, the BOM and the interlinear annotation marks.
+/// The same set as `is_bad_char` of the folder rules in the shell.
+fn forbidden_in_path(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{061c}'
+            | '\u{200b}'
+            | '\u{200e}' | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}')
+}
+
+/// The shape of the protocol's `cwd`: `/...`, a drive letter with `:` and a separator, or two backslashes.
+fn is_absolute_form(s: &str) -> bool {
+    let b = s.as_bytes();
+    s.starts_with('/')
+        || s.starts_with("\\\\")
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'\\' | b'/'))
+}
+
+/// Every `invalid` rule of a workspace path (the length, `too_large`, is [`check_workspace_path_size`] and comes after).
+pub fn read_workspace_path(s: &str) -> Result<&str, StoreError> {
+    if s.chars().any(forbidden_in_path) || !is_absolute_form(s) {
+        Err(StoreError::Invalid)
+    } else {
+        Ok(s)
+    }
+}
+
+/// At most 1,024 code points.
+pub fn check_workspace_path_size(s: &str) -> Result<(), StoreError> {
+    // `len()` is at least the number of code points, so only a long string needs to be counted.
+    if s.len() > WORKSPACE_PATH_CHARS && s.chars().count() > WORKSPACE_PATH_CHARS {
+        Err(StoreError::TooLarge)
+    } else {
+        Ok(())
+    }
+}
+
+/// The last non-empty folder name of the path, cut to 120 code points. A POSIX path (`/...`) is split at `/`;
+/// a drive or UNC path at `/` and `\`. A path without any name (`/`, `\\`) is its own label.
+pub fn workspace_label(path: &str) -> String {
+    let last = if path.starts_with('/') {
+        path.rsplit('/').find(|p| !p.is_empty())
+    } else {
+        path.rsplit(['/', '\\']).find(|p| !p.is_empty())
+    };
+    last.unwrap_or(path)
+        .chars()
+        .take(WORKSPACE_LABEL_CHARS)
+        .collect()
 }

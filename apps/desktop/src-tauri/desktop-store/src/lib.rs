@@ -15,6 +15,9 @@
 //! - Every write is one transaction: a failure leaves nothing half written.
 //! - A [`StoreError`] is a code with one fixed sentence. It never holds text the user or the model wrote,
 //!   a path or an SQLite message.
+//! - Schema version 2 adds the list of workspaces ([`Store::workspaces_touch`] and friends, `src/store/workspaceTypes.ts`):
+//!   at most 20 folder paths, checked as untrusted text ([`caps::read_workspace_path`]), with a label derived here.
+//!   Migrating from version 1 only adds that table, in one transaction with the version stamp ([`schema`]).
 //! - The file holds no token or key, only conversations. It is plain text on disk (D12); the protection is
 //!   the mode 0600 / 0700 on Unix, `secure_delete`, and [`Store::remove_all`] (which also vacuums).
 
@@ -28,6 +31,9 @@ use serde_json::{Map, Value};
 pub mod caps;
 mod schema;
 mod wire;
+mod workspaces;
+
+pub use workspaces::Workspace;
 
 #[cfg(test)]
 mod tests;

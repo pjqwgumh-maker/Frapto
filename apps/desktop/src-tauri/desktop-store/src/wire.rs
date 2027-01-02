@@ -7,7 +7,9 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::{Conversation, Entry, NewEntry, Patch, Role, Stamp, Status, Store, StoreError};
+use crate::{
+    Conversation, Entry, NewEntry, Patch, Role, Stamp, Status, Store, StoreError, Workspace,
+};
 
 const STAMP_KEYS: [&str; 5] = ["route", "target", "attempts", "fallbackReason", "requestId"];
 
@@ -80,6 +82,10 @@ pub fn stamp_from_stored(s: &str) -> Result<Stamp, StoreError> {
 
 fn conversation_json(c: &Conversation) -> Value {
     json!({ "id": c.id, "title": c.title, "route": c.route, "createdAt": c.created_at, "updatedAt": c.updated_at })
+}
+
+fn workspace_json(w: &Workspace) -> Value {
+    json!({ "path": w.path, "label": w.label, "lastUsed": w.last_used, "createdAt": w.created_at })
 }
 
 fn entry_json(e: &Entry) -> Value {
@@ -167,6 +173,17 @@ impl Store {
                     stamp: stamp(raw, "stamp")?,
                 };
                 self.finish(string(args, "id")?, &patch, time(args, "now")?)?;
+                Ok(Value::Null)
+            }
+            "workspaceList" => Ok(Value::Array(
+                self.workspaces_list()?.iter().map(workspace_json).collect(),
+            )),
+            "workspaceTouch" => {
+                let w = self.workspaces_touch(string(args, "path")?, time(args, "now")?)?;
+                Ok(workspace_json(&w))
+            }
+            "workspaceForget" => {
+                self.workspaces_forget(string(args, "path")?)?;
                 Ok(Value::Null)
             }
             "recoverPending" => Ok(Value::from(self.recover_pending(time(args, "now")?)?)),

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The database file: how it is opened and how its schema is versioned. The version lives in
 //! `PRAGMA user_version`. Version 0 is a database that has the tables but no version (or nothing at all);
-//! opening it creates what is missing and stamps version 1 without touching a row. A database with a newer
-//! version than this build knows is refused and left alone.
+//! opening it creates what is missing and stamps version 1 without touching a row. Version 2 (Phase 4b) adds
+//! the `workspaces` table and nothing else: no row of version 1 is read or changed. Every step of a migration
+//! and the stamp of the new version are one transaction, so a failure leaves the file as it was, and the next
+//! start tries again. A database with a newer version than this build knows is refused and left alone.
 
 use std::fs;
 use std::path::Path;
@@ -12,7 +14,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::StoreError;
 
-pub const CURRENT_VERSION: i64 = 1;
+pub const CURRENT_VERSION: i64 = 2;
 
 /// Version 1. Every statement is `IF NOT EXISTS`, so running it over a version-0 database keeps its rows.
 const SCHEMA_V1: &str = "
@@ -36,6 +38,18 @@ CREATE TABLE IF NOT EXISTS entries (
 CREATE INDEX IF NOT EXISTS idx_conversations_order ON conversations (updated_at DESC, created_at DESC, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_entries_conversation_seq ON entries (conversation_id, seq);
 CREATE INDEX IF NOT EXISTS idx_entries_pending ON entries (status) WHERE status = 'pending';
+";
+
+/// Version 2: the folders of the coding screen (D9). The CHECKs repeat the limits of `caps` so that the file
+/// itself refuses a row the store would refuse (`length` counts characters, not bytes).
+const SCHEMA_V2: &str = "
+CREATE TABLE IF NOT EXISTS workspaces (
+  path TEXT PRIMARY KEY NOT NULL CHECK (length(path) BETWEEN 1 AND 1024),
+  label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 120),
+  last_used INTEGER NOT NULL CHECK (last_used >= 0),
+  created_at INTEGER NOT NULL CHECK (created_at >= 0)
+);
+CREATE INDEX IF NOT EXISTS idx_workspaces_order ON workspaces (last_used DESC, created_at DESC, path DESC);
 ";
 
 /// Creates the file (mode 0600 on Unix) and its directory (0700, only when it is created here) if they are missing.
@@ -116,7 +130,15 @@ fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
         // A version-0 database must really have the columns this build reads and writes.
         tx.prepare("SELECT id, title, route, created_at, updated_at FROM conversations LIMIT 0")?;
         tx.prepare("SELECT id, conversation_id, seq, role, text, status, stamp, created_at FROM entries LIMIT 0")?;
-        tx.pragma_update(None, "user_version", 1)?;
+    }
+    if version < 2 {
+        tx.execute_batch(SCHEMA_V2)?;
+        // Something else under the same name (an older or foreign table) must not pass for this one.
+        tx.prepare("SELECT path, label, last_used, created_at FROM workspaces LIMIT 0")?;
+    }
+    if version < CURRENT_VERSION {
+        // Stamped last, in the same transaction as the steps: all of it or none of it.
+        tx.pragma_update(None, "user_version", CURRENT_VERSION)?;
     }
     tx.commit()?;
     Ok(())
