@@ -439,6 +439,11 @@ describe('the real client against the fake', () => {
     // shows a gap: exactly one onProtocolError seq_gap (expected 2, got 3), never fatal, the turn completes.
     expect(rig.reported).toEqual([{ code: 'seq_gap', sessionId: SID, expected: 2, got: 3 }]);
     expect(rig.fake.lines.some((l) => l.includes('tool.output.delta'))).toBe(true);
+    // on purpose: the conformance check flags the reserved name, and this test is where that is accepted
+    expect(rig.fake.violations).toEqual([
+      'notification tool.output.delta: is reserved and is never sent in v1',
+    ]);
+    rig.fake.violations.length = 0;
   });
 
   it('(d2) an unknown FUTURE notification name, and unknown members of a known one, are ignored', async () => {
@@ -1008,6 +1013,13 @@ describe("conformance of the fake's own output", () => {
   it('flags a notification whose params do not fit the schema', async () => {
     const v = await violationsOf({ turns: [turn(note('message.delta', { text: 5 }))] });
     expect(v.some((x) => x.includes('message.delta'))).toBe(true);
+  });
+
+  it('flags tool.output.delta (reserved, never sent in v1) scripted by accident', async () => {
+    const v = await violationsOf({
+      turns: [turn(note('tool.output.delta', { toolCallId: 'c', text: 'p' }), say('Hi'))],
+    });
+    expect(v).toEqual(['notification tool.output.delta: is reserved and is never sent in v1']);
   });
 
   it('flags a seq that is not the next one (unless the script says it is on purpose)', async () => {

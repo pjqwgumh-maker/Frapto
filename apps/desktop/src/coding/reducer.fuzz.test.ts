@@ -195,6 +195,8 @@ function checkInvariants(s: CodingState, fromServer: { approved: Set<string> }):
     expect(t.tools.length).toBeLessThanOrEqual(MAX_TOOLS_PER_TURN);
     expect(t.asks.length).toBeLessThanOrEqual(8);
     if (t.status === 'unknown') expect(t.outcomeUnknown).toBe(true);
+    // a turn that lost frames is never shown as complete (D16)
+    if (t.incomplete) expect(t.status).not.toBe('complete');
     if (isTerminal(t)) {
       expect(t.asks).toEqual([]);
       expect(t.callStart).toBeUndefined();

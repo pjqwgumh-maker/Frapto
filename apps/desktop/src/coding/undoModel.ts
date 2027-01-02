@@ -70,15 +70,23 @@ function paths(v: unknown): string[] {
   if (!Array.isArray(v)) return [];
   const out: string[] = [];
   for (const p of v.slice(0, MAX_UNDO_PATHS)) {
-    if (typeof p === 'string') out.push(p.slice(0, MAX_UNDO_PATH_CHARS));
+    if (typeof p === 'string') out.push(cutPath(p));
   }
   return out;
 }
 function rows(v: unknown): Record<string, unknown>[] {
   return Array.isArray(v) ? v.slice(0, MAX_UNDO_PATHS).filter(isObj) : [];
 }
-const pathOf = (v: unknown): string =>
-  typeof v === 'string' ? v.slice(0, MAX_UNDO_PATH_CHARS) : '';
+/** A path cut at the cap, never between the two halves of a surrogate pair. */
+function cutPath(p: string): string {
+  if (p.length <= MAX_UNDO_PATH_CHARS) return p;
+  const last = p.charCodeAt(MAX_UNDO_PATH_CHARS - 1);
+  return p.slice(
+    0,
+    last >= 0xd800 && last <= 0xdbff ? MAX_UNDO_PATH_CHARS - 1 : MAX_UNDO_PATH_CHARS,
+  );
+}
+const pathOf = (v: unknown): string => (typeof v === 'string' ? cutPath(v) : '');
 
 const EMPTY: Omit<UndoModel, 'headline'> = {
   turn: undefined,

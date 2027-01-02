@@ -117,6 +117,15 @@ describe('the lists', () => {
   });
 });
 
+describe('the cut of a path', () => {
+  it('never falls between the two halves of a surrogate pair', () => {
+    const p = 'a'.repeat(MAX_UNDO_PATH_CHARS - 1) + '\u{1F600}tail';
+    const m = undoModelOf(report({ restored: [p], needsConfirmation: [{ path: p, flags: [] }] }));
+    expect(m.restored[0]).toBe('a'.repeat(MAX_UNDO_PATH_CHARS - 1));
+    expect(m.needsConfirmation[0]!.path).toBe('a'.repeat(MAX_UNDO_PATH_CHARS - 1));
+  });
+});
+
 describe('the requests', () => {
   const m = undoModelOf(
     report({

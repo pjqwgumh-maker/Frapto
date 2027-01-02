@@ -7,7 +7,7 @@ import { renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { liveTurn, type TurnView } from './reducer';
 import { createCodingController, sendFailureOf, useCodingSession } from './session';
-import { AppServerClientError } from '@frapto/app-server-client';
+import { AppServerClientError, type AppServerClient } from '@frapto/app-server-client';
 import { closeRigs, connectRig, flush, until, type Rig } from './testkit/rig';
 import type { MethodResult } from '@frapto/app-server-protocol';
 import { EXAMPLE_RESULTS } from './testkit/examples';
@@ -111,7 +111,7 @@ describe('a turn through the real client', () => {
     expect(HOSTILE_PREVIEW.length).toBeGreaterThan(500);
   });
 
-  it('(h) an unknown notification is ignored: one non-fatal gap, the turn still ends complete, flagged as possibly incomplete', async () => {
+  it('(h) an unknown notification is ignored: one non-fatal gap, the session stays open, and the turn ends UNKNOWN, never complete', async () => {
     const rig = await connectRig({
       turns: [turn(note('tool.output.delta', { toolCallId: 'c', text: 'partial' }), say('Hi'))],
     });
@@ -119,9 +119,17 @@ describe('a turn through the real client', () => {
     const r = await rig.ctl.send('x');
     if (r.status === 'started') await r.done;
     expect(rig.reported).toEqual([{ code: 'seq_gap', sessionId: SID, expected: 2, got: 3 }]);
-    expect(live(rig)).toMatchObject({ status: 'complete', text: 'Hi', incomplete: true });
+    expect(live(rig)).toMatchObject({
+      status: 'unknown',
+      outcomeUnknown: true,
+      text: 'Hi',
+      incomplete: true,
+    });
     expect(rig.ctl.getState().current!.closed).toBeUndefined();
     expect(JSON.stringify(rig.ctl.getState())).not.toContain('partial');
+    // on purpose: the reserved name is flagged by the fake's own check, and accepted here
+    expect(rig.fake.violations).toHaveLength(1);
+    rig.fake.violations.length = 0;
   });
 
   it('(i) a warning of the session becomes a fixed notice; its words are not in the state', async () => {
@@ -475,6 +483,110 @@ describe('undo', () => {
     rig.clock.advance(60_000);
     expect(await p).toEqual({ kind: 'unknown' });
     expect(rig.fake.calls.filter((f) => f.method === 'session.undo')).toHaveLength(1);
+  });
+});
+
+describe('undo in flight (review I-2)', () => {
+  /** A rig whose `session.start` hands out SID then SID_2 and whose first undo nobody answers until the clock moves. */
+  async function rigWithUndoInFlight(): Promise<{ rig: Rig; p: ReturnType<Rig['ctl']['undo']> }> {
+    const ids = [SID, SID_2];
+    const rig = await connectRig(
+      {
+        ...scenarios.undoUnknown(),
+        'session.start': () => ({ ...startResult(), sessionId: ids.shift()! }),
+      },
+      'approve',
+    );
+    await opened(rig);
+    const r = await rig.ctl.send('write');
+    if (r.status === 'started') await r.done;
+    const p = rig.ctl.undo();
+    await flush();
+    return { rig, p };
+  }
+
+  it('opening another conversation while an undo is in flight: nothing of it reaches the new one', async () => {
+    const { rig, p } = await rigWithUndoInFlight();
+    expect(await rig.ctl.open({ kind: 'new' })).toBe('opened');
+    expect(rig.ctl.getState().current!.sessionId).toBe(SID_2);
+    const before = JSON.stringify(rig.ctl.getState());
+    rig.clock.advance(60_000); // the old undo now ends (unknown)
+    expect(await p).toEqual({ kind: 'no_session' });
+    expect(JSON.stringify(rig.ctl.getState())).toBe(before);
+  });
+
+  it('the same when the undo FAILS after the screen moved on: no_session, not a failure for the new place', async () => {
+    const { rig, p } = await rigWithUndoInFlight();
+    await rig.ctl.open({ kind: 'new' });
+    rig.clock.advance(60_000);
+    expect(await p).toEqual({ kind: 'no_session' });
+  });
+
+  it('an undo that ANSWERS after the screen moved on is not shown as a report of the new conversation', async () => {
+    // the answer is held by hand: the old session is closed when the new one opens, so only a wrapper can deliver it late
+    const answer = gate();
+    const box: { real?: AppServerClient } = {};
+    const real = (): AppServerClient => box.real!;
+    const wrapped = {
+      listSessions: (a: never) => real().listSessions(a),
+      resumeSession: (a: never) => real().resumeSession(a),
+      startSession: async (a: never) => {
+        const s = await real().startSession(a);
+        return new Proxy(s, {
+          get(t, k) {
+            if (k === 'undo')
+              return () => answer.promise.then(() => EXAMPLE_RESULTS['session.undo']);
+            const v: unknown = Reflect.get(t, k, t);
+            return typeof v === 'function' ? (v as (...x: unknown[]) => unknown).bind(t) : v;
+          },
+        });
+      },
+    } as unknown as AppServerClient;
+    const ids = [SID, SID_2];
+    const rig = await connectRig(
+      {
+        ...scenarios.undoOk(),
+        'session.start': () => ({ ...startResult(), sessionId: ids.shift()! }),
+      },
+      'approve',
+      { client: wrapped },
+    );
+    box.real = rig.client;
+    await opened(rig);
+    const r = await rig.ctl.send('write');
+    if (r.status === 'started') await r.done;
+    const p = rig.ctl.undo();
+    await flush();
+    await rig.ctl.open({ kind: 'new' });
+    expect(rig.ctl.getState().current!.sessionId).toBe(SID_2);
+    answer.open();
+    expect(await p).toEqual({ kind: 'no_session' });
+  });
+
+  it('a send is refused while an undo is in flight, and a second undo is not asked', async () => {
+    const { rig, p } = await rigWithUndoInFlight();
+    expect(await rig.ctl.send('more')).toEqual({ status: 'refused' });
+    expect(await rig.ctl.undo()).toEqual({ kind: 'turn_running' });
+    expect(rig.fake.calls.filter((f) => f.method === 'session.undo')).toHaveLength(1);
+    expect(sent(rig)).toBe(1);
+    rig.clock.advance(60_000);
+    expect(await p).toEqual({ kind: 'unknown' });
+  });
+
+  it('the lock is released when the undo ends: a send goes out after it', async () => {
+    const { rig, p } = await rigWithUndoInFlight();
+    rig.clock.advance(60_000);
+    await p;
+    const r = await rig.ctl.send('again');
+    expect(r.status).toBe('started');
+    if (r.status === 'started') await r.done;
+  });
+
+  it('leaving the screen while an undo is in flight: no_session', async () => {
+    const { rig, p } = await rigWithUndoInFlight();
+    rig.ctl.setWorkspace('/elsewhere');
+    rig.clock.advance(60_000);
+    expect(await p).toEqual({ kind: 'no_session' });
   });
 });
 

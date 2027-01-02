@@ -61,7 +61,20 @@ describe('coding.* catalogue', () => {
         for (const re of banned) expect(v, `${k} ${re}`).not.toMatch(re);
   });
   it('never says that something is safe, or promises an outcome', () => {
-    const ja_ = [/安全/, /安心/, /保証/, /問題(あり|が)ません/, /大丈夫/, /絶対/, /必ず/];
+    const ja_ = [
+      /安全/,
+      /安心/,
+      /保証/,
+      /問題(は|も)?(あり|が)?ありません/,
+      /問題(は|も)?ない/,
+      /危険(は|も)?(あり|が)?ありません/,
+      /危険(は|も)?ない/,
+      /心配(は|も)?(いり|あり)ません/,
+      /心配(は|も)?ない/,
+      /大丈夫/,
+      /絶対/,
+      /必ず/,
+    ];
     const en_ = [
       /\bsafe(ly)?\b/i,
       /\bsecure\b/i,
@@ -71,6 +84,11 @@ describe('coding.* catalogue', () => {
       /\brisk-free\b/i,
       /\bnothing (can|will) go wrong\b/i,
       /\bdefinitely\b/i,
+      /\bno (problem|problems|danger|harm|issue|issues)\b/i,
+      /\bnot? (a )?(problem|danger|dangerous|harmful)\b/i,
+      /\bnothing to (worry|fear)\b/i,
+      /\bno need to worry\b/i,
+      /\bdon'?t worry\b/i,
     ];
     for (const k of KEYS) {
       for (const re of ja_) expect(JA[k], `${k} ${re}`).not.toMatch(re);

@@ -523,6 +523,11 @@ function turnEvent(t: TurnView, ev: SessionEvent): TurnView {
       if (reason === 'error') return end(t, 'error', { ...patch, error: 'internal' });
       // a reason this side does not know ends the turn without calling it complete
       if (reason === undefined) return end(t, 'unknown', { ...patch, outcomeUnknown: true });
+      // A turn that lost frames (a seq gap) may have lost its own error or a tool's result: whatever the server then says about
+      // its end, "complete" is not something this side can know (plan D16; the session itself stays open).
+      if (t.incomplete) {
+        return end(t, 'unknown', { ...patch, outcomeUnknown: true });
+      }
       return end(t, 'complete', patch);
     }
     // not part of a turn's answer: the reducer reads nothing of them
@@ -791,7 +796,9 @@ export function reduce(state: CodingState, event: CodingEvent): CodingState {
  * What the client noticed about the server. A session that goes back in `seq` was ended by the client: the
  * running turn is unknown. A gap, or a notification that did not fit, may be benign (the client skips a name it does
  * not know without counting its `seq`, so the next notification shows ONE gap) or a lost notification: the turn is
- * marked as possibly incomplete and the screen says so with a fixed sentence. It is not closed for it.
+ * marked as possibly incomplete and the screen says so with a fixed sentence. It is not closed for it (the real client
+ * reports one such gap for every notification name it skips), but it can never END as complete: `turn.completed` ends it
+ * `unknown` (D16; a stop the person asked for and an error the server reported keep their own word).
  */
 function protocolError(c: CurrentView, e: ProtocolError): CurrentView {
   if (!isObj(e)) return c;

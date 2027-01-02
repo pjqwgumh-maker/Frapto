@@ -360,15 +360,22 @@ export function createCodingController(deps: CodingSessionDeps): CodingControlle
         return { kind: 'no_session' };
       }
       if (c.send.phase !== 'idle' || lock !== null) return { kind: 'turn_running' };
+      // An undo holds the same lock as a send: no send and no second undo while it is in flight (review I-2).
+      const mine = Symbol('undo');
+      lock = mine;
       const at = visit;
+      // Still the place the undo began in? Checked after the await, whether it answered or failed.
+      const stillHere = (): boolean => visit === at && !disposed && session === s;
       try {
         const model = undoModelOf(await s.undo(req));
-        if (visit !== at) return { kind: 'no_session' };
+        if (!stillHere()) return { kind: 'no_session' };
         return model.headline === 'turn_running'
           ? { kind: 'turn_running' }
           : { kind: 'report', model };
       } catch (e) {
-        return { kind: undoFailureOf(e) };
+        return stillHere() ? { kind: undoFailureOf(e) } : { kind: 'no_session' };
+      } finally {
+        if (lock === mine) lock = null;
       }
     },
 

@@ -123,6 +123,54 @@ describe('the answer text', () => {
     expect(turnOf(s).truncated).toBe(true);
   });
 
+  it('message.completed after an earlier call of almost the cap is cut so that the whole answer fits (review I-4)', () => {
+    const s = run(
+      started(),
+      on('message.completed', { text: 'a'.repeat(MAX_TURN_TEXT_CHARS - 10), truncated: false }),
+      on('message.delta', { text: 'd' }),
+      on('message.completed', { text: 'b'.repeat(MAX_TURN_TEXT_CHARS), truncated: false }),
+    );
+    const t = turnOf(s);
+    expect(t.text.length).toBeLessThanOrEqual(MAX_TURN_TEXT_CHARS);
+    // the first call, the paragraph break, and as much of the second as there was room for
+    expect(t.text.length).toBe(MAX_TURN_TEXT_CHARS);
+    expect(t.text.startsWith('a'.repeat(MAX_TURN_TEXT_CHARS - 10) + '\n\nb')).toBe(true);
+    expect(t.truncated).toBe(true);
+  });
+
+  it('message.completed when the earlier calls already fill the cap keeps nothing of the new call', () => {
+    const s = run(
+      started(),
+      on('message.completed', { text: 'a'.repeat(MAX_TURN_TEXT_CHARS), truncated: false }),
+      on('message.completed', { text: 'late', truncated: false }),
+    );
+    expect(turnOf(s).text).toBe('a'.repeat(MAX_TURN_TEXT_CHARS));
+    expect(turnOf(s).truncated).toBe(true);
+  });
+
+  it('a delta after an earlier call of almost the cap is cut with its paragraph break counted', () => {
+    const s = run(
+      started(),
+      on('message.completed', { text: 'a'.repeat(MAX_TURN_TEXT_CHARS - 4), truncated: false }),
+      on('message.delta', { text: 'wxyz' }),
+      on('message.delta', { text: 'more' }),
+    );
+    const t = turnOf(s);
+    expect(t.text).toBe('a'.repeat(MAX_TURN_TEXT_CHARS - 4) + '\n\nwx');
+    expect(t.truncated).toBe(true);
+  });
+
+  it('a delta that arrives when the cap is exactly full is dropped and marked', () => {
+    const s = run(
+      started(),
+      on('message.delta', { text: 'x'.repeat(MAX_TURN_TEXT_CHARS) }),
+      on('message.delta', { text: 'q' }),
+    );
+    expect(turnOf(s).text.length).toBe(MAX_TURN_TEXT_CHARS);
+    expect(turnOf(s).text.endsWith('q')).toBe(false);
+    expect(turnOf(s).truncated).toBe(true);
+  });
+
   it('the cut never falls between the two halves of a surrogate pair', () => {
     const s = run(
       started(),
@@ -528,17 +576,57 @@ describe('connection and session', () => {
 });
 
 describe('protocol errors', () => {
-  it('a seq gap marks the turn as possibly incomplete and says so; it does not close anything', () => {
+  const gap = {
+    type: 'protocolError',
+    error: { code: 'seq_gap', sessionId: SID, expected: 2, got: 3 },
+  } as const;
+
+  it('a seq gap says so and closes nothing, but a turn that lost frames is never complete (D16, review I-3)', () => {
     const s = run(
       started(),
       on('message.delta', { text: 'a' }),
-      { type: 'protocolError', error: { code: 'seq_gap', sessionId: SID, expected: 2, got: 3 } },
+      gap,
       on('message.delta', { text: 'b' }),
       on('turn.completed', { stopReason: 'complete' }),
     );
-    expect(turnOf(s)).toMatchObject({ status: 'complete', incomplete: true, text: 'ab' });
+    expect(turnOf(s)).toMatchObject({
+      status: 'unknown',
+      outcomeUnknown: true,
+      incomplete: true,
+      text: 'ab',
+      stopReason: 'complete',
+    });
     expect(s.current!.notices).toContain('display_gap');
     expect(s.current!.closed).toBeUndefined();
+    expect(s.current!.send.phase).toBe('idle');
+  });
+
+  it('a gap that swallowed the tool.completed and the turn.error: the tool is unknown, the turn is not done', () => {
+    const s = run(started(), propose(), gap, on('turn.completed', { stopReason: 'complete' }));
+    expect(turnOf(s).status).toBe('unknown');
+    expect(turnOf(s).outcomeUnknown).toBe(true);
+    expect(turnOf(s).tools[0]!.phase).toBe('unknown');
+  });
+
+  it.each(['max_tool_calls', 'budget'] as const)(
+    'a gap then stopReason %s is unknown too (it is a kind of "complete")',
+    (stopReason) => {
+      const s = run(started(), gap, on('turn.completed', { stopReason }));
+      expect(turnOf(s)).toMatchObject({ status: 'unknown', outcomeUnknown: true, stopReason });
+    },
+  );
+
+  it('a gap then a stop or an error keeps what the server said (aborted, error)', () => {
+    const a = run(started(), gap, on('turn.completed', { stopReason: 'aborted' }));
+    expect(turnOf(a)).toMatchObject({ status: 'aborted', incomplete: true });
+    const e = run(started(), gap, on('turn.completed', { stopReason: 'error' }));
+    expect(turnOf(e)).toMatchObject({ status: 'error', incomplete: true });
+  });
+
+  it('a gap after the turn ended changes only the notice: a complete turn stays complete', () => {
+    const s = run(started(), on('turn.completed', { stopReason: 'complete' }), gap);
+    expect(turnOf(s)).toMatchObject({ status: 'complete', incomplete: false });
+    expect(s.current!.notices).toContain('display_gap');
   });
 
   it('a seq that goes back ends the session: the turn is unknown', () => {

@@ -36,6 +36,9 @@ interface TurnState {
   live: Set<string>;
 }
 
+/** Names the protocol reserves and a v1 server never sends. */
+export const RESERVED_NOTIFICATIONS: ReadonlySet<string> = new Set(['tool.output.delta']);
+
 export class Conformance {
   readonly faults: string[] = [];
   readonly #requests = new Map<RpcId, string>();
@@ -169,6 +172,10 @@ export class Conformance {
     const def = (NOTIFICATIONS as Record<string, { params: Schema }>)[method];
     const p = msg['params'];
     if (def === undefined) {
+      // A name the protocol reserves and v1 never sends is not "a future name": a script that sends it is flagged, so no test
+      // can depend on it by accident (a test that does it on purpose checks for this verdict and clears it).
+      if (RESERVED_NOTIFICATIONS.has(method))
+        this.#fault(`notification ${method}`, 'is reserved and is never sent in v1');
       // an unknown name is legal (the client ignores it): only its place is checked
       if (isObj(p) && typeof p['sessionId'] === 'string' && typeof p['seq'] === 'number')
         this.#order(method, p, true);

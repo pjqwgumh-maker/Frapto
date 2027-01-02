@@ -69,10 +69,16 @@ export interface Rig {
 
 const live: Rig[] = [];
 export function closeRigs(): void {
+  const broken: string[][] = [];
   for (const r of live.splice(0)) {
     r.ctl.dispose();
     r.client.close();
+    broken.push([...r.fake.violations]);
   }
+  // every scenario must be valid protocol: what the client is tested with is the fake's own output (a test that breaks a
+  // rule on purpose checks the verdict and clears it)
+  const bad = broken.flat();
+  if (bad.length > 0) throw new Error(`the fake broke the protocol itself: ${bad.join('; ')}`);
 }
 
 export async function connectRig(
