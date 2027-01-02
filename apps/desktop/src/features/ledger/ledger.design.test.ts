@@ -2,8 +2,10 @@
 //
 // The design plan's refusals for the transcript, and the rules for untrusted text, checked on its own
 // stylesheet and sources (the primitives' are in src/ui/design.test.ts).
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { parseCss } from '../../ui/testkit';
 import css from './ledger.css?raw';
@@ -124,39 +126,111 @@ describe('untrusted text is never turned into markup', () => {
 
   it('nothing in the app sets HTML from a string', () => {
     const root = join(import.meta.dirname, '..', '..');
-    const files: string[] = [];
-    const walk = (dir: string) => {
-      for (const e of readdirSync(dir, { withFileTypes: true })) {
-        const p = join(dir, e.name);
-        if (e.isDirectory()) walk(p);
-        else if (/\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name)) files.push(p);
-      }
-    };
-    walk(root);
+    const files = sourceFiles(root);
     expect(files.length).toBeGreaterThan(40);
-    const bad = files.filter((f) =>
-      /dangerouslySetInnerHTML|\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML|document\.write\b|\bsetHTMLUnsafe\b/.test(
-        strip(readFileSync(f, 'utf8')),
-      ),
-    );
-    expect(bad.map((f) => relative(root, f))).toEqual([]);
+    expect(htmlSetters(root)).toEqual([]);
   });
 
-  it('the scan sees each way of setting HTML', () => {
-    const re =
-      /dangerouslySetInnerHTML|\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML|document\.write\b|\bsetHTMLUnsafe\b/;
-    for (const s of [
-      '<p dangerouslySetInnerHTML={{ __html: x }} />',
-      'el.innerHTML = x',
-      'el.outerHTML = x',
-      "el.insertAdjacentHTML('beforeend', x)",
-      'document.write(x)',
-      'el.setHTMLUnsafe(x)',
-    ])
-      expect(re.test(s), s).toBe(true);
-    expect(re.test('const html = x.innerHTML.length')).toBe(false);
+  it('the scan sees each way of setting HTML, and nothing in a file that only says the words', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'htmlset-'));
+    const files: Record<string, string> = {
+      'dangerous.tsx': 'export const A = () => <p dangerouslySetInnerHTML={{ __html: "x" }} />;\n',
+      'srcDocAttr.tsx': 'export const A = () => <iframe srcDoc="x" />;\n',
+      'inner.ts': 'export const f = (el: Element, x: string) => { el.innerHTML = x; };\n',
+      'innerPlus.ts': 'export const f = (el: Element, x: string) => { el.innerHTML += x; };\n',
+      'innerIndex.ts': 'export const f = (el: Element, x: string) => { el["innerHTML"] = x; };\n',
+      'innerVarKeyObject.ts':
+        'export const f = (el: Element, innerHTML: string) => Object.assign(el, { innerHTML });\n',
+      'innerProp.ts':
+        'export const f = (el: Element, x: string) => Object.assign(el, { innerHTML: x });\n',
+      'innerDestructure.ts':
+        'export const f = (el: Element) => { const { innerHTML } = el; return innerHTML; };\n',
+      'outer.ts': 'export const f = (el: Element, x: string) => { el.outerHTML = x; };\n',
+      'insert.ts':
+        "export const f = (el: Element, x: string) => el.insertAdjacentHTML('beforeend', x);\n",
+      'parser.ts':
+        "export const f = (x: string) => new DOMParser().parseFromString(x, 'text/html');\n",
+      'parserName.ts': 'export const P = DOMParser;\n',
+      'parseOnly.ts':
+        "export const f = (p: { parseFromString(x: string): unknown }) => p.parseFromString('x');\n",
+      'range.ts': 'export const f = (r: Range, x: string) => r.createContextualFragment(x);\n',
+      'srcdoc.ts': "export const f = (el: Element, x: string) => el.setAttribute('srcdoc', x);\n",
+      'setHtml.ts':
+        'export const f = (el: { setHTML(x: string): void }, x: string) => el.setHTML(x);\n',
+      'setHtmlUnsafe.ts':
+        'export const f = (el: { setHTMLUnsafe(x: string): void }, x: string) => el.setHTMLUnsafe(x);\n',
+      'write.ts': 'export const f = (x: string) => document.write(x);\n',
+      'writeln.ts': 'export const f = (x: string) => document.writeln(x);\n',
+    };
+    const quiet: Record<string, string> = {
+      'words.ts':
+        '// innerHTML, DOMParser and srcdoc are named only in this comment\nexport const n = 1;\n',
+      'text.ts': 'export const f = (el: Element, x: string) => { el.textContent = x; };\n',
+      'write.test.ts': 'export const f = (el: Element, x: string) => { el.innerHTML = x; };\n',
+      'other.ts': 'export const f = (w: { write(x: string): void }, x: string) => w.write(x);\n',
+    };
+    try {
+      for (const [n, c] of Object.entries({ ...files, ...quiet })) writeFileSync(join(dir, n), c);
+      expect(htmlSetters(dir)).toEqual(Object.keys(files).sort());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
+
+const sourceFiles = (root: string): string[] => {
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name)) files.push(p);
+    }
+  };
+  walk(root);
+  return files;
+};
+
+/** Every name by which HTML can be made from a string (as a name, a property, a key or a string). */
+const HTML_NAMES = new Set([
+  'dangerouslySetInnerHTML',
+  'innerHTML',
+  'outerHTML',
+  'insertAdjacentHTML',
+  'setHTML',
+  'setHTMLUnsafe',
+  'createContextualFragment',
+  'DOMParser',
+  'parseFromString',
+  'srcdoc',
+  'srcDoc',
+]);
+
+/**
+ * The files that name any of them in code (comments do not count): reading `innerHTML` is included on
+ * purpose, the app has no use for it. `document.write` and `document.writeln` too.
+ */
+function htmlSetters(root: string): string[] {
+  const found = new Set<string>();
+  for (const f of sourceFiles(root)) {
+    const sf = ts.createSourceFile(f, readFileSync(f, 'utf8'), ts.ScriptTarget.Latest, true);
+    const rel = relative(root, f).split('\\').join('/');
+    const visit = (n: ts.Node) => {
+      if ((ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && HTML_NAMES.has(n.text))
+        found.add(rel);
+      if (
+        ts.isPropertyAccessExpression(n) &&
+        ts.isIdentifier(n.expression) &&
+        n.expression.text === 'document' &&
+        /^(write|writeln)$/.test(n.name.text)
+      )
+        found.add(rel);
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+  }
+  return [...found].sort();
+}
 
 function code(t: string): string {
   return strip(t);

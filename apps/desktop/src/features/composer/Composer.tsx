@@ -211,10 +211,7 @@ export function Composer(p: {
 
   // The second click of a double click lands on the disconnect key that replaced the send key a moment ago.
   function onClickCapture(e: ReactMouseEvent<HTMLElement>) {
-    // The click count of the mouse event (destructured: i18n/peerText.test.ts looks for reads of `.detail`,
-    // the field of an error, by name; this one is not an error's).
-    const { detail: clicks } = e;
-    if (clicks > 1) {
+    if (e.detail > 1) {
       e.stopPropagation();
       e.preventDefault();
     }
