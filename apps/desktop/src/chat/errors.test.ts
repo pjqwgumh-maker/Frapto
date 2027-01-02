@@ -22,7 +22,7 @@ describe('errorCodeOf: RelayHttpError', () => {
     [502, 'upstream_error', 'upstream', true],
     [502, 'upstream_invalid_response', 'upstream', true],
     [504, 'http_error', 'timeout', true],
-    [408, 'http_error', 'timeout', false],
+    [408, 'http_error', 'timeout', true],
     [500, 'internal_error', 'upstream', false],
     [400, 'bad_request', 'unexpected', false],
     [418, 'teapot', 'unexpected', false],
@@ -40,8 +40,8 @@ describe('errorCodeOf: RelayHttpError', () => {
     expect(errorCodeOf(foreign)).toEqual({ code: 'auth', outcomeUnknown: false });
   });
 
-  it('a gateway timeout from a foreign copy is an unknown outcome even without the flag', () => {
-    for (const status of [502, 504]) {
+  it('a gateway timeout or a request timeout (408) from a foreign copy is an unknown outcome even without the flag', () => {
+    for (const status of [502, 504, 408]) {
       const foreign = { name: 'RelayHttpError', status, type: 'http_error' };
       expect(errorCodeOf(foreign).outcomeUnknown).toBe(true);
     }

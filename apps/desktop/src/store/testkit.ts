@@ -164,3 +164,16 @@ export async function runVector(store: ConversationStore, vector: Vector): Promi
     }
   }
 }
+
+/**
+ * Stamps that JSON cannot carry faithfully: a key whose value is `undefined` (JSON.stringify drops it, so the
+ * shell would see an empty stamp). Not expressible in the JSON vectors, so both store tests run this list
+ * instead (review M2): every implementation refuses them with `invalid`, and none is a silent "no stamp".
+ */
+export const UNDEFINED_VALUED_STAMPS: readonly unknown[] = [
+  { route: undefined },
+  { target: undefined },
+  { attempts: undefined },
+  { route: 'frapto/auto', fallbackReason: undefined },
+  { requestId: undefined, attempts: 2 },
+];

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import { MemoryStore } from './memoryStore';
-import { runVector, type Vector } from './testkit';
+import { runVector, UNDEFINED_VALUED_STAMPS, type Vector } from './testkit';
 import { createTauriStore, readStoreStatus, type Invoke } from './tauriStore';
 import {
   StoreError,
@@ -300,6 +300,31 @@ describe('TauriStore: the wire format', () => {
       { args: { id: CA, title: 'x', now: '5' } },
       { args: { id: 42 } },
     ]);
+  });
+
+  it('refuses a stamp with an undefined-valued key, as MemoryStore does, and sends nothing', async () => {
+    const { invoke, calls } = recorder();
+    const store = createTauriStore(invoke);
+    for (const stamp of UNDEFINED_VALUED_STAMPS) {
+      await expect(
+        store.append(
+          {
+            id: EA,
+            conversationId: CA,
+            role: 'answer',
+            text: 'x',
+            status: 'complete',
+            createdAt: 1,
+            stamp: stamp as never,
+          },
+          1,
+        ),
+      ).rejects.toMatchObject({ code: 'invalid' });
+      await expect(
+        store.finish(EA, { text: 'x', status: 'complete', stamp: stamp as never }, 1),
+      ).rejects.toMatchObject({ code: 'invalid' });
+    }
+    expect(calls).toEqual([]);
   });
 
   it('does not run a getter on the caller’s entry (only own data properties are read)', async () => {

@@ -50,6 +50,9 @@ function byStatus(status: number): ErrorCode {
   return 'unexpected';
 }
 
+/** D9: 408 (request timeout) is an unknown outcome like 504 and 502, not a plain failure. */
+const UNKNOWN_STATUSES: ReadonlySet<number> = new Set([408, 502, 504]);
+
 const UNEXPECTED: ErrorClass = { code: 'unexpected', outcomeUnknown: true };
 
 function nameOf(e: unknown): string | undefined {
@@ -87,7 +90,9 @@ export function errorCodeOf(e: unknown): ErrorClass {
       const type = ownValue(e, 'type');
       if (typeof status !== 'number' || !Number.isInteger(status)) return UNEXPECTED;
       const code = (typeof type === 'string' ? BY_TYPE.get(type) : undefined) ?? byStatus(status);
-      const unknown = ownValue(e, 'outcomeUnknown') === true || status === 502 || status === 504;
+      // 502, 504 and 408 come from a gateway or timer that gave up waiting: the relay or the provider behind
+      // it may have done (and billed) the work, so the outcome is unknown and is never retried (D9).
+      const unknown = ownValue(e, 'outcomeUnknown') === true || UNKNOWN_STATUSES.has(status);
       return { code, outcomeUnknown: unknown };
     }
     case 'RelayNetworkError': {

@@ -139,7 +139,7 @@ const wf = (v: unknown): unknown => (typeof v === 'string' ? toWellFormed(v) : v
 
 /**
  * A stamp for the wire: an object's own data properties with their strings made well formed (an unknown key
- * is kept, so that the shell refuses it); anything else unchanged.
+ * is kept, so that the shell refuses it); anything else unchanged. A key with an undefined value is refused.
  */
 function stampForWire(v: unknown): unknown {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return wf(v);
@@ -149,7 +149,11 @@ function stampForWire(v: unknown): unknown {
   } catch {
     return undefined;
   }
-  return Object.fromEntries(keys.map((k) => [k, wf(ownValue(v, k))]));
+  const out = Object.fromEntries(keys.map((k) => [k, wf(ownValue(v, k))]));
+  // JSON drops a key whose value is undefined, so the shell would see a shorter (maybe empty) stamp and
+  // accept it where MemoryStore refuses `{ route: undefined }`. Refused here, the same way (review M2).
+  if (Object.values(out).some((x) => x === undefined)) throw new StoreError('invalid');
+  return out;
 }
 
 /** `{ key: value, ... }` with the keys whose value is not undefined (the wire is JSON: undefined is absent). */

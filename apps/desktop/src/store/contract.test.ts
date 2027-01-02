@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MAX_ANSWER_BYTES } from '../chat/runTurn';
 import { MemoryStore } from './memoryStore';
-import { OPS, runVector, type Vector } from './testkit';
+import { OPS, runVector, UNDEFINED_VALUED_STAMPS, type Vector } from './testkit';
 import { LIMITS, SOFT_LIMIT_BYTES, StoreError, type StoreErrorCode } from './types';
 import rawVectors from './vectors/store-vectors.json';
 
@@ -265,6 +265,63 @@ describe('MemoryStore', () => {
     await store.removeAll();
     await store.create({ id: CA, title: 'a', route: 'frapto/auto' }, 9);
     await store.append(entry(1, 'e'.repeat(900)), 10);
+  });
+
+  // Review M1. The two stores do not count the soft limit in the same unit, on purpose: the SQLite store
+  // counts the bytes its file holds (pages in use, so the empty schema already weighs a few KiB) plus the new
+  // text; this double counts the bytes of entry text alone. The shared vectors therefore never use a
+  // small soft limit; each side pins its own unit (desktop-store/src/tests.rs has the page-based twin).
+  it('refuses a stamp with an undefined-valued key (the wire would drop it and call it "no stamp")', async () => {
+    const store = new MemoryStore();
+    await store.create({ id: CA, title: 'a', route: 'frapto/auto' }, 1);
+    for (const stamp of UNDEFINED_VALUED_STAMPS) {
+      await expect(
+        store.append(
+          {
+            id: E(1),
+            conversationId: CA,
+            role: 'answer',
+            text: 'x',
+            status: 'complete',
+            createdAt: 2,
+            stamp: stamp as never,
+          },
+          2,
+        ),
+      ).rejects.toMatchObject({ code: 'invalid' });
+    }
+    await store.append(
+      { id: E(2), conversationId: CA, role: 'answer', text: 'p', status: 'pending', createdAt: 2 },
+      3,
+    );
+    for (const stamp of UNDEFINED_VALUED_STAMPS) {
+      await expect(
+        store.finish(E(2), { text: 'x', status: 'complete', stamp: stamp as never }, 4),
+      ).rejects.toMatchObject({ code: 'invalid' });
+    }
+    expect(await store.entries(CA)).toHaveLength(1);
+  });
+
+  it('counts only the bytes of entry text against the soft limit (no page overhead, unlike the SQLite store)', async () => {
+    const store = new MemoryStore({ softLimitBytes: 1000 });
+    await store.create({ id: CA, title: 'a', route: 'frapto/auto' }, 1);
+    const entry = (n: number, text: string) => ({
+      id: E(n),
+      conversationId: CA,
+      role: 'answer' as const,
+      text,
+      status: 'complete' as const,
+      createdAt: 2,
+    });
+    await store.append(entry(1, 'a'.repeat(1000)), 2); // exactly the limit: fits
+    await expect(store.append(entry(2, 'b'), 3)).rejects.toMatchObject({ code: 'store_full' });
+    const other = new MemoryStore({ softLimitBytes: 1000 });
+    await other.create({ id: CA, title: 'a', route: 'frapto/auto' }, 1);
+    await expect(other.append(entry(1, 'a'.repeat(1001)), 2)).rejects.toMatchObject({
+      code: 'store_full',
+    });
+    // titles, routes and stamps are not counted at all
+    await other.append(entry(2, 'a'.repeat(1000)), 3);
   });
 
   it('counts the soft limit in bytes, not characters', async () => {

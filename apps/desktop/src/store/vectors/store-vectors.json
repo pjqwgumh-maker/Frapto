@@ -3422,5 +3422,862 @@
         "a0000000-0000-4000-8000-000000000001": 6
       }
     }
+  },
+  {
+    "name": "title-forbidden-set-is-exactly-this-on-both-sides",
+    "note": "review I4: the boundaries of every forbidden range are refused on create and rename (C0, DEL, C1 start/end incl. U+009F, ALM U+061C, LRM/RLM, LS/PS, U+202A-202E, U+2066-2069 incl. U+2069); the characters just outside are accepted and kept as typed. Rust and TypeScript must agree",
+    "steps": [
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "base",
+          "route": "frapto/auto",
+          "now": 1000
+        }
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x\u0000y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x\u0000y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x\u0001y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x\u0001y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x\by",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x\by",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x\ty",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x\ty",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x\ny",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x\ny",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x\ry",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x\ry",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x\u001by",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x\u001by",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x\u001fy",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x\u001fy",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "xy",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "xy",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "xy",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "xy",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "xy",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "xy",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "xy",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "xy",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "xy",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "xy",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x؜y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x؜y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x‎y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x‎y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x‏y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x‏y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x‪y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x‪y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x‫y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x‫y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x‬y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x‬y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x‭y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x‭y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x‮y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x‮y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x⁦y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x⁦y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x⁧y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x⁧y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x⁨y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x⁨y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "create",
+        "args": {
+          "id": "a0000000-0000-4000-8000-0000000000ff",
+          "title": "x⁩y",
+          "route": "frapto/auto",
+          "now": 1000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x⁩y",
+          "now": 2000
+        },
+        "error": "invalid"
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x¡y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x¡y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x؛y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x؛y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x؝y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x؝y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x​y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x​y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x‌y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x‌y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x‍y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x‍y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x‐y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x‐y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x⁠y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x⁠y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x⁥y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x⁥y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x⁪y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x⁪y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x﻿y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x﻿y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      },
+      {
+        "op": "rename",
+        "args": {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x　y",
+          "now": 2000
+        }
+      },
+      {
+        "op": "list",
+        "args": {},
+        "returns": [
+          {
+            "id": "a0000000-0000-4000-8000-000000000001",
+            "title": "x　y",
+            "route": "frapto/auto",
+            "createdAt": 1000,
+            "updatedAt": 2000
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "conversations": [
+        {
+          "id": "a0000000-0000-4000-8000-000000000001",
+          "title": "x　y",
+          "route": "frapto/auto",
+          "createdAt": 1000,
+          "updatedAt": 2000
+        }
+      ],
+      "entries": {
+        "a0000000-0000-4000-8000-000000000001": []
+      }
+    }
   }
 ]

@@ -295,6 +295,13 @@ describe('runTurn: errors', () => {
     expect(JSON.stringify(actions)).not.toContain('sk-abc');
   });
 
+  it('a 408 is an unknown outcome like a 504 and is not retried (D9)', async () => {
+    const { backend, state } = await drive([new RelayHttpError(408, 'http_error', 'PEER WORDS')]);
+    expect(backend.calls).toBe(1);
+    expect(state.status).toBe('unknown');
+    expect(state.errorCode).toBe('timeout');
+  });
+
   it('a network error after the request was sent is an unknown outcome and is not retried', async () => {
     const { backend, state } = await drive([new RelayNetworkError('reset', 'ECONNRESET', true)]);
     expect(backend.calls).toBe(1);

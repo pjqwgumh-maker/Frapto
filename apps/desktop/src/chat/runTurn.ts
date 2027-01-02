@@ -8,7 +8,7 @@
 //    else sees it, including the text a broken stream carries inside its error;
 //  - the answer is cut at MAX_ANSWER_BYTES and the stream is no longer read after that (D11);
 //  - an error is reduced to the few fields the reducer reads (it never passes on a message: peer text, and
-//    such a message can quote the request), and nothing is ever retried (D9): a 504, a dropped connection or
+//    such a message can quote the request), and nothing is ever retried (D9): a 504, 502 or 408, a dropped connection or
 //    a stalled stream is an unknown outcome, because the relay or the provider may have done and billed
 //    the work;
 //  - stopping only ends the wait on this side. The relay and the provider may go on (D9).

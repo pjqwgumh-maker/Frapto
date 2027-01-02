@@ -229,6 +229,8 @@ pub struct Patch {
 /// The conversation store. One connection behind a mutex, so it can be shared between the threads of the shell.
 pub struct Store {
     conn: Mutex<Connection>,
+    /// Compared with the database's pages in use plus the new text (not with the text alone, as the TypeScript
+    /// `MemoryStore` does: see `the_soft_limit_counts_pages_in_use_not_only_the_text`).
     soft_limit: u64,
 }
 

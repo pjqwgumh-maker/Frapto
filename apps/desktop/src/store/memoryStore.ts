@@ -37,7 +37,11 @@ interface Slot {
 const copyEntry = (e: Entry): Entry => ({ ...e, ...(e.stamp ? { stamp: { ...e.stamp } } : {}) });
 
 export interface MemoryStoreOptions {
-  /** Only for tests: the limit at which writes fail with `store_full`. Default: 256 MiB (D11). */
+  /**
+   * Only for tests: the limit at which writes fail with `store_full`. Default: 256 MiB (D11). It counts the
+   * UTF-8 bytes of entry text only; the SQLite store counts the pages its file holds (so the two differ for
+   * small limits; see contract.test.ts and desktop-store/src/tests.rs).
+   */
   softLimitBytes?: number;
 }
 

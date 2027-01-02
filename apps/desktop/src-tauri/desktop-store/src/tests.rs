@@ -327,6 +327,41 @@ fn delete_removes_entries_in_the_same_transaction() {
     assert_eq!(count(&dir.db(), "conversations"), 0);
 }
 
+/// Review M6 / X06: deleting a conversation deletes its text, read from the file with a second connection
+/// (not through the store), and another conversation's rows stay.
+#[test]
+fn remove_leaves_no_entry_rows_of_that_conversation_in_the_file() {
+    let dir = TempDir::new();
+    let store = Store::open(&dir.db()).expect("open");
+    make(&store, C1, 1);
+    make(&store, C2, 2);
+    add(&store, C1, 1, "user", "secret question", "complete").unwrap();
+    add(&store, C1, 2, "answer", "secret answer", "complete").unwrap();
+    add(&store, C2, 3, "user", "other", "complete").unwrap();
+    let rows_of = |id: &str| -> i64 {
+        Connection::open(dir.db())
+            .expect("raw open")
+            .query_row(
+                "SELECT COUNT(*) FROM entries WHERE conversation_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .expect("count")
+    };
+    assert_eq!(rows_of(C1), 2);
+    store.apply("remove", &json!({ "id": C1 })).expect("remove");
+    assert_eq!(
+        rows_of(C1),
+        0,
+        "no entry row of the removed conversation is left"
+    );
+    assert_eq!(rows_of(C2), 1, "another conversation keeps its rows");
+    assert_eq!(count(&dir.db(), "conversations"), 1);
+    store.apply("removeAll", &json!({})).expect("remove all");
+    assert_eq!(count(&dir.db(), "entries"), 0);
+    assert_eq!(count(&dir.db(), "conversations"), 0);
+}
+
 #[test]
 fn remove_all_is_one_transaction_too() {
     let dir = TempDir::new();
@@ -603,6 +638,25 @@ fn store_full_is_returned_above_the_soft_size_cap() {
         add(&store, C2, 100, "answer", &chunk, "complete").is_ok(),
         "room again after a delete"
     );
+}
+
+/// Review M1: the soft limit is compared with the bytes the database file holds (pages in use) plus the new
+/// text, not with the text alone as the TypeScript `MemoryStore` does. The empty schema alone weighs several
+/// KiB, so a limit of 1000 bytes (which the TypeScript double treats as room for 1000 bytes of text) refuses
+/// even a one-byte answer here. The shared vectors avoid small limits for that reason.
+#[test]
+fn the_soft_limit_counts_pages_in_use_not_only_the_text() {
+    let dir = TempDir::new();
+    let store = Store::open_with_soft_limit(&dir.db(), 1000).expect("open");
+    make(&store, C1, 1);
+    let err = add(&store, C1, 1, "answer", "x", "complete").expect_err("one byte does not fit");
+    assert_eq!(err.code(), "store_full");
+    assert_eq!(count(&dir.db(), "entries"), 0);
+    // It is the page overhead that refused it: the same byte fits under a limit above what the empty file holds.
+    let dir2 = TempDir::new();
+    let roomy = Store::open_with_soft_limit(&dir2.db(), 1024 * 1024).expect("open");
+    make(&roomy, C1, 1);
+    assert!(add(&roomy, C1, 1, "answer", "x", "complete").is_ok());
 }
 
 #[test]
