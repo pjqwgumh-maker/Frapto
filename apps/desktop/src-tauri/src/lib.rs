@@ -81,10 +81,14 @@ pub fn run() {
         .run(|app, event| {
             // Whatever way the app ends (window closed, Cmd+Q, `relay_quit`), a relay this app started is
             // stopped with it; an attached relay is left running (D6). The app-server child is stopped with the
-            // same hook, in the order of plan D4 and within 12 seconds. UNVERIFIED at run time.
+            // same hook, in the order of plan D4 and within 12 seconds. The two stops run side by side, so the
+            // hook takes the longer of them (about 12 s: the relay's own limit is 10 s), not the sum.
+            // UNVERIFIED at run time.
             if let RunEvent::Exit = event {
-                appserver_cmd::stop_for_exit(app);
-                relay::stop_owned(app);
+                std::thread::scope(|scope| {
+                    scope.spawn(|| relay::stop_owned(app));
+                    appserver_cmd::stop_for_exit(app);
+                });
             }
         });
 }

@@ -246,6 +246,7 @@ impl AppServerService {
     pub fn write(&self, line: &str) -> Result<(), Code> {
         let ctx = GuardCtx {
             allowed_cwds: self.allowed.snapshot(),
+            revalidate_cwd: true,
         };
         check_write(line, &ctx)?;
         self.host.write_line(line)?;
@@ -253,7 +254,8 @@ impl AppServerService {
     }
 
     /// `{ exited, orphans }`: whether the child is gone and what became of leftovers
-    /// (`not_needed`, `swept`, `incomplete`, `unsupported`: this system cannot look for them).
+    /// (`not_needed`: no child; `none_found`; `swept`: signalled and gone when looked at again; `incomplete`: something
+    /// is left, could not be signalled or read, or there was no time; `unsupported`: this system cannot look for them).
     pub fn stop(&self) -> Value {
         self.stopping_with(|h| h.stop())
     }
@@ -275,10 +277,21 @@ impl AppServerService {
 /// macOS and Windows get (plan D4), and the page says so.
 fn outcome(r: &StopReport) -> Value {
     let orphans = match &r.sweep {
+        // no child was there; or one was, and the stop gave up before it could look
+        None if r.was_running => "incomplete",
         None => "not_needed",
         Some(SweepReport::Unsupported) => "unsupported",
-        Some(SweepReport::Done { failed, .. }) if failed.is_empty() => "swept",
-        Some(SweepReport::Done { .. }) => "incomplete",
+        Some(SweepReport::NotFinished) => "incomplete",
+        // something could not be signalled, could not be read (over the cap), or ignored SIGTERM
+        Some(SweepReport::Done {
+            failed,
+            skipped,
+            remaining,
+            ..
+        }) if !failed.is_empty() || !skipped.is_empty() || !remaining.is_empty() => "incomplete",
+        Some(SweepReport::Done { signalled, .. }) if signalled.is_empty() => "none_found",
+        // signalled AND gone when the table was read again after the grace
+        Some(SweepReport::Done { .. }) => "swept",
     };
     json!({ "exited": r.exited, "orphans": orphans })
 }
@@ -345,7 +358,7 @@ pub async fn appserver_write(state: State<'_, AppServerState>, line: String) -> 
         .map_err(fail)
 }
 
-/// Stops the child (ordered, at most about 18 seconds) and says how it ended.
+/// Stops the child (ordered, at most about 21.5 seconds, see `appserver::ORDINARY_STOP_WORST_CASE`) and says how it ended.
 #[tauri::command]
 pub async fn appserver_stop(state: State<'_, AppServerState>) -> CmdResult<Value> {
     let svc = state.0.clone();
@@ -575,7 +588,8 @@ mod tests {
                 "4"
             ]
         );
-        assert_eq!(spec.cwd, None);
+        // the folder of the CLI, not the one Desktop was started in
+        assert_eq!(spec.cwd.as_deref(), r.cli.0.parent());
         assert_eq!(r.probe.asked.load(Ordering::SeqCst), 1);
     }
 
@@ -991,12 +1005,15 @@ mod tests {
         let r = rig("stop");
         started(&r);
         let cases = [
-            (None, "not_needed"),
+            (None, "incomplete"), // report(true, ..): a child was there and nothing is known of leftovers
             (Some(SweepReport::Unsupported), "unsupported"),
+            (Some(SweepReport::NotFinished), "incomplete"),
             (
                 Some(SweepReport::Done {
                     signalled: vec![5],
                     failed: vec![],
+                    skipped: vec![],
+                    remaining: vec![],
                 }),
                 "swept",
             ),
@@ -1004,13 +1021,35 @@ mod tests {
                 Some(SweepReport::Done {
                     signalled: vec![],
                     failed: vec![],
+                    skipped: vec![],
+                    remaining: vec![],
                 }),
-                "swept",
+                "none_found",
             ),
             (
                 Some(SweepReport::Done {
                     signalled: vec![5],
                     failed: vec![6],
+                    skipped: vec![],
+                    remaining: vec![],
+                }),
+                "incomplete",
+            ),
+            (
+                Some(SweepReport::Done {
+                    signalled: vec![5],
+                    failed: vec![],
+                    skipped: vec![9],
+                    remaining: vec![],
+                }),
+                "incomplete",
+            ),
+            (
+                Some(SweepReport::Done {
+                    signalled: vec![5],
+                    failed: vec![],
+                    skipped: vec![],
+                    remaining: vec![5],
                 }),
                 "incomplete",
             ),
@@ -1019,6 +1058,12 @@ mod tests {
             *r.host.report.lock().unwrap() = report(true, sweep);
             assert_eq!(r.svc.stop(), json!({ "exited": true, "orphans": word }));
         }
+        *r.host.report.lock().unwrap() = report(false, None);
+        assert_eq!(
+            r.svc.stop(),
+            json!({ "exited": true, "orphans": "not_needed" }),
+            "no child, nothing to look for"
+        );
         let mut stuck = report(true, Some(SweepReport::Unsupported));
         stuck.exited = false;
         *r.host.report.lock().unwrap() = stuck;
@@ -1170,7 +1215,8 @@ mod tests {
         assert_eq!(svc.write(&list_request("/etc")), Err(Code::Refused));
         // the stop asks with a `shutdown` request; the stand-in leaves on it
         let out = svc.stop();
-        assert_eq!(out, json!({ "exited": true, "orphans": "not_needed" }));
+        // the stand-in left nothing behind, and that was looked at (after its own end too)
+        assert_eq!(out, json!({ "exited": true, "orphans": "none_found" }));
         wait_for(&|evs| {
             evs.iter().any(|e| {
                 matches!(

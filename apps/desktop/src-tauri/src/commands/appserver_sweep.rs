@@ -12,7 +12,11 @@
 //! - only a process whose `environ` file is owned by the same uid;
 //! - the entry must equal `FRAPTO_CHILD_MARK=<mark>` exactly (a prefix or a longer value is no match);
 //! - the entry is checked a second time right before the signal (a recycled pid carries another environment);
-//! - the mark itself must be 16 to 64 lower-case hex digits, otherwise nothing matches.
+//! - the mark itself must be 16 to 64 lower-case hex digits, otherwise nothing matches;
+//! - a process whose `environ` is over 1 MiB and does not show the mark in the first MiB is reported as
+//!   `skipped` (unknown), never as clean;
+//! - after the signals the table is read again for a short grace period: what still carries the mark is
+//!   `remaining`. SIGTERM delivered is not the same as the process gone.
 //!
 //! The signal is SIGTERM, sent with `libc::kill` (an absolute call; no `kill` program from `PATH`).
 //! No process group is signalled: a group kill could reach processes that are not ours.
@@ -25,6 +29,9 @@ use std::path::Path;
 const MARK_VAR: &str = "FRAPTO_CHILD_MARK";
 /// The most of one `environ` that is read. A longer one is cut; an entry beyond the cut is not found.
 const MAX_ENVIRON_BYTES: u64 = 1024 * 1024;
+/// The pause between two reads of the process table after the signals.
+#[cfg(target_os = "linux")]
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 /// How far up the parents of the caller are followed.
 const MAX_ANCESTORS: usize = 64;
 
@@ -33,11 +40,17 @@ const MAX_ANCESTORS: usize = 64;
 pub enum SweepReport {
     /// This platform cannot be swept (macOS, Windows, or no readable process table). The screen says so.
     Unsupported,
-    /// `signalled` got SIGTERM; `failed` carried the mark but the signal did not go through.
+    /// `signalled` got SIGTERM; `failed` carried the mark but the signal did not go through; `skipped`
+    /// have an environment over the read cap (whether they carry the mark is unknown); `remaining` still
+    /// carried the mark when the grace period after the signal ran out (a process that ignores SIGTERM).
     Done {
         signalled: Vec<u32>,
         failed: Vec<u32>,
+        skipped: Vec<u32>,
+        remaining: Vec<u32>,
     },
+    /// The waiting for the child's own end used up the time there was (an exit in a hurry): nothing is known.
+    NotFinished,
 }
 
 /// True for 16 to 64 lower-case hex digits and nothing else.
@@ -54,35 +67,55 @@ fn pid_of(name: &str) -> Option<u32> {
     name.parse::<u32>().ok()
 }
 
-/// True when `proc_root/<pid>/environ` holds exactly `wanted` as one entry and belongs to `uid`.
+/// What reading one process's `environ` showed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Carry {
+    Yes,
+    No,
+    /// The environment is longer than [`MAX_ENVIRON_BYTES`] and the mark is not in the part that was read.
+    TooBig,
+}
+
+/// Whether `proc_root/<pid>/environ` holds exactly `wanted` as one entry and belongs to `uid`.
 #[cfg(unix)]
-fn carries(proc_root: &Path, pid: u32, wanted: &[u8], uid: u32) -> bool {
+fn carries(proc_root: &Path, pid: u32, wanted: &[u8], uid: u32) -> Carry {
     use std::os::unix::fs::MetadataExt;
     let file = proc_root.join(pid.to_string()).join("environ");
     let Ok(meta) = std::fs::metadata(&file) else {
-        return false;
+        return Carry::No;
     };
     if meta.uid() != uid {
-        return false; // another user's process
+        return Carry::No; // another user's process
     }
     let Ok(f) = File::open(&file) else {
-        return false;
+        return Carry::No;
     };
     let mut buf = Vec::new();
-    if f.take(MAX_ENVIRON_BYTES).read_to_end(&mut buf).is_err() {
-        return false;
+    // one byte more than the cap: that is how a longer environment is told from one of exactly the cap
+    if f.take(MAX_ENVIRON_BYTES + 1).read_to_end(&mut buf).is_err() {
+        return Carry::No;
+    }
+    let too_big = buf.len() as u64 > MAX_ENVIRON_BYTES;
+    if too_big {
+        buf.truncate(MAX_ENVIRON_BYTES as usize);
     }
     let mut parts: Vec<&[u8]> = buf.split(|b| *b == 0).collect();
-    // Read up to the cap: the last piece may be the front of a longer entry. It is not used.
-    if buf.len() as u64 == MAX_ENVIRON_BYTES {
+    // Cut at the cap: the last piece may be the front of a longer entry. It is not used.
+    if too_big {
         parts.pop();
     }
-    parts.contains(&wanted)
+    if parts.contains(&wanted) {
+        Carry::Yes
+    } else if too_big {
+        Carry::TooBig
+    } else {
+        Carry::No
+    }
 }
 
 #[cfg(not(unix))]
-fn carries(_: &Path, _: u32, _: &[u8], _: u32) -> bool {
-    false
+fn carries(_: &Path, _: u32, _: &[u8], _: u32) -> Carry {
+    Carry::No
 }
 
 /// The caller and its parents, from the `stat` file of each (field 4, after the parenthesised name).
@@ -114,7 +147,31 @@ fn lineage(proc_root: &Path, self_pid: u32) -> Vec<u32> {
     out
 }
 
+/// Who carries the mark right now: `(carriers, too_big)`. `None` when the process table cannot be read.
+fn scan(wanted: &[u8], proc_root: &Path, spared: &[u32], uid: u32) -> Option<(Vec<u32>, Vec<u32>)> {
+    let dir = std::fs::read_dir(proc_root).ok()?;
+    let mut pids: Vec<u32> = dir
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().to_str().and_then(pid_of))
+        .collect();
+    pids.sort_unstable();
+    let (mut yes, mut big) = (Vec::new(), Vec::new());
+    for pid in pids {
+        if spared.contains(&pid) {
+            continue;
+        }
+        match carries(proc_root, pid, wanted, uid) {
+            Carry::Yes => yes.push(pid),
+            Carry::TooBig => big.push(pid),
+            Carry::No => {}
+        }
+    }
+    Some((yes, big))
+}
+
 /// The sweep with the signal injected (a test seam). `signal(pid)` returns whether it went through.
+/// After the signals the table is read again: `wait()` is called between the reads (it pauses and says
+/// whether there is more time), so what ignored the signal is reported as `remaining`, not as swept.
 /// Not Linux-gated so that it can be tested against a fake tree anywhere; `sweep` is.
 pub fn sweep_with(
     mark: &str,
@@ -122,32 +179,27 @@ pub fn sweep_with(
     self_pid: u32,
     uid: u32,
     signal: &mut dyn FnMut(u32) -> bool,
+    wait: &mut dyn FnMut() -> bool,
 ) -> SweepReport {
     // A mark that is not one matches nothing (an empty value must never match every process).
     if !is_mark(mark) {
         return SweepReport::Done {
             signalled: vec![],
             failed: vec![],
+            skipped: vec![],
+            remaining: vec![],
         };
     }
-    let Ok(dir) = std::fs::read_dir(proc_root) else {
-        return SweepReport::Unsupported;
-    };
     let wanted = format!("{MARK_VAR}={mark}").into_bytes();
     let spared = lineage(proc_root, self_pid);
-    let mut pids: Vec<u32> = dir
-        .filter_map(|e| e.ok())
-        .filter_map(|e| e.file_name().to_str().and_then(pid_of))
-        .collect();
-    pids.sort_unstable();
+    let Some((carriers, mut skipped)) = scan(&wanted, proc_root, &spared, uid) else {
+        return SweepReport::Unsupported;
+    };
     let mut signalled = Vec::new();
     let mut failed = Vec::new();
-    for pid in pids {
-        if spared.contains(&pid) || !carries(proc_root, pid, &wanted, uid) {
-            continue;
-        }
+    for pid in carriers {
         // Once more, right before the signal: a pid recycled meanwhile carries something else.
-        if !carries(proc_root, pid, &wanted, uid) {
+        if carries(proc_root, pid, &wanted, uid) != Carry::Yes {
             continue;
         }
         if signal(pid) {
@@ -156,7 +208,27 @@ pub fn sweep_with(
             failed.push(pid);
         }
     }
-    SweepReport::Done { signalled, failed }
+    let mut remaining = Vec::new();
+    if !signalled.is_empty() {
+        while let Some((still, big)) = scan(&wanted, proc_root, &spared, uid) {
+            skipped.extend(big);
+            remaining = still
+                .into_iter()
+                .filter(|p| signalled.contains(p))
+                .collect();
+            if remaining.is_empty() || !wait() {
+                break;
+            }
+        }
+    }
+    skipped.sort_unstable();
+    skipped.dedup();
+    SweepReport::Done {
+        signalled,
+        failed,
+        skipped,
+        remaining,
+    }
 }
 
 /// SIGTERM by an absolute `libc::kill`. Never a `kill` program, never a negative pid (no group).
@@ -174,12 +246,32 @@ fn term(pid: u32) -> bool {
 
 /// Sweeps the processes that carry `mark`. Linux only; `Unsupported` elsewhere.
 #[cfg(target_os = "linux")]
-pub fn sweep(mark: &str, proc_root: &Path, self_pid: u32, uid: u32) -> SweepReport {
-    sweep_with(mark, proc_root, self_pid, uid, &mut term)
+pub fn sweep(
+    mark: &str,
+    proc_root: &Path,
+    self_pid: u32,
+    uid: u32,
+    grace: std::time::Duration,
+) -> SweepReport {
+    let start = std::time::Instant::now();
+    let mut wait = || {
+        if start.elapsed() >= grace {
+            return false;
+        }
+        std::thread::sleep(PAUSE.min(grace.saturating_sub(start.elapsed())));
+        true
+    };
+    sweep_with(mark, proc_root, self_pid, uid, &mut term, &mut wait)
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn sweep(_mark: &str, _proc_root: &Path, _self_pid: u32, _uid: u32) -> SweepReport {
+pub fn sweep(
+    _mark: &str,
+    _proc_root: &Path,
+    _self_pid: u32,
+    _uid: u32,
+    _grace: std::time::Duration,
+) -> SweepReport {
     SweepReport::Unsupported
 }
 
@@ -225,10 +317,17 @@ mod tests {
         }
         fn run(&self, mark: &str, self_pid: u32, uid: u32) -> (SweepReport, Vec<u32>) {
             let mut seen = Vec::new();
-            let r = sweep_with(mark, &self.0, self_pid, uid, &mut |p| {
-                seen.push(p);
-                true
-            });
+            let r = sweep_with(
+                mark,
+                &self.0,
+                self_pid,
+                uid,
+                &mut |p| {
+                    seen.push(p);
+                    true
+                },
+                &mut || false,
+            );
             (r, seen)
         }
     }
@@ -261,7 +360,10 @@ mod tests {
             r,
             SweepReport::Done {
                 signalled: vec![100, 400],
-                failed: vec![]
+                failed: vec![],
+                skipped: vec![],
+                // the fake tree does not end a process on a signal: both are still there
+                remaining: vec![100, 400],
             }
         );
     }
@@ -352,7 +454,9 @@ mod tests {
                 r,
                 SweepReport::Done {
                     signalled: vec![],
-                    failed: vec![]
+                    failed: vec![],
+                    skipped: vec![],
+                    remaining: vec![],
                 }
             );
         }
@@ -362,7 +466,7 @@ mod tests {
     fn an_unreadable_process_table_is_unsupported() {
         let t = Tree::new();
         let missing = t.0.join("nope");
-        let r = sweep_with(MARK, &missing, 1, 0, &mut |_| true);
+        let r = sweep_with(MARK, &missing, 1, 0, &mut |_| true, &mut || false);
         assert_eq!(r, SweepReport::Unsupported);
     }
 
@@ -372,25 +476,116 @@ mod tests {
         let good = env(&[&format!("FRAPTO_CHILD_MARK={MARK}")]);
         t.proc("100", &good, None);
         t.proc("101", &good, None);
-        let r = sweep_with(MARK, &t.0, 999, t.uid(), &mut |p| p == 101);
+        let r = sweep_with(MARK, &t.0, 999, t.uid(), &mut |p| p == 101, &mut || false);
         assert_eq!(
             r,
             SweepReport::Done {
                 signalled: vec![101],
-                failed: vec![100]
+                failed: vec![100],
+                skipped: vec![],
+                remaining: vec![101],
             }
         );
     }
 
     #[test]
-    fn an_entry_beyond_the_read_cap_is_not_found() {
+    fn an_environment_over_the_cap_is_skipped_and_said_so() {
         let t = Tree::new();
+        // the mark is past the first MiB: not found, but not "clean" either
         let mut big = vec![b'A'; MAX_ENVIRON_BYTES as usize];
         big.push(0);
         big.extend_from_slice(format!("FRAPTO_CHILD_MARK={MARK}\0").as_bytes());
         t.proc("100", &big, None);
-        let (_, seen) = t.run(MARK, 999, t.uid());
-        assert!(seen.is_empty());
+        // exactly the cap, mark inside: found
+        let mut exact = format!("FRAPTO_CHILD_MARK={MARK}\0").into_bytes();
+        exact.resize(MAX_ENVIRON_BYTES as usize, b'B');
+        t.proc("101", &exact, None);
+        // over the cap but the mark is in the first MiB: found
+        let mut early = format!("FRAPTO_CHILD_MARK={MARK}\0").into_bytes();
+        early.resize(MAX_ENVIRON_BYTES as usize + 10, b'C');
+        t.proc("102", &early, None);
+        let (r, seen) = t.run(MARK, 999, t.uid());
+        assert_eq!(seen, vec![101, 102]);
+        match r {
+            SweepReport::Done { skipped, .. } => assert_eq!(skipped, vec![100]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn what_ignores_the_signal_is_remaining_and_what_ends_in_the_grace_is_not() {
+        let t = Tree::new();
+        let good = env(&[&format!("FRAPTO_CHILD_MARK={MARK}")]);
+        t.proc("100", &good, None); // ends after the second pause
+        t.proc("101", &good, None); // ignores SIGTERM
+        let root = t.0.clone();
+        let mut pauses = 0;
+        let r = sweep_with(MARK, &t.0, 999, t.uid(), &mut |_| true, &mut || {
+            pauses += 1;
+            if pauses == 2 {
+                fs::remove_dir_all(root.join("100")).unwrap();
+            }
+            pauses < 4
+        });
+        assert_eq!(
+            pauses, 4,
+            "it waits while something remains and there is time"
+        );
+        assert_eq!(
+            r,
+            SweepReport::Done {
+                signalled: vec![100, 101],
+                failed: vec![],
+                skipped: vec![],
+                remaining: vec![101],
+            }
+        );
+    }
+
+    #[test]
+    fn nothing_signalled_means_no_grace_is_spent() {
+        let t = Tree::new();
+        t.proc("100", &env(&["A=1"]), None);
+        let mut waited = false;
+        let r = sweep_with(MARK, &t.0, 999, t.uid(), &mut |_| true, &mut || {
+            waited = true;
+            true
+        });
+        assert!(!waited);
+        assert!(matches!(r, SweepReport::Done { ref signalled, .. } if signalled.is_empty()));
+    }
+
+    #[test]
+    fn when_everything_ends_at_once_the_wait_is_not_used() {
+        let t = Tree::new();
+        let good = env(&[&format!("FRAPTO_CHILD_MARK={MARK}")]);
+        t.proc("100", &good, None);
+        let root = t.0.clone();
+        let mut waited = false;
+        let r = sweep_with(
+            MARK,
+            &t.0,
+            999,
+            t.uid(),
+            &mut |p| {
+                fs::remove_dir_all(root.join(p.to_string())).unwrap();
+                true
+            },
+            &mut || {
+                waited = true;
+                true
+            },
+        );
+        assert!(!waited);
+        assert_eq!(
+            r,
+            SweepReport::Done {
+                signalled: vec![100],
+                failed: vec![],
+                skipped: vec![],
+                remaining: vec![],
+            }
+        );
     }
 
     #[test]

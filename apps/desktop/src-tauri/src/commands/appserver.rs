@@ -11,14 +11,26 @@
 //!
 //! Hygiene:
 //! - the child's environment is exactly `appserver_env::build_env` (an allowlist); no token is in
-//!   the argv, and the host never reads `FRAPTO_RELAY_*`;
+//!   the argv or the environment, and the host never reads `FRAPTO_RELAY_*`. (The child reads the
+//!   relay address and token from `relay.json` itself, so it, and every command it runs, CAN read that
+//!   file: "no token reaches the child" is true for the environment, the argv and IPC only.) Its
+//!   working directory is the CLI's own folder, never the directory Desktop was started in;
 //! - the child's standard error is never passed on as text, only as a byte count, and never logged;
 //! - every failure crosses as a fixed code.
 //!
 //! Stop order (D4): ask for `shutdown` (a request line written by the host) and wait; close stdin and
-//! wait; SIGTERM and wait; SIGKILL and wait; after a SIGKILL sweep the orphans by mark. The waits
-//! are measured by an injected clock, so the order and the times are tested without real waiting.
+//! wait; SIGTERM and wait; SIGKILL and wait. Whenever the child is gone, however it went (our stop, its own
+//! exit, a crash), the orphans that carry its mark are swept once (Linux), and the sweep reads the process
+//! table again after a short grace: what ignored SIGTERM is reported, not called swept. The waits are
+//! measured by an injected clock, so the order and the times are tested without real waiting.
 //! No process group is signalled. Windows has no SIGTERM: its TERM step is `TerminateProcess`.
+//!
+//! Time (the numbers the tests pin): the ordinary stop waits at most 5 + 5 + 5 + 3 s for the four steps,
+//! then at most 1.5 s of sweep grace and 2 s to read the child's last output: 21.5 s, plus the wait for a
+//! stop that is already running (it is the same work, so not more than that again). The stop at app exit
+//! has ONE budget of 12 s for everything, the wait for another stop, the sweep and the bookkeeping
+//! included (4 + 3 + 2 + 1 + 1 s of waits, the rest is slack); when it runs out, the child is left to its
+//! `--parent-pid` watcher and the answer says `exited: false`.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -39,6 +51,12 @@ pub const SHUTDOWN_LINE: &str =
     r#"{"jsonrpc":"2.0","id":"frapto-desktop-shutdown","method":"shutdown"}"#;
 /// Total time the synchronous stop at app exit may take (D4).
 pub const EXIT_STOP_BUDGET: Duration = Duration::from_secs(12);
+/// The longest an ordinary stop takes: 5 + 5 + 5 + 3 s of steps, 1.5 s of sweep grace, 2 s for the last
+/// output (`DRAIN`). A stop that waits for one already running does not add to it (it finds no child after).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const ORDINARY_STOP_WORST_CASE: Duration = Duration::from_millis(21_500);
+/// How long the sweep may wait, after its SIGTERMs, for the carriers to be gone.
+pub const SWEEP_GRACE: Duration = Duration::from_millis(1500);
 /// The polling step of the waits for the child's exit.
 const POLL: Duration = Duration::from_millis(25);
 /// How long, after the child exited, its last output is still read before `close` is sent.
@@ -79,7 +97,12 @@ impl ChildSpec {
                 "4".into(),
             ],
             env,
-            cwd: None,
+            // neither Desktop's directory (an install folder, or `/`) nor a folder of the person's: the CLI's own
+            cwd: Some(
+                cli.parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map_or_else(std::env::temp_dir, Path::to_path_buf),
+            ),
         })
     }
 
@@ -174,7 +197,8 @@ pub trait Clock: Send + Sync {
 
 /// Finds and ends what a killed child left behind, by mark.
 pub trait Sweeper: Send + Sync {
-    fn sweep(&self, mark: &str) -> SweepReport;
+    /// Ends what carries `mark` and reports it; waits at most `grace` for the carriers to go.
+    fn sweep(&self, mark: &str, grace: Duration) -> SweepReport;
 }
 
 pub struct SystemClock {
@@ -207,13 +231,13 @@ pub struct ProcSweeper;
 
 impl Sweeper for ProcSweeper {
     #[cfg(unix)]
-    fn sweep(&self, mark: &str) -> SweepReport {
+    fn sweep(&self, mark: &str, grace: Duration) -> SweepReport {
         // SAFETY: getuid has no arguments and cannot fail.
         let uid = unsafe { libc::getuid() };
-        super::appserver_sweep::sweep(mark, Path::new("/proc"), std::process::id(), uid)
+        super::appserver_sweep::sweep(mark, Path::new("/proc"), std::process::id(), uid, grace)
     }
     #[cfg(not(unix))]
-    fn sweep(&self, _mark: &str) -> SweepReport {
+    fn sweep(&self, _mark: &str, _grace: Duration) -> SweepReport {
         SweepReport::Unsupported
     }
 }
@@ -471,6 +495,8 @@ pub struct StopTimings {
     pub close_stdin: Duration,
     pub term: Duration,
     pub kill: Duration,
+    /// The grace the sweep may take after the child is gone.
+    pub sweep: Duration,
 }
 
 impl Default for StopTimings {
@@ -480,18 +506,21 @@ impl Default for StopTimings {
             close_stdin: Duration::from_secs(5),
             term: Duration::from_secs(5),
             kill: Duration::from_secs(3),
+            sweep: SWEEP_GRACE,
         }
     }
 }
 
 impl StopTimings {
-    /// For the stop at app exit: 5 + 5 + 1 + 1 = 12 seconds (`EXIT_STOP_BUDGET`).
+    /// For the stop at app exit: 4 + 3 + 2 + 1 + 1 = 11 seconds of waits inside the 12 of
+    /// `EXIT_STOP_BUDGET` (the second left over is for the bookkeeping).
     pub fn for_exit() -> Self {
         StopTimings {
-            shutdown: Duration::from_secs(5),
-            close_stdin: Duration::from_secs(5),
-            term: Duration::from_secs(5),
+            shutdown: Duration::from_secs(4),
+            close_stdin: Duration::from_secs(3),
+            term: Duration::from_secs(2),
             kill: Duration::from_secs(1),
+            sweep: Duration::from_secs(1),
         }
     }
 }
@@ -504,7 +533,8 @@ pub struct StopReport {
     pub phases: Vec<StopPhase>,
     /// Whether the child is gone at the end.
     pub exited: bool,
-    /// Set only when SIGKILL was needed.
+    /// What the sweep of the orphans found; `None` when there was no child, or when the stop gave up
+    /// before the child was even asked (another stop held the turn and the time ran out).
     pub sweep: Option<SweepReport>,
 }
 
@@ -521,6 +551,8 @@ struct Running {
     finished: Mutex<bool>,
     stderr_tail: Mutex<Vec<u8>>,
     stderr_total: AtomicU64,
+    /// The sweep done when the child was finished (set before `finished` turns true).
+    sweep: Mutex<Option<SweepReport>>,
 }
 
 impl Running {
@@ -609,6 +641,7 @@ impl AppServerHost {
             finished: Mutex::new(false),
             stderr_tail: Mutex::new(Vec::new()),
             stderr_total: AtomicU64::new(0),
+            sweep: Mutex::new(None),
         });
         let spawned = (|| {
             let r = run.clone();
@@ -673,16 +706,44 @@ impl AppServerHost {
     }
 
     fn finish(&self, run: &Arc<Running>) {
-        let mut done = run.finished.lock().unwrap_or_else(|e| e.into_inner());
+        self.finish_with(run, self.drain, SWEEP_GRACE, None);
+    }
+
+    /// Ends the bookkeeping of a child that is gone, once: last output, `close`, the free slot, then the
+    /// sweep of the orphans (after `close`, so the page is not kept waiting for it). `give_up_at` (clock time)
+    /// bounds the wait for whoever is doing this already. True when it is done, by this call or another.
+    fn finish_with(
+        &self,
+        run: &Arc<Running>,
+        drain: Duration,
+        grace: Duration,
+        give_up_at: Option<Duration>,
+    ) -> bool {
+        let mut done = match give_up_at {
+            None => run.finished.lock().unwrap_or_else(|e| e.into_inner()),
+            Some(at) => loop {
+                match run.finished.try_lock() {
+                    Ok(g) => break g,
+                    Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        let now = self.clock.now();
+                        if now >= at {
+                            return false;
+                        }
+                        self.clock.sleep(POLL.min(at - now));
+                    }
+                }
+            },
+        };
         if *done {
-            return;
+            return true;
         }
         // The output the child wrote before it went is delivered before `close`. A process that
         // still holds the pipe open (a grandchild) cannot hold `close` back longer than `drain`.
         {
             let (m, cv) = &run.stdout_done;
             let g = m.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = cv.wait_timeout_while(g, self.drain, |d| !*d);
+            let _ = cv.wait_timeout_while(g, drain, |d| !*d);
         }
         let info = run.ctl.try_wait().unwrap_or(ExitInfo {
             code: None,
@@ -703,7 +764,12 @@ impl AppServerHost {
                 *closed = true;
             }
         }
+        // Whatever the child started and left behind (it carries the mark) is found now: the child ended
+        // by our stop, by itself, or by a crash.
+        let report = self.sweeper.sweep(&run.mark, grace);
+        *run.sweep.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
         *done = true;
+        true
     }
 
     /// Waits for the child to be gone for at most `limit` of the clock's time.
@@ -721,11 +787,44 @@ impl AppServerHost {
         }
     }
 
+    /// Waits for another stop that is running (the turn), for at most until `until` (clock time) when given.
+    fn take_turn(&self, until: Option<Duration>) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let Some(until) = until else {
+            return Some(self.stop_gate.lock().unwrap_or_else(|e| e.into_inner()));
+        };
+        loop {
+            match self.stop_gate.try_lock() {
+                Ok(g) => return Some(g),
+                Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    let now = self.clock.now();
+                    if now >= until {
+                        return None;
+                    }
+                    self.clock.sleep(POLL.min(until - now));
+                }
+            }
+        }
+    }
+
     /// Stops the child: `shutdown` request, close stdin, SIGTERM, SIGKILL (plan D4), each followed
-    /// by a wait; the later steps are skipped once the child is gone. After a SIGKILL the orphans are
-    /// swept. With `total`, no step waits longer than what is left of it (the last wait is reserved).
+    /// by a wait; the later steps are skipped once the child is gone. Then the orphans are swept (always,
+    /// once, see `finish_with`). With `total`, the whole stop (the wait for another stop, the steps, the
+    /// sweep) ends within it: no step waits longer than what is left, and the waits reserved for the kill
+    /// and the sweep are not given to the polite steps. Without it the worst case is the one in the module doc.
     pub fn stop(&self, t: StopTimings, total: Option<Duration>) -> StopReport {
-        let _gate = self.stop_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let t0 = self.clock.now();
+        let reserve = t.kill + t.sweep;
+        // the wait for another stop must leave room for the kill and the sweep
+        let Some(_gate) = self.take_turn(total.map(|tot| t0 + tot.saturating_sub(reserve))) else {
+            // gave up: a stop is in flight (so there was a child); whether it is gone is what the slot says
+            return StopReport {
+                was_running: true,
+                phases: vec![],
+                exited: !self.is_running(),
+                sweep: None,
+            };
+        };
         let run = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(run) = run else {
             return StopReport {
@@ -735,14 +834,13 @@ impl AppServerHost {
                 sweep: None,
             };
         };
-        let t0 = self.clock.now();
+        let left = |used_from: Duration| -> Option<Duration> {
+            total.map(|tot| tot.saturating_sub(self.clock.now().saturating_sub(used_from)))
+        };
         let limit = |want: Duration| -> Duration {
-            match total {
+            match left(t0) {
                 None => want,
-                Some(tot) => {
-                    let used = self.clock.now().saturating_sub(t0);
-                    want.min(tot.saturating_sub(used).saturating_sub(t.kill))
-                }
+                Some(l) => want.min(l.saturating_sub(reserve)),
             }
         };
         let mut phases = Vec::new();
@@ -776,11 +874,31 @@ impl AppServerHost {
         if !exited {
             phases.push(StopPhase::Kill);
             run.ctl.kill();
-            exited = self.wait_exit(&run, t.kill);
-            sweep = Some(self.sweeper.sweep(&run.mark));
+            let wait = left(t0).map_or(t.kill, |l| t.kill.min(l));
+            exited = self.wait_exit(&run, wait);
         }
+        let grace = left(t0).map_or(t.sweep, |l| t.sweep.min(l));
         if exited {
-            self.finish(&run);
+            // at exit nobody reads the last output: no drain; and whoever else is finishing is waited for
+            // only until the budget is gone
+            let drain = if total.is_some() {
+                Duration::ZERO
+            } else {
+                self.drain
+            };
+            let give_up = total.map(|tot| t0 + tot);
+            sweep = Some(if self.finish_with(&run, drain, grace, give_up) {
+                run.sweep
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .unwrap_or(SweepReport::NotFinished)
+            } else {
+                SweepReport::NotFinished
+            });
+        } else if phases.last().is_some_and(|p| matches!(p, StopPhase::Kill)) {
+            // SIGKILL did not end it (it cannot be waited for): what it left is still looked for
+            sweep = Some(self.sweeper.sweep(&run.mark, grace));
         }
         StopReport {
             was_running: true,
@@ -1155,13 +1273,35 @@ mod tests {
         }
     }
 
-    struct FakeSweeper(Mutex<Vec<String>>);
+    /// Records every sweep (mark, grace). It can spend the grace on the fake clock (as the real one would
+    /// wait it out), and can be held until released (a sweep that takes its time).
+    struct FakeSweeper {
+        calls: Mutex<Vec<(String, Duration)>>,
+        notify: Mutex<Sender<()>>,
+        clock: Arc<FakeClock>,
+        spend: std::sync::atomic::AtomicBool,
+        hold: Mutex<Option<Receiver<()>>>,
+        entered: Mutex<Option<Sender<()>>>,
+    }
     impl Sweeper for FakeSweeper {
-        fn sweep(&self, mark: &str) -> SweepReport {
-            self.0.lock().unwrap().push(mark.to_string());
+        fn sweep(&self, mark: &str, grace: Duration) -> SweepReport {
+            self.calls.lock().unwrap().push((mark.to_string(), grace));
+            if let Some(tx) = self.entered.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let hold = self.hold.lock().unwrap().take();
+            if let Some(rx) = hold {
+                let _ = rx.recv_timeout(NET);
+            }
+            if self.spend.load(Ordering::SeqCst) {
+                self.clock.sleep(grace);
+            }
+            let _ = self.notify.lock().unwrap().send(());
             SweepReport::Done {
                 signalled: vec![7],
                 failed: vec![],
+                skipped: vec![],
+                remaining: vec![],
             }
         }
     }
@@ -1171,6 +1311,7 @@ mod tests {
         spawner: Arc<FakeSpawner>,
         clock: Arc<FakeClock>,
         sweeper: Arc<FakeSweeper>,
+        swept_rx: Receiver<()>,
         rx: Receiver<HostEvent>,
         sink: EventSink,
     }
@@ -1178,7 +1319,15 @@ mod tests {
         fn new() -> Rig {
             let clock = Arc::new(FakeClock::default());
             let spawner = FakeSpawner::new(clock.clone());
-            let sweeper = Arc::new(FakeSweeper(Mutex::new(vec![])));
+            let (stx, swept_rx) = channel();
+            let sweeper = Arc::new(FakeSweeper {
+                calls: Mutex::new(vec![]),
+                notify: Mutex::new(stx),
+                clock: clock.clone(),
+                spend: std::sync::atomic::AtomicBool::new(false),
+                hold: Mutex::new(None),
+                entered: Mutex::new(None),
+            });
             let host = Arc::new(
                 AppServerHost::new(spawner.clone(), clock.clone(), sweeper.clone())
                     .with_drain(Duration::from_millis(200)),
@@ -1193,6 +1342,7 @@ mod tests {
                 spawner,
                 clock,
                 sweeper,
+                swept_rx,
                 rx,
                 sink,
             }
@@ -1204,7 +1354,26 @@ mod tests {
             self.rx.recv_timeout(NET).expect("an event")
         }
         fn swept(&self) -> Vec<String> {
-            self.sweeper.0.lock().unwrap().clone()
+            self.sweeper
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(m, _)| m.clone())
+                .collect()
+        }
+        fn graces(&self) -> Vec<Duration> {
+            self.sweeper
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, g)| *g)
+                .collect()
+        }
+        /// Returns once a sweep has finished (events, not time).
+        fn until_swept(&self) {
+            self.swept_rx.recv_timeout(NET).expect("a sweep");
         }
     }
 
@@ -1470,8 +1639,9 @@ mod tests {
         // (the pipe is dropped once the child is gone: that is clean-up, not a stop step)
         assert_eq!(h.acts()[0], Act::Line(SHUTDOWN_LINE.to_string()));
         assert!(!h.acts().contains(&Act::Term) && !h.acts().contains(&Act::Kill));
-        assert!(r.swept().is_empty());
-        assert_eq!(rep.sweep, None);
+        // the orphans are looked for after a clean end too, exactly once
+        assert_eq!(r.swept(), vec![MARK.to_string()]);
+        assert!(matches!(rep.sweep, Some(SweepReport::Done { .. })));
         assert_eq!(r.next(), HostEvent::Close { code: Some(0) });
         assert!(!r.host.is_running()); // free for a new start as soon as stop returned
     }
@@ -1489,7 +1659,7 @@ mod tests {
             vec![Act::Line(SHUTDOWN_LINE.to_string()), Act::StdinClosed]
         );
         assert_eq!(r.clock.now(), secs(5));
-        assert!(r.swept().is_empty());
+        assert_eq!(r.swept(), vec![MARK.to_string()]);
         assert_eq!(r.next(), HostEvent::Close { code: Some(0) });
     }
 
@@ -1506,7 +1676,7 @@ mod tests {
         );
         assert!(h.acts().contains(&Act::Term));
         assert!(!h.acts().contains(&Act::Kill));
-        assert!(r.swept().is_empty());
+        assert_eq!(r.swept(), vec![MARK.to_string()]);
         assert_eq!(r.next(), HostEvent::Close { code: None });
     }
 
@@ -1525,7 +1695,9 @@ mod tests {
             rep.sweep,
             Some(SweepReport::Done {
                 signalled: vec![7],
-                failed: vec![]
+                failed: vec![],
+                skipped: vec![],
+                remaining: vec![],
             })
         );
         assert_eq!(r.next(), HostEvent::Close { code: None });
@@ -1566,6 +1738,7 @@ mod tests {
     #[test]
     fn the_stop_at_app_exit_gives_up_inside_twelve_seconds() {
         let r = Rig::new();
+        r.sweeper.spend.store(true, Ordering::SeqCst);
         r.spawner.queue(ExitOn::Never);
         r.start().unwrap();
         let h = r.spawner.take();
@@ -1581,27 +1754,186 @@ mod tests {
         );
         assert!(r.clock.now() <= EXIT_STOP_BUDGET, "{:?}", r.clock.now());
         let log = h.log();
-        assert_eq!(log[2], (secs(10), Act::Term));
-        assert_eq!(log[3], (secs(11), Act::Kill));
-        assert_eq!(r.clock.now(), secs(12));
+        assert_eq!(log[2], (secs(7), Act::Term));
+        assert_eq!(log[3], (secs(9), Act::Kill));
+        // kill wait 1 s, sweep grace 1 s (spent on the fake clock): 11 s, inside the 12
+        assert_eq!(r.clock.now(), secs(11));
         assert_eq!(r.swept().len(), 1);
+        assert_eq!(r.graces(), vec![secs(1)]);
     }
 
     #[test]
     fn a_small_total_never_skips_the_kill_and_never_overruns() {
         for total in [0u64, 1, 3, 7, 11, 12, 30] {
             let r = Rig::new();
+            r.sweeper.spend.store(true, Ordering::SeqCst);
             r.spawner.queue(ExitOn::Never);
             r.start().unwrap();
             let _h = r.spawner.take();
             let rep = r.host.stop(StopTimings::for_exit(), Some(secs(total)));
             assert_eq!(rep.phases.last(), Some(&StopPhase::Kill), "total {total}");
             assert!(
-                r.clock.now() <= secs(total.max(1)) || total >= 12,
+                r.clock.now() <= secs(total),
                 "total {total}: {:?}",
                 r.clock.now()
             );
         }
+    }
+
+    // ---------------------------------------------------------------- the end of the child, the sweep, the time
+
+    #[test]
+    fn a_child_that_ends_on_its_own_is_swept_after_close_once() {
+        for info in [
+            ExitInfo {
+                code: Some(1),
+                signal: None,
+            },
+            ExitInfo {
+                code: None,
+                signal: Some(11),
+            },
+            ExitInfo {
+                code: Some(0),
+                signal: None,
+            },
+        ] {
+            let r = Rig::new();
+            r.spawner.queue(ExitOn::Never);
+            r.start().unwrap();
+            let h = r.spawner.take();
+            h.ctl.exit(info);
+            assert_eq!(r.next(), HostEvent::Close { code: info.code });
+            r.until_swept();
+            assert_eq!(r.swept(), vec![MARK.to_string()]);
+            assert_eq!(r.graces(), vec![SWEEP_GRACE]);
+            // a stop afterwards finds no child and does not sweep again
+            let rep = r.host.stop(StopTimings::default(), None);
+            assert!(!rep.was_running);
+            assert_eq!(r.swept().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_stop_and_the_end_of_the_child_sweep_once_between_them() {
+        for _ in 0..20 {
+            let r = Rig::new();
+            r.spawner.queue(ExitOn::Term);
+            r.start().unwrap();
+            let _h = r.spawner.take();
+            let rep = r.host.stop(StopTimings::default(), None);
+            assert!(rep.exited);
+            assert!(matches!(rep.sweep, Some(SweepReport::Done { .. })));
+            assert_eq!(r.swept().len(), 1);
+        }
+    }
+
+    #[test]
+    fn the_ordinary_stop_has_a_known_worst_case() {
+        let r = Rig::new();
+        r.sweeper.spend.store(true, Ordering::SeqCst);
+        r.spawner.queue(ExitOn::Never);
+        r.start().unwrap();
+        let _h = r.spawner.take();
+        r.host.stop(StopTimings::default(), None);
+        // 5 + 5 + 5 + 3 s of steps and 1.5 s of sweep grace (the last 2 s, for the last output, are real time)
+        assert_eq!(r.clock.now(), secs(18) + SWEEP_GRACE);
+        assert_eq!(ORDINARY_STOP_WORST_CASE, r.clock.now() + DRAIN);
+    }
+
+    #[test]
+    fn the_exit_stop_does_not_wait_behind_a_stop_that_is_still_running() {
+        let r = Rig::new();
+        r.spawner.queue(ExitOn::Kill);
+        r.start().unwrap();
+        let _h = r.spawner.take();
+        let (release, held) = channel();
+        let (entered_tx, entered) = channel();
+        *r.sweeper.hold.lock().unwrap() = Some(held);
+        *r.sweeper.entered.lock().unwrap() = Some(entered_tx);
+        let host = r.host.clone();
+        let first = std::thread::spawn(move || host.stop(StopTimings::default(), None));
+        // the first stop has the turn and is inside its sweep
+        entered.recv_timeout(NET).unwrap();
+        let before = r.clock.now();
+        let (tx, rx) = channel();
+        let host = r.host.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(host.stop_for_exit());
+        });
+        // (a real-time safety net only: without the bound this never answers)
+        let rep = rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the exit stop must not wait for the other stop");
+        // it gave up: no step, no sweep of its own (the child is already gone, the other stop is sweeping)
+        assert!(rep.phases.is_empty() && rep.sweep.is_none());
+        assert!(rep.was_running && rep.exited);
+        let spent = r.clock.now() - before;
+        assert!(spent <= EXIT_STOP_BUDGET, "{spent:?}");
+        assert!(
+            spent >= secs(9),
+            "it did wait for its turn first: {spent:?}"
+        );
+        release.send(()).unwrap();
+        let done = first.join().unwrap();
+        assert!(done.exited);
+        assert_eq!(r.swept().len(), 1);
+    }
+
+    #[test]
+    fn the_exit_stop_does_not_wait_for_the_last_output_of_a_child_a_grandchild_keeps_open() {
+        // The child's own waiter thread and the stop race for the end of the bookkeeping; the drain is
+        // what either of them would sit in. Several rounds, so that the stop wins some of them.
+        for _ in 0..8 {
+            let r = Rig::new();
+            // a drain of 5 s (the fake stdout is never closed): the ordinary stop would sit in it
+            let host = Arc::new(
+                AppServerHost::new(r.spawner.clone(), r.clock.clone(), r.sweeper.clone())
+                    .with_drain(Duration::from_secs(5)),
+            );
+            r.spawner.queue(ExitOn::Shutdown);
+            host.start(spec(), r.sink.clone()).unwrap();
+            let _h = r.spawner.take();
+            let (tx, rx) = channel();
+            let host2 = host.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(host2.stop_for_exit());
+            });
+            // (a safety net in real time: a stop that sat in the drain answers after 5 s)
+            let rep = rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("the exit stop must not sit in the drain");
+            assert!(rep.exited);
+        }
+    }
+
+    #[test]
+    fn the_waits_of_the_kill_and_the_sweep_are_kept_back_from_the_polite_steps() {
+        let r = Rig::new();
+        r.sweeper.spend.store(true, Ordering::SeqCst);
+        r.spawner.queue(ExitOn::Never);
+        r.start().unwrap();
+        let h = r.spawner.take();
+        r.host.stop(StopTimings::for_exit(), Some(secs(5)));
+        // 5 s: the polite steps get 3 (shutdown), the kill 1 s, the sweep its full 1 s
+        assert_eq!(h.log()[1], (secs(3), Act::StdinClosed));
+        assert_eq!(h.log().last().unwrap().1, Act::Kill);
+        assert_eq!(r.graces(), vec![secs(1)]);
+        assert_eq!(r.clock.now(), secs(5));
+    }
+
+    #[test]
+    fn a_sweep_that_takes_the_rest_of_the_budget_is_cut_to_what_is_left() {
+        let r = Rig::new();
+        r.sweeper.spend.store(true, Ordering::SeqCst);
+        r.spawner.queue(ExitOn::Never);
+        r.start().unwrap();
+        let _h = r.spawner.take();
+        // 3 s in all: shutdown 0 (reserve 2 s leaves 1 s: limited), kill 1, sweep 1
+        let rep = r.host.stop(StopTimings::for_exit(), Some(secs(3)));
+        assert!(r.clock.now() <= secs(3), "{:?}", r.clock.now());
+        assert!(rep.sweep.is_some());
+        assert!(r.graces().iter().all(|g| *g <= secs(1)));
     }
 
     // ---------------------------------------------------------------- (f) stderr
@@ -1696,7 +2028,19 @@ mod tests {
             ]
         );
         assert_eq!(s.program, OsString::from("/opt/node"));
-        assert_eq!(s.cwd, None);
+        // never Desktop's own directory: the CLI's folder
+        assert_eq!(s.cwd, Some(PathBuf::from("/opt")));
+    }
+
+    #[test]
+    fn the_child_never_inherits_desktops_working_directory() {
+        let mk = |cli: &str| {
+            ChildSpec::for_app_server(Path::new("/n"), Path::new(cli), 1, std::iter::empty(), MARK)
+                .unwrap()
+        };
+        assert_eq!(mk("/a/b/frapto.mjs").cwd, Some(PathBuf::from("/a/b")));
+        // a bare file name has no folder to name: a neutral one, still explicit
+        assert_eq!(mk("frapto.mjs").cwd, Some(std::env::temp_dir()));
     }
 
     #[test]
@@ -1762,6 +2106,7 @@ mod tests {
             close_stdin: Duration::ZERO,
             term: secs(1),
             kill: secs(1),
+            sweep: secs(1),
         };
         let rep = r.host.stop(t, None);
         assert!(rep.exited);
@@ -1804,6 +2149,7 @@ out({
   relayUrl: 'FRAPTO_RELAY_URL' in env,
   ldPreload: 'LD_PRELOAD' in env,
   argv: process.argv.slice(3),
+  cwd: process.cwd(),
 });
 if (mode === 'ignore-term' || mode === 'orphan') process.on('SIGTERM', () => {});
 if (mode === 'kid') {
@@ -1811,6 +2157,13 @@ if (mode === 'kid') {
   const kid = spawn('sleep', ['600'], { stdio: 'ignore' });
   kid.unref();
   out({ kid: kid.pid });
+}
+if (mode === 'orphan-exit') {
+  // a command left behind, and then the server goes by itself (no stop from the host)
+  const gc = spawn('sleep', ['600'], { detached: true, stdio: 'ignore' });
+  gc.unref();
+  out({ grandchild: gc.pid });
+  setTimeout(() => process.exit(0), 300);
 }
 if (mode === 'orphan') {
   const gc = spawn('sleep', ['600'], { detached: true, stdio: 'ignore' });
@@ -1894,7 +2247,20 @@ process.stdin.on('end', () => {
                     std::process::id(),
                     uid,
                     &mut |pid| unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) == 0 },
+                    &mut || false,
                 );
+            }
+        }
+    }
+
+    struct NoSweep;
+    impl Sweeper for NoSweep {
+        fn sweep(&self, _mark: &str, _grace: Duration) -> SweepReport {
+            SweepReport::Done {
+                signalled: vec![],
+                failed: vec![],
+                skipped: vec![],
+                remaining: vec![],
             }
         }
     }
@@ -1911,6 +2277,7 @@ process.stdin.on('end', () => {
                 seen.push(pid);
                 false
             },
+            &mut || false,
         );
         seen
     }
@@ -2008,6 +2375,7 @@ process.stdin.on('end', () => {
             close_stdin: Duration::from_secs(30),
             term: Duration::from_secs(30),
             kill: Duration::from_secs(30),
+            sweep: Duration::from_secs(5),
         }
     }
     /// Short waits for children that will never leave by themselves: the waits only have to pass.
@@ -2017,6 +2385,7 @@ process.stdin.on('end', () => {
             close_stdin: Duration::from_millis(100),
             term: Duration::from_millis(100),
             kill: Duration::from_secs(30),
+            sweep: Duration::from_secs(5),
         }
     }
 
@@ -2036,6 +2405,15 @@ process.stdin.on('end', () => {
         assert_eq!(ready["relayUrl"], false);
         assert_eq!(ready["ldPreload"], false);
         assert_eq!(ready["argv"], serde_json::json!(["app-server"]));
+        // not the directory of this test process: the folder of the script (the CLI's own)
+        assert_eq!(
+            ready["cwd"],
+            serde_json::json!(r._dir.0.canonicalize().unwrap().to_str().unwrap())
+        );
+        assert_ne!(
+            ready["cwd"],
+            serde_json::json!(std::env::current_dir().unwrap().to_str().unwrap())
+        );
         let rep = r.host.stop(patient(), None);
         assert_eq!(rep.phases, vec![StopPhase::Shutdown]);
         assert!(rep.exited);
@@ -2083,7 +2461,10 @@ process.stdin.on('end', () => {
         );
         assert_eq!(rep.phases, vec![StopPhase::Shutdown, StopPhase::CloseStdin]);
         assert!(rep.exited);
-        assert_eq!(rep.sweep, None);
+        // it left nothing behind, and that was looked at once the child was gone
+        assert!(
+            matches!(rep.sweep, Some(SweepReport::Done { ref signalled, .. }) if signalled.is_empty())
+        );
         // every line of the child's stdout up to the end is delivered before close
         let mut echoes = 0;
         loop {
@@ -2153,9 +2534,16 @@ process.stdin.on('end', () => {
         let rep = r.host.stop(impatient(), None);
         assert!(rep.exited);
         match rep.sweep {
-            Some(SweepReport::Done { signalled, failed }) => {
+            Some(SweepReport::Done {
+                signalled,
+                failed,
+                skipped,
+                remaining,
+            }) => {
                 assert!(signalled.contains(&gc), "{signalled:?}");
-                assert!(failed.is_empty());
+                assert!(failed.is_empty() && skipped.is_empty());
+                // SIGTERM ended the `sleep`: the second look finds nothing (so the report may say "swept")
+                assert!(remaining.is_empty(), "{remaining:?}");
             }
             other => panic!("{other:?}"),
         }
@@ -2172,8 +2560,37 @@ process.stdin.on('end', () => {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_command_left_behind_by_a_server_that_went_by_itself_is_found_and_ended() {
+        let Some(mut r) = Rig::new() else { return };
+        r.start("orphan-exit");
+        let _ready = r.next_line();
+        let gc: serde_json::Value = serde_json::from_str(&r.next_line()).unwrap();
+        let gc = gc["grandchild"].as_u64().unwrap() as u32;
+        assert!(carriers(&r.mark).contains(&gc));
+        // nobody calls stop: the server exits (code 0) and the host's own waiter does the sweep
+        assert_eq!(r.until_close(), Some(0));
+        let mut waited = 0u32;
+        while carriers(&r.mark).contains(&gc) {
+            waited += 1;
+            assert!(
+                waited < 1500,
+                "the orphan of a server that left by itself is still alive"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn sigterm_goes_to_the_child_only_never_to_its_group() {
         let Some(mut r) = Rig::new() else { return };
+        // no sweep here: the kid carries the mark and the sweep would end it on purpose; this test is about the
+        // stop's own signal
+        r.host = Arc::new(AppServerHost::new(
+            Arc::new(ProcessSpawner),
+            Arc::new(SystemClock::new()),
+            Arc::new(NoSweep),
+        ));
         r.start("kid");
         let _ready = r.next_line();
         let kid: serde_json::Value = serde_json::from_str(&r.next_line()).unwrap();
@@ -2197,6 +2614,7 @@ process.stdin.on('end', () => {
                 close_stdin: Duration::from_millis(50),
                 term: Duration::from_secs(30),
                 kill: Duration::from_secs(30),
+                sweep: Duration::from_secs(5),
             },
             None,
         );
@@ -2204,7 +2622,7 @@ process.stdin.on('end', () => {
             rep.phases,
             vec![StopPhase::Shutdown, StopPhase::CloseStdin, StopPhase::Term]
         );
-        assert!(rep.exited && rep.sweep.is_none());
+        assert!(rep.exited && matches!(rep.sweep, Some(SweepReport::Done { .. })));
         r.until_close();
         // the grandchild in that group was NOT signalled (it is still running, not a zombie)
         let stat = std::fs::read_to_string(format!("/proc/{kid}/stat")).unwrap();

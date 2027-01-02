@@ -7,8 +7,13 @@
 //! 2. The app-server runs commands in the person's folder and can start MCP servers; what it inherits,
 //!    they inherit. A deny list only blocks the names somebody thought of (`NODE_OPTIONS`, `LD_PRELOAD`,
 //!    a provider key with a name nobody listed); an allow list blocks all of those by default.
-//! 3. The child reads its own relay address and token from `relay.json`: Desktop never hands it one (D3),
-//!    so `FRAPTO_RELAY_*` is dropped twice over (not allowed, and denied by name as a second check).
+//! 3. The child reads its own relay address and token from `relay.json`: Desktop never hands it one in
+//!    the environment or the argv (D3), so `FRAPTO_RELAY_*` is dropped twice over (not allowed, and denied
+//!    by name as a second check). That is NOT "the child cannot get the token": `relay.json` (found through
+//!    `FRAPTO_HOME`, or through `HOME` / `XDG_*` when that is unset) is a file the child can read, and so can
+//!    any command it runs; the CLI asks before a command touches it. The child needs it to call the relay.
+//! 4. A proxy address with a login in it (`user:pass@host`) is not passed on; a proxy that needs one is not
+//!    supported (docs/desktop.md).
 
 use std::ffi::OsString;
 
@@ -87,12 +92,37 @@ fn representable(key: &str, value: &str) -> bool {
     !key.is_empty() && !key.contains(['=', '\0']) && !value.contains('\0')
 }
 
+/// A proxy address that carries credentials (`user:pass@host`): the part before the first `/`, `?` or
+/// `#` of what follows `://` (or of the whole value) holds an `@`. Such a value is not passed on: the
+/// child and every command it runs could read it (the review's M-4; proxies that need a login are a
+/// documented limit, see docs/desktop.md).
+fn proxy_has_userinfo(value: &str) -> bool {
+    let rest = value.split_once("://").map_or(value, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.contains('@')
+}
+
+fn is_proxy_address(name: &str) -> bool {
+    name.eq_ignore_ascii_case("HTTPS_PROXY") || name.eq_ignore_ascii_case("HTTP_PROXY")
+}
+
 /// The child's environment: the allowed variables of `vars` (a later duplicate replaces an earlier
 /// one) and then `FRAPTO_CHILD_MARK=<mark>` exactly once. A `FRAPTO_CHILD_MARK` already in `vars` is
-/// dropped (it is not allowed), so an outer mark never leaks through.
+/// dropped (it is not allowed), so an outer mark never leaks through. Where the system folds case
+/// (Windows) `Path` and `PATH` are one variable and the last one wins; a proxy address with a login
+/// in it is dropped.
 pub fn build_env(
     vars: impl Iterator<Item = (String, String)>,
     mark: &str,
+) -> Result<Vec<(OsString, OsString)>, EnvError> {
+    build_env_on(vars, mark, cfg!(windows))
+}
+
+/// [`build_env`] with the platform's case rule given (so that both can be tested anywhere).
+pub fn build_env_on(
+    vars: impl Iterator<Item = (String, String)>,
+    mark: &str,
+    case_insensitive: bool,
 ) -> Result<Vec<(OsString, OsString)>, EnvError> {
     if !valid_mark(mark) {
         return Err(EnvError::BadMark);
@@ -102,8 +132,18 @@ pub fn build_env(
         if !representable(&k, &v) || !is_allowed(&k) {
             continue;
         }
-        match out.iter_mut().find(|(ek, _)| *ek == k) {
-            Some(slot) => slot.1 = v,
+        if is_proxy_address(&k) && proxy_has_userinfo(&v) {
+            continue;
+        }
+        let same = |ek: &str| {
+            if case_insensitive {
+                ek.eq_ignore_ascii_case(&k)
+            } else {
+                ek == k
+            }
+        };
+        match out.iter_mut().find(|(ek, _)| same(ek)) {
+            Some(slot) => *slot = (k, v),
             None => out.push((k, v)),
         }
     }
@@ -337,5 +377,69 @@ mod tests {
     fn order_is_input_order_with_the_mark_last() {
         let got = names(&[("LANG", "C"), ("PATH", "/b"), ("HOME", "/h")]);
         assert_eq!(got, ["LANG", "PATH", "HOME", CHILD_MARK_VAR]);
+    }
+
+    fn build_on(pairs: &[(&str, &str)], case_insensitive: bool) -> Vec<(String, String)> {
+        build_env_on(vars(pairs).into_iter(), MARK, case_insensitive)
+            .expect("valid mark")
+            .into_iter()
+            .map(|(k, v)| (k.into_string().unwrap(), v.into_string().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn names_that_differ_only_in_case_are_one_variable_where_the_system_folds_case() {
+        let pairs = [("Path", "C:\\a"), ("PATH", "C:\\b"), ("path", "C:\\c")];
+        let win = build_on(&pairs, true);
+        let paths: Vec<_> = win
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("path"))
+            .collect();
+        assert_eq!(paths.len(), 1, "{win:?}");
+        assert_eq!(paths[0].1, "C:\\c", "the last one wins");
+        // Unix keeps them apart (they are different variables there)
+        let unix = build_on(&pairs, false);
+        assert_eq!(
+            unix.iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("path"))
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn a_proxy_address_with_credentials_is_not_passed_on() {
+        for bad in [
+            "http://user:secret@proxy.corp:8080",
+            "http://user@proxy.corp:8080/",
+            "user:secret@proxy.corp:8080",
+            "https://u:p%40ss@proxy.corp",
+            "http://:token@proxy.corp",
+        ] {
+            for name in ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"] {
+                assert_eq!(
+                    names(&[(name, bad)]),
+                    vec![CHILD_MARK_VAR.to_string()],
+                    "{name}={bad}"
+                );
+            }
+        }
+        for good in [
+            "http://proxy.corp:8080",
+            "proxy.corp:8080",
+            "http://proxy.corp:8080/path@notuserinfo",
+            "http://proxy.corp:8080?x=a@b",
+        ] {
+            assert_eq!(
+                names(&[("HTTPS_PROXY", good)]),
+                vec!["HTTPS_PROXY".to_string(), CHILD_MARK_VAR.to_string()],
+                "{good}"
+            );
+        }
+        // NO_PROXY is a list of hosts, not an address with credentials
+        assert_eq!(
+            names(&[("NO_PROXY", "a@b")]),
+            vec!["NO_PROXY".to_string(), CHILD_MARK_VAR.to_string()]
+        );
     }
 }

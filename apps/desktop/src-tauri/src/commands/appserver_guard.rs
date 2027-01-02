@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The write guard: what the page may put on the app-server child's stdin (pure, no I/O; plan D7).
+//! The write guard: what the page may put on the app-server child's stdin (plan D7). Pure apart from two
+//! small file-system looks: the `session.undo` path check and the re-check of a folder at `session.start`.
 //!
 //! The page can be taken over (an XSS, a bad dependency). This check is the second wall: whatever it
 //! sends, Rust refuses `trust.grant`, `session.compact`, `full-auto`, a folder nobody picked, a line
@@ -12,7 +13,7 @@
 
 use serde_json::{Map, Value};
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 /// The longest line the page may send (protocol `MAX_LINE_BYTES_IN`).
 pub const MAX_LINE_BYTES_IN: usize = 1_048_576;
@@ -47,6 +48,31 @@ const CWD_REQUIRED: &[&str] = &[
     "session.list",
     "trust.get",
 ];
+/// The params each method may carry (the protocol closes them too; the guard refuses a name outside
+/// this list so a new switch added to the server is not reachable from a taken-over page by default).
+fn allowed_params(method: &str) -> &'static [&'static str] {
+    match method {
+        "initialize" => &["protocolVersion", "clientInfo"],
+        "session.start" => &["cwd", "approvalMode", "confirmFullAuto", "route"],
+        "session.resume" => &[
+            "cwd",
+            "sessionId",
+            "approvalMode",
+            "confirmFullAuto",
+            "route",
+        ],
+        "session.list" | "trust.get" | "config.get" => &["cwd"],
+        "session.send" => &["sessionId", "text"],
+        "session.undo" => &["sessionId", "force", "confirmPaths", "restoreOutsidePaths"],
+        "session.setApproval" => &["sessionId", "mode", "confirmFullAuto"],
+        "session.setRoute" => &["sessionId", "route"],
+        "session.interrupt" | "session.close" => &["sessionId"],
+        _ => &[],
+    }
+}
+/// Paths one `session.undo` may name (protocol `MAX_UNDO_CONFIRM_PATHS`) and one path in characters.
+const MAX_CONFIRM_PATHS: usize = 50;
+const MAX_CONFIRM_PATH_CHARS: usize = 400;
 /// The longest string id the protocol takes.
 const MAX_ID_CHARS: usize = 64;
 /// The longest error message a client answer may carry.
@@ -59,6 +85,10 @@ const MAX_SAFE_ID: u64 = 9_007_199_254_740_991;
 #[derive(Debug, Clone, Default)]
 pub struct GuardCtx {
     pub allowed_cwds: Vec<PathBuf>,
+    /// For `session.start` / `session.resume`: also check on disk that the admitted folder is still
+    /// its own canonical path (a folder swapped for a link after the pick is refused). Off in the
+    /// pure tests, on in the command layer.
+    pub revalidate_cwd: bool,
 }
 
 /// Why a line was not written. The codes are the fixed words the page sees.
@@ -100,6 +130,98 @@ fn is_valid_id(v: &Value) -> bool {
 
 fn only_keys(obj: &Map<String, Value>, allowed: &[&str]) -> bool {
     obj.keys().all(|k| allowed.contains(&k.as_str()))
+}
+
+/// Does `path` (as `session.undo` names it: relative to the session folder, or absolute) stay inside
+/// one of the folders a person picked? No `..`, no `.`, no root/prefix in a relative one, and a symlink
+/// that leads out is caught by resolving the deepest part that exists.
+fn confirm_path_allowed(raw: &str, ctx: &GuardCtx) -> bool {
+    if raw.is_empty() || raw.contains('\0') || raw.chars().count() > MAX_CONFIRM_PATH_CHARS {
+        return false;
+    }
+    let path = Path::new(raw);
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return false;
+    }
+    let bases: Vec<&PathBuf> = ctx
+        .allowed_cwds
+        .iter()
+        .filter(|p| p.is_absolute())
+        .collect();
+    if bases.is_empty() {
+        return false;
+    }
+    if path.is_absolute() {
+        return bases
+            .iter()
+            .any(|b| path.starts_with(b) && path != b.as_path() && resolves_inside(path, b));
+    }
+    if path
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return false;
+    }
+    // the session folder is not named: every folder that could hold it must keep the path inside
+    bases.iter().all(|b| resolves_inside(&b.join(path), b))
+}
+
+/// Canonicalize the deepest existing ancestor of `path` and check it is still under `base`.
+fn resolves_inside(path: &Path, base: &Path) -> bool {
+    let real_base = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
+    for anc in path.ancestors() {
+        if !anc.starts_with(base) {
+            // nothing at or below the folder exists: no symlink can be in the way
+            return true;
+        }
+        if let Ok(real) = anc.canonicalize() {
+            return real.starts_with(&real_base);
+        }
+    }
+    true
+}
+
+fn check_undo(params: &Map<String, Value>, ctx: &GuardCtx) -> Result<(), GuardError> {
+    match params.get("force") {
+        None | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => return Err(GuardError::Refused),
+        Some(_) => return Err(GuardError::Invalid),
+    }
+    match params.get("restoreOutsidePaths") {
+        None => {}
+        Some(Value::Array(a)) if a.is_empty() => {}
+        Some(Value::Array(a)) if a.iter().all(Value::is_string) => return Err(GuardError::Refused),
+        Some(_) => return Err(GuardError::Invalid),
+    }
+    match params.get("confirmPaths") {
+        None => Ok(()),
+        Some(Value::Array(a)) => {
+            if a.len() > MAX_CONFIRM_PATHS {
+                return Err(GuardError::Refused);
+            }
+            for v in a {
+                let Value::String(p) = v else {
+                    return Err(GuardError::Invalid);
+                };
+                if !confirm_path_allowed(p, ctx) {
+                    return Err(GuardError::Refused);
+                }
+            }
+            Ok(())
+        }
+        Some(_) => Err(GuardError::Invalid),
+    }
+}
+
+/// The folder is still the directory it was when it was admitted: its canonical path is itself (a link
+/// put in its place, or a vanished folder, is not).
+fn still_canonical(cwd: &str) -> bool {
+    Path::new(cwd)
+        .canonicalize()
+        .is_ok_and(|c| c.as_os_str() == OsStr::new(cwd))
 }
 
 fn cwd_allowed(cwd: &str, ctx: &GuardCtx) -> bool {
@@ -155,9 +277,20 @@ fn check_request(obj: &Map<String, Value>, ctx: &GuardCtx) -> Result<(), GuardEr
         Some(_) => return Err(GuardError::Invalid),
     };
 
+    let known = allowed_params(method);
+    if !params.keys().all(|k| known.contains(&k.as_str())) {
+        return Err(GuardError::Refused);
+    }
+
     match params.get("cwd") {
         Some(Value::String(cwd)) => {
             if !cwd_allowed(cwd, ctx) {
+                return Err(GuardError::Refused);
+            }
+            if ctx.revalidate_cwd
+                && matches!(method, "session.start" | "session.resume")
+                && !still_canonical(cwd)
+            {
                 return Err(GuardError::Refused);
             }
         }
@@ -185,6 +318,10 @@ fn check_request(obj: &Map<String, Value>, ctx: &GuardCtx) -> Result<(), GuardEr
             None if method == "session.setApproval" => return Err(GuardError::Invalid),
             None => {}
         }
+    }
+
+    if method == "session.undo" {
+        check_undo(params, ctx)?;
     }
 
     if method == "session.send" {
@@ -249,6 +386,7 @@ mod tests {
     fn ctx() -> GuardCtx {
         GuardCtx {
             allowed_cwds: vec![PathBuf::from(PROJ), PathBuf::from(OTHER)],
+            ..GuardCtx::default()
         }
     }
 
@@ -536,7 +674,11 @@ mod tests {
             GuardError::Refused,
         );
         err(&req("shutdown", r#"{"cwd":"/etc"}"#), GuardError::Refused);
-        ok(&req("shutdown", &cwd_params(&Value::from(PROJ))));
+        // a cwd where the method has none is refused as an unknown param, a good one too
+        err(
+            &req("shutdown", &cwd_params(&Value::from(PROJ))),
+            GuardError::Refused,
+        );
     }
 
     #[test]
@@ -557,6 +699,7 @@ mod tests {
         // a relative or empty entry in the list never matches anything
         let weak = GuardCtx {
             allowed_cwds: vec![PathBuf::from(""), PathBuf::from("proj"), PathBuf::from(".")],
+            ..GuardCtx::default()
         };
         for cwd in ["", "proj", "."] {
             assert_eq!(
@@ -577,6 +720,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, &alias).unwrap();
         let ctx = GuardCtx {
             allowed_cwds: vec![real.clone()],
+            ..GuardCtx::default()
         };
         let line = |p: &Path| {
             req(
@@ -843,8 +987,8 @@ mod tests {
     fn a_line_over_the_input_limit_is_too_large_and_the_limit_counts_bytes() {
         let shell = |pad: usize| {
             format!(
-                r#"{{"jsonrpc":"2.0","id":1,"method":"session.interrupt","params":{{"sessionId":"s","pad":"{}"}}}}"#,
-                "a".repeat(pad)
+                r#"{{"jsonrpc":"2.0","id":1,"method":"session.interrupt","params":{{"sessionId":"s"}}}}{}"#,
+                " ".repeat(pad)
             )
         };
         let base = shell(0).len();
@@ -998,5 +1142,186 @@ mod tests {
         for m in ["trust.grant", "session.compact"] {
             assert!(!ALLOWED_METHODS.contains(&m));
         }
+    }
+
+    fn undo(extra: &str) -> String {
+        req(
+            "session.undo",
+            &format!(r#"{{"sessionId":"s_aaaaaaaaaaaaaaaa"{extra}}}"#),
+        )
+    }
+
+    #[test]
+    fn undo_refuses_force_and_outside_restores() {
+        err(&undo(r#","force":true"#), GuardError::Refused);
+        ok(&undo(r#","force":false"#));
+        err(
+            &undo(r#","restoreOutsidePaths":["/etc/passwd"]"#),
+            GuardError::Refused,
+        );
+        err(
+            &undo(r#","restoreOutsidePaths":["/work/proj/a.txt"]"#),
+            GuardError::Refused,
+        );
+        ok(&undo(r#","restoreOutsidePaths":[]"#));
+        err(&undo(r#","force":"yes""#), GuardError::Invalid);
+        err(&undo(r#","restoreOutsidePaths":true"#), GuardError::Invalid);
+        err(&undo(r#","restoreOutsidePaths":[1]"#), GuardError::Invalid);
+    }
+
+    #[test]
+    fn undo_confirm_paths_stay_inside_the_allowed_folders() {
+        ok(&undo(
+            r#","confirmPaths":[".env","src/a.ts","/work/proj/src/b.ts"]"#,
+        ));
+        ok(&undo(r#","confirmPaths":[]"#));
+        for bad in [
+            "../x",
+            "a/../../x",
+            "..",
+            "/etc/passwd",
+            "/work/proj/../other/x",
+            "/work/projx/a",
+            "/work/proj",
+            "",
+            ".",
+            "./a",
+        ] {
+            err(
+                &undo(&format!(r#","confirmPaths":[{}]"#, Value::from(bad))),
+                GuardError::Refused,
+            );
+        }
+        err(
+            &undo(r#","confirmPaths":["a\u0000b"]"#),
+            GuardError::Refused,
+        );
+        err(&undo(r#","confirmPaths":"a""#), GuardError::Invalid);
+        err(&undo(r#","confirmPaths":[1]"#), GuardError::Invalid);
+        let many: Vec<String> = (0..51).map(|i| format!("\"f{i}\"")).collect();
+        err(
+            &undo(&format!(r#","confirmPaths":[{}]"#, many.join(","))),
+            GuardError::Refused,
+        );
+        let long = "a".repeat(401);
+        err(
+            &undo(&format!(r#","confirmPaths":["{long}"]"#)),
+            GuardError::Refused,
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_confirm_path_through_a_symlink_out_of_the_folder_is_refused() {
+        let root = TmpDir::new("undo");
+        let work = root.path().join("work");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, work.join("link")).unwrap();
+        let c = GuardCtx {
+            allowed_cwds: vec![work.clone()],
+            ..GuardCtx::default()
+        };
+        let line = |p: &str| {
+            req(
+                "session.undo",
+                &format!(
+                    r#"{{"sessionId":"s_aaaaaaaaaaaaaaaa","confirmPaths":[{}]}}"#,
+                    Value::from(p)
+                ),
+            )
+        };
+        assert_eq!(
+            check_write(&line("link/secret"), &c),
+            Err(GuardError::Refused)
+        );
+        let abs = work.join("link").join("secret");
+        assert_eq!(
+            check_write(&line(abs.to_str().unwrap()), &c),
+            Err(GuardError::Refused)
+        );
+        assert_eq!(check_write(&line("plain/new.txt"), &c), Ok(()));
+    }
+
+    #[test]
+    fn unknown_params_are_refused_on_every_method() {
+        for m in ALLOWED_METHODS {
+            let base: Value = serde_json::from_str(&minimal(m)).unwrap();
+            let mut v = base.clone();
+            let obj = v.as_object_mut().unwrap();
+            let params = obj
+                .entry("params")
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+                .unwrap();
+            params.insert("surprise".into(), Value::from(1));
+            err(&v.to_string(), GuardError::Refused);
+        }
+    }
+
+    #[test]
+    fn params_of_another_method_are_refused() {
+        // `text` belongs to session.send, `sessionId` is not a session.list param
+        err(
+            &req(
+                "session.list",
+                &format!(r#"{{"cwd":"{PROJ}","sessionId":"x"}}"#),
+            ),
+            GuardError::Refused,
+        );
+        err(
+            &req(
+                "session.interrupt",
+                r#"{"sessionId":"s_aaaaaaaaaaaaaaaa","text":"x"}"#,
+            ),
+            GuardError::Refused,
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_start_rechecks_that_the_admitted_folder_is_still_itself() {
+        let root = TmpDir::new("revet");
+        let proj = root.path().join("proj");
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let c = GuardCtx {
+            allowed_cwds: vec![proj.clone()],
+            revalidate_cwd: true,
+        };
+        let start = |m: &str| {
+            req(
+                m,
+                &format!(
+                    r#"{{"cwd":{},"sessionId":"latest"}}"#,
+                    Value::from(proj.to_str().unwrap())
+                ),
+            )
+        };
+        let start_only = req(
+            "session.start",
+            &format!(r#"{{"cwd":{}}}"#, Value::from(proj.to_str().unwrap())),
+        );
+        assert_eq!(check_write(&start_only, &c), Ok(()));
+        assert_eq!(check_write(&start("session.resume"), &c), Ok(()));
+        // the folder is swapped for a link to somewhere else after it was admitted
+        std::fs::remove_dir(&proj).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &proj).unwrap();
+        assert_eq!(check_write(&start_only, &c), Err(GuardError::Refused));
+        assert_eq!(
+            check_write(&start("session.resume"), &c),
+            Err(GuardError::Refused)
+        );
+        // a vanished folder too
+        std::fs::remove_file(&proj).unwrap();
+        assert_eq!(check_write(&start_only, &c), Err(GuardError::Refused));
+        // without the switch (the pure tests) the string compare alone decides
+        let pure = GuardCtx {
+            allowed_cwds: vec![proj.clone()],
+            revalidate_cwd: false,
+        };
+        assert_eq!(check_write(&start_only, &pure), Ok(()));
     }
 }
