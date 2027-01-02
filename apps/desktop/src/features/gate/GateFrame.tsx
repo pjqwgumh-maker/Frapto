@@ -14,7 +14,9 @@ type CordState = ComponentProps<typeof Cord>['state'];
  *
  * Focus: a gate often replaces the screen the person was using (the key they pressed is gone). When nothing
  * has focus, the title takes it, so the keyboard does not start over from the top of the window; when
- * something else has it (a preference key), it is left alone.
+ * something else has it (a preference key), it is left alone. The same is asked again when the title changes
+ * (one gate turning into the next: "missing" into "starting"), and a key that has just been disabled counts
+ * as nothing having focus: the key that was pressed is still there on the page, but it cannot be used.
  */
 export function GateFrame(p: {
   cord: CordState;
@@ -28,8 +30,9 @@ export function GateFrame(p: {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const active = document.activeElement;
-    if (!active || active === document.body) heading.current?.focus();
-  }, []);
+    if (!active || active === document.body || active.matches(':disabled'))
+      heading.current?.focus();
+  }, [p.title]);
   return (
     <main className="fd-gate" id="main">
       <div className="fd-gate__sheet">

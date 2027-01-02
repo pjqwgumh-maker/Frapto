@@ -56,6 +56,40 @@ describe('GateFrame', () => {
     other.remove();
   });
 
+  it('when one gate turns into the next, focus moves to the title if the key that had it is now disabled, and stays if it is usable', () => {
+    const tree = (title: string, disabled: boolean) => (
+      <GateFrame
+        cord="waiting"
+        word="w"
+        title={title}
+        actions={
+          <>
+            <button disabled={disabled}>Start</button>
+          </>
+        }
+      >
+        <p>b</p>
+      </GateFrame>
+    );
+    const view = render(tree('Relay is not running', false));
+    const key = screen.getByRole('button', { name: 'Start' });
+    key.focus();
+    expect(key).toHaveFocus();
+    // Still usable: the person's place is kept, even though the title changed.
+    view.rerender(tree('Starting Relay', false));
+    expect(key).toHaveFocus();
+    // Pressed and now disabled: the title takes focus.
+    view.rerender(tree('Relay is not running', false));
+    key.focus();
+    view.rerender(tree('Starting Relay again', true));
+    expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
+    // The same title again asks nothing.
+    const h1 = screen.getByRole('heading', { level: 1 });
+    h1.blur();
+    view.rerender(tree('Starting Relay again', true));
+    expect(h1).not.toHaveFocus();
+  });
+
   it('draws the plug but hides it from a screen reader', () => {
     const { container } = render(
       <GateFrame cord="failed" word="w" title="t">
