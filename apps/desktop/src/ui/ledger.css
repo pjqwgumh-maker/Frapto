@@ -102,6 +102,7 @@
 
 /* The word beside the line: always on screen, always in ink (the colour of the line only repeats it). */
 .fd-cord__word {
+  display: block; /* a block, so its own line-height sets the lines (an inline span takes the entry's 1.7) */
   min-inline-size: 0;
   font-size: 12px;
   line-height: 1.4;

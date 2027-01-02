@@ -83,4 +83,13 @@ describe('design refusals', () => {
         );
     }
   });
+
+  it('the word beside the cord is a block: its own line-height sets its lines, not the 1.7 of the page', () => {
+    const rules = Object.values(css).flatMap((t) => parseCss(t));
+    const word = rules.filter((r) => r.selector === '.fd-cord__word');
+    expect(word.length).toBeGreaterThan(0);
+    expect(word.some((r) => r.decls.some((d) => d.prop === 'display' && d.value === 'block'))).toBe(
+      true,
+    );
+  });
 });

@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { ConnectionProvider } from './app/connection/ConnectionProvider';
 import { initTheme } from './app/shell/Theme';
+import { Gate } from './features/gate/Gate';
 import { i18n } from './i18n';
 import './index.css';
 
@@ -37,7 +38,9 @@ if (withGallery && window.location.pathname === '/gallery') {
   createRoot(root).render(
     <StrictMode>
       <ConnectionProvider>
-        <App />
+        <Gate>
+          <App />
+        </Gate>
       </ConnectionProvider>
     </StrictMode>,
   );

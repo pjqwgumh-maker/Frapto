@@ -1,0 +1,122 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The gates: the page when the chat cannot be shown (no relay, token refused, no route, store closed).
+ * One sheet of the ledger with a header line and one entry, laid out like an entry of the chat
+ * (a margin column with the cord, then one column of words), so the first thing a person sees here is the
+ * same drawing they will see in every call. No card, no shadow, no centred hero; left aligned throughout.
+ */
+.fd-gate {
+  box-sizing: border-box;
+  min-block-size: 100dvh;
+  padding: 16px var(--gutter) 64px;
+}
+
+.fd-gate__sheet {
+  max-inline-size: 58rem;
+  margin-inline: auto;
+}
+
+.fd-gate__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.fd-gate__name {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+/* The paper between the header and the entry is the empty part of the page; the one rule is the entry's. */
+.fd-gate__entry {
+  display: grid;
+  grid-template-columns: var(--margin-col) minmax(0, 1fr);
+  column-gap: var(--gutter);
+  margin-block-start: clamp(28px, 18vh, 160px);
+  padding-block: 18px 12px;
+  border-block-start: 1px solid var(--ruling);
+}
+
+.fd-gate__margin {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-block-size: 19rem; /* the cord is the one bold thing on this page: let it run */
+  min-inline-size: 0;
+}
+
+.fd-gate__col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-inline-size: 0;
+}
+
+.fd-gate__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+/* The heading takes focus when a gate replaces the screen; it is not a control, so it has no ring. */
+.fd-gate__title:focus {
+  outline: none;
+}
+
+.fd-gate__plug {
+  flex: none;
+}
+
+.fd-gate__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7em;
+  max-inline-size: var(--measure-en);
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.fd-gate__body:lang(ja) {
+  max-inline-size: var(--measure-ja);
+  word-break: auto-phrase;
+}
+
+.fd-gate__body > p {
+  margin: 0;
+  text-wrap: pretty; /* no last line of one or two words (a Japanese phrase left alone on its line) */
+}
+
+.fd-gate__command {
+  white-space: nowrap; /* the command stays in one piece; it is short, and a break at its hyphen reads as two words */
+}
+
+.fd-gate__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-block-start: 6px;
+}
+
+.fd-gate__form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-inline-size: 28rem;
+  margin-block-start: 8px;
+}
+
+/* The buttons and fields are @frapto/ui's; here they take the ledger's brass focus ring. */
+.fd-gate .fr-button:focus-visible,
+.fd-gate .fr-control:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
