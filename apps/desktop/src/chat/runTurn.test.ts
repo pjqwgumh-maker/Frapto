@@ -168,12 +168,55 @@ describe('runTurn: size cap', () => {
     expect(state.truncated).toBe(true);
   });
 
+  // Review M3 (mutant T20): the limit is exact, in both directions, for one chunk and for several.
+  it('one byte over the limit is refused: a single chunk of limit+1 bytes is cut to the limit', async () => {
+    const { actions, state } = await drive([text('a'.repeat(MAX_ANSWER_BYTES + 1)), done()]);
+    expect(new TextEncoder().encode(textOf(actions)).length).toBe(MAX_ANSWER_BYTES);
+    expect(actions.some((a) => a.type === 'cap')).toBe(true);
+    expect(state.truncated).toBe(true);
+  });
+
+  it('the limit counts across chunks: the last byte that fits is kept and the next one is not', async () => {
+    const fits = await drive([text('a'.repeat(MAX_ANSWER_BYTES - 1)), text('b'), done()]);
+    expect(new TextEncoder().encode(textOf(fits.actions)).length).toBe(MAX_ANSWER_BYTES);
+    expect(fits.state.truncated).toBe(false);
+    expect(fits.state.status).toBe('complete');
+
+    const over = await drive([text('a'.repeat(MAX_ANSWER_BYTES - 1)), text('bc'), done()]);
+    expect(new TextEncoder().encode(textOf(over.actions)).length).toBe(MAX_ANSWER_BYTES);
+    expect(textOf(over.actions).endsWith('b')).toBe(true);
+    expect(over.state.truncated).toBe(true);
+
+    const exactThenOne = await drive([text('a'.repeat(MAX_ANSWER_BYTES)), text('z'), done()]);
+    expect(new TextEncoder().encode(textOf(exactThenOne.actions)).length).toBe(MAX_ANSWER_BYTES);
+    expect(textOf(exactThenOne.actions)).not.toContain('z');
+    expect(exactThenOne.state.truncated).toBe(true);
+  });
+
   it('an answer exactly at the limit is complete, not truncated', async () => {
     const exact = 'a b '.repeat(MAX_ANSWER_BYTES / 4);
     const { state } = await drive([text(exact), done()]);
     expect(new TextEncoder().encode(state.text).length).toBe(MAX_ANSWER_BYTES);
     expect(state.status).toBe('complete');
     expect(state.truncated).toBe(false);
+  });
+});
+
+describe('runTurn: an AbortError the caller did not ask for', () => {
+  // Review M4 (mutant T25): what a stopped request throws is a stop, also when the page's own signal is
+  // not the one that was aborted (an inner abort, a fetch stack that aborts by itself).
+  it('an AbortError thrown while the signal is not aborted ends the turn as a stop, not an error', async () => {
+    for (const thrown of [new DOMException('aborted', 'AbortError'), { name: 'AbortError' }]) {
+      const { actions, state } = await drive([text('partial '), { throws: thrown }]);
+      expect(state.status).toBe('stopped');
+      expect(actions.some((a) => a.type === 'error')).toBe(false);
+      expect(state.text).toBe('partial ');
+    }
+  });
+
+  it('another error with the signal not aborted is still an error', async () => {
+    const { actions } = await drive([{ throws: new Error('boom') }]);
+    expect(actions.some((a) => a.type === 'error')).toBe(true);
   });
 });
 

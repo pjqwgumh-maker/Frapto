@@ -140,6 +140,9 @@ export async function runTurn(
         if (capped) break;
       } else {
         accept(display.flush());
+        // The text the display stream was still holding can be what crosses the limit: that is a cut answer
+        // ('cap', below), not a finished one, and `done` after `cap` would be ignored by the reducer.
+        if (capped) break;
         flushNow();
         emit({ type: 'done', finishReason: ev.finishReason, partial: ev.partial });
         finished = true;
@@ -187,7 +190,16 @@ function renderWhole(deps: RunTurnDeps, text: string): string {
   return d.push(text) + d.flush();
 }
 
-/** The app's deps: the real backend over an injected `fetch`, a display stream that masks the token. */
+/**
+ * The app's deps: the real backend over an injected `fetch`, a display stream that masks the token.
+ *
+ * There is no `refresh` option on purpose (review I3). The relay token changes at every relay start, and
+ * relay-client could re-discover it after a 401 and send the POST again; the desktop chat path does not:
+ * a chat POST is never sent twice behind the person's back. A 401 is the explicit `auth` outcome (status
+ * 'failed', errorCode 'auth': the relay answers it before doing any work, so the outcome is known), and
+ * the screen offers to reconnect, which re-reads the token through the connection layer. Pinned by
+ * runTurnDeps.test.ts.
+ */
 export function createRunTurnDeps(opts: {
   baseUrl: string;
   token: RelayConnection['token'];
