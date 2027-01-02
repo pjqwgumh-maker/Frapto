@@ -25,6 +25,8 @@ export function GateFrame(p: {
   title: string;
   children: ReactNode;
   actions?: ReactNode;
+  /** More of the same entry below the actions (a list the actions lead into). */
+  after?: ReactNode;
 }) {
   const { t } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -51,6 +53,7 @@ export function GateFrame(p: {
             </h1>
             <div className="fd-gate__body">{p.children}</div>
             {p.actions && <div className="fd-gate__actions">{p.actions}</div>}
+            {p.after}
           </div>
         </section>
       </div>

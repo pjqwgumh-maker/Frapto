@@ -1,0 +1,301 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The way in to the coding screen: the same one sheet as the other gates (gate.css), with a ruled list of the
+ * folders used before under the key. Each folder is a name, its path in the mono face with the last folder
+ * inked darker (the way an address ends with the part that matters), and a small drawn tab: whole and solid
+ * when the folder can be opened, dashed and crossed when it cannot. The tab is the one drawn thing here; the
+ * rest is type and rules. No card, no shadow, no colour that carries a meaning alone.
+ */
+
+.fd-ws__pick {
+  display: contents;
+}
+
+.fd-ws__wait {
+  align-self: center;
+  color: var(--bakelite-muted);
+  font-size: 14px;
+}
+
+/* What Node.js was found, and what is needed: two ruled lines, like two lines of a ledger. */
+.fd-ws__facts {
+  display: grid;
+  gap: 0;
+  margin: 0.4em 0;
+  border-block-start: 1px solid var(--ruling);
+}
+
+.fd-ws__facts > div {
+  display: grid;
+  grid-template-columns: minmax(7rem, max-content) minmax(0, 1fr);
+  column-gap: var(--gutter);
+  padding-block: 8px;
+  border-block-end: 1px solid var(--ruling);
+}
+
+.fd-ws__facts dt {
+  color: var(--bakelite-muted);
+  font-size: 14px;
+}
+
+.fd-ws__facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+/* A folder ------------------------------------------------------------------------------------------- */
+.fd-ws__folder {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: start;
+  min-inline-size: 0;
+}
+
+.fd-ws__tab {
+  margin-block-start: 4px;
+  fill: none;
+  stroke: var(--bakelite);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.fd-ws__tab[data-usable='false'] {
+  stroke: var(--bakelite-muted);
+  stroke-dasharray: 3 2.5;
+}
+
+.fd-ws__tabcross {
+  stroke-dasharray: none;
+  stroke-linecap: round;
+}
+
+.fd-ws__what {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.fd-ws__name {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.fd-ws__path {
+  display: block;
+  max-inline-size: 100%;
+  color: var(--bakelite-muted);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+
+.fd-ws__base {
+  color: var(--bakelite);
+  font-weight: 600;
+}
+
+.fd-ws__hidden {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.fd-ws__subject {
+  padding-block: 10px;
+  border-block: 1px solid var(--ruling);
+}
+
+/* The list of folders used before ------------------------------------------------------------------- */
+.fd-ws__recent {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-block-start: 22px;
+  max-inline-size: 40rem;
+}
+
+.fd-ws__recent-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.fd-ws__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-start: 1px solid var(--ruling);
+}
+
+.fd-ws__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 16px;
+  row-gap: 6px;
+  align-items: start;
+  padding-block: 12px;
+  border-block-end: 1px solid var(--ruling);
+}
+
+.fd-ws__row > .fd-ws__note {
+  grid-column: 1;
+  grid-row: 2;
+  padding-inline-start: 30px;
+}
+
+.fd-ws__note {
+  margin: 0;
+  color: var(--bakelite-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.fd-ws__row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.fd-ws__foot {
+  margin: 4px 0 0;
+  color: var(--bakelite-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+@media (max-width: 640px) {
+  .fd-ws__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .fd-ws__row-actions {
+    grid-column: 1;
+    grid-row: auto;
+    padding-inline-start: 30px;
+  }
+}
+
+/* The settings files of a folder: read only ------------------------------------------------------- */
+.fd-trust {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-inline-size: 34rem;
+}
+
+.fd-trust__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.fd-trust__rows {
+  margin: 0;
+  border-block-start: 1px solid var(--ruling);
+}
+
+.fd-trust__row {
+  display: grid;
+  grid-template-columns: minmax(8rem, max-content) minmax(0, 1fr);
+  column-gap: var(--gutter);
+  align-items: center;
+  padding-block: 8px;
+  border-block-end: 1px solid var(--ruling);
+}
+
+.fd-trust__row dt {
+  color: var(--bakelite-muted);
+  font-size: 14px;
+}
+
+.fd-trust__row dd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-weight: 600;
+}
+
+.fd-trust__shape {
+  flex: none;
+  fill: none;
+  stroke: var(--bakelite);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+
+.fd-trust__shape[data-shape='solid'] {
+  fill: var(--bakelite);
+}
+
+.fd-trust__shape[data-shape='dash'] {
+  stroke: var(--bakelite-muted);
+}
+
+.fd-trust__sentence,
+.fd-trust__readonly {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.fd-trust__readonly {
+  color: var(--bakelite-muted);
+  font-size: 14px;
+}
+
+/* Forced colours: the system picks the colours, so what is left is line, shape and word. ---------- */
+@media (forced-colors: active) {
+  .fd-ws__row,
+  .fd-ws__list,
+  .fd-ws__facts,
+  .fd-ws__facts > div,
+  .fd-ws__subject,
+  .fd-trust__rows,
+  .fd-trust__row {
+    border-color: CanvasText;
+  }
+
+  .fd-ws__tab,
+  .fd-trust__shape {
+    stroke: CanvasText;
+  }
+
+  .fd-trust__shape[data-shape='solid'] {
+    fill: CanvasText;
+  }
+
+  .fd-ws__tab[data-usable='false'] {
+    stroke: GrayText;
+  }
+
+  .fd-ws__path,
+  .fd-ws__note,
+  .fd-ws__foot {
+    color: CanvasText;
+  }
+}
+
+/* The specimen page of the settings-file note (gallery builds only). */
+.fd-ws__specimens {
+  display: grid;
+  gap: 28px;
+  padding-block: 24px;
+}
+
+.fd-ws__specimens-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+}
