@@ -731,3 +731,142 @@ describe('the list and the resume of past conversations (T14)', () => {
     ]);
   });
 });
+
+describe('stop (Phase 4b T19)', () => {
+  const interrupts = (rig: Rig): number =>
+    rig.fake.calls.filter((f) => f.method === 'session.interrupt').length;
+
+  it('asks once, however often it is pressed, and says so honestly', async () => {
+    const rig = await connectRig(scenarios.interruptInStream());
+    await opened(rig);
+    const r = await rig.ctl.send('go');
+    await until(() => live(rig).text === 'Once upon', 'text');
+    const all = await Promise.all([rig.ctl.stop(), rig.ctl.stop(), rig.ctl.stop()]);
+    expect(all.filter((x) => x === 'asked')).toHaveLength(1);
+    expect(all.filter((x) => x === 'already')).toHaveLength(2);
+    if (r.status === 'started') await r.done;
+    expect(live(rig)).toMatchObject({ status: 'aborted', stopping: true });
+    expect(interrupts(rig)).toBe(1);
+  });
+
+  it('a press after the request was answered sends nothing either', async () => {
+    const rig = await connectRig(scenarios.interruptInStream());
+    await opened(rig);
+    await rig.ctl.send('go');
+    await until(() => live(rig).text === 'Once upon', 'text');
+    expect(await rig.ctl.stop()).toBe('asked');
+    // the turn may or may not have ended by now; either way nothing more is asked
+    expect(['already', 'nothing']).toContain(await rig.ctl.stop());
+    expect(interrupts(rig)).toBe(1);
+  });
+
+  it('with nothing running it is `nothing` and sends nothing', async () => {
+    const rig = await connectRig(scenarios.streaming());
+    await opened(rig);
+    expect(await rig.ctl.stop()).toBe('nothing');
+    expect(interrupts(rig)).toBe(0);
+  });
+
+  it('an unanswered request is UNKNOWN (never "stopped"); a later press may ask again', async () => {
+    const rig = await connectRig({
+      ...scenarios.interruptInStream(),
+      'session.interrupt': SILENCE,
+    });
+    await opened(rig);
+    await rig.ctl.send('go');
+    await until(() => live(rig).text === 'Once upon', 'text');
+    const p = rig.ctl.stop();
+    await flush();
+    rig.clock.advance(30_000);
+    expect(await p).toBe('unknown');
+    expect(live(rig).status).toBe('running');
+    expect(live(rig).stopping).toBe(true);
+    const again = rig.ctl.stop();
+    await flush();
+    expect(interrupts(rig)).toBe(2);
+    rig.clock.advance(30_000);
+    expect(await again).toBe('unknown');
+  });
+
+  it('the old `interrupt` still answers a boolean', async () => {
+    const rig = await connectRig(scenarios.interruptInStream());
+    await opened(rig);
+    await rig.ctl.send('go');
+    await until(() => live(rig).text === 'Once upon', 'text');
+    expect(await rig.ctl.interrupt()).toBe(true);
+  });
+});
+
+describe('approval mode (Phase 4b T19)', () => {
+  const calls = (rig: Rig) => rig.fake.calls.filter((f) => f.method === 'session.setApproval');
+
+  it('asks the server and reports the mode the SERVER reports', async () => {
+    const rig = await connectRig(scenarios.streaming());
+    await opened(rig);
+    expect(await rig.ctl.setApprovalMode('auto-edit')).toEqual({
+      kind: 'changed',
+      mode: 'auto-edit',
+    });
+    expect(calls(rig)).toHaveLength(1);
+    expect(JSON.stringify(calls(rig)[0])).not.toContain('confirmFullAuto');
+  });
+
+  it('never sends full-auto (nor anything but the two modes)', async () => {
+    const rig = await connectRig(scenarios.streaming());
+    await opened(rig);
+    for (const m of ['full-auto', 'yolo', '', undefined]) {
+      expect(await rig.ctl.setApprovalMode(m as never)).toEqual({ kind: 'refused' });
+    }
+    expect(calls(rig)).toHaveLength(0);
+  });
+
+  it('a server that reports another mode is shown as it said (not as asked)', async () => {
+    const rig = await connectRig({
+      ...scenarios.streaming(),
+      'session.setApproval': () => ({ mode: 'suggest' as const }),
+    });
+    await opened(rig);
+    expect(await rig.ctl.setApprovalMode('auto-edit')).toEqual({
+      kind: 'changed',
+      mode: 'suggest',
+    });
+  });
+
+  it('not while a turn runs, and not with no conversation', async () => {
+    const rig = await connectRig(scenarios.interruptInStream());
+    expect(await rig.ctl.setApprovalMode('auto-edit')).toEqual({ kind: 'no_session' });
+    await opened(rig);
+    await rig.ctl.send('go');
+    await until(() => live(rig).text === 'Once upon', 'text');
+    expect(await rig.ctl.setApprovalMode('auto-edit')).toEqual({ kind: 'turn_running' });
+    expect(calls(rig)).toHaveLength(0);
+  });
+
+  it('a refusal by the server is `refused`; no answer is `unknown` and is not repeated', async () => {
+    const rig = await connectRig({ ...scenarios.streaming(), 'session.setApproval': fail(-32602) });
+    await opened(rig);
+    expect(await rig.ctl.setApprovalMode('auto-edit')).toEqual({ kind: 'refused' });
+    const rig2 = await connectRig({ ...scenarios.streaming(), 'session.setApproval': SILENCE });
+    await opened(rig2);
+    const p = rig2.ctl.setApprovalMode('auto-edit');
+    await flush();
+    rig2.clock.advance(30_000);
+    expect(await p).toEqual({ kind: 'unknown' });
+    expect(calls(rig2)).toHaveLength(1);
+  });
+
+  it('an answer that arrives after another conversation was opened is dropped', async () => {
+    const ids = [SID, SID_2];
+    const rig = await connectRig({
+      ...scenarios.streaming(),
+      'session.start': () => ({ ...startResult(), sessionId: ids.shift()! }),
+      'session.setApproval': SILENCE,
+    });
+    await opened(rig);
+    const p = rig.ctl.setApprovalMode('auto-edit');
+    await flush();
+    expect(await rig.ctl.open({ kind: 'new' })).toBe('opened');
+    rig.clock.advance(30_000);
+    expect(await p).toEqual({ kind: 'no_session' });
+  });
+});

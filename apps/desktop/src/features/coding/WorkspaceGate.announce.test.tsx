@@ -56,6 +56,15 @@ describe('the entry beside the 4a Gate', () => {
     expect(said).toContain(en['coding.gate.empty']);
   });
   it('the entry has a topic of its own, read right after the connection', () => {
-    expect([...TOPICS]).toEqual(['state', 'work', 'turn', 'approval', 'undo', 'list']);
+    expect([...TOPICS]).toEqual([
+      'state',
+      'work',
+      'turn',
+      'compose',
+      'approval',
+      'mode',
+      'undo',
+      'list',
+    ]);
   });
 });

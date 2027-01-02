@@ -1,0 +1,143 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The mode picker (ModePicker.tsx): a ruled column in the left side, like the list of conversations. Two rows, each a radio and its
+ * note; the chosen row is marked by a filled ring AND a heavier left edge AND its word, never by colour alone. No card, no shadow.
+ * The confirmation is the approval slip's own paper (ui/ticket.css).
+ */
+.fd-mode {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding-block: 14px 4px;
+  border-block-start: 1px solid var(--ruling);
+  color: var(--bakelite);
+}
+
+.fd-mode__legend {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.fd-mode__now {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.fd-mode__explain,
+.fd-mode__reason,
+.fd-mode__odd,
+.fd-mode__result,
+.fd-mode__working,
+.fd-mode__note {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--bakelite-muted);
+}
+
+.fd-mode__explain:lang(ja),
+.fd-mode__reason:lang(ja),
+.fd-mode__result:lang(ja),
+.fd-mode__note:lang(ja) {
+  max-inline-size: var(--measure-ja);
+}
+
+.fd-mode__group {
+  margin-block-start: 8px;
+  border-block-start: 1px solid var(--ruling);
+}
+
+.fd-mode__opt {
+  padding-block: 6px 8px;
+  padding-inline-start: 10px;
+  border-block-end: 1px solid var(--ruling);
+  border-inline-start: 2px solid transparent;
+}
+
+.fd-mode__opt[data-on='true'] {
+  border-inline-start: 4px solid var(--bakelite);
+  padding-inline-start: 8px;
+}
+
+.fd-mode__radio {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 32px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--bakelite);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  text-align: start;
+  cursor: pointer;
+}
+
+.fd-mode__radio:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+.fd-mode__radio[aria-disabled='true'] {
+  color: var(--bakelite-muted);
+  cursor: not-allowed;
+}
+
+.fd-mode__ring {
+  flex: none;
+  margin-block-start: 3px;
+}
+
+.fd-mode__name {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.fd-mode__note {
+  margin-block-start: 0;
+  padding-inline-start: 24px;
+}
+
+.fd-mode__result {
+  display: flex;
+  gap: 8px;
+  color: var(--bakelite);
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--brass);
+}
+
+.fd-mode__result[data-notice='unknown'],
+.fd-mode__result[data-notice='refused'],
+.fd-mode__result[data-notice='running'] {
+  border-inline-start-style: dashed;
+}
+
+.fd-mode__mark {
+  flex: none;
+  font-family: var(--font-mono, monospace);
+}
+
+.fd-mode > .fd-slip {
+  margin-block-start: 14px;
+}
+
+.fd-mode__becomes {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+
+@media (forced-colors: active) {
+  .fd-mode__opt[data-on='true'] {
+    border-inline-start-color: CanvasText;
+  }
+  .fd-mode__result {
+    border-inline-start-color: CanvasText;
+  }
+}

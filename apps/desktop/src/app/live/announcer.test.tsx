@@ -149,7 +149,16 @@ describe('offers are spoken together, in a fixed order', () => {
   });
 
   it('TOPICS is the reading order the tests above rely on', () => {
-    expect([...TOPICS]).toEqual(['state', 'work', 'turn', 'approval', 'undo', 'list']);
+    expect([...TOPICS]).toEqual([
+      'state',
+      'work',
+      'turn',
+      'compose',
+      'approval',
+      'mode',
+      'undo',
+      'list',
+    ]);
   });
 
   it('a topic offered twice before it is spoken is spoken once, as the later sentence (bursts coalesce by topic)', () => {

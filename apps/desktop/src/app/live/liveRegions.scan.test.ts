@@ -25,6 +25,10 @@ const ALLOWED: Record<string, { count: number; why: string }> = {
     count: 1,
     why: 'the refusal of a message over the limit: beside the key the person just pressed, never from a background event',
   },
+  'features/coding/Composer.tsx': {
+    count: 1,
+    why: 'the refusal of a request that was not sent (too long, broken characters, not started): beside the key the person just pressed, never from a background event',
+  },
 };
 
 function walk(dir: string, out: string[] = []): string[] {

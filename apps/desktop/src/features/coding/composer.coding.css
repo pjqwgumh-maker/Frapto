@@ -1,0 +1,74 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The coding composer (Composer.tsx). The base is the chat composer's own stylesheet (features/composer/composer.css): the same grid,
+ * the same ruled field and the same key. Here only what the coding screen adds: the mode readout above the field, the notes about
+ * a stop, and the reconnect key. No card, no fill, no shadow, nothing animated.
+ */
+
+.fd-ccomp__mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--bakelite);
+}
+
+/* What stopping does to a waiting approval, and a stop nobody answered: the ledger's own note, brass-edged. */
+.fd-composer__foot > .fd-ccomp__unknown {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--bakelite);
+  font-weight: 600;
+  border-inline-start: 2px dashed var(--bakelite);
+}
+
+.fd-composer__foot > .fd-ccomp__invisible {
+  padding-inline-start: 10px;
+  border-inline-start: 2px dotted var(--bakelite-muted);
+  color: var(--bakelite);
+}
+
+.fd-ccomp__reconnect {
+  box-sizing: border-box;
+  min-block-size: 40px;
+  min-inline-size: 136px;
+  padding: 6px 14px;
+  border: 1px solid var(--bakelite);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--bakelite);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fd-ccomp__reconnect:hover {
+  background: var(--slip);
+}
+
+.fd-ccomp__reconnect:focus-visible {
+  outline: var(--focus-width) solid var(--brass);
+  outline-offset: var(--focus-offset);
+}
+
+.fd-composer--coding .fd-composer__field:disabled {
+  border-style: dashed;
+  color: var(--bakelite-muted);
+  cursor: not-allowed;
+}
+
+@media (forced-colors: active) {
+  .fd-composer--coding .fd-composer__field:disabled,
+  .fd-composer__foot > .fd-ccomp__unknown {
+    border-style: dashed;
+  }
+  .fd-ccomp__reconnect {
+    border-color: ButtonText;
+  }
+}

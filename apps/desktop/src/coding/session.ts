@@ -85,6 +85,23 @@ export type SendResult =
   /** The request was refused before anything was written, or failed without a session to follow. */
   | { status: 'failed' };
 
+/**
+ * How a press of Stop went. `asked`: the server said it is stopping the turn. `nothing`: it said nothing was running (the turn was
+ * ending anyway). `already`: this turn was asked to stop before (or is being asked now): no second request. `unknown`: no answer
+ * came (or the connection went): the turn may or may not be stopping; a later press asks again (stopping is idempotent).
+ */
+export type StopResult = 'asked' | 'nothing' | 'already' | 'unknown';
+
+/** The two modes this screen can choose. `full-auto` is not among them and is never sent (plan D12). */
+export type SelectableMode = 'suggest' | 'auto-edit';
+export type ModeResult =
+  /** `mode` is what the SERVER reported, which may differ from what was asked. */
+  | { kind: 'changed'; mode: ApprovalMode }
+  | { kind: 'turn_running' }
+  | { kind: 'no_session' }
+  | { kind: 'refused' }
+  | { kind: 'unknown' };
+
 export type UndoResult =
   | { kind: 'report'; model: UndoModel }
   | { kind: 'turn_running' }
@@ -102,6 +119,16 @@ export interface CodingController {
   send(text: string): Promise<SendResult>;
   /** Asks the server to interrupt the turn. Idempotent; false when there was nothing to interrupt or it failed. */
   interrupt(): Promise<boolean>;
+  /**
+   * The Stop key: stops the running turn, ONCE per turn (a held or repeated press asks nothing more). The answer is said as it
+   * came; nothing is said to have stopped before the server's `turn.completed`. Whoever waits to be asked is told no by the client.
+   */
+  stop(): Promise<StopResult>;
+  /**
+   * Changes the approval mode of the open conversation (one request, never repeated, not while a turn runs). Only the two
+   * selectable modes go out; the answer carries the mode the server reports.
+   */
+  setApprovalMode(mode: SelectableMode): Promise<ModeResult>;
   /**
    * Undoes the last turn's changes (one request, the client's own 60 s wait, never repeated). Not while a turn runs.
    * A timeout or a closed connection is `unknown`: the files may or may not have been restored.
@@ -164,6 +191,8 @@ export function createCodingController(deps: CodingSessionDeps): CodingControlle
   /** Who may send: set while a send is in progress, so two cannot overlap. */
   let lock: symbol | null = null;
   let session: Session | undefined;
+  /** The send whose turn Stop was pressed for (a second press for it asks nothing). */
+  let stopAsked: string | undefined;
   const unsubscribe: (() => void)[] = [];
 
   const dispatch = (e: CodingEvent): void => {
@@ -346,16 +375,48 @@ export function createCodingController(deps: CodingSessionDeps): CodingControlle
     },
 
     async interrupt() {
+      return (await self.stop()) === 'asked';
+    },
+
+    async stop() {
       const s = session;
       const sendId = state.current?.send.sendId;
       if (s === undefined || sendId === undefined || state.current?.send.phase !== 'active') {
-        return false;
+        return 'nothing';
       }
+      if (stopAsked === sendId) return 'already';
+      stopAsked = sendId;
       dispatch({ type: 'stopRequested', sendId });
       try {
-        return await s.interrupt();
+        const interrupted = await s.interrupt();
+        return interrupted ? 'asked' : 'nothing';
       } catch {
-        return false;
+        // nobody can say whether it was heard: the next press may ask again
+        if (stopAsked === sendId) stopAsked = undefined;
+        return 'unknown';
+      }
+    },
+
+    async setApprovalMode(mode) {
+      if (mode !== 'suggest' && mode !== 'auto-edit') return { kind: 'refused' };
+      const s = session;
+      const c = state.current;
+      if (disposed || s === undefined || c === undefined || c.closed !== undefined || s.isClosed) {
+        return { kind: 'no_session' };
+      }
+      if (c.send.phase !== 'idle' || lock !== null) return { kind: 'turn_running' };
+      const mine = Symbol('mode');
+      lock = mine;
+      const at = visit;
+      const stillHere = (): boolean => visit === at && !disposed && session === s;
+      try {
+        const r = await s.setApproval(mode);
+        if (!stillHere()) return { kind: 'no_session' };
+        return { kind: 'changed', mode: r.mode };
+      } catch (e) {
+        return stillHere() ? { kind: undoFailureOf(e) } : { kind: 'no_session' };
+      } finally {
+        if (lock === mine) lock = null;
       }
     },
 

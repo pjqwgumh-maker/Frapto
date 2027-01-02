@@ -25,7 +25,9 @@ export const TOPICS = [
   'state', // the connection
   'work', // the coding screen's entry: which folder, opening a conversation
   'turn', // the answer: in progress, complete, cut off, stopped, result unknown
+  'compose', // the request field: asking it to stop, the stop got no answer, the text could not be sent
   'approval', // a permission: asked, allowed, rejected, ran out of time, result unknown
+  'mode', // how much is asked: changing, changed, refused, result unknown
   'undo', // an undo: restoring, put back, only partly, nothing, refused, result unknown
   'list', // the conversation list: created, deleted
 ] as const;
